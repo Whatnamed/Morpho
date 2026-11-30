@@ -121,7 +121,7 @@ export class WorkspaceService {
       history = command.type === 'redo' ? this.redo.at(-1) : command.token ? this.undo.find(item => item.token === command.token) : this.undo.at(-1);
       if (!history) throw new ProjectError('invalid', 'Undo/redo item is unavailable');
     }
-    transaction(this.db, () => {
+    try { transaction(this.db, () => {
       if (command.type === 'batch') {
         for (const action of command.actions) this.apply(action, changes, assets);
       } else {
@@ -139,7 +139,15 @@ export class WorkspaceService {
           changes.push({ table: change.table, before, after: this.get(change.table, before.id), expected: before.rowVersion + 1 });
         }
       }
-    });
+    }); } catch (error) {
+      if (error instanceof ProjectError && error.code === 'conflict') {
+        const entity = error.current as Entity;
+        const table = 'objectId' in entity ? 'instances' : 'objects';
+        const current = this.db.prepare(`SELECT id FROM ${table} WHERE id=?`).get(entity.id) ? this.get(table, entity.id) : undefined;
+        throw new ProjectError('conflict', error.message, error.baseline, current);
+      }
+      throw error;
+    }
     let token: string | undefined;
     if (command.type === 'batch') {
       // One entity can be changed several times in a batch; undo restores its first state.

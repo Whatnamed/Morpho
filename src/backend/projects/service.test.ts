@@ -139,7 +139,7 @@ it('V08/V10: mid-batch conflict rolls back revisions, heads, versions and all ev
     { type: 'edit', objectId: a.objectId, revisionId: randomUUID(), expectedRowVersion: 1, content: content('rolled back'), assets: [], inputs: [] },
     { type: 'edit', objectId: a.objectId, revisionId: randomUUID(), expectedRowVersion: 1, content: content('conflict'), assets: [], inputs: [] }
   ] } });
-  expect(result).toMatchObject({ ok: false, error: { code: 'conflict' } }); expect(events).toHaveLength(0); expect(await state()).toEqual(before);
+  expect(result).toMatchObject({ ok: false, error: { code: 'conflict', current: before.objects[0] } }); expect(events).toHaveLength(0); expect(await state()).toEqual(before);
 });
 it('V09: continuous undo and redo advance versions and retain immutable history', async () => {
   const a = create() as Extract<WorkspaceAction, { type: 'create' }>; await batch([a]);
