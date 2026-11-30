@@ -1,0 +1,70 @@
+import { z } from 'zod';
+
+export const Id = z.uuid();
+const Version = z.number().int().positive();
+export const Content = z.strictObject({ version: z.literal(1), title: z.string().max(1000), text: z.string().max(1_000_000), url: z.url().optional() });
+export const ObjectKind = z.enum(['image', 'document', 'topic', 'link', 'deliverable']);
+export const Asset = z.strictObject({ id: Id, path: z.string().min(1), ownership: z.enum(['user_file', 'morpho_output', 'snapshot', 'internal']), mime: z.string().min(1), bytes: z.number().int().nonnegative(), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
+export const AssetRef = z.strictObject({ assetId: Id, role: z.string().min(1).max(100) });
+export const SourceRef = z.strictObject({ revisionId: Id, purpose: z.string().min(1).max(100), intent: z.enum(['directed_edit', 'variation', 'derived_from', 'cropped_from', 'sourced_from']) });
+export const Revision = z.strictObject({ id: Id, objectId: Id, content: Content, assets: z.array(AssetRef), inputs: z.array(SourceRef) });
+export const WorkspaceObject = z.strictObject({ id: Id, kind: ObjectKind, headRevisionId: Id, rowVersion: Version, active: z.boolean() });
+export const Geometry = z.strictObject({ x: z.number().finite(), y: z.number().finite(), width: z.number().positive().finite(), height: z.number().positive().finite(), order: z.number().int() });
+export const CanvasInstance = z.strictObject({ id: Id, objectId: Id, fixedRevisionId: Id.nullable(), geometry: Geometry, rowVersion: Version, removed: z.boolean() });
+export const Workspace = z.strictObject({ objects: z.array(WorkspaceObject), revisions: z.array(Revision), assets: z.array(Asset), instances: z.array(CanvasInstance) });
+const Refs = {
+  assets: z.array(AssetRef).max(100).refine(refs => new Set(refs.map(ref => `${ref.assetId}:${ref.role}`)).size === refs.length, 'Duplicate asset reference').default([]),
+  inputs: z.array(SourceRef).max(100).refine(refs => new Set(refs.map(ref => `${ref.revisionId}:${ref.purpose}`)).size === refs.length, 'Duplicate source reference').default([])
+};
+export const WorkspaceAction = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs }),
+  z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs }),
+  z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, objectId: Id, revisionId: Id }),
+  z.strictObject({ type: z.literal('asset'), asset: Asset }),
+  z.strictObject({ type: z.literal('place'), instanceId: Id, objectId: Id, fixedRevisionId: Id.optional(), geometry: Geometry }),
+  z.strictObject({ type: z.literal('layout'), instanceId: Id, expectedRowVersion: Version, geometry: Geometry }),
+  z.strictObject({ type: z.literal('remove'), instanceId: Id, expectedRowVersion: Version })
+]);
+export const WorkspaceCommand = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('batch'), actions: z.array(WorkspaceAction).min(1).max(100) }),
+  z.strictObject({ type: z.literal('undo'), token: Id.optional() }),
+  z.strictObject({ type: z.literal('redo') })
+]);
+export const ProjectInfo = z.strictObject({ id: Id, name: z.string(), path: z.string(), schemaVersion: Version, saveError: z.string().nullable() });
+export const CatalogItem = z.strictObject({ id: Id, name: z.string(), path: z.string(), lastOpened: z.string(), availability: z.enum(['available', 'missing', 'unavailable']) });
+export const Change = z.strictObject({ projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id) });
+export const ProjectRequest = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('list') }),
+  z.strictObject({ type: z.literal('create'), parent: z.string().min(1), name: z.string().min(1).max(200) }),
+  z.strictObject({ type: z.literal('open'), path: z.string().min(1) }),
+  z.strictObject({ type: z.literal('initialize'), path: z.string().min(1), name: z.string().min(1).max(200) }),
+  z.strictObject({ type: z.literal('relocate'), path: z.string().min(1), projectId: Id }),
+  z.strictObject({ type: z.literal('close'), projectId: Id }),
+  z.strictObject({ type: z.literal('workspace'), projectId: Id }),
+  z.strictObject({ type: z.literal('revision'), projectId: Id, revisionId: Id }),
+  z.strictObject({ type: z.literal('command'), projectId: Id, command: WorkspaceCommand }),
+  z.strictObject({ type: z.literal('rescue'), projectId: Id, directory: z.string().min(1) }),
+  z.strictObject({ type: z.literal('rescueRaw'), path: z.string().min(1), directory: z.string().min(1) })
+]);
+export const ProjectValue = z.strictObject({
+  project: ProjectInfo.optional(), opened: z.array(ProjectInfo).optional(), catalog: z.array(CatalogItem).optional(),
+  workspace: Workspace.optional(), revision: Revision.optional(), change: Change.optional(), undoToken: Id.optional(), exportPath: z.string().optional()
+});
+export const ProjectResult = z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), value: ProjectValue }),
+  z.strictObject({ ok: z.literal(false), error: z.strictObject({ code: z.enum(['conflict', 'invalid', 'closed', 'corrupt', 'newer-schema', 'storage', 'identity', 'not-project']), message: z.string(), baseline: z.number().optional(), current: z.union([WorkspaceObject, CanvasInstance]).optional() }) })
+]);
+export type Content = z.infer<typeof Content>;
+export type Asset = z.infer<typeof Asset>;
+export type Revision = z.infer<typeof Revision>;
+export type WorkspaceObject = z.infer<typeof WorkspaceObject>;
+export type CanvasInstance = z.infer<typeof CanvasInstance>;
+export type Workspace = z.infer<typeof Workspace>;
+export type WorkspaceAction = z.infer<typeof WorkspaceAction>;
+export type WorkspaceCommand = z.infer<typeof WorkspaceCommand>;
+export type ProjectInfo = z.infer<typeof ProjectInfo>;
+export type CatalogItem = z.infer<typeof CatalogItem>;
+export type Change = z.infer<typeof Change>;
+export type ProjectRequest = z.infer<typeof ProjectRequest>;
+export type ProjectValue = z.infer<typeof ProjectValue>;
+export type ProjectResult = z.infer<typeof ProjectResult>;

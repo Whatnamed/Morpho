@@ -1,0 +1,218 @@
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { randomUUID, createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, cpSync, existsSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ProjectService } from './service';
+import { applicationId, consistentBackup, migrate } from '../storage/database';
+import type { ProjectRequest, ProjectValue, WorkspaceAction, Change } from '../../shared/projects';
+
+let root: string, service: ProjectService, id: string, projectPath: string;
+async function ok(request: ProjectRequest): Promise<ProjectValue> {
+  const result = await service.request(request); if (!result.ok) throw new Error(JSON.stringify(result.error)); return result.value;
+}
+const content = (text = 'first') => ({ version: 1 as const, title: 'Card', text });
+const geometry = { x: 0, y: 0, width: 200, height: 100, order: 0 };
+const create = (): WorkspaceAction => ({ type: 'create', objectId: randomUUID(), revisionId: randomUUID(), kind: 'topic', content: content(), assets: [], inputs: [] });
+const batch = (actions: WorkspaceAction[]) => ok({ type: 'command', projectId: id, command: { type: 'batch', actions } });
+const state = async () => (await ok({ type: 'workspace', projectId: id })).workspace!;
+const file = () => join(projectPath, '.morpho', 'project.sqlite');
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), 'morpho-storage-'));
+  service = new ProjectService(join(root, 'app'));
+  const result = await ok({ type: 'create', parent: root, name: 'Project' });
+  id = result.project!.id; projectPath = result.project!.path;
+});
+afterEach(async () => { await service.shutdown(); rmSync(root, { recursive: true, force: true }); });
+
+it('V01/V03: persists across close and service restart, reuses aliases and checkpoints real WAL', async () => {
+  const action = create(); await batch([action]);
+  const events: Change[] = []; service.subscribe(event => events.push(event));
+  await ok({ type: 'open', path: projectPath + '/.' });
+  if (process.platform === 'win32') await ok({ type: 'open', path: projectPath.toUpperCase() });
+  expect((await ok({ type: 'list' })).opened).toHaveLength(1);
+  const reader = new DatabaseSync(file());
+  expect(reader.prepare('PRAGMA journal_mode').get()!.journal_mode).toBe('wal'); reader.close();
+  await ok({ type: 'close', projectId: id });
+  expect(!existsSync(file() + '-wal') || readFileSync(file() + '-wal').length === 0).toBe(true);
+  expect((await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [create()] } })).ok).toBe(false);
+  await service.shutdown(); service = new ProjectService(join(root, 'app'));
+  expect((await ok({ type: 'list' })).catalog![0].id).toBe(id);
+  await ok({ type: 'open', path: projectPath });
+  expect((await state()).objects[0].id).toBe((action as { objectId: string }).objectId);
+  expect(events).toHaveLength(0);
+  expect((await service.request({ type: 'command', projectId: id, command: { type: 'undo' } })).ok).toBe(false);
+});
+it('V02: preserves existing directories, materials and reserved internal data', async () => {
+  expect((await service.request({ type: 'create', parent: root, name: 'Project' })).ok).toBe(false);
+  for (const name of ['CON', '../bad', 'bad.', 'NUL.txt']) expect((await service.request({ type: 'create', parent: root, name })).ok).toBe(false);
+  const materials = join(root, 'materials'); mkdirSync(materials); writeFileSync(join(materials, 'brief.txt'), 'original');
+  expect(await service.request({ type: 'open', path: materials })).toMatchObject({ ok: false, error: { code: 'not-project' } });
+  await ok({ type: 'initialize', path: materials, name: 'Materials' });
+  expect(readFileSync(join(materials, 'brief.txt'), 'utf8')).toBe('original');
+  const occupied = join(root, 'occupied'); mkdirSync(join(occupied, '.morpho'), { recursive: true }); writeFileSync(join(occupied, '.morpho', 'mine'), 'keep');
+  expect((await service.request({ type: 'initialize', path: occupied, name: 'Keep' })).ok).toBe(false);
+  expect(readFileSync(join(occupied, '.morpho', 'mine'), 'utf8')).toBe('keep');
+});
+it('V02: moved roots retain identity, duplicate identities refuse activation, relocation checks IDs and entries rebuild', async () => {
+  await ok({ type: 'close', projectId: id });
+  const duplicate = join(root, 'duplicate'); cpSync(projectPath, duplicate, { recursive: true });
+  const moved = join(root, 'moved'); renameSync(projectPath, moved);
+  expect((await ok({ type: 'list' })).catalog![0].availability).toBe('missing');
+  const entry = join(moved, 'Project.morpho'); rmSync(entry);
+  const opened = await ok({ type: 'relocate', projectId: id, path: moved }); expect(opened.project!.id).toBe(id); expect(existsSync(entry)).toBe(true);
+  expect(await service.request({ type: 'open', path: duplicate })).toMatchObject({ ok: false, error: { code: 'identity' } });
+  expect((await ok({ type: 'list' })).catalog).toHaveLength(1);
+  const other = (await ok({ type: 'create', parent: root, name: 'Other' })).project!;
+  expect(await service.request({ type: 'relocate', projectId: id, path: other.path })).toMatchObject({ ok: false, error: { code: 'identity' } });
+  await ok({ type: 'close', projectId: id });
+  expect((await ok({ type: 'open', path: entry })).project!.id).toBe(id);
+});
+it('V02/V04: occupied entry, damaged database and newer schemas are preserved byte for byte', async () => {
+  await ok({ type: 'close', projectId: id });
+  writeFileSync(join(projectPath, 'Project.morpho'), 'private');
+  expect((await service.request({ type: 'open', path: projectPath })).ok).toBe(false);
+  expect(readFileSync(join(projectPath, 'Project.morpho'), 'utf8')).toBe('private');
+  rmSync(join(projectPath, 'Project.morpho'));
+  const db = new DatabaseSync(file()); db.exec('PRAGMA user_version=99'); db.close();
+  let bytes = readFileSync(file());
+  expect(await service.request({ type: 'open', path: projectPath })).toMatchObject({ ok: false, error: { code: 'newer-schema' } });
+  expect(readFileSync(file())).toEqual(bytes);
+  writeFileSync(file(), 'damaged original database'); bytes = readFileSync(file());
+  expect(await service.request({ type: 'open', path: projectPath })).toMatchObject({ ok: false, error: { code: 'corrupt' } });
+  expect((await service.request({ type: 'initialize', path: projectPath, name: 'Project' })).ok).toBe(false);
+  const rescued = await ok({ type: 'rescueRaw', path: projectPath, directory: root });
+  expect(readFileSync(join(rescued.exportPath!, 'project.sqlite'))).toEqual(bytes); expect(readFileSync(file())).toEqual(bytes);
+});
+it('V04: sequential migrations use consistent pre-upgrade backups; a failed step never advances version', async () => {
+  const db = new DatabaseSync(join(root, 'fixture.sqlite'));
+  try {
+    db.exec('PRAGMA journal_mode=WAL; CREATE TABLE example(value TEXT); INSERT INTO example VALUES (\'committed\'); PRAGMA user_version=1');
+    const destination = join(root, 'before.sqlite');
+    await migrate(db, [{ version: 2, irreversible: true, sql: 'ALTER TABLE example ADD COLUMN extra TEXT' }, { version: 3, irreversible: false, sql: 'CREATE TABLE third(id INTEGER)' }], destination);
+    expect(db.prepare('PRAGMA user_version').get()!.user_version).toBe(3);
+    const copy = new DatabaseSync(destination, { readOnly: true });
+    expect(copy.prepare('SELECT value FROM example').get()!.value).toBe('committed'); expect(copy.prepare('PRAGMA user_version').get()!.user_version).toBe(1); copy.close();
+    await expect(migrate(db, [{ version: 4, irreversible: false, sql: 'CREATE TABLE rolled_back(id); INSERT INTO nonexistent VALUES (1)' }], '')).rejects.toThrow();
+    expect(db.prepare('PRAGMA user_version').get()!.user_version).toBe(3);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name='rolled_back'").get()).toBeUndefined();
+    await expect(migrate(db, [{ version: 5, irreversible: false, sql: '' }], '')).rejects.toThrow('gap');
+  } finally { db.close(); }
+});
+it('V05: immutable history, fixed sources, owned heads and independent copies share only immutable assets', async () => {
+  const a = create() as Extract<WorkspaceAction, { type: 'create' }>;
+  const assetId = randomUUID(), bytes = Buffer.from('actual published bytes'); writeFileSync(join(projectPath, 'generated', 'asset.bin'), bytes);
+  await batch([{ type: 'asset', asset: { id: assetId, path: 'generated/asset.bin', ownership: 'morpho_output', mime: 'application/octet-stream', bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } }, { ...a, assets: [{ assetId, role: 'original' }] }]);
+  const b = randomUUID(), br = randomUUID();
+  await batch([{ type: 'copy', objectId: b, revisionId: br, sourceRevisionId: a.revisionId }]);
+  await batch([{ type: 'edit', objectId: a.objectId, revisionId: randomUUID(), expectedRowVersion: 1, content: content('second'), assets: [{ assetId, role: 'original' }], inputs: [] }]);
+  const s = await state(); expect(s.objects).toHaveLength(2); expect(s.revisions).toHaveLength(3); expect(s.assets).toHaveLength(1);
+  expect(s.revisions.find(r => r.id === a.revisionId)!.content.text).toBe('first');
+  expect(s.revisions.find(r => r.id === br)!.inputs[0].revisionId).toBe(a.revisionId);
+  expect(s.objects.find(o => o.id === b)!.headRevisionId).toBe(br);
+  const db = new DatabaseSync(file()); db.exec('PRAGMA foreign_keys=ON');
+  expect(() => db.prepare('UPDATE objects SET head_revision_id=? WHERE id=?').run(br, a.objectId)).toThrow();
+  expect(() => db.prepare('UPDATE revisions SET content=? WHERE id=?').run('{}', a.revisionId)).toThrow('Immutable'); db.close();
+  const instanceId = randomUUID();
+  await batch([{ type: 'place', instanceId, objectId: a.objectId, fixedRevisionId: a.revisionId, geometry }]);
+  await batch([{ type: 'remove', instanceId, expectedRowVersion: 1 }]);
+  await ok({ type: 'command', projectId: id, command: { type: 'undo' } });
+  expect((await state()).instances[0].fixedRevisionId).toBe(a.revisionId);
+  expect((await state()).assets).toHaveLength(1); expect(readFileSync(join(projectPath, 'generated', 'asset.bin'))).toEqual(bytes);
+});
+it('V06/V07: object OCC is independent across objects and layout, stale writes return current baseline', async () => {
+  const a = create() as Extract<WorkspaceAction, { type: 'create' }>, b = create() as Extract<WorkspaceAction, { type: 'create' }>;
+  const instanceId = randomUUID(); await batch([a, b, { type: 'place', instanceId, objectId: a.objectId, geometry }]);
+  const edit = (objectId: string): WorkspaceAction => ({ type: 'edit', objectId, revisionId: randomUUID(), expectedRowVersion: 1, content: content('new'), assets: [], inputs: [] });
+  const results = await Promise.all([service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [edit(a.objectId)] } }), service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [edit(a.objectId)] } })]);
+  expect(results.map(r => r.ok)).toEqual([true, false]); expect(results[1]).toMatchObject({ ok: false, error: { code: 'conflict', baseline: 1, current: { rowVersion: 2 } } });
+  await batch([edit(b.objectId), { type: 'layout', instanceId, expectedRowVersion: 1, geometry: { ...geometry, x: 10 } }]);
+  const before = await state();
+  await batch([{ type: 'remove', instanceId, expectedRowVersion: 2 }]);
+  expect((await state()).objects).toEqual(before.objects); expect((await state()).instances[0].removed).toBe(true);
+});
+it('V08/V10: mid-batch conflict rolls back revisions, heads, versions and all events', async () => {
+  const a = create() as Extract<WorkspaceAction, { type: 'create' }>;
+  await batch([a]); const before = await state(), events: Change[] = []; service.subscribe(event => events.push(event));
+  const result = await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [
+    { type: 'edit', objectId: a.objectId, revisionId: randomUUID(), expectedRowVersion: 1, content: content('rolled back'), assets: [], inputs: [] },
+    { type: 'edit', objectId: a.objectId, revisionId: randomUUID(), expectedRowVersion: 1, content: content('conflict'), assets: [], inputs: [] }
+  ] } });
+  expect(result).toMatchObject({ ok: false, error: { code: 'conflict' } }); expect(events).toHaveLength(0); expect(await state()).toEqual(before);
+});
+it('V09: continuous undo and redo advance versions and retain immutable history', async () => {
+  const a = create() as Extract<WorkspaceAction, { type: 'create' }>; await batch([a]);
+  for (const version of [1, 2]) await batch([{ type: 'edit', objectId: a.objectId, revisionId: randomUUID(), expectedRowVersion: version, content: content(String(version)), assets: [], inputs: [] }]);
+  for (let n = 0; n < 3; n++) await ok({ type: 'command', projectId: id, command: { type: 'undo' } });
+  expect((await state()).objects[0]).toMatchObject({ active: false, rowVersion: 6 });
+  for (let n = 0; n < 3; n++) await ok({ type: 'command', projectId: id, command: { type: 'redo' } });
+  expect((await state()).objects[0]).toMatchObject({ active: true, rowVersion: 9 }); expect((await state()).revisions).toHaveLength(3);
+});
+it('V09: token undo conflicts roll back the entire group and leave stacks usable', async () => {
+  const a = create() as Extract<WorkspaceAction, { type: 'create' }>, b = create() as Extract<WorkspaceAction, { type: 'create' }>;
+  const first = await batch([a, b]); const second = await batch([{ type: 'edit', objectId: b.objectId, revisionId: randomUUID(), expectedRowVersion: 1, content: content('later'), assets: [], inputs: [] }]);
+  const before = await state();
+  expect(await service.request({ type: 'command', projectId: id, command: { type: 'undo', token: first.undoToken } })).toMatchObject({ ok: false, error: { code: 'conflict' } }); expect(await state()).toEqual(before);
+  await ok({ type: 'command', projectId: id, command: { type: 'undo', token: second.undoToken } });
+  await ok({ type: 'command', projectId: id, command: { type: 'undo', token: first.undoToken } });
+  expect((await state()).objects.every(o => !o.active)).toBe(true);
+});
+it('V10: subscribers read committed versions through an independent real DB, unsubscribe and close clean up', async () => {
+  const observed: number[] = [];
+  const stop = service.subscribe(event => {
+    const reader = new DatabaseSync(file(), { readOnly: true });
+    observed.push(Number(reader.prepare('SELECT row_version FROM objects WHERE id=?').get(event.objects[0].id)!.row_version)); reader.close();
+  });
+  await batch([create()]); expect(observed).toEqual([1]); stop(); await batch([create()]); expect(observed).toEqual([1]);
+});
+it('V09: later placement blocks undo of object creation; grouped layout undo/redo is atomic', async () => {
+  const a = create() as Extract<WorkspaceAction, { type: 'create' }>, instanceId = randomUUID();
+  const first = await batch([a]); await batch([{ type: 'place', instanceId, objectId: a.objectId, geometry }]);
+  expect(await service.request({ type: 'command', projectId: id, command: { type: 'undo', token: first.undoToken } })).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  expect((await state()).objects[0].active).toBe(true);
+  await batch([{ type: 'layout', instanceId, expectedRowVersion: 1, geometry: { ...geometry, x: 20 } }, { type: 'layout', instanceId, expectedRowVersion: 2, geometry: { ...geometry, x: 40 } }]);
+  await ok({ type: 'command', projectId: id, command: { type: 'undo' } }); expect((await state()).instances[0]).toMatchObject({ rowVersion: 4, geometry: { x: 0 } });
+  await ok({ type: 'command', projectId: id, command: { type: 'redo' } }); expect((await state()).instances[0]).toMatchObject({ rowVersion: 5, geometry: { x: 40 } });
+});
+it('V11: actual SQLite write failure preserves committed data, exposes persistent error and rescues readable content', async () => {
+  await batch([create()]); const before = await state(), events: Change[] = []; service.subscribe(change => events.push(change));
+  const db = new DatabaseSync(file()); db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON objects BEGIN SELECT RAISE(FAIL,'fixture storage write failed'); END");
+  const result = await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [create()] } });
+  expect(result).toMatchObject({ ok: false, error: { code: 'storage' } }); expect(events).toHaveLength(0); expect(await state()).toEqual(before);
+  expect((await ok({ type: 'workspace', projectId: id })).project!.saveError).toContain('fixture storage write failed');
+  const rescued = await ok({ type: 'rescue', projectId: id, directory: root });
+  expect(JSON.parse(readFileSync(join(rescued.exportPath!, 'workspace.json'), 'utf8'))).toEqual(before);
+  const backup = new DatabaseSync(join(rescued.exportPath!, 'project.sqlite')); expect(backup.prepare('SELECT count(*) AS n FROM objects').get()!.n).toBe(1); backup.close();
+  db.exec('DROP TRIGGER fail_save'); db.close(); await batch([create()]); expect((await ok({ type: 'workspace', projectId: id })).project!.saveError).toBeNull();
+});
+it('V11: catalog replacement failures are reported without registering successful project opens', async () => {
+  await ok({ type: 'close', projectId: id });
+  const path = join(root, 'app', 'projects.json'); const saved = readFileSync(path); rmSync(path); mkdirSync(path);
+  expect((await service.request({ type: 'open', path: projectPath })).ok).toBe(false);
+  rmSync(path, { recursive: true }); writeFileSync(path, saved); expect((await ok({ type: 'list' })).opened).toHaveLength(0);
+  expect((await ok({ type: 'open', path: projectPath })).project!.id).toBe(id);
+});
+it('V08/V10: COMMIT-time deferred FK failure rolls back all data and publishes nothing', async () => {
+  const events: Change[] = []; service.subscribe(change => events.push(change));
+  const db = new DatabaseSync(file());
+  db.exec(`CREATE TRIGGER break_head AFTER INSERT ON objects BEGIN UPDATE objects SET head_revision_id='${randomUUID()}' WHERE id=NEW.id; END`);
+  expect(await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [create()] } })).toMatchObject({ ok: false, error: { code: 'storage' } });
+  expect((await state()).objects).toHaveLength(0); expect((await state()).revisions).toHaveLength(0); expect(events).toHaveLength(0);
+  db.exec('DROP TRIGGER break_head'); db.close();
+  expect(await service.request({ type: 'command', projectId: id, command: { type: 'undo' } })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+});
+it('rejects unknown, escaping, unpublished and changed asset references without partial writes', async () => {
+  const a = create() as Extract<WorkspaceAction, { type: 'create' }>;
+  expect((await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [{ ...a, assets: [{ assetId: randomUUID(), role: 'original' }] }] } })).ok).toBe(false);
+  for (const path of ['../outside', 'C:/Windows/win.ini', '.morpho/tmp/pending', 'generated\\bad']) {
+    expect((await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [{ type: 'asset', asset: { id: randomUUID(), path, ownership: 'snapshot', mime: 'image/png', bytes: 1, sha256: 'a'.repeat(64) } }] } })).ok).toBe(false);
+  }
+  expect((await state()).objects).toHaveLength(0); expect((await state()).assets).toHaveLength(0);
+});
+it('project backups contain actual identity and are independently readable', async () => {
+  const reader = new DatabaseSync(file()); const destination = join(root, 'snapshot.sqlite');
+  await consistentBackup(reader, destination); reader.close();
+  const copy = new DatabaseSync(destination); expect(copy.prepare('SELECT id FROM project').get()!.id).toBe(id); expect(copy.prepare('PRAGMA application_id').get()!.application_id).toBe(applicationId); copy.close();
+  expect(readdirSync(join(projectPath, '.morpho'))).toContain('project.sqlite');
+});

@@ -1,0 +1,58 @@
+import { DatabaseSync, backup } from 'node:sqlite';
+import { existsSync } from 'node:fs';
+
+export const schemaVersion = 1;
+export const applicationId = 0x4d4f5250;
+export class ProjectError extends Error {
+  constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
+}
+export function transaction<T>(db: DatabaseSync, work: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try { const result = work(); db.exec('COMMIT'); return result; }
+  catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+export function check(db: DatabaseSync) {
+  if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok' || db.prepare('PRAGMA foreign_key_check').all().length) throw new ProjectError('corrupt', 'Project integrity check failed');
+}
+export async function consistentBackup(db: DatabaseSync, destination: string) {
+  if (existsSync(destination)) throw new ProjectError('invalid', 'Backup destination already exists');
+  await backup(db, destination);
+  const copy = new DatabaseSync(destination, { readOnly: true });
+  try { check(copy); } finally { copy.close(); }
+}
+export interface Migration { version: number; irreversible: boolean; sql: string }
+// Schema 1 is the first desktop format; add real subsequent versions here.
+export const projectMigrations: Migration[] = [];
+export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
+  let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
+  const pending = migrations.filter(m => m.version > version);
+  if (pending.some((m, i) => m.version !== version + i + 1)) throw new ProjectError('invalid', 'Migration sequence has a gap');
+  if (pending.some(m => m.irreversible)) await consistentBackup(db, destination);
+  for (const migration of pending) {
+    transaction(db, () => { db.exec(migration.sql); check(db); db.exec(`PRAGMA user_version = ${migration.version}`); });
+    version = migration.version;
+  }
+}
+export const initialSchema = `
+CREATE TABLE project (id TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT;
+CREATE TABLE objects (
+ id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('image','document','topic','link','deliverable')),
+ head_revision_id TEXT NOT NULL, row_version INTEGER NOT NULL CHECK(row_version > 0), active INTEGER NOT NULL CHECK(active IN (0,1)),
+ FOREIGN KEY(id,head_revision_id) REFERENCES revisions(object_id,id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE TABLE revisions (id TEXT PRIMARY KEY, object_id TEXT NOT NULL REFERENCES objects(id) DEFERRABLE INITIALLY DEFERRED, content TEXT NOT NULL CHECK(json_valid(content)), UNIQUE(object_id,id)) STRICT;
+CREATE TABLE assets (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, ownership TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL) STRICT;
+CREATE TABLE revision_assets (revision_id TEXT NOT NULL REFERENCES revisions(id), asset_id TEXT NOT NULL REFERENCES assets(id), role TEXT NOT NULL, PRIMARY KEY(revision_id,asset_id,role)) STRICT;
+CREATE TABLE revision_inputs (revision_id TEXT NOT NULL REFERENCES revisions(id), input_id TEXT NOT NULL REFERENCES revisions(id), purpose TEXT NOT NULL, intent TEXT NOT NULL, PRIMARY KEY(revision_id,input_id,purpose), CHECK(revision_id != input_id)) STRICT;
+CREATE TABLE instances (id TEXT PRIMARY KEY, object_id TEXT NOT NULL REFERENCES objects(id), fixed_revision_id TEXT, geometry TEXT NOT NULL CHECK(json_valid(geometry)), row_version INTEGER NOT NULL CHECK(row_version > 0), removed INTEGER NOT NULL CHECK(removed IN (0,1)), FOREIGN KEY(object_id,fixed_revision_id) REFERENCES revisions(object_id,id)) STRICT;
+CREATE TRIGGER immutable_revision_update BEFORE UPDATE ON revisions BEGIN SELECT RAISE(ABORT,'Immutable revision'); END;
+CREATE TRIGGER immutable_revision_delete BEFORE DELETE ON revisions BEGIN SELECT RAISE(ABORT,'Immutable revision'); END;
+CREATE TRIGGER immutable_asset_update BEFORE UPDATE ON assets BEGIN SELECT RAISE(ABORT,'Immutable asset'); END;
+CREATE TRIGGER immutable_asset_delete BEFORE DELETE ON assets BEGIN SELECT RAISE(ABORT,'Immutable asset'); END;
+CREATE TRIGGER immutable_refs_update BEFORE UPDATE ON revision_assets BEGIN SELECT RAISE(ABORT,'Immutable reference'); END;
+CREATE TRIGGER immutable_refs_delete BEFORE DELETE ON revision_assets BEGIN SELECT RAISE(ABORT,'Immutable reference'); END;
+CREATE TRIGGER immutable_inputs_update BEFORE UPDATE ON revision_inputs BEGIN SELECT RAISE(ABORT,'Immutable source'); END;
+CREATE TRIGGER immutable_inputs_delete BEFORE DELETE ON revision_inputs BEGIN SELECT RAISE(ABORT,'Immutable source'); END;
+CREATE TRIGGER immutable_refs_insert BEFORE INSERT ON revision_assets WHEN EXISTS(SELECT 1 FROM objects WHERE head_revision_id=NEW.revision_id) BEGIN SELECT RAISE(ABORT,'Published revision'); END;
+CREATE TRIGGER immutable_inputs_insert BEFORE INSERT ON revision_inputs WHEN EXISTS(SELECT 1 FROM objects WHERE head_revision_id=NEW.revision_id) BEGIN SELECT RAISE(ABORT,'Published revision'); END;
+`;
