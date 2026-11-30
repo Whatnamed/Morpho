@@ -102,7 +102,7 @@ Electron Main Process 注册特权自定义协议 **`morpho-asset://`**：
 
 以下事项尚未在真实 Electron 运行环境与代表性设计项目中实测，需在工程实施早期优先验证，不作为本文已证明结论：
 
-1. **目标 Electron `utilityProcess` 与打包产物中的 `node:sqlite`**：实测 Windows / macOS 打包后的 `WAL`、`synchronous=FULL`、`FTS5`、`backup()` 与并发稳定性，确认无构建裁剪回归（若遇真实阻塞再一次性切换 `better-sqlite3`）。
+1. **目标 Electron `utilityProcess` 与打包产物中的 `node:sqlite`**：PM-01 已在 Windows Electron 45.5.0 / Node 24.22.3 / SQLite 3.54.1 的开发与 asar 打包宿主通过临时文件 DB 的 WAL/FULL/外键/事务/FTS5/backup 探针，见[运行手册](../operations/runbook.md#pm-01-验证证据)。项目级并发与恢复仍随 PM-02 验证，macOS 尚未验证；当前无需替换驱动。
 2. **缩略图与扫描版 PDF 页面栅格化选型**：实测 `sharp` vs Electron `nativeImage` 批量处理高分辨率设计图的打包成本与耗时，以及 `pdfjs-dist` 在 `utilityProcess` 中按需渲染 PDF 页面的依赖与稳定性。
 3. **跨平台文件系统行为与持久性**：实测 Windows/macOS 下 `fs.watch` 补扫在大批量拖入/外部改名时的稳定性、同卷原子替换在 NTFS/APFS 上的真实表现与磁盘满/权限失败的抢救链路。
 4. **真实规模项目性能与中文检索效果**：基于包含大量高清图片、长 PDF 与多条长会话的真实工业设计项目，实测启动扫描、`Intl.Segmenter` + `FTS5` 召回质量、在线流式备份耗时及 React Flow / 演进图渲染表现。

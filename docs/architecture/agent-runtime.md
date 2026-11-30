@@ -237,7 +237,7 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 以下事项尚未经真实运行验证，需在后续工程实施早期优先实测，不作为本文已证明结论：
 
 1. `pi-ai` 在 Morpho 实际使用的多家模型与 OpenAI-compatible 中转端点上的多模态 tool result、reasoning、usage 与 Anthropic 显式缓存兼容表现；
-2. Electron `utilityProcess` 打包、长时运行、应用重启与文件/PDF 栅格化在目标平台上的实际稳定性；
+2. PM-01 已在 Windows 开发与打包 utilityProcess 中实际导入 Pi 两包 1.6.1，并用 createModels/Agent 做最小离线构造，见[运行手册](../operations/runbook.md#pm-01-验证证据)；完整 Runtime、长时运行、应用恢复与文件/PDF 栅格化仍待对应任务实测；
 3. 专业工业设计能力效果（按既定分工，留待基础设施就绪后通过真实案例与 Skill/Prompt 迭代由负责人评判）。
 
 ## 引用依据

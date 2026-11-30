@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-11-30 · 总体工程规划已通过网页端复审并确认。全部 30 项任务仍为「待实施」，具体实施按任务授权开展。
+> 2026-12-01 · 总体工程规划已确认。PM-01 已实施、待网页端复审；PM-02～30 仍待实施，具体工作按任务授权开展。
 > 检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)；两个本地 `main` 均干净且与远端一致。
 
 ## 使用与维护
@@ -43,7 +43,7 @@ flowchart LR
 
 ## 现有工程处置
 
-实查根 `package.json`/lockfile、构建与 TS/lint 配置、CI、核心源码及相关测试；本次为静态检查，未运行 Web 测试或桌面/Provider 实测。当前是单 npm 的 Next.js 16/React 19/tldraw Web 工程，尚无 Electron/Pi/React Flow/Konva 桌面入口；项目正文走 localStorage、二进制走 IndexedDB。`WorkspaceClient.tsx`、领域对象和 A+ Runner 直接关联旧阶段/提案/记忆、Web API 与整体 Workspace 状态，不宜整体平移。
+规划基线的静态检查对象为单 npm 的 Next.js 16/React 19/tldraw Web 工程；项目正文走 localStorage、二进制走 IndexedDB。`WorkspaceClient.tsx`、领域对象和 A+ Runner 直接关联旧阶段/提案/记忆、Web API 与整体 Workspace 状态，不宜整体平移。PM-01 已将根工程替换为 Electron/React/utilityProcess 单一桌面运行线；真实宿主验证见[运行手册](runbook.md#pm-01-验证证据)，React Flow/Konva 等随对应消费者引入。
 
 下表路径均相对检查基线源码；删除后的参考从上述固定提交读取，不要求主干长期保留旧实现。
 
@@ -61,13 +61,14 @@ flowchart LR
 | `scripts/agent-lab/`、`src/shared/designMethodPack.ts`、旧测试与案例素材 | Lab 当前复用 A+ HTTP 路径，live 需服务端/Cookie，且不执行图像动作；重建宿主，保留有用场景。方法内容按需变为 Skills，去掉阶段路由和最多三包限制。PM-09/17/23；示例项目由 PM-10 按新模型构造 |
 | Supabase/Auth/API、旧 CSS/Token、部署脚本 | 不进入桌面本地核心；旧视觉不是新版规范。React/TypeScript/Zod、pdfjs-dist、fflate、Vitest/Playwright 等按真实消费者保留，具体版本由 PM-01 及引入任务锁定，不批量追新 |
 
-PM-01 将根 npm 工程切为桌面单一运行线，按 [目标目录](../architecture/desktop.md#源码组织) 逐步建立 `main/preload/renderer/backend/shared`。退役旧入口、构建配置、专属依赖与机制绑定测试；可复用代码在对应任务有消费者时携有效测试移入新模块，不预建 `legacy/` 产品、空模块或兼容层。旧源码和 Web 维护入口由固定 Git 基线保留。**PM-01 实际切换工程前，且在其改动合入 `main` 前，须由负责人确认旧 Web 在线部署继续保留还是停止；未经明确授权，不停止部署或修改线上数据。**
+PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/renderer/backend/shared`，退役旧入口、构建配置、专属依赖与机制绑定测试。可复用代码在对应任务有消费者时携有效测试从历史移入新模块，不预建 `legacy/` 产品、空模块或兼容层。旧源码和 Web 运行入口由[固定 Git 基线](../archive/README.md)保留。负责人已明确确认旧 Web 保留并断开 Production/Preview Git 自动部署；配置读取限制见运行手册，合入 main 前仍须确认隔离成立，未经授权不改线上配置或数据。
 
-当前 Vitest 有 226 个源码测试文件，Playwright 启动 Next 并模拟付费请求，CI 为 Ubuntu/Node 24；这些不证明桌面可用。重用持久化失败、独立复制、来源冻结、单图重试、不重复付费、焦点与撤销等行为案例，替换浏览器存储、阶段合同和 HTTP 宿主断言。新工程从 PM-01 建立分进程 TS 配置、适用 lint、局部 Vitest 与必要 Electron E2E/Windows 打包 smoke；不维持两套全量 gate。
+旧 Web 的 226 个源码测试文件、Next 浏览器宿主及 Ubuntu Web CI 已退役，其行为案例可随对应任务从历史提取。当前桌面工程有分环境 TS 配置、ESLint、Vitest 合同/生命周期测试及真实 Electron 开发/构建/Windows 打包验收，CI 使用 Windows/Node 24 执行同样命令，不维持两套全量 gate。
 
 ## M0：真实桌面工程原型
 
-### PM-01｜桌面工程、进程与系统边界
+### PM-01｜桌面工程、进程与系统边界 — 待复审
+- **执行/参考**：本地 Codex，分支 [`codex/pm-01-desktop-foundation`](https://github.com/Whatnamed/Morpho/compare/main...codex/pm-01-desktop-foundation)；执行计划 `temp/prompts/morpho-pm-01-desktop-foundation-implementation-plan.md`（本地忽略）；[验证证据与运行命令](runbook.md#pm-01-验证证据)。本地实施与验证完成，尚未网页端 accepted，不合入 main。
 - **目标/范围**：根工程切换、Main/沙盒 CJS Preload/Renderer/utilityProcess、最窄业务 IPC、应用单实例、受限资产协议框架、退出与后端断连反馈；同步 npm 命令、lockfile、CI、运行入口，按上节退役旧运行线。
 - **主要依赖**：无已实现功能前置；实际切换工程及合入 `main` 前须完成上述旧 Web 部署去留确认。契约只覆盖本批消费者，PM-02/03 随业务补齐项目及路径授权。
 - **完成标准**：Windows 开发与打包程序均能启动后端、请求/订阅/重连并正常退出；验证目标宿主 Node/Pi 导入、SQLite/FTS5/backup 可用，Renderer 无 Node/任意文件权限，错误不假报成功。
@@ -264,6 +265,6 @@ PM-01 将根 npm 工程切为桌面单一运行线，按 [目标目录](../archi
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**首批推荐：**先实施 PM-01，随后 PM-02 与 PM-05 可并行；PM-02 的最小命令可调用后接 PM-03/04，完成 I0。第二批尽早接 PM-06/07/08，PM-09 随 Runtime 同步进入，形成 I1；立即启动 PM-23 的首个真实设计任务，功能线继续扩展 V1。下一步为 PM-01，仍按具体任务授权开展；本次规划收尾不启动实施。
+**首批推荐：**PM-01 待复审，通过验收后 PM-02 与 PM-05 可按授权并行；PM-02 的最小命令可调用后接 PM-03/04，完成 I0。第二批尽早接 PM-06/07/08，PM-09 随 Runtime 同步进入，形成 I1；立即启动 PM-23 的首个真实设计任务，功能线继续扩展 V1。本任务不启动后续实施。
 
-**后续实施输入：**旧 Web 在线部署去留须按 PM-01 的切换前置要求确认；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。
+**后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。

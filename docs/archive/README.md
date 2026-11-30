@@ -2,7 +2,9 @@
 
 ## v3.2 Web 完整基线
 
-新版桌面规格整理前的完整 Web 基线为 [`6edb1dd`](https://github.com/Whatnamed/Morpho/tree/6edb1ddc0d98d533802cb91ebb65d19110267ddd)。旧版产品、架构、设计参考及历史资料不再与新版正式规范混放。代码尚未迁移；维护现行 Web 时可使用此基线中的规范并核对当前源码。
+新版桌面规格整理前的完整 Web 规范基线为 [`6edb1dd`](https://github.com/Whatnamed/Morpho/tree/6edb1ddc0d98d533802cb91ebb65d19110267ddd)。旧版产品、架构、设计参考及历史资料不再与新版正式规范混放。当前根工程已切为桌面单一运行线；切换前的实际 Web 源码及运行说明在 [`e1d989f`](https://github.com/Whatnamed/Morpho/tree/e1d989fad51464ec1d0b9c9fe08fea47d9ff3159)。
+
+旧 Web 按负责人确认保留在线部署与域名，Production/Preview Git 自动部署已断开；确认来源、历史生产部署记录与远端配置读取限制见[运行手册](../operations/runbook.md#旧-web-保留与隔离v01)。规范基线、切换前源码和实际线上部署状态是不同概念。旧[运行手册](https://github.com/Whatnamed/Morpho/blob/e1d989fad51464ec1d0b9c9fe08fea47d9ff3159/docs/operations/runbook.md)与[案例说明](https://github.com/Whatnamed/Morpho/blob/e1d989fad51464ec1d0b9c9fe08fea47d9ff3159/docs/operations/case-study-seed.md)仅供历史查阅，不在桌面工程继续执行旧 Web 命令。
 
 | 资料 | 固定版本 |
 | --- | --- |

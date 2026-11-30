@@ -1,6 +1,6 @@
 # 桌面工程架构
 
-> 已确认的桌面端目标架构，尚未实施。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-desktop-engineering-architecture.md)；探针结论仅适用于原验证环境。
+> 已确认的桌面端目标架构。PM-01 工程与进程底座已实现、待复审，功能领域按 Program Map 继续实施。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-desktop-engineering-architecture.md)；当前宿主实测见 [运行手册](../operations/runbook.md#pm-01-验证证据)。
 
 ## 技术路线
 
@@ -138,7 +138,7 @@ Konva 负责单图内部的交互绘制：框选、标注、拖动变换、必�
 ## 构建、验证与分发
 
 - electron-vite 管 Main、Preload、Renderer 与 utilityProcess 独立入口，使用官方子进程入口构建能力；开发/生产使用同一运行边界。electron-builder 负责应用打包；实际版本决定配置格式。必要原生依赖按 Electron ABI 和打包目录处理；内置 Skill 等资源位于打包可读取位置，用户 Skill 与项目放在可写目录。
-- npm 保持 dev/build/package/test/typecheck/lint/test:e2e/agent:lab 等清晰命令。按目标运行环境区分 TS 配置，不把 Node 类型与 Electron 权限混入 Renderer。
+- npm 提供 dev/build/package/test/typecheck/lint/test:e2e 及必要的开发/打包宿主检查命令；agent:lab 在 PM-09 有实际消费者时引入。按目标运行环境区分 TS 配置，不把 Node 类型与 Electron 权限混入 Renderer。
 - 初期工程验证围绕实际使用链：目标 Electron 内置 Node/SQLite、Pi 导入与真实模型接口、沙盒 Preload/IPC、项目文件读写与高清图片加载、Konva 像素坐标与 Mask、PDF 解析/栅格化、打包后资源与原生依赖、后端退出/付费恢复。具体待验证项见 [Agent Runtime](agent-runtime.md)、[项目存储](project-storage.md)及[图像服务](image-service.md)。
 - Vitest 继续覆盖领域与存储行为，必要的 Electron E2E 走实际应用而非仅浏览器模拟；打包产物至少完成关键链路 smoke。按实际支持平台与发布需求安排 CI。不要现在提前安排自动更新服务、应用商店、复杂签名流水线或全面跨平台测试矩阵。
 - 如未来公开分发，届时明确许可证与第三方依赖合规、签名、更新和发布渠道；当前不把这些作为开发前置条件。
@@ -159,7 +159,7 @@ Konva 负责单图内部的交互绘制：框选、标注、拖动变换、必�
 | Supabase | 桌面本地核心不依赖登录、额度、远端协调；未来托管付费服务需要时才确定远端边界 |
 | 文档 | 新版正式规格确立时迁入 Morpho 对应 canonical 文档；旧资料按用途归档，不保留互相冲突的两套当前规范 |
 
-在现有 Morpho 仓库通过任务分支推进，旧 Web 可由 Git 历史/明确的旧版基线恢复，不预建第二个长期开发仓库。旧 Web 在线部署是否继续服务由用户后续决定；在实际切换任务中明确保留或停止原部署，不默认破坏已有用户数据。正常串行任务在主工作树建 branch，只有明确并行隔离需要才额外 worktree。
+在现有 Morpho 仓库通过任务分支推进，旧 Web 可由 Git 历史/明确的旧版基线恢复，不预建第二个长期开发仓库。负责人已确认保留旧 Web 在线部署并断开 Production/Preview Git 自动部署；本任务未修改线上配置或数据，确认来源与读取限制见运行手册。正常串行任务在主工作树建 branch，只有明确并行隔离需要才额外 worktree。
 具体复用与迁移任务在实施准备时核对当时真实源码。
 
 ## 技术参考

@@ -15,4 +15,4 @@
 | [演进视图与对照矩阵](evolution-and-matrix.md) | 设计脉络与对比 |
 | [画布演示、交付与导出](presentation-and-delivery.md) | 演示、成品及备份 |
 
-旧 Web 完整基线见 [历史资料](../archive/README.md)。功能分期与工程状态见已确认的 [Program Map](../operations/program-map.md)，全部开发任务仍待实施。
+旧 Web 完整基线见 [历史资料](../archive/README.md)。功能分期与工程状态见已确认的 [Program Map](../operations/program-map.md)；PM-01 底座已实现、待复审，产品功能按后续任务实施。
