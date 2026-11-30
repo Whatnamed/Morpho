@@ -4,5 +4,5 @@
 
 - [Web 运行手册](runbook.md)：现行安装、配置、测试、Agent Lab 与部署。
 - [现行内置案例](case-study-seed.md)：Web 示例项目及生成脚本。
-- 新版运行命令和手册在实际工程搭建后更新；Program Map 在功能分期与开发分工确定后建立。
+- [桌面端 Program Map](program-map.md)：待复审的 M0 / V1 / V2 工程路线、任务依赖与分工；尚未授权实施。新版运行命令和手册在实际工程搭建后更新。
 - [历史基线](../archive/README.md)：旧验收与研究证据。
