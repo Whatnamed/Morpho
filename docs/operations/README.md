@@ -1,5 +1,8 @@
-# 运行与维护
+# 运行与开发管理
 
-- [运行手册](runbook.md)涵盖本地配置、验证、Agent Lab 和现行 Web 发布。
-- [内置案例](case-study-seed.md)记录备份导入、生成文件和首次安装。
-- [历史基线](../archive/README.md)保留旧部署步骤、性能测量和整改验收记录。
+当前代码仍是 v3.2 Web；新版桌面工程尚未搭建。
+
+- [Web 运行手册](runbook.md)：现行安装、配置、测试、Agent Lab 与部署。
+- [现行内置案例](case-study-seed.md)：Web 示例项目及生成脚本。
+- 新版运行命令和手册在实际工程搭建后更新；Program Map 在功能分期与开发分工确定后建立。
+- [历史基线](../archive/README.md)：旧验收与研究证据。

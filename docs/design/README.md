@@ -1,7 +1,7 @@
-# v3.2 Web 工作台设计
+# 新版视觉设计
 
-维护现行页面时，按[设计系统](design-system/docs/DESIGN-SYSTEM.md)和[交互说明](Morpho_UI_原型设计说明_v1.md)核对视觉、选区、浮层和面板状态。生产 token 统一在 [src/design-system/tokens](../../src/design-system/tokens)，页面样式在 [globals.css](../../src/app/globals.css)。设计参考直接引用同一份 token。
+新版正式视觉 UI 由负责人主导，尚未定稿。本目录未来保存确认后的视觉规范与必要设计参考；信息架构、页面区域及交互行为已在 [产品规格](../product/README.md) 中定义。
 
-[HTML 原型](references/morpho_workspace_anchor_v2.html)展示画布构图和操作密度。[组件对照表](design-system/docs/SOURCE-MAP.md)帮助定位参考组件的生产实现。首页和登录直接参照应用代码。
+正式视觉确定前可在实际桌面工程中使用基础临时 UI，不以旧 Web 参考组件或额外一次性 Demo 作为新版视觉规范。生产 Token 与组件应由实际 Renderer 工程维护，不重复生成参考 JSX、类型和逐组件 Prompt。
 
-下一代桌面工作台的 UI/UX 与设计系统由后续方案确定。[过渡说明](../product/next-generation-direction.md)
+旧版 Web 设计系统、原型与组件参考完整保存在 [固定 Web 设计基线](https://github.com/Whatnamed/Morpho/tree/6edb1ddc0d98d533802cb91ebb65d19110267ddd/docs/design)；现行 Web 的生产样式仍在原有源码中。

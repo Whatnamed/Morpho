@@ -1,5 +1,22 @@
 # 历史基线
 
+## v3.2 Web 完整基线
+
+新版桌面规格整理前的完整 Web 基线为 [`6edb1dd`](https://github.com/Whatnamed/Morpho/tree/6edb1ddc0d98d533802cb91ebb65d19110267ddd)。旧版产品、架构、设计参考及历史资料不再与新版正式规范混放。代码尚未迁移；维护现行 Web 时可使用此基线中的规范并核对当前源码。
+
+| 资料 | 固定版本 |
+| --- | --- |
+| v3.2 产品规范及规则继承账本 | [product/](https://github.com/Whatnamed/Morpho/tree/6edb1ddc0d98d533802cb91ebb65d19110267ddd/docs/product) |
+| 现行 Web 架构与决策 | [架构地图](https://github.com/Whatnamed/Morpho/blob/6edb1ddc0d98d533802cb91ebb65d19110267ddd/docs/architecture/architecture.md) · [技术决策](https://github.com/Whatnamed/Morpho/blob/6edb1ddc0d98d533802cb91ebb65d19110267ddd/docs/architecture/decisions.md) |
+| Web 视觉设计、原型和参考组件 | [design/](https://github.com/Whatnamed/Morpho/tree/6edb1ddc0d98d533802cb91ebb65d19110267ddd/docs/design) |
+| 原始运行与案例手册 | [operations/](https://github.com/Whatnamed/Morpho/tree/6edb1ddc0d98d533802cb91ebb65d19110267ddd/docs/operations) |
+| 工程研究、评估、整改审计 | [research/](https://github.com/Whatnamed/Morpho/tree/6edb1ddc0d98d533802cb91ebb65d19110267ddd/docs/research) |
+| 更早 v1/v2 产品定义 | [archive/](https://github.com/Whatnamed/Morpho/tree/6edb1ddc0d98d533802cb91ebb65d19110267ddd/docs/archive) |
+
+本地可用 `git show 6edb1dd:路径` 查阅原始文件，不需要维护另一套实时历史副本。
+
+## 2026-11-19 整改前基线及历史验收
+
 2026-11-19 工程整改前的 Web 基线为 `d55062e7fcdc5dfe0f12b08e43523bee7223dac6`。可在本地用 `git show d55062e:路径` 查阅当时的文档、脚本和原始证据。
 
 | 主题 | 当时的记录 |

@@ -1,18 +1,22 @@
 # Morpho 项目约定
 
-默认用简体中文沟通。按当前任务选择入口。
+默认简体中文；代码、文件名与技术标识保持英文。按任务选择文档，不要求全文加载。
 
 | 工作 | 依据 |
 | --- | --- |
-| 下一代桌面 Design Agent | [过渡说明](docs/product/next-generation-direction.md)。专业设计策略、UI、Session、Memory 和技术选型由负责人定案。 |
-| 维护现行 Web 工作台 | [v3.2 产品规则](docs/product/README_本次更新说明.md)和[设计规范](docs/design/README.md)。 |
-| 理解当前实现 | 从[架构地图](docs/architecture/architecture.md)定位到源码、调用方与行为测试。 |
-| 本地运行、验证与部署 | [运行手册](docs/operations/runbook.md)。 |
+| 新版桌面产品与 UX | [产品规格](docs/product/README.md) 中对应模块；正式视觉由负责人定案 |
+| 新版架构、实现准备 | [技术架构](docs/architecture/README.md) 中对应领域 |
+| 新版 UI | [设计入口](docs/design/README.md)；视觉未定时允许真实工程内基础临时 UI |
+| 维护现行 Web | [固定 Web 基线](docs/archive/README.md)及当前源码、[Web 运行手册](docs/operations/runbook.md) |
+| 研究、历史决策理由 | [研究索引](docs/research/README.md)、[Morpho-Notes](https://github.com/Whatnamed/Morpho-Notes) |
 
-## 修改与验证
+## 实施边界
 
-- 画布位置表达布局。对象身份、修订、引用、交付内容及用户授权由领域状态决定。
-- 区分 AI 草案、用户确认的写入和外部付费执行。当前 Web 共享服务在服务端校验身份、额度与执行权限。密钥只放在服务端环境中。
-- 修改领域规则、身份关系、持久化、授权或 API 输入时，覆盖受影响的行为及失败路径。日常检查使用 `npm run lint`、`npm run typecheck`、`npm test`。浏览器行为使用 `npm run test:e2e:build`。
-- 正式文档按职责维护。产品行为写在产品规范，已落地边界写在架构，操作步骤写在运行手册。一次性执行计划放在 Git 忽略的 `temp/prompts/`。
-- 使用独立任务分支，保护已有修改。普通串行工作使用主工作树 `D:\Morpho`，需要并行或保留独立现场时，在 `D:\Morpho-Worktrees\<task-or-branch>` 建额外工作树。按本次授权提交、推送和合并。
+- 新版目标规格已确认，但尚未授权实施。区分当前真实代码、目标架构、待验证事项及候选功能；不依据旧 Web 文档覆盖新版规则。具体开发范围由后续分期与任务决定。
+- 画布布局与对象事实分离；普通复制独立编辑；共享领域命令负责真实写入、并发保护与必要撤销。用户负责关键设计与产品取舍，外部付费执行需要实际授权。现行 Web 的认证、额度与执行权限仍由服务端校验，密钥不暴露给客户端。
+- 完整履行当前任务，不为假想需求增加抽象、兼容层、审计或测试平台；保留必要的保存、权限、事务、恢复和安全保护。修改领域行为、身份、持久化、授权或接口时验证受影响路径。现行 Web 日常命令为 `npm run lint`、`npm run typecheck`、`npm test`，浏览器行为使用 `npm run test:e2e:build`；新版命令在实际工程中确定。
+
+## 文档与 Git
+
+- 产品行为归 `docs/product/`，实现边界归 `docs/architecture/`，视觉规则归 `docs/design/`，运行与开发进度归 `docs/operations/`；源码与有效测试证明实际实现。稳定主题名、小写英文与连字符；单份正式规格通常不超过约 300 行，按职责拆分，不削减必要行为或重复维护规则账本。临时计划放在忽略的 `temp/prompts/`。Notes 保留讨论理由，不作为第二套正式规格。
+- 使用独立任务 branch，保护已有修改。普通串行工作使用主工作树 `D:\Morpho`；明确并行或保留现场时在 `D:\Morpho-Worktrees\<task-or-branch>` 建额外 worktree。按本次授权提交、推送、验收和合并。
