@@ -1,0 +1,114 @@
+import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { utilityProcess, type UtilityProcess } from 'electron';
+import hostPath from '../backend/entry/host?modulePath';
+import { ConnectionState, HostMessage, HostRequest, RuntimeInfo } from '../shared/contracts';
+
+export class Backend extends EventEmitter {
+  state: ConnectionState = { status: 'disconnected', message: '后端未连接' };
+  private child?: UtilityProcess;
+  private connecting?: Promise<void>;
+  private pending = new Map<string, { resolve: (value: RuntimeInfo) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private stopping = false;
+
+  private change(state: ConnectionState) { this.state = ConnectionState.parse(state); this.emit('state', this.state); }
+  private rejectPending(message: string) {
+    for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(new Error(message)); }
+    this.pending.clear();
+  }
+
+  connect(): Promise<void> {
+    if (this.stopping) return Promise.reject(new Error('Application is closing'));
+    if (this.connecting) return this.connecting;
+    if (this.state.status === 'ready') return Promise.resolve();
+    this.connecting = this.launch().finally(() => { this.connecting = undefined; });
+    return this.connecting;
+  }
+
+  private async launch() {
+    if (this.child) await this.endChild();
+    if (this.stopping) throw new Error('Application is closing');
+    this.change({ status: 'connecting', message: '正在连接后端' });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const child = utilityProcess.fork(hostPath, process.argv.includes('--compatibility-probe') ? ['--compatibility-probe'] : [], { serviceName: 'Morpho Backend' });
+        this.child = child;
+        const timer = setTimeout(() => fail('Backend startup timed out'), 15_000);
+        const fail = (message: string) => {
+          clearTimeout(timer);
+          this.rejectPending(message);
+          this.change({ status: 'error', message });
+          reject(new Error(message));
+          child.kill();
+        };
+        child.on('message', (raw: unknown) => {
+          if (this.child !== child) return;
+          const parsed = HostMessage.safeParse(raw);
+          if (!parsed.success) { fail('Invalid backend response'); return; }
+          const message = parsed.data;
+          if (message.type === 'ready') {
+            clearTimeout(timer);
+            if (!this.stopping) this.change({ status: 'ready', message: '后端已连接' });
+            resolve();
+          } else if (message.type === 'fatal') {
+            fail(message.error);
+          } else if (message.type === 'result' || message.type === 'failure') {
+            const pending = this.pending.get(message.id);
+            if (!pending) return;
+            clearTimeout(pending.timer);
+            this.pending.delete(message.id);
+            if (message.type === 'result') pending.resolve(message.value);
+            else pending.reject(new Error(message.error));
+          }
+        });
+        child.once('exit', (code) => {
+          clearTimeout(timer);
+          if (this.child !== child) return;
+          this.child = undefined;
+          this.rejectPending('Backend disconnected');
+          if (!this.stopping && this.state.status !== 'error') this.change({ status: 'disconnected', message: `后端已断开（${code}）` });
+          reject(new Error(`Backend exited (${code})`));
+        });
+      });
+    } catch (error) {
+      if (this.state.status === 'connecting') this.change({ status: 'error', message: String(error) });
+      throw error;
+    }
+  }
+
+  runtime(): Promise<RuntimeInfo> {
+    if (this.stopping || this.state.status !== 'ready' || !this.child) return Promise.reject(new Error('Backend unavailable'));
+    const id = randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('Backend request timed out'));
+      }, 5_000);
+      this.pending.set(id, { resolve, reject, timer });
+      try { this.child!.postMessage(HostRequest.parse({ type: 'request', id, method: 'runtime', input: {} })); }
+      catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }
+    });
+  }
+
+  private async endChild() {
+    const child = this.child;
+    if (!child) return;
+    await new Promise<void>((resolve, reject) => {
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const timer = setTimeout(() => {
+        child.kill();
+        killTimer = setTimeout(() => reject(new Error('Backend did not exit after termination')), 2_000);
+      }, 2_000);
+      child.once('exit', () => { clearTimeout(timer); clearTimeout(killTimer); resolve(); });
+      try { child.postMessage(HostRequest.parse({ type: 'request', id: randomUUID(), method: 'shutdown', input: {} })); }
+      catch { child.kill(); }
+    });
+  }
+
+  async stop() {
+    this.stopping = true;
+    this.change({ status: 'stopping', message: '正在关闭后端' });
+    this.rejectPending('Application is closing');
+    await this.endChild();
+  }
+}

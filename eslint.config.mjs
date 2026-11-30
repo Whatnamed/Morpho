@@ -1,22 +1,8 @@
-import { defineConfig, globalIgnores } from "eslint/config";
-import nextVitals from "eslint-config-next/core-web-vitals";
-
-export default defineConfig([
-  ...nextVitals,
-  globalIgnores([
-    ".next/**",
-    ".open-next/**",
-    ".wrangler/**",
-    "worker-configuration.d.ts",
-    "temp/**",
-    "output/**",
-    "e2e/.artifacts/**",
-    "e2e/.seed/**",
-    "out/**",
-    "dist/**",
-    "coverage/**",
-    "next-env.d.ts",
-    // Design-system reference export (docs/design/README.md) — not app code.
-    "docs/design/design-system/**"
-  ])
-]);
+import tseslint from 'typescript-eslint';
+export default tseslint.config(
+  { ignores: ['node_modules/**', 'out/**', 'dist/**', 'temp/**', 'output/**', '.next/**', '.open-next/**', 'coverage/**', 'test-results/**', 'playwright-report/**'] },
+  ...tseslint.configs.recommended,
+  { files: ['src/renderer/**/*.{ts,tsx}', 'src/shared/**/*.ts'], rules: {
+    'no-restricted-imports': ['error', { patterns: ['node:*', 'electron', '**/main/*', '**/backend/*', '**/preload/*'] }]
+  } }
+);

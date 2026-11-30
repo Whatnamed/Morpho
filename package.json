@@ -1,48 +1,63 @@
 {
   "name": "morpho",
-  "version": "1.0.0",
-  "description": "Morpho is an AI-assisted concept-development workspace for product and industrial designers.",
+  "version": "0.1.0",
+  "description": "Morpho desktop design workspace",
   "private": true,
   "type": "module",
-  "scripts": {
-    "agent:lab": "node ./scripts/agent-lab.mjs",
-    "build": "next build",
-    "case-study:import": "node ./scripts/import-case-study-backup.mjs",
-    "case-study:upgrade": "node ./scripts/upgrade-current-case-study.mjs",
-    "dev": "next dev",
-    "lint": "eslint .",
-    "start": "next start",
-    "test": "vitest run",
-    "test:e2e": "playwright test --project=chromium",
-    "test:e2e:build": "npm run build && npm run test:e2e",
-    "test:prompt-cache": "node scripts/test-prompt-cache-compatibility.mjs",
-    "typecheck": "tsc --noEmit"
-  },
-  "keywords": [],
-  "author": "",
+  "main": "out/main/index.js",
+  "author": "Morpho",
   "license": "ISC",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "postinstall": "node node_modules/electron/install.js",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "package": "npm run build && electron-builder --win --dir",
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.node.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer.json && tsc -p tsconfig.tests.json",
+    "test": "vitest run",
+    "test:e2e": "playwright test --project=built",
+    "test:e2e:dev": "node scripts/test-dev.mjs",
+    "test:e2e:package": "playwright test --project=packaged"
+  },
   "dependencies": {
-    "@supabase/ssr": "0.12.0",
-    "@supabase/supabase-js": "2.110.0",
-    "fflate": "^0.8.3",
-    "lucide-react": "^1.21.0",
-    "next": "16.3.0",
-    "pdfjs-dist": "6.2.108",
-    "react": "^19.2.7",
-    "react-dom": "^19.2.7",
-    "server-only": "0.0.1",
-    "tldraw": "^5.1.1",
-    "zod": "4.4.3"
+    "@earendil-works/pi-agent-core": "1.6.1",
+    "@earendil-works/pi-ai": "1.6.1",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@playwright/test": "^1.62.0",
-    "@types/node": "^26.0.0",
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "eslint": "^9.39.0",
-    "eslint-config-next": "16.3.0",
-    "happy-dom": "^20.10.6",
-    "typescript": "^6.0.3",
-    "vitest": "^4.1.9"
+    "@playwright/test": "1.62.0",
+    "@types/node": "26.0.0",
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.3.0",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "electron-vite": "6.0.0",
+    "eslint": "9.39.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vite": "8.4.0",
+    "vitest": "4.1.9"
+  },
+  "build": {
+    "appId": "app.morpho.desktop",
+    "productName": "Morpho",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "npmRebuild": false,
+    "win": {
+      "signAndEditExecutable": false
+    }
   }
 }

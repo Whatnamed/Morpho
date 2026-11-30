@@ -12,7 +12,6 @@ out/
 *.tsbuildinfo
 .env
 .env.*
-!.env.example
 .dev.vars*
 .DS_Store
 Thumbs.db
@@ -26,4 +25,3 @@ playwright-report/
 test-results/
 output/playwright/
 .zcode/
-

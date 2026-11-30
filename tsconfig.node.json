@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2022"
+    ],
+    "types": [
+      "node",
+      "electron-vite/node"
+    ]
+  },
+  "include": [
+    "src/main/**/*.ts",
+    "src/backend/**/*.ts",
+    "src/shared/**/*.ts",
+    "*.config.ts"
+  ]
+}

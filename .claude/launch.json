@@ -4,8 +4,7 @@
     {
       "name": "morpho-dev",
       "runtimeExecutable": "npm.cmd",
-      "runtimeArgs": ["run", "dev"],
-      "port": 3000
+      "runtimeArgs": ["run", "dev"]
     }
   ]
 }

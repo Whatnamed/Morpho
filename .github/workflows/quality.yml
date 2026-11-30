@@ -1,70 +1,30 @@
 name: Quality
 
-on:
-  push:
-    branches:
-      - main
-  pull_request:
+on: [push, pull_request]
 
 jobs:
-  checks:
-    name: lint, typecheck, test
-    runs-on: ubuntu-latest
-
+  desktop:
+    name: Windows desktop quality and host acceptance
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Test
-        run: npm test
-
-  browser:
-    name: production build and browser acceptance
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:e2e:dev
+      - run: npm run build
+      - run: npm run test:e2e
+      - run: npm run package
+      - run: npm run test:e2e:package
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          node-version: 24
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-
-      # The suite runs against a production server, so the build is a separate
-      # step rather than something the Playwright web server has to wait on.
-      - name: Build
-        run: npm run build
-
-      - name: Acceptance
-        run: npm run test:e2e
-
-      - name: Upload failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-artifacts
-          path: e2e/.artifacts
+          name: desktop-test-results
+          path: test-results
           retention-days: 7

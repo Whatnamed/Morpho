@@ -1,7 +1,0 @@
-/* Shared by the Web workspace and its design reference. */
-@import "./tokens/colors.css";
-@import "./tokens/typography.css";
-@import "./tokens/spacing.css";
-@import "./tokens/shape.css";
-@import "./tokens/elevation.css";
-@import "./tokens/motion.css";
