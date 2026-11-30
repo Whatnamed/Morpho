@@ -1,6 +1,6 @@
 # 桌面端技术架构入口
 
-本目录定义已确认的桌面目标架构；PM-01 进程与工程底座已实现、待复审，其他领域功能仍按 [Program Map](../operations/program-map.md) 实施。当前运行与验证见 [运行手册](../operations/runbook.md)，旧 Web 代码及规范见 [历史基线](../archive/README.md)。产品行为以 [产品规格](../product/README.md) 为准，本文档组负责实现边界；详细 SQL Schema、API 参数按实际任务确定。
+本目录定义已确认的桌面目标架构；PM-01 进程与工程底座已通过网页端复审（accepted），其他领域功能仍按 [Program Map](../operations/program-map.md) 实施。当前运行与验证见 [运行手册](../operations/runbook.md)，旧 Web 代码及规范见 [历史基线](../archive/README.md)。产品行为以 [产品规格](../product/README.md) 为准，本文档组负责实现边界；详细 SQL Schema、API 参数按实际任务确定。
 
 ```mermaid
 flowchart TB

@@ -1,6 +1,6 @@
 # 桌面工程架构
 
-> 已确认的桌面端目标架构。PM-01 工程与进程底座已实现、待复审，功能领域按 Program Map 继续实施。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-desktop-engineering-architecture.md)；当前宿主实测见 [运行手册](../operations/runbook.md#pm-01-验证证据)。
+> 已确认的桌面端目标架构。PM-01 工程与进程底座已通过网页端复审（accepted），功能领域按 Program Map 继续实施。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-desktop-engineering-architecture.md)；当前宿主实测见 [运行手册](../operations/runbook.md#pm-01-验证证据)。
 
 ## 技术路线
 

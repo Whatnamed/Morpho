@@ -42,7 +42,7 @@ npm.cmd run dev
 
 ## PM-01 验证证据
 
-本地平台：Windows 11 x64，10.0.26300；开发 Node 22.23.5 / npm 10.9.9。实际 Electron utilityProcess：Electron 45.5.0 / Node 24.22.3 / SQLite 3.54.1 / Pi Core 与 pi-ai 1.6.1。以下结果对应本任务分支有效源码；提交与远端检查见 [分支对比](https://github.com/Whatnamed/Morpho/compare/main...codex/pm-01-desktop-foundation) 和 [Quality CI](https://github.com/Whatnamed/Morpho/actions?query=branch%3Acodex%2Fpm-01-desktop-foundation)。
+本地平台：Windows 11 x64，10.0.26300；开发 Node 22.23.5 / npm 10.9.9。实际 Electron utilityProcess：Electron 45.5.0 / Node 24.22.3 / SQLite 3.54.1 / Pi Core 与 pi-ai 1.6.1。以下结果对应已通过网页端复审（accepted）的固定验收基线 [`a1f7bf520bb459821ef0f2f398e5927c693416bf`](https://github.com/Whatnamed/Morpho/commit/a1f7bf520bb459821ef0f2f398e5927c693416bf)，[Windows Quality CI 46534532679](https://github.com/Whatnamed/Morpho/actions/runs/46534532679) 已成功。收尾仅同步文档，复用上述验证证据，不重新执行整套本地测试。
 
 | 验收 | 实际证据 |
 | --- | --- |
@@ -58,6 +58,6 @@ npm.cmd run dev
 | V10 | 实际 Renderer fetch 命中已注册的协议；未授权 ID 为 403，直接路径及 query path 为 400 |
 | V11 | dev/packaged 真正 utilityProcess 导入两包，createModels 与 Agent 离线构造；版本与 asar 路径断言，无模型调用 |
 | V12 | 同一宿主临时文件 DB：WAL/FULL/外键读回、提交回读、非法外键拒绝、FTS5 MATCH=1、backup 重开回读=1 |
-| V13 | 当前入口/历史链接及 Windows CI 已同步；`git diff --check`；最终提交 CI 状态以链接中的对应 SHA 为准 |
+| V13 | 当前入口/历史链接及 Windows CI 已同步；`git diff --check`；验收基线的 Windows CI 46534532679 成功 |
 
-Playwright 截图留在忽略的 `test-results/`，CI 上传该目录 7 天；每次执行覆盖前次结果。有效复现依据是锁文件、上述命令与 `tests/desktop.spec.ts`，不提交完整日志或二进制。built E2E 2 项与 packaged 同样覆盖生产边界。未实施 PM-02/05、正式视觉、真实 Provider、项目数据迁移或旧 Web 维护。
+Playwright 截图输出到忽略的 `test-results/`，每次执行覆盖前次结果；CI 上传该目录并保留 7 天，本地临时结果在 accepted 收尾后清理。有效复现依据是固定验收提交的锁文件、上述命令与 `tests/desktop.spec.ts`，不提交完整日志或二进制。built E2E 2 项与 packaged 同样覆盖生产边界。未实施 PM-02/05、正式视觉、真实 Provider、项目数据迁移或旧 Web 维护。
