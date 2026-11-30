@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ConnectionState, RuntimeInfo } from '../../shared/contracts';
 import './style.css';
+import { Projects } from './projects';
 
 function App() {
   const [state, setState] = useState<ConnectionState>({ status: 'connecting', message: '正在连接后端' });
@@ -32,6 +33,7 @@ function App() {
       setError('');
       window.morpho.reconnect().then(setState).catch((error: Error) => setError(error.message));
     }}>重新连接</button>
+    <Projects ready={state.status === 'ready'} />
   </main>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

@@ -22,6 +22,7 @@ flowchart TB
 | [桌面工程](desktop.md) | 技术栈、进程边界、IPC、系统访问、工程组织和构建 |
 | [Workspace 数据](workspace-data.md) | 领域对象、修订、关系、多视图、记忆、会话、领域命令及撤销 |
 | [项目存储](project-storage.md) | SQLite、项目目录、资产、检索、文件完整性、备份与恢复 |
+| [当前项目服务](project-services.md) | PM-02 的真实 Schema、领域命令、IPC 与 PM-03/04 接口 |
 | [Agent Runtime](agent-runtime.md) | Pi、模型、工具、Context、Skills、Session、压缩与 Agent Lab |
 | [ImageService](image-service.md) | 视觉计划、适配器、付费授权、任务生命周期和恢复 |
 

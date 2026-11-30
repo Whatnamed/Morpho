@@ -1,8 +1,9 @@
-import { app, BrowserWindow, ipcMain, protocol, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, isTrustedFrame } from './security';
 import { channels, ConnectionState, EmptyRequest, RuntimeInfo } from '../shared/contracts';
+import { Change, ProjectRequest } from '../shared/projects';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'morpho-asset', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true
@@ -54,6 +55,31 @@ if (!app.requestSingleInstanceLock()) {
         return ConnectionState.parse(backend.state);
       });
     }
+    const directories = new Set<string>();
+    function trusted(event: Electron.IpcMainInvokeEvent) {
+      if (!window || !isTrustedFrame(event.sender.id, window.webContents.id, event.senderFrame, entry)) throw new Error('Untrusted IPC sender');
+    }
+    ipcMain.handle(channels.directory, async (event, input: unknown) => {
+      trusted(event); EmptyRequest.parse(input);
+      const result = await dialog.showOpenDialog(window!, { properties: ['openDirectory', 'createDirectory'] });
+      const directory = result.canceled ? null : result.filePaths[0] ?? null;
+      if (directory) directories.add(directory);
+      return directory;
+    });
+    ipcMain.handle(channels.project, async (event, input: unknown) => {
+      trusted(event);
+      const request = ProjectRequest.parse(input);
+      for (const field of ['parent', 'path', 'directory'] as const) if (field in request && !directories.has(request[field as keyof typeof request] as string)) throw new Error('Directory has not been selected or registered');
+      const result = await backend.project(request);
+      if (result.ok) {
+        for (const item of result.value.catalog ?? []) directories.add(item.path);
+        if (result.value.project) directories.add(result.value.project.path);
+      }
+      return result;
+    });
+    backend.on('project-change', (change: Change) => {
+      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.projectChanged, change);
+    });
     backend.on('state', (state: ConnectionState) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.changed, state);
     });

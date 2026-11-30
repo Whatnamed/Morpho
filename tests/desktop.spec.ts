@@ -1,4 +1,5 @@
-import { test, expect, _electron as electron, chromium } from '@playwright/test';
+import { test, expect, _electron as electron, chromium, type ElectronApplication, type Page } from '@playwright/test';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -6,6 +7,63 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
+async function storageLifecycle(page: Page, app: ElectronApplication, profile: string) {
+  // Native dialog selection is controlled in Main; all business writes use the release IPC/service.
+  await app.evaluate(({ dialog }, directory) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
+  }, profile);
+  await expect(page.evaluate(() => window.morpho.project({ type: 'open', path: 'C:/Windows' }))).rejects.toThrow('Directory has not been selected');
+  await page.getByLabel('项目名称', { exact: true }).fill('Persisted');
+  await page.getByRole('button', { name: '选择父目录并新建' }).click();
+  await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toBeVisible();
+  const list = await page.evaluate(() => window.morpho.project({ type: 'list' }));
+  if (!list.ok) throw new Error(list.error.message);
+  const project = list.value.opened![0];
+  const file = join(project.path, '.morpho', 'project.sqlite');
+  const db = new DatabaseSync(file);
+  expect(db.prepare('SELECT id FROM project').get()!.id).toBe(project.id);
+  const events = await page.evaluateHandle(() => {
+    const changes: string[] = []; const stop = window.morpho.onProjectChange(change => changes.push(change.projectId));
+    return { changes, stop };
+  });
+  await page.getByLabel('卡片标题', { exact: true }).fill('Real SQLite card');
+  await page.getByLabel('卡片正文', { exact: true }).fill('Committed in utilityProcess');
+  await page.getByRole('button', { name: '创建主题卡及摆放' }).click();
+  await expect(page.getByTestId('workspace-object')).toHaveCount(1);
+  expect(db.prepare('SELECT count(*) AS n FROM objects').get()!.n).toBe(1);
+  expect(await events.evaluate(value => value.changes)).toEqual([project.id]);
+  db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON objects BEGIN SELECT RAISE(FAIL,'real SQLite fixture failure'); END");
+  await page.getByRole('button', { name: '创建主题卡及摆放' }).click();
+  await expect(page.getByTestId('save-failure')).toContainText('real SQLite fixture failure');
+  await page.getByRole('button', { name: '刷新目录', exact: true }).click();
+  await expect(page.getByTestId('save-failure')).toBeVisible();
+  expect(db.prepare('SELECT count(*) AS n FROM revisions').get()!.n).toBe(1);
+  expect(await events.evaluate(value => value.changes)).toHaveLength(1);
+  await page.getByRole('button', { name: '抢救导出', exact: true }).click();
+  await expect(page.getByTestId('project-message')).toContainText('已导出可抢救数据');
+  db.exec('DROP TRIGGER fail_save');
+  await page.getByRole('button', { name: '重试保存', exact: true }).click();
+  await expect(page.getByTestId('workspace-object')).toHaveCount(2);
+  await expect(page.getByTestId('save-failure')).toHaveCount(0);
+  await events.evaluate(value => value.stop());
+  db.close();
+  await page.getByRole('button', { name: '关闭项目', exact: true }).click();
+  const denied = await page.evaluate(id => window.morpho.project({ type: 'workspace', projectId: id }), project.id);
+  expect(denied).toMatchObject({ ok: false, error: { code: 'closed' } });
+  await page.getByRole('button', { name: 'Persisted', exact: true }).click();
+  await expect(page.getByTestId('workspace-object')).toHaveCount(2);
+  // Kill/reconnect does not replay unknown writes; the catalog survives the real host restart.
+  const pid = (await page.evaluate(() => window.morpho.getRuntime())).pid;
+  process.kill(pid);
+  await expect(page.getByRole('status')).toHaveAttribute('data-status', 'disconnected');
+  await page.getByRole('button', { name: '重新连接', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
+  await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Persisted', exact: true }).click();
+  await expect(page.getByTestId('workspace-object')).toHaveCount(2);
+  // Leave it open: normal application shutdown must checkpoint and close this database.
+}
 
 test('real utilityProcess loads Pi and validates file SQLite', async ({}, testInfo) => {
   const profile = await mkdtemp(join(tmpdir(), 'morpho-e2e-'));
@@ -15,7 +73,7 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
   const app = dev ? undefined : await electron.launch({
     ...(packaged ? { executablePath: resolve('dist/win-unpacked/Morpho.exe') } : {}),
     args: [...(packaged ? [] : ['.']), '--compatibility-probe', `--user-data-dir=${profile}`],
-    env: { ...process.env, ELECTRON_RENDERER_URL: dev ? process.env.ELECTRON_RENDERER_URL ?? '' : '' }
+    env: { ...process.env, MORPHO_DATA_DIRECTORY: join(profile, 'catalog'), ELECTRON_RENDERER_URL: dev ? process.env.ELECTRON_RENDERER_URL ?? '' : '' }
   });
   app?.process().stderr?.on('data', (data) => console.log(String(data)));
   let backendPid: number | undefined;
@@ -55,7 +113,7 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
     await page.evaluate(() => Promise.all([window.morpho.reconnect(), window.morpho.reconnect()]));
     expect((await page.evaluate(() => window.morpho.getRuntime())).pid).toBe(next.pid);
 
-    expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({ node: 'undefined', process: 'undefined', ipc: 'undefined', keys: ['getRuntime', 'getState', 'onState', 'reconnect'] });
+    expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({ node: 'undefined', process: 'undefined', ipc: 'undefined', keys: ['chooseDirectory', 'getRuntime', 'getState', 'onProjectChange', 'onState', 'project', 'reconnect'] });
     const privateFile = join(profile, 'private-fixture.txt');
     await writeFile(privateFile, 'must-not-be-readable-from-renderer');
     await expect(page.evaluate(url => fetch(url).then(response => response.status), pathToFileURL(privateFile).href)).rejects.toThrow();
@@ -121,6 +179,37 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
   }
 });
 
+test('project storage, persistent failure feedback, rescue and restart in the real desktop host', async ({}, testInfo) => {
+  test.skip(testInfo.project.name === 'dev', 'Storage flow runs in built and packaged hosts; dev retains the PM-01 compatibility probe');
+  const profile = await mkdtemp(join(tmpdir(), 'morpho-project-e2e-'));
+  const packaged = testInfo.project.name === 'packaged';
+  const launch = () => electron.launch({
+    ...(packaged ? { executablePath: resolve('dist/win-unpacked/Morpho.exe') } : {}),
+    args: [...(packaged ? [] : ['.']), `--user-data-dir=${profile}`],
+    env: { ...process.env, MORPHO_DATA_DIRECTORY: join(profile, 'catalog'), ELECTRON_RENDERER_URL: '' }
+  });
+  let app = await launch();
+  try {
+    let page = await app.firstWindow();
+    await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
+    await storageLifecycle(page, app, profile);
+    await page.screenshot({ path: testInfo.outputPath('project-storage.png') });
+    let pid = (await page.evaluate(() => window.morpho.getRuntime())).pid;
+    await app.close();
+    await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }).toBe(false);
+    const db = new DatabaseSync(join(profile, 'Persisted', '.morpho', 'project.sqlite'));
+    expect(db.prepare('PRAGMA quick_check').get()!.quick_check).toBe('ok');
+    expect(db.prepare('SELECT count(*) AS n FROM objects').get()!.n).toBe(2); db.close();
+    app = await launch(); page = await app.firstWindow();
+    await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
+    await page.getByRole('button', { name: 'Persisted', exact: true }).click();
+    await expect(page.getByTestId('workspace-object')).toHaveCount(2);
+    pid = (await page.evaluate(() => window.morpho.getRuntime())).pid;
+    await app.close();
+    await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }).toBe(false);
+  } finally { await app.close(); await rm(profile, { recursive: true, force: true }); }
+});
+
 test('normal startup, real host launch failure and pending-request interruption', async ({}, testInfo) => {
   test.skip(testInfo.project.name === 'dev', 'Dev is launched once by npm run dev; fault injection uses Main debugger in built/packaged hosts');
   const profile = await mkdtemp(join(tmpdir(), 'morpho-faults-'));
@@ -128,7 +217,7 @@ test('normal startup, real host launch failure and pending-request interruption'
   const app = await electron.launch({
     ...(packaged ? { executablePath: resolve('dist/win-unpacked/Morpho.exe') } : {}),
     args: [...(packaged ? [] : ['.']), `--user-data-dir=${profile}`],
-    env: { ...process.env, ELECTRON_RENDERER_URL: '' }
+    env: { ...process.env, MORPHO_DATA_DIRECTORY: join(profile, 'catalog'), ELECTRON_RENDERER_URL: '' }
   });
   let pid: number | undefined;
   try {

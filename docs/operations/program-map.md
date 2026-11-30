@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-01 · 总体工程规划已确认。PM-01 已通过网页端复审（accepted）；PM-02～30 仍待实施，具体工作按任务授权开展。
+> 2026-12-01 · 总体工程规划已确认。PM-01 已 accepted；PM-02 已实现、待网页端复审；PM-03～30 仍待实施，具体工作按任务授权开展。
 > 检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)；两个本地 `main` 均干净且与远端一致。
 
 ## 使用与维护
@@ -73,7 +73,8 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **主要依赖**：无已实现功能前置；实际切换工程及合入 `main` 前须完成上述旧 Web 部署去留确认。契约只覆盖本批消费者，PM-02/03 随业务补齐项目及路径授权。
 - **完成标准**：Windows 开发与打包程序均能启动后端、请求/订阅/重连并正常退出；验证目标宿主 Node/Pi 导入、SQLite/FTS5/backup 可用，Renderer 无 Node/任意文件权限，错误不假报成功。
 
-### PM-02｜项目存储与共享领域命令
+### PM-02｜项目存储与共享领域命令 — 待网页端复审
+- **实现/证据**：Codex，分支 `codex/pm-02-project-storage`，基于实际 main `6bbc0d05c51241432d2fbed5e1e9f54517fdb465`；[真实验证及 V01–V13](runbook.md#pm-02-项目操作与验证)、[PM-03/04 接口](../architecture/project-services.md)。未合入 main，未标 accepted。
 - **目标/范围**：创建/打开/重开普通目录、`.morpho` 项目身份、目录索引、每项目单写连接；对象/修订/资产引用/布局的最小记录，实体 OCC、短事务、提交通知、有界进程内撤销；Schema 顺序迁移和升级前一致备份原语。
 - **主要依赖**：PM-01；只建已有用例需要的记录，后续模块拥有各自增量迁移。
 - **完成标准**：WAL/FULL/外键、单 head 与布局/内容独立版本成立；并发冲突整笔回滚，Undo 不覆盖新工作；损坏库不覆盖、较新 Schema 拒写，目录搬迁/重复打开可辨认；保存失败有持续告警及可用数据抢救出口。

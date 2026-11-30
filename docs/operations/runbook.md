@@ -25,7 +25,7 @@ npm.cmd run dev
 
 ## 宿主诊断与边界
 
-- `window.morpho` 只有 `getState/getRuntime/reconnect/onState`；不暴露原始 Electron、文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe。
+- `window.morpho` 提供 `getState/getRuntime/reconnect/onState` 和 PM-02 的 `project/chooseDirectory/onProjectChange`；不暴露原始 Electron、通用文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe，目录须经系统选择或真实项目索引授权。
 - 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、5 秒超时，启动握手上限 15 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。异常会在 Main 日志中明确报告。
 - 默认单窗口、单后端；重复启动恢复/聚焦已有窗口。`morpho-asset://thumb|original/<projectId>/<assetId>` 在实际工作台 session 注册，目前没有项目授权，合法 ID 请求一律 403，非法结构 400。项目与真实资产授权由 PM-02/03 接入。
@@ -60,4 +60,36 @@ npm.cmd run dev
 | V12 | 同一宿主临时文件 DB：WAL/FULL/外键读回、提交回读、非法外键拒绝、FTS5 MATCH=1、backup 重开回读=1 |
 | V13 | 当前入口/历史链接及 Windows CI 已同步；`git diff --check`；验收基线的 Windows CI 46534532679 成功 |
 
-Playwright 截图输出到忽略的 `test-results/`，每次执行覆盖前次结果；CI 上传该目录并保留 7 天，本地临时结果在 accepted 收尾后清理。有效复现依据是固定验收提交的锁文件、上述命令与 `tests/desktop.spec.ts`，不提交完整日志或二进制。built E2E 2 项与 packaged 同样覆盖生产边界。未实施 PM-02/05、正式视觉、真实 Provider、项目数据迁移或旧 Web 维护。
+Playwright 截图输出到忽略的 `test-results/`，每次执行覆盖前次结果；CI 上传该目录并保留 7 天，本地临时结果在 accepted 收尾后清理。有效复现依据是固定验收提交的锁文件、上述命令与 `tests/desktop.spec.ts`，不提交完整日志或二进制。该 PM-01 验收基线尚未实施项目业务、正式视觉、真实 Provider 或旧 Web 维护。
+
+## PM-02 项目操作与验证
+
+状态：已实现，待网页端复审；基于 main `6bbc0d05c51241432d2fbed5e1e9f54517fdb465`，任务分支 `codex/pm-02-project-storage`，不自行合入 main。实际接口见[当前项目服务](../architecture/project-services.md)。
+
+当前真实入口：填写项目名 →「选择父目录并新建」；有效项目用「打开项目目录」；普通素材目录需明确点击「选择素材目录并原地初始化」。目录索引显示 available/missing/unavailable，缺失记录可重新定位并核对身份。可切换已打开项目、关闭、从索引重开。
+
+进入项目后，输入标题和正文创建主题卡及摆放；可修改正文、独立复制、右移摆放、移出、撤销/重做。数据通过同一受限 IPC 提交到 utilityProcess 的正式项目服务。临时界面没有 React Flow、文件扫描或正式首页。
+
+真实保存失败持续显示告警并保留输入，提供「重试保存」和「抢救导出」；导出包括可读 JSON、一致 DB 和缺失说明，资产留在原项目，不冒充完整备份。打不开的库可通过所选目录的「导出所选目录原始数据库」保留原始文件。断连后重新连接只查询状态，不自动重放写入。
+
+本地验证平台：Windows 11 x64 / 开发 Node 22.23.5；生产及打包 utilityProcess 为 Electron 45.5.0 / Node 24.22.3 / SQLite 3.54.1。沿用 Quality Windows/Node 24 CI，新增测试自动进入现有 gate；[分支 CI](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-02-project-storage) 的固定最终 run/SHA 由交付报告记录。
+
+| 验收 | 实际验证路径 |
+| --- | --- |
+| V01 | 真临时文件 DB：创建、写入、关闭、重开、服务重启及索引恢复；built/packaged 整个应用退出后重开回读 |
+| V02 | 同名拒绝；素材及非 Morpho 内部数据保留；目录搬迁、同 ID 副本拒开、缺失保留、身份重新定位、入口补回及入口打开；Windows 大小写/路径别名复用 |
+| V03 | 生产连接读回并强制 WAL/FULL/外键；真实 WAL checkpoint；生产与 asar 后端运行项目链路 |
+| V04 | 新库/当前版本重开；fixture 顺序 1→2→3、不可逆前 Backup API 副本重开回读、失败迁移不推进；较新版本/损坏库逐字节保留 |
+| V05 | 身份、不可变历史、唯一且归属正确的 head；真实外键拒绝错误 head；固定来源/摆放、独立复制共享资产但不共享正文编辑 |
+| V06 | 同一对象正文与布局独立成功；移出不删对象、资产或文件 |
+| V07 | 同服务两个旧基线写入一成一冲突；返回 baseline/current；无关对象与内容/布局不产生假冲突 |
+| V08 | 中途 OCC、实际 SQLite 写失败、COMMIT 时延迟外键失败均整笔回滚，无孤立修订、错误版本、事件或 undoToken |
+| V09 | 单项/批量及连续 Undo/Redo；版本递增、历史和共享文件保留；指定令牌冲突、后续摆放保护、整组拒绝及失败后栈一致；重启无旧撤销项 |
+| V10 | 事件回调通过另一真实连接读到已提交版本；失败/回滚零成功事件；unsubscribe、关闭清理 |
+| V11 | 实际 SQLite trigger 触发写失败；已提交内容不变，saveError 持续；真实窗口告警、抢救导出、显式重试；损坏库原始文件出口 |
+| V12 | built/packaged 窗口经正式 IPC 创建、写入、关闭、重开、宿主重连及应用重启；沙盒/路径授权、已关闭拒绝、未知请求不重放；正常退出后 PID 消失、DB 可重开 |
+| V13 | lint、typecheck、27 项 Vitest、dev 1 项 E2E、built 3 项 E2E、build、package、packaged 3 项 E2E、diff --check；保留 PM-01 Pi/SQLite/security 探针 |
+
+Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，17 项，全部使用隔离目录和真实 node:sqlite。另有 PM-01 原 10 项合同/宿主单测。Electron `tests/desktop.spec.ts` 的项目用例在 Main 测试侧控制原生对话框选择，全部业务写入仍走发布 IPC；SQLite 故障 trigger 只存在于临时 fixture，不进入生产接口。当前 CI 同时运行原有兼容性和新增持久化用例，不另建测试平台。
+
+未验证 macOS、断电耐久或真实大规模设计资料；未实施 PM-03 的完整文件管线、PM-04 画布、Provider、备份恢复产品或系统文件关联。

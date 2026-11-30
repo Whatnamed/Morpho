@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { utilityProcess, type UtilityProcess } from 'electron';
 import hostPath from '../backend/entry/host?modulePath';
 import { ConnectionState, HostMessage, HostRequest, RuntimeInfo } from '../shared/contracts';
+import { ProjectRequest, ProjectResult } from '../shared/projects';
 
 export class Backend extends EventEmitter {
   state: ConnectionState = { status: 'disconnected', message: '后端未连接' };
   private child?: UtilityProcess;
   private connecting?: Promise<void>;
-  private pending = new Map<string, { resolve: (value: RuntimeInfo) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private stopping = false;
 
   private change(state: ConnectionState) { this.state = ConnectionState.parse(state); this.emit('state', this.state); }
@@ -52,6 +53,8 @@ export class Backend extends EventEmitter {
             resolve();
           } else if (message.type === 'fatal') {
             fail(message.error);
+          } else if (message.type === 'change') {
+            this.emit('project-change', message.value);
           } else if (message.type === 'result' || message.type === 'failure') {
             const pending = this.pending.get(message.id);
             if (!pending) return;
@@ -76,7 +79,9 @@ export class Backend extends EventEmitter {
     }
   }
 
-  runtime(): Promise<RuntimeInfo> {
+  runtime(): Promise<RuntimeInfo> { return this.request('runtime', {}).then(value => RuntimeInfo.parse(value)); }
+  project(input: ProjectRequest): Promise<ProjectResult> { return this.request('project', ProjectRequest.parse(input)).then(value => ProjectResult.parse(value)); }
+  private request(method: 'runtime' | 'project', input: unknown): Promise<unknown> {
     if (this.stopping || this.state.status !== 'ready' || !this.child) return Promise.reject(new Error('Backend unavailable'));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
@@ -85,7 +90,7 @@ export class Backend extends EventEmitter {
         reject(new Error('Backend request timed out'));
       }, 5_000);
       this.pending.set(id, { resolve, reject, timer });
-      try { this.child!.postMessage(HostRequest.parse({ type: 'request', id, method: 'runtime', input: {} })); }
+      try { this.child!.postMessage(HostRequest.parse({ type: 'request', id, method, input })); }
       catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }
     });
   }

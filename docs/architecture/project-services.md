@@ -1,0 +1,72 @@
+# 当前项目与 Workspace 接口
+
+PM-02 实现说明（待网页端复审），供 PM-03/04 接入。领域语义见 [Workspace](workspace-data.md)，文件所有权见 [项目存储](project-storage.md)。
+
+## 项目服务与连接
+
+- `src/backend/projects/service.ts`：纯 Node `ProjectService(dataDirectory?)`，默认 `~/.morpho`；`request(ProjectRequest): Promise<ProjectResult>` 串行执行，`subscribe` 返回 unsubscribe，`shutdown` 关闭全部连接。
+- `src/shared/projects.ts`：Zod 合同及同名 TS 类型。结果为 `{ok:true,value}` 或 `{ok:false,error}`，错误码有 `conflict / invalid / closed / corrupt / newer-schema / storage / identity / not-project`。
+- 请求支持 `list/create/open/initialize/relocate/close/workspace/revision/command/rescue/rescueRaw`。创建输入为 parent/name；open 支持目录或入口文件；`resolveEntry(path)` 可供 PM-10 系统打开适配。入口只标明格式，DB 决定身份。
+- list 返回实际 opened 和 catalog，缺失记录保留。relocate 必须匹配已登记 projectId；realpath（Windows 忽略大小写）复用相同目录连接，同 ID 的另一目录拒绝激活。名称来自 DB，不据此移动根目录。
+- 每项目唯一写连接在 utilityProcess，Main 不导入 SQLite。关闭执行 `wal_checkpoint(TRUNCATE)`，busy 时保留打开状态并返回错误。退出等待全部关闭，超时沿用 PM-01 有界终止。
+- `MORPHO_DATA_DIRECTORY` 是宿主侧隔离目录覆盖；测试不使用真实用户索引，Renderer 无法更改。
+
+## Schema 1 与迁移
+
+生产版本 `PRAGMA user_version=1`，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+
+| 表 | 当前事实 |
+| --- | --- |
+| project | UUID、显示名称；Schema 以 user_version 为权威 |
+| objects | UUID、五类 kind、唯一 head、row_version、active |
+| revisions | 不可变 UUID、所属对象、经过 Content 合同校验的 version 1 小型 JSON |
+| assets | UUID、相对 POSIX 路径、ownership、MIME、bytes、SHA-256 |
+| revision_assets | 修订与真实资产的外键及 role |
+| revision_inputs | 固定来源修订、purpose、intent |
+| instances | UUID、对象、可选固定修订、geometry、独立 row_version、removed |
+
+head 使用延迟复合外键，固定摆放也校验修订归属。修订、资产和已建引用不更新或删除；命令在发布 head 前写全引用，后续编辑仅追加修订。撤销创建改活动/移出状态，保留历史及资产。
+
+目前没有旧桌面生产格式，`projectMigrations=[]`。后续新增真实迁移时递增追加并提升 schemaVersion，不制造 v0 或旧 Web 迁移。打开先只读检查版本和完整性，较新版本拒写；写连接执行已有顺序迁移。不可逆升级前 Backup API 创建一致副本并重开校验；失败不推进该步骤版本，已完成前序步骤保留真实版本。受控 fixture 验证 1→2→3 及失败回滚。
+
+## Workspace 命令（PM-04）
+
+请求为 `{type:'command',projectId,command}`。调用者用平台 randomUUID 产生对象、修订、实例 ID，不得重用；请求不是可自动重放的幂等操作。
+
+`command={type:'batch',actions:[...]}`，最多 100 个 action，整个 batch 一个短事务：
+
+| action.type | 输入 |
+| --- | --- |
+| create | objectId、revisionId、kind、content、assets、inputs |
+| edit | objectId、新 revisionId、expectedRowVersion、完整 content/assets/inputs |
+| copy | sourceRevisionId、新 objectId、新 revisionId；复制正文/资产，保留固定来源 |
+| asset | 已发布文件的 asset 元数据 |
+| place | instanceId、objectId、可选 fixedRevisionId、geometry |
+| layout | instanceId、expectedRowVersion、完整 geometry |
+| remove | instanceId、expectedRowVersion；仅移出摆放 |
+
+kind 为 `image/document/topic/link/deliverable`。当前 Content 为 `{version:1,title,text,url?}`，link 必须有 URL；类型专属载荷随消费者增量扩展。geometry 为 `{x,y,width,height,order}`。布局不推进对象版本。
+
+workspace 返回真实对象、修订、资产与实例，revision 按 revisionId 返回固定历史。PM-04 按实例解析 head 或 fixedRevisionId，过滤 inactive/removed；React Flow node.id 用 instanceId。当前小规模查询返回全部已建修订，未实现分页/搜索。
+
+冲突返回 `error={code:'conflict',message,baseline,current}`，current 为冲突时实体；整笔事务回滚，不是部分成功。对象与布局分别 OCC，无关对象互不冲突。成功返回 change 及适用的 undoToken；COMMIT 后发送 Change，仅含 projectId、受影响 objects/instances 的 id/rowVersion 和 assets ID，消费者按需查询。
+
+`command={type:'undo',token?}` 撤销最近一项或指定令牌，`{type:'redo'}` 重做最近撤销项。历史最多 100 项，关闭即清除。每组检查全部预期版本后原子提交并推进 rowVersion；连续栈操作只重定位已知相邻版本，不替后续修改解除冲突。已有后续摆放也拒绝撤销对象创建；新 batch 清空 redo。资产登记本身不提供物理删除撤销。
+
+## 已发布资产（PM-03）
+
+PM-03 完成临时文件、flush/close、格式检查及唯一最终路径发布后，调用同一 batch 的 asset/create/edit 提交资产与引用，不直接写 SQL。
+
+Asset 为 `{id,path,ownership,mime,bytes,sha256}`；ownership 为 `user_file/morpho_output/snapshot/internal`。服务在事务前验证实际文件、大小、SHA-256、路径及 realpath 不越界，拒绝 `.morpho/tmp`、DB 路径和不存在资产。DB 引用仍在同步短事务中提交，失败最多保留尚未引用的已发布文件，不删除共享文件。
+
+修订 assets 为 `[{assetId,role}]`，inputs 为 `[{revisionId,purpose,intent}]`，intent 支持 `directed_edit/variation/derived_from/cropped_from/sourced_from`。引用须已存在或在 batch 前序 action 建立。普通 copy 共享不可变字节，副本编辑单独追加修订。
+
+文件导入、扫描、冻结、缩略图和原件协议授权留给 PM-03；morpho-asset 仍拒绝尚未授权的访问。未建 Session、Memory、ImageOperation 等未来空表。
+
+## IPC、失败与抢救
+
+Renderer 使用 `window.morpho.project/chooseDirectory/onProjectChange`。Main 校验可信 frame、Zod 请求及路径是否经系统选择或来自真实索引；backend 再检查打开归属、引用和版本。Preload 无 SQL、文件写入、Shell 或测试故障开关。
+
+真实存储错误返回 storage，保留打开项目的 saveError。临时 UI 持续告警并保留输入，明确点击才重试；断开/超时报告请求未确认，重连查询实际状态，不重放未知写入。成功写入清除保存告警。
+
+rescue(projectId,directory) 写入唯一新目录，包含可读 workspace.json、一致 SQLite 副本及 report.json；读取/备份失败列入 missing。资产仍在原项目，此出口不是完整项目备份。rescueRaw(path,directory) 仅对未打开目录导出原始 DB/WAL/SHM 与说明，保留原库，不冒充一致备份。ZIP、恢复和独立项目复制由 PM-22 实施。

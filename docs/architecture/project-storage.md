@@ -1,6 +1,8 @@
 # 本地项目存储与文件管理
 
-> 已确认的桌面端目标架构，尚未实施。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)；探针结论仅适用于原验证环境。
+PM-02 已建立项目存储与领域命令（待网页端复审），实际范围及接口见[当前项目服务](project-services.md)；下文其余文件管线、检索和备份产品仍是目标架构。
+
+> 已确认的桌面端目标架构，PM-02 实施部分见上方说明。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)；探针结论仅适用于原验证环境。
 
 ## 本地存储底座、开放目录与文件所有权
 

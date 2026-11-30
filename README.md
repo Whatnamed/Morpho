@@ -13,7 +13,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-`dev` 打开真实 Electron 窗口。当前界面显示真实后端连接及运行版本，可在断连后重新连接。
+`dev` 打开真实 Electron 窗口。当前界面显示真实后端连接及运行版本，可在断连后重新连接。PM-02 已实现项目目录、SQLite 与共享领域命令，待网页端复审；临时项目入口可新建、打开、原地初始化、编辑主题卡、撤销及关闭重开，见[运行手册](docs/operations/runbook.md#pm-02-项目操作与验证)。
 
 ```powershell
 npm.cmd run lint
