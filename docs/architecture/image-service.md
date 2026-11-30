@@ -10,10 +10,10 @@
 
 复用或重建确定性编译、视觉参考解析与来源冻结能力；以实际选用的模型/服务商为适配范围，不做广泛接口普查。
 
-- **统一视觉计划**：来源对象/修订/资产、参考用途、当前模型与参数、具体槽位及落点、像素选区/批注/扩图边界。待确认时已冻结参考输入；用户确认时校验允许调整的模型、比例、分辨率和张数，冻结最终执行计划，按[对应产品规格](../product/exploration.md) 和专用入口决定结果；在矩阵格、编辑器变体批次、交付区或主画布等真实目标中保存。
-- **能力档案**：是否支持传图编辑、参考图上限、原生 Mask/Outpaint、支持的比例/分辨率等。支持原生参数且实际接口透传时发送真实原图与 Mask/扩图参数；支持传图编辑但无原生参数时，确定性生成视觉引导图（多图支持时另带干净原图）、留白扩展底图及编辑指令。不丢弃选区，不把引导式改图声称为像素精确的原生蒙版；纯文生图模型在编辑器内拦截并提示切换。实际接口无法表达必要输入时说明限制，不能静默降级。具体能力及效果依[对应产品规格](../product/image-generation-and-editor.md) 早期实测。
+- **统一视觉计划**：来源对象/修订/资产、参考用途、当前模型与参数、具体槽位及落点、像素选区/批注/扩图边界。待确认时已冻结参考输入；用户确认时校验允许调整的模型、比例、分辨率和张数，冻结最终执行计划，按[探索样品盘](../product/exploration.md) 和专用入口决定结果；在矩阵格、编辑器变体批次、交付区或主画布等真实目标中保存。
+- **能力档案**：是否支持传图编辑、参考图上限、原生 Mask/Outpaint、支持的比例/分辨率等。支持原生参数且实际接口透传时发送真实原图与 Mask/扩图参数；支持传图编辑但无原生参数时，确定性生成视觉引导图（多图支持时另带干净原图）、留白扩展底图及编辑指令。不丢弃选区，不把引导式改图声称为像素精确的原生蒙版；纯文生图模型在编辑器内拦截并提示切换。实际接口无法表达必要输入时说明限制，不能静默降级。具体能力及效果依[图像生成与编辑](../product/image-generation-and-editor.md) 早期实测。
 - **三个执行入口的共用机制**：快速生图和编辑器默认直接编译并调用 ImageService，不经过 Agent 推理；编辑器选用「优化指令」时先一次轻量推理再生成，使用相关项目记忆及明确参考；问 AI 只带入资料、选区、勾选批注进入对话，不直接提交付费生图。矩阵与样品盘等直接生成入口使用同一服务与授权。
-- **本地编辑与 AI 生成**：裁剪、旋转/镜像、局部提取不调用生成模型；坐标绑定选定图像版本、正确映射有效像素。AI 改图创建新图，不继承可能错位的旧批注。可选「保留未选区域」仅在坐标可靠对应时本地合成，默认关闭，实际效果依[对应产品规格](../product/image-generation-and-editor.md) 验证，不新增二次付费调用。
+- **本地编辑与 AI 生成**：裁剪、旋转/镜像、局部提取不调用生成模型；坐标绑定选定图像版本、正确映射有效像素。AI 改图创建新图，不继承可能错位的旧批注。可选「保留未选区域」仅在坐标可靠对应时本地合成，默认关闭，实际效果依[图像生成与编辑](../product/image-generation-and-editor.md) 验证，不新增二次付费调用。
 
 ### 付费暂停、执行与按需观察
 
@@ -46,7 +46,7 @@ sequenceDiagram
 
 ### 外部付费操作账本与四项必保兜底
 
-参考历史 Web `externalEffectJournal.ts` 的“先写意图、再提交、不静默重发”语义与 `grsProvider.ts` 的任务轮询恢复能力 [M-EFF]，落为极简本地 `ImageOperation` 持久化账本（每个槽位独立跟踪 `intent → submitted(providerTaskId) → succeeded / failed / unknown / cancelled`），满足[对应产品规格](../product/ai-and-memory.md)、[对应产品规格](../product/exploration.md) 的付费恢复要求：
+参考历史 Web `externalEffectJournal.ts` 的“先写意图、再提交、不静默重发”语义与 `grsProvider.ts` 的任务轮询恢复能力 [M-EFF]，落为极简本地 `ImageOperation` 持久化账本（每个槽位独立跟踪 `intent → submitted(providerTaskId) → succeeded / failed / unknown / cancelled`），满足[AI 会话与记忆](../product/ai-and-memory.md)、[探索样品盘](../product/exploration.md) 的付费恢复要求：
 
 1. **批量部分成功**：每张成功图立即原子落盘并立即可用；失败槽位绑定原冻结计划与参数，支持单张独立重试（记为新 attempt，保留原记录），绝不重跑整批。
 2. **断网/重启状态不明（防重复扣费）**：应用启动时自动扫描未决槽位——已记录 `providerTaskId` 且 Provider 命名空间一致的 `submitted` 槽位先查询 Provider 取回结果（不发新扣费请求）；停在 `intent` 或无法查询的记为 `unknown`（「状态待确认」），仅在用户显式确认重发时才建新 attempt，**杜绝静默重复扣费**。
@@ -64,7 +64,7 @@ sequenceDiagram
 
 ## 实施验证
 
-- 实际选用 Provider 的原生 Mask/Outpaint 透传、视觉引导及留白扩图效果、可选反遮罩本地合成与断网/重启恢复实测（[对应产品规格](../product/image-generation-and-editor.md)）；
+- 实际选用 Provider 的原生 Mask/Outpaint 透传、视觉引导及留白扩图效果、可选反遮罩本地合成与断网/重启恢复实测（[图像生成与编辑](../product/image-generation-and-editor.md)）；
 
 图像编辑的原图坐标、局部提取和内容修订见 [Workspace 数据](workspace-data.md)；物理文件提交与备份见 [项目存储](project-storage.md)；界面控制与授权信息见 [图像产品规格](../product/image-generation-and-editor.md) 与 [AI 会话](../product/ai-and-memory.md)。
 

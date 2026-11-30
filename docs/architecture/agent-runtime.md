@@ -6,7 +6,7 @@
 
 采用 **`@earendil-works/pi-agent-core` + `@earendil-works/pi-ai` + Morpho 领域 Harness**，工具使用 Zod v4 单源定义、Pi 原生双通道结果，采用三段式 Context 和三档权限；同核 Agent Lab 直接调用 Runtime。ImageService 独立，不以 Agent Run 生命周期管理已提交图像任务。不预建多 Agent 编排、独立 Memory Agent、向量库、双引擎抽象、通用工具恢复账本或完整评测平台。
 
-## 2. 总体架构与状态所有权
+## 总体架构与状态所有权
 
 ### 分层与进程边界
 
@@ -66,7 +66,7 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 
 ---
 
-## 3. Pi Agent Core + `pi-ai` 集成与模型能力层
+## Pi Agent Core + `pi-ai` 集成与模型能力层
 
 ### 嵌入边界与已验证约束
 
@@ -83,7 +83,7 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 
 文本/多模态推理统一走 `pi-ai`（初期先打通当前 Morpho 使用的 OpenAI-compatible Responses 路径，按需启用 Anthropic、Google 及其他 `pi-ai` 适配器），不再维护自写 Responses SSE 解析器。图像生成走独立 `ImageProviderAdapter`，与推理模型解耦。
 
-全局模型配置按服务商 → 模型两级管理；服务商共享协议、Base URL 和凭证引用。对话与图像模型分别维护能力档案和默认角色，单会话对话模型/思考设置只影响后续请求，单次图像任务可覆盖默认模型、比例、分辨率；辅助模型未配置时沿用主模型。后端测试连接与拉取模型列表，不把密钥暴露到 Renderer。移除默认模型时由用户重新选择，不静默替换。缺少模型的入口保留任务输入并引导配置；本地非 AI 功能不依赖模型。推理模型 `ModelProfile` 的核心维度包括（具体字段留到工程落地）：
+全局模型配置按服务商 → 模型两级管理；服务商共享协议、Base URL 和凭证引用。对话与图像模型分别维护能力档案和默认角色，单会话对话模型/思考设置只影响后续请求，单次图像任务可覆盖默认模型、比例、分辨率；辅助模型未配置时沿用主模型。后端测试连接与拉取模型列表，不把密钥暴露到 Renderer。移除默认模型时由用户重新选择，不静默替换。未配置可用模型时的入口行为见[设置与 Skills](../product/settings-and-skills.md)。推理模型 `ModelProfile` 的核心维度包括（具体字段留到工程落地）：
 
 - **连接与窗口**：Provider/API 族、modelId、可选自定义 baseURL、`credentialRef`、`contextWindow`、`maxOutputTokens`（取消旧版固定 256k 写死假设）。
 - **多模态与推理能力**：`supportsVision`、`supportsToolResultImages`、`supportsReasoning` 及推理强度选项。
@@ -99,7 +99,7 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 
 ---
 
-## 4. Zod 工具体系、双通道结果与三档权限
+## Zod 工具体系、双通道结果与三档权限
 
 ### Zod v4 单源工具定义
 
@@ -107,7 +107,7 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 
 ### 领域能力及产出落点
 
-工具按正交领域能力组织，不恢复六阶段与 Proposal 审批。结果落点以[对应产品规格](../product/exploration.md) 为准：普通讨论留对话，明确要求制作的主题卡等定向内容直接落主画布，多方向文字/图文发散进样品盘，普通生图按暂定张数分流；用户明确指定的适用位置和矩阵、交付区、完整编辑器等专用入口优先。明确决定进入项目记忆，可与其他产出并存。具体工具数量与参数在实施时确定。
+工具按正交领域能力组织，不恢复六阶段与 Proposal 审批。结果落点以[探索样品盘](../product/exploration.md) 为准：普通讨论留对话，明确要求制作的主题卡等定向内容直接落主画布，多方向文字/图文发散进样品盘，普通生图按暂定张数分流；用户明确指定的适用位置和矩阵、交付区、完整编辑器等专用入口优先。明确决定进入项目记忆，可与其他产出并存。具体工具数量与参数在实施时确定。
 
 | 能力域 | 职责边界 | 默认权限 |
 | --- | --- | --- |
@@ -119,7 +119,7 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 | **视觉生成与编辑** | 冻结视觉计划与真实输入，统一交 ImageService；各入口按产品规则归位。 | Tier 2 |
 | **演示与交付** | 建议演示顺序、组织交付区内容，生成故事板/文案/HTML、修改既有交付物及导出选定素材。展板生图复用 ImageService。 | Tier 0（付费生图 Tier 2；外部输出路径由用户原生对话框决定） |
 
-UI 与 Agent 共用领域命令、来源记录及适用的 OCC 和撤销；默认不开放任意 Shell、SQL、全盘写入或代码执行。MCP 为待分期决定的插件扩展，不是当前 Runtime 前置依赖；若实施，第三方工具权限与凭证遵循[对应产品规格](../product/settings-and-skills.md)，Skill 不扩大权限。
+UI 与 Agent 共用领域命令、来源记录及适用的 OCC 和撤销；默认不开放任意 Shell、SQL、全盘写入或代码执行。MCP 为待分期决定的插件扩展，不是当前 Runtime 前置依赖；若实施，第三方工具权限与凭证遵循[设置与 Skills](../product/settings-and-skills.md)，Skill 不扩大权限。
 
 ### 双通道工具结果（复用 Pi Core 原生 `{ content, details }`）
 
@@ -144,7 +144,7 @@ UI 与 Agent 共用领域命令、来源记录及适用的 OCC 和撤销；默�
 
 ---
 
-## 5. Context 装配、真实资料读取、Skill 与 Memory
+## Context 装配、真实资料读取、Skill 与 Memory
 
 ### 三段式 Prompt Cache 友好 Context 布局
 
@@ -182,7 +182,7 @@ UI 与 Agent 共用领域命令、来源记录及适用的 OCC 和撤销；默�
 
 - 来源为内置只读 Skills、`~/.morpho/skills/` 用户 Skills、手动挂载的外部目录与 `<项目>/.morpho/skills/`。不自动扫描其他 Agent 目录；项目专属 Skill 显式启用。全局默认 × 项目继承/启用/停用覆写确定有效集合；同名同用途副本不同时进入候选集，按明确启停处理。
 - 启用的名称/触发描述进入稳定前缀，Agent 自主按需读正文及参考资料；用户可在输入区显式选用有效启用的 Skill，不新增仅手动模式或每轮全文注入。实际读取的名称通过运行事件呈现。
-- 编辑/挂载变化通过文件监听与手动刷新更新目录，运行时按需读取，不做全目录快照和哈希锁定；Skill 内容不能授权额外工具或付费。管理页面与全局配置职责见桌面工程和[对应产品规格](../product/settings-and-skills.md)。
+- 编辑/挂载变化通过文件监听与手动刷新更新目录，运行时按需读取，不做全目录快照和哈希锁定；Skill 内容不能授权额外工具或付费。管理页面与全局配置职责见桌面工程和[设置与 Skills](../product/settings-and-skills.md)。
 
 ### Project Memory
 
@@ -194,7 +194,7 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 
 ---
 
-## 6. Session、Compaction、并发与轻量恢复
+## Session、Compaction、并发与轻量恢复
 
 ### 极简且解耦的状态模型
 
@@ -206,7 +206,7 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 
 ### 轻量化恢复与错误处理
 
-遵循 Stop That Shit 原则，不建通用工具事务恢复框架，按真实失败场景分层处理：
+按真实失败场景分层处理，不建通用工具事务恢复框架：
 
 | 场景 | 处理方式 |
 | --- | --- |
@@ -222,7 +222,7 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 - **原始 Session 记录完整保留**，压缩只改变发往模型的有效前缀，绝不修改 Workspace 或自动写入 Project Memory；
 - 强制保留最近完整的 tool call / tool result 对、当前任务焦点、关键对象/修订 ID 与未决操作引用；压缩失败时保留原历史并明确提示上下文超限。UI 轻提示压缩，常态上下文指示区分估算占用与实际 usage。
 
-## 8. 可观测性与轻量 Agent Lab
+## 可观测性与轻量 Agent Lab
 
 保持“**一个 Runtime 内核同时驱动桌面工作台与无 UI Agent Lab**”，移除现行 Lab 对 Next loopback server、Playwright Cookie 登录与 Supabase 的耦合 [M-LAB]。
 
