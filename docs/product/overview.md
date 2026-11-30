@@ -10,7 +10,7 @@ Morpho 面向产品/工业设计前期与概念阶段，以桌面 Design Agent�
 
 | 页面/区域 | 主要任务 | 规格 |
 | --- | --- | --- |
-| 主页与应用外壳 | 新建、打开、定位、管理项目；访问设计能力与设置 | [桌面与项目](desktop-and-projects.md) |
+| 主页与应用外壳 | 新建、打开、定位、管理项目与项目设置；访问设计能力与全局设置 | [桌面与项目](desktop-and-projects.md) |
 | 设置与 Skills | 个人配置、模型服务、快捷键、能力管理 | [设置与 Skills](settings-and-skills.md) |
 | 主画布 | 自由摆放、编辑、组织、选择与发展设计内容 | [工作台与画布](workspace-and-canvas.md) |
 | 演进与矩阵 | 理解真实设计脉络；横向比较与补图 | [演进与矩阵](evolution-and-matrix.md) |

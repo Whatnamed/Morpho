@@ -5,7 +5,7 @@
 | 文档 | 职责 |
 | --- | --- |
 | [产品定义与整体信息架构](overview.md) | 产品定义、导航与公共边界 |
-| [桌面外壳与项目管理](desktop-and-projects.md) | 应用壳、主页、项目管理 |
+| [桌面外壳与项目管理](desktop-and-projects.md) | 应用壳、主页、项目管理及项目设置 |
 | [全局设置与设计能力](settings-and-skills.md) | 全局配置与设计能力 |
 | [工作台与主画布](workspace-and-canvas.md) | 工作台与主画布操作 |
 | [项目资源、搜索与文档阅读](resources-and-reader.md) | 资源、隐藏、搜索与阅读 |
