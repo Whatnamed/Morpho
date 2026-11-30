@@ -1,0 +1,77 @@
+# 统一 ImageService
+
+> 已确认的桌面端目标架构，尚未实施。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)；探针结论仅适用于原验证环境。
+
+## 7. 独立 `ImageService`：视觉生成、D11 编辑与防重扣费
+
+所有生图入口（AI 会话、画布快速生图、Image Editor、对照矩阵补图、探索样品盘预览、交付展板）统一调用本地后端的 `ImageService`，避免多套并行的生图与恢复代码。
+
+### 7.1 编译与 图像编辑能力边界
+
+复用或重建确定性编译、视觉参考解析与来源冻结能力；以实际选用的模型/服务商为适配范围，不做广泛接口普查。
+
+- **统一视觉计划**：来源对象/修订/资产、参考用途、当前模型与参数、具体槽位及落点、像素选区/批注/扩图边界。待确认时已冻结参考输入；用户确认时校验允许调整的模型、比例、分辨率和张数，冻结最终执行计划，按[对应产品规格](../product/exploration.md) 和专用入口决定结果；在矩阵格、编辑器变体批次、交付区或主画布等真实目标中保存。
+- **能力档案**：是否支持传图编辑、参考图上限、原生 Mask/Outpaint、支持的比例/分辨率等。支持原生参数且实际接口透传时发送真实原图与 Mask/扩图参数；支持传图编辑但无原生参数时，确定性生成视觉引导图（多图支持时另带干净原图）、留白扩展底图及编辑指令。不丢弃选区，不把引导式改图声称为像素精确的原生蒙版；纯文生图模型在编辑器内拦截并提示切换。实际接口无法表达必要输入时说明限制，不能静默降级。具体能力及效果依[对应产品规格](../product/image-generation-and-editor.md) 早期实测。
+- **三个执行入口的共用机制**：快速生图和编辑器默认直接编译并调用 ImageService，不经过 Agent 推理；编辑器选用「优化指令」时先一次轻量推理再生成，使用相关项目记忆及明确参考；问 AI 只带入资料、选区、勾选批注进入对话，不直接提交付费生图。矩阵与样品盘等直接生成入口使用同一服务与授权。
+- **本地编辑与 AI 生成**：裁剪、旋转/镜像、局部提取不调用生成模型；坐标绑定选定图像版本、正确映射有效像素。AI 改图创建新图，不继承可能错位的旧批注。可选「保留未选区域」仅在坐标可靠对应时本地合成，默认关闭，实际效果依[对应产品规格](../product/image-generation-and-editor.md) 验证，不新增二次付费调用。
+
+### 7.2 付费暂停、执行与按需观察
+
+```mermaid
+sequenceDiagram
+  participant PI as Pi Agent Core
+  participant IMG as ImageService
+  participant UI as Renderer UI
+  participant P as 图像 Provider
+  participant WS as Workspace / Assets
+
+  PI->>IMG: 提交结构化生图意图
+  IMG->>IMG: 编译并持久化 ImageOperation (awaiting_approval)
+  IMG-->>PI: 返回 awaiting_approval (operationId)
+  IMG-->>UI: 展示目标 / 参考 / 可调整参数 / 生成或取消
+  Note over PI: finishTurn 结束当前 Run (零悬垂 Promise)
+
+  UI->>IMG: approve(operationId, finalPlan)
+  IMG->>IMG: 校验最终冻结计划与授权，独立槽位落盘 intent
+  loop 每槽位独立生命周期
+    IMG->>P: 提交单张生成请求并持久化 providerTaskId
+    P-->>IMG: 返回图像或错误
+    IMG->>WS: 先写资产后提交对象及目标落点
+    IMG-->>UI: 增量推送可用图或单张失败 (不抢镜头)
+  end
+  Note over IMG,PI: 仅原会话仍允许续接且任务需要后续评阅时追加结果观察并继续
+```
+
+- **不强制每次生图后自动回读像素**：彻底废除旧版正则锁（允许模型在需要时随时调用看图工具观察刚生成的新图）；同时不在每次生图后硬编码强制触发一次昂贵的多模态 LLM 回合。若用户只需出图，结果按对应入口归位即完成；若任务包含比较、评阅或连续修改（且原会话未被停止或开启新任务），再由 Runtime 追加结构化结果观察继续对话，由模型按需看图。
+
+### 7.3 外部付费操作账本与四项必保兜底
+
+借鉴现行 `externalEffectJournal.ts` 的“先写意图、再提交、不静默重发”语义与 `grsProvider.ts` 的任务轮询恢复能力 [M-EFF]，落为极简本地 `ImageOperation` 持久化账本（每个槽位独立跟踪 `intent → submitted(providerTaskId) → succeeded / failed / unknown / cancelled`），满足[对应产品规格](../product/ai-and-memory.md)、[对应产品规格](../product/exploration.md) 的付费恢复要求：
+
+1. **批量部分成功**：每张成功图立即原子落盘并立即可用；失败槽位绑定原冻结计划与参数，支持单张独立重试（记为新 attempt，保留原记录），绝不重跑整批。
+2. **断网/重启状态不明（防重复扣费）**：应用启动时自动扫描未决槽位——已记录 `providerTaskId` 的 `submitted` 槽位先查询 Provider 取回结果（不发新扣费请求）；停在 `intent` 或无法查询的记为 `unknown`（「状态待确认」），仅在用户显式确认重发时才建新 attempt，**杜绝静默重复扣费**。
+3. **手动停止与迟到结果**：停止 Agent 中断模型流与未执行工具，不撤销已完成操作、不自动批准待确认计划，也不把已提交独立图像任务标为取消；显式停止图像任务才取消未提交槽位，已提交按 Provider 实际取消/查询能力处理。结果归原任务及对应项目/会话/批次；迟到结果不覆盖主显、不抢视口、不自动续起已停止或已开始其他任务的 Agent。
+4. **本地资产写失败**：先可靠完成资产文件落盘，再提交对象引用；写入失败时保留已收到的图像数据供重试或抢救导出，不通过重新扣费生图来修复。
+
+## 持久化数据边界
+
+**仅在外部付费图像边界维护精确持久状态机**：
+
+- **三层记录**：`ImageOperation`（最终冻结计划、模型、张数与授权；执行前确认卡可临改参数，授权仅覆盖最终计划）→ `ImageSlot`（批量内独立位次与落点，支持部分成功与单张重试）→ `ImageAttempt`（单次外部提交意图、Provider 命名空间与 `providerTaskId`、执行状态、结果落盘状态与错误）。
+- **远端状态与本地落盘分离**：严格区分 Provider 执行结果与本地落盘成功——远端已成功但本地写盘失败时，绝不把槽位改回失败后重新扣费生图，而是保留已收到字节或原结果下载地址供重试/抢救导出。
+- **确定性结果路径与去重**：attempt 预先分配 `resultAssetId` 对应 `generated/` 或交付成品 `deliverables/` 的唯一落盘路径，并用 `(attemptId, resultIndex)` 唯一约束防止重复轮询创建两份对象；文件已发布但 DB 提交中断时，重启可按该路径找回已下载文件直接完成入库，**绝不二次调用付费接口**。
+- **四项硬兜底**：
+  1. 批量部分成功：成功槽位立即原子落盘可用，失败槽位以新建 `ImageAttempt` 单张重试；
+  2. 重启状态不明：有 `providerTaskId` 且命名空间一致时先查询原任务；停在 `intent` 或无查询接口统一标 `unknown`（「状态待确认」），绝不静默重发；
+  3. 停止与迟到结果：停止 Agent 不等同取消独立图像任务；显式取消图像任务时停止未提交槽位，已提交按真实 Provider 状态处理。迟到结果归原任务，不覆盖主显、不抢视口、不复活已停会话；
+  4. 副本与备份防二次扣费：无论是「复制项目」还是从备份恢复创建的新项目，均须中和活动 Run 并将原项目未决的外部 `ImageAttempt` 降为仅保留历史的静态记录，**绝不在副本打开时自动续跑、自动轮询或重发原项目的付费任务**。
+
+## 实施验证
+
+- 实际选用 Provider 的原生 Mask/Outpaint 透传、视觉引导及留白扩图效果、可选反遮罩本地合成与断网/重启恢复实测（[对应产品规格](../product/image-generation-and-editor.md)）；
+
+图像编辑的原图坐标、局部提取和内容修订见 [Workspace 数据](workspace-data.md)；物理文件提交与备份见 [项目存储](project-storage.md)；界面控制与授权信息见 [图像产品规格](../product/image-generation-and-editor.md) 与 [AI 会话](../product/ai-and-memory.md)。
+
+## 引用依据
+
+[M-EFF]: https://github.com/Whatnamed/Morpho/blob/6edb1ddc0d98d533802cb91ebb65d19110267ddd/src/server/ai/externalEffectJournal.ts

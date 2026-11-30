@@ -1,5 +1,28 @@
-# 架构入口
+# 桌面端技术架构入口
 
-[现行 Web 架构](architecture.md)按用户操作列出源码入口和状态所有者。[技术决策](decisions.md)说明过渡期保留与退役的机制。
+本目录定义已确认的下一代目标架构，**尚未实施**；现行可运行的 Web 代码及文档见 [历史基线](../archive/README.md)。产品行为以 [产品规格](../product/README.md) 为准，本文档组负责实现边界。详细 SQL Schema、API 参数及功能分期在实施时按已确认需求确定。
 
-桌面端的产品方向见[过渡说明](../product/next-generation-direction.md)。旧版 ADR、验收与迁移记录见[历史基线](../archive/README.md)。
+```mermaid
+flowchart TB
+  UI["Renderer / React + React Flow + Konva"] <--> PRE["Electron Main / Preload"]
+  PRE <--> BE["utilityProcess / Node 后端"]
+  BE <--> AG["Agent Harness / Pi Core"]
+  BE <--> IMG["ImageService"]
+  AG --> IMG
+  BE <--> WS["Workspace / Projects / Session / Memory"]
+  AG --> WS
+  IMG --> WS
+  WS --> DATA["Storage / SQLite + 本地文件"]
+  BE --> DOC["Documents / Export"]
+  DOC --> DATA
+```
+
+| 文档 | 职责 |
+| --- | --- |
+| [桌面工程](desktop.md) | 技术栈、进程边界、IPC、系统访问、工程组织和构建 |
+| [Workspace 数据](workspace-data.md) | 领域对象、修订、关系、多视图、记忆、会话、领域命令及撤销 |
+| [项目存储](project-storage.md) | SQLite、项目目录、资产、检索、文件完整性、备份与恢复 |
+| [Agent Runtime](agent-runtime.md) | Pi、模型、工具、Context、Skills、Session、压缩与 Agent Lab |
+| [ImageService](image-service.md) | 视觉计划、适配器、付费授权、任务生命周期和恢复 |
+
+状态归属由相应领域服务维护，Renderer 不拥有第二份持久化事实。共享领域命令实现原子提交与必要并发保护，图像付费执行单独维护精确的持久化任务账本；不把普通本地操作升级为通用恢复平台。验证范围见各技术章节。历史决策及研究证据保留在 [Morpho-Notes 的固定收口基线](https://github.com/Whatnamed/Morpho-Notes/tree/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2)。
