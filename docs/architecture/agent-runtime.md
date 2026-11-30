@@ -8,7 +8,7 @@
 
 ## 2. 总体架构与状态所有权
 
-### 2.1 分层与进程边界
+### 分层与进程边界
 
 推荐桌面端使用一个 **Electron `utilityProcess`** 承载本地后端模块化单体（避免 PDF 解析、图片处理与流式模型处理阻塞 Main 与 UI 线程）[T1]；Renderer 通过 Main/Preload 暴露的受限 IPC/消息信道通信。Runtime 自身保持为纯 Node.js 模块（零 DOM/Electron 依赖），Agent Lab 在 Node.js 进程内直接 `import` 同一内核。
 
@@ -49,7 +49,7 @@ flowchart TB
   IMG --> STORE
 ```
 
-### 2.2 状态所有权（单一真相）
+### 状态所有权（单一真相）
 
 | 模块 | 唯一负责的状态与行为 | 明确边界 |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ flowchart TB
 | **Canvas（前端）** | 三个工作视图的呈现、选择、临时交互及视口 | 真实布局、矩阵分类及持久化偏好由 Workspace/项目数据服务维护，前端不持有第二份权威；移出画布不等于删除素材。 |
 | **ImageService** | 生图/局部编辑计划、Tier 2 付费授权校验、单槽位外部任务账本与结果落盘 | 被 AI 会话、画布快速生图、Image Editor、矩阵补图、样品盘预览生成及交付成品共同调用。 |
 
-### 2.3 安全边界
+### 安全边界
 
 Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key 等凭证由 Main 经系统安全存储（如 `safeStorage`）读取后注入本地后端，绝不暴露给 Renderer，也不内置共享密钥进安装包。生成的 HTML 演示稿在无 Node、无项目 IPC 且禁用任意外链导航的受限预览中展示；外部网页、导入 PDF 与 `SKILL.md` 均视为不可信内容，绝不授予写权限或付费权限。
 
@@ -68,7 +68,7 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 
 ## 3. Pi Agent Core + `pi-ai` 集成与模型能力层
 
-### 3.1 嵌入边界与已验证约束
+### 嵌入边界与已验证约束
 
 直接嵌入发布包 `@earendil-works/pi-agent-core` 与 `@earendil-works/pi-ai`（Astra 离线探针已在 `1.6.1`、Node `22.23.5` 完成 7 项核心断言验证，依赖要求 Node `≥22.19.0`）[A-EV][P1]。**不引入** `pi-coding-agent`（避免引入其会话、文件工具与资源生态）和标记为 experimental 的 `pi-durable`。将 Pi 专有集成收口在 Runtime 包装层与 `ModelAdapter` 两处，不提前造多引擎插件抽象，并锁定依赖版本。
 
@@ -79,7 +79,7 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 3. **存储失败不得仅靠抛错**：Pi Core 会将工具抛出的普通异常转为 `isError: true` 的工具结果并继续循环。Workspace/Asset/Session 落盘失败时，除返回错误外必须置宿主致命停止标志，经上述现有工具执行前检查阻止同批后续副作用调用，并在批次结束后由 `finishTurn` 终止循环，向 UI 发出持续保存告警。
 4. **运行中插话与停止**：支持通过 Pi 的 `steer()` 在步边界吸收用户补充指令；用户点击停止通过 `AbortSignal` 立即中断模型流与未执行工具，已完成的本地产物与已提交的外部生图保持各自真实状态，不静默回滚。
 
-### 3.2 模型接入与显式能力档案（`ModelProfile`）
+### 模型接入与显式能力档案（`ModelProfile`）
 
 文本/多模态推理统一走 `pi-ai`（初期先打通当前 Morpho 使用的 OpenAI-compatible Responses 路径，按需启用 Anthropic、Google 及其他 `pi-ai` 适配器），不再维护自写 Responses SSE 解析器。图像生成走独立 `ImageProviderAdapter`，与推理模型解耦。
 
@@ -101,11 +101,11 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 
 ## 4. Zod 工具体系、双通道结果与三档权限
 
-### 4.1 Zod v4 单源工具定义
+### Zod v4 单源工具定义
 
 沿用现行 `Morpho`（`src/shared/agentReadTools.ts`）已验证的 **Zod v4** 单源模式 [M-TOOL]：工具参数仅用 Zod 定义一次，通过 `z.toJSONSchema(schema, { target: "draft-7", io: "input" })` 输出标准 JSON Schema 接入 Pi Core 的 `parameters`，并在工具执行入口用 `schema.safeParse` 做受信边界校验，彻底避免同时维护 TypeBox 与 Zod 两套 Schema。
 
-### 4.2 领域能力及产出落点
+### 领域能力及产出落点
 
 工具按正交领域能力组织，不恢复六阶段与 Proposal 审批。结果落点以[对应产品规格](../product/exploration.md) 为准：普通讨论留对话，明确要求制作的主题卡等定向内容直接落主画布，多方向文字/图文发散进样品盘，普通生图按暂定张数分流；用户明确指定的适用位置和矩阵、交付区、完整编辑器等专用入口优先。明确决定进入项目记忆，可与其他产出并存。具体工具数量与参数在实施时确定。
 
@@ -121,7 +121,7 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 
 UI 与 Agent 共用领域命令、来源记录及适用的 OCC 和撤销；默认不开放任意 Shell、SQL、全盘写入或代码执行。MCP 为待分期决定的插件扩展，不是当前 Runtime 前置依赖；若实施，第三方工具权限与凭证遵循[对应产品规格](../product/settings-and-skills.md)，Skill 不扩大权限。
 
-### 4.3 双通道工具结果（复用 Pi Core 原生 `{ content, details }`）
+### 双通道工具结果（复用 Pi Core 原生 `{ content, details }`）
 
 直接复用 Pi Core 原生 `AgentToolResult` 的双通道结构（离线探针已验证 `details` 不会序列化进模型请求 [A-EV]），不额外包装第三通道：
 
@@ -130,9 +130,9 @@ UI 与 Agent 共用领域命令、来源记录及适用的 OCC 和撤销；默�
 
 工具结果在语义上清晰区分成功、部分覆盖、版本冲突、待确认与失败，失败正文绝不伪装成功。
 
-### 4.4 三档权限分层（`PolicyGate`）
+### 三档权限分层（`PolicyGate`）
 
-以“**是否低成本可逆**”与“**是否产生不可逆外部付费或破坏**”作为唯一分级标准，淘汰旧版正则工具白名单与卡片审批流：
+以“**是否低成本可逆**”与“**是否产生不可逆外部付费或破坏**”作为唯一分级标准，不采用正则工具白名单与卡片审批流：
 
 | 档位 | 适用操作 | 运行行为 |
 | --- | --- | --- |
@@ -146,7 +146,7 @@ UI 与 Agent 共用领域命令、来源记录及适用的 OCC 和撤销；默�
 
 ## 5. Context 装配、真实资料读取、Skill 与 Memory
 
-### 5.1 三段式 Prompt Cache 友好 Context 布局
+### 三段式 Prompt Cache 友好 Context 布局
 
 利用 Pi Core 的 `prepareRequest` / `transformContext` / `convertToLlm` 钩子，每次模型请求按“**从稳定到易变**”分三段装配，同时满足“每步看到最新项目状态”与“最大化 OpenAI / Anthropic / Gemini 前缀缓存命中”：
 
@@ -170,13 +170,13 @@ UI 与 Agent 共用领域命令、来源记录及适用的 OCC 和撤销；默�
 
 **冻结输入与最新状态并存**：发送瞬间锁定的 `TurnInputSnapshot` 决定本轮引用的版本快照，等待期间用户在画布上的点击或修改不会篡改正在运行的任务输入；同时 Segment 3 仍提供最新 Workspace/Memory 视角，若基线已被其他会话推进，明确标注版本差异而非静默替换参考。单击画布不自动带入；显式选择、拖入及问 AI 以实际带入内容为准。视觉基准按相关生成意图作为优先参考，不作为全局强制注入。
 
-### 5.2 真实资料读取
+### 真实资料读取
 
-- **文档**：Node 后端直接使用 `pdfjs-dist` 基于原始文件按页读取（不再对旧版一次性截断抽取稿反复分页 [M-READ]）；读取工具必须向模型返回实际原文或指定页码/区间内容，遇到扫描页或图表对比页时按需将指定页栅格化为真实像素送入视觉上下文，不能仅返回摘要和引用。工具结果直接附带真实页码范围与是否截断；读取中通过运行事件驱动画布呼吸光，UI 展示的已读范围必须与实际送达模型的内容一致（未送达或因预算裁剪的部分不标为已读），但不恢复重型证据审计。
+- **文档**：Node 后端直接使用 `pdfjs-dist` 基于原始文件按页读取（不以一次性截断抽取稿模拟真实分页 [M-READ]）；读取工具必须向模型返回实际原文或指定页码/区间内容，遇到扫描页或图表对比页时按需将指定页栅格化为真实像素送入视觉上下文，不能仅返回摘要和引用。工具结果直接附带真实页码范围与是否截断；读取中通过运行事件驱动画布呼吸光，UI 展示的已读范围必须与实际送达模型的内容一致（未送达或因预算裁剪的部分不标为已读），但不恢复重型证据审计。
 - **非 PDF 文档与链接**：Markdown/Office 文本按实际段落、章节等范围读取，不伪造页码；支持阅读器的当前页/指定范围/整份文档与摘录、区域截图的真实来源。链接使用已配置的联网读取能力，不可信内容不扩大权限。
 - **图片**：用户显式带入的图片与模型主动调用看图工具观察的新图/原图，均按优先级向模型物化真实像素（不能仅给文件名或文字摘要）；联系表/缩略图仅用于全局概览，不冒充细节已读。UI 反馈与实际送达模型保持一致；具体单步图片数与字节预算随模型配置在调试期校准，不在架构期写死常量。
 
-### 5.3 Skill 体系
+### Skill 体系
 
 沿用 **AAIF Agent Skills（`SKILL.md`）** 开放约定 [S1]，现有有效 Method Pack 可转为内置种子，去掉固定阶段路由与最多 3 包限制：
 
@@ -184,7 +184,7 @@ UI 与 Agent 共用领域命令、来源记录及适用的 OCC 和撤销；默�
 - 启用的名称/触发描述进入稳定前缀，Agent 自主按需读正文及参考资料；用户可在输入区显式选用有效启用的 Skill，不新增仅手动模式或每轮全文注入。实际读取的名称通过运行事件呈现。
 - 编辑/挂载变化通过文件监听与手动刷新更新目录，运行时按需读取，不做全目录快照和哈希锁定；Skill 内容不能授权额外工具或付费。管理页面与全局配置职责见桌面工程和[对应产品规格](../product/settings-and-skills.md)。
 
-### 5.4 Project Memory
+### Project Memory
 
 Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Context 读取与 UI 编辑同一有效版本，具体持久化及历史关系由 [Workspace 数据](workspace-data.md) 负责。
 
@@ -196,15 +196,15 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 
 ## 6. Session、Compaction、并发与轻量恢复
 
-### 6.1 极简且解耦的状态模型
+### 极简且解耦的状态模型
 
 后端 Session Store 是会话历史唯一真相；每次启动或恢复时按有效上下文重建 Pi Core `Agent` 实例。为避免双状态机耦合，**Session Run 与 ImageOperation 保持独立生命周期**，UI 分别展示“Agent 正在思考/执行”与“图像任务正在生成”：
 
 - **Session Run 状态**：`running` → `awaiting_approval` | `completed` | `stopped` | `failed` | `interrupted`。单次 Run 持有简单的有限运行预算（步数上限、请求超时与已授权图像槽位，具体阈值在调试期校准，不因加载 Skill 自动扩权）。
-- **多 Session 并发**：同项目下多个独立 Session 各自持有独立 Runner、`AbortController` 与运行状态，不同 Session 不持有全项目聊天锁；同一 Session 内保持单一活动 Run，运行中输入按产品稿作为「补充」通过 `steer` 在步边界吸收，不另建排队按钮；未发送草稿独立保留。
-- **共享写并发（OCC）**：所有写向 Workspace / Memory 的领域命令携带 `expectedRevision`；若另一 Session 或用户手改已推进版本，领域命令拒绝覆盖并返回冲突，UI 按产品规则提示「此结果基于旧版 · 比较或另存」。
+- **多 Session 并发**：同项目下多个独立 Session 各自持有独立 Runner、`AbortController` 与运行状态，不同 Session 不持有全项目聊天锁；同一 Session 内保持单一活动 Run，运行中输入作为「补充」通过 `steer` 在步边界吸收，不另建排队按钮；未发送草稿独立保留。
+- **共享写并发（OCC）**：所有写向 Workspace / Memory 的领域命令携带 `expectedRevision`；若另一 Session 或用户手改已推进版本，领域命令拒绝覆盖并返回冲突，UI 按产品规则提示「已有新版 · 对比 / 另存」。
 
-### 6.2 轻量化恢复与错误处理
+### 轻量化恢复与错误处理
 
 遵循 Stop That Shit 原则，不建通用工具事务恢复框架，按真实失败场景分层处理：
 
@@ -215,7 +215,7 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 | **本地保存失败（磁盘满/权限错误）** | 立即触发宿主致命停止标志，经 `finishTurn` 终止当前 Run，不报告“已保存”，持续显示保存失败告警并提供重试与抢救导出。 |
 | **外部付费生图中断/重启** | 交由 `ImageService` 的持久化操作账本接管恢复（见[图像服务](image-service.md)），不依赖 Session Run 状态重建付费请求。 |
 
-### 6.3 动态 Compaction
+### 动态 Compaction
 
 在模型请求边界根据 `ModelProfile.contextWindow` 动态评估触发压缩（具体触发比例与保留窗口留到调试期校准），通过单次模型摘要请求（优先已配置辅助模型，否则会话主模型；亦支持用户手动触发）将较早的完整轮次折叠为追加式 `CompactionCheckpoint`：
 
@@ -234,13 +234,11 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 
 ## 实施验证
 
-### 9.3 明确尚未验证的工程事项
-
 以下事项尚未经真实运行验证，需在后续工程实施早期优先实测，不作为本文已证明结论：
 
 1. `pi-ai` 在 Morpho 实际使用的多家模型与 OpenAI-compatible 中转端点上的多模态 tool result、reasoning、usage 与 Anthropic 显式缓存兼容表现；
 2. Electron `utilityProcess` 打包、长时运行、应用重启与文件/PDF 栅格化在目标平台上的实际稳定性；
-4. 专业工业设计能力效果（按既定分工，留待基础设施就绪后通过真实案例与 Skill/Prompt 迭代由负责人评判）。
+3. 专业工业设计能力效果（按既定分工，留待基础设施就绪后通过真实案例与 Skill/Prompt 迭代由负责人评判）。
 
 ## 引用依据
 
