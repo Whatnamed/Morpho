@@ -2,7 +2,7 @@
 
 > 已确认的桌面端目标架构，尚未实施。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)；探针结论仅适用于原验证环境。
 
-## 7. 独立 `ImageService`：视觉生成、D11 编辑与防重扣费
+## 视觉生成、编辑与防重扣费
 
 所有生图入口（AI 会话、画布快速生图、Image Editor、对照矩阵补图、探索样品盘预览、交付展板）统一调用本地后端的 `ImageService`，避免多套并行的生图与恢复代码。
 
