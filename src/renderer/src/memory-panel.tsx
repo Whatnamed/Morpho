@@ -84,6 +84,7 @@ export function MemoryPanel({
       setConflictCurrent(null);
       setEditing(false);
       onUnsavedChange(null);
+      onSaveFailure('');
       if (res.value.unchanged) {
         setFeedback('内容无变化，未创建新修订。');
       } else if (res.value.state) {
@@ -121,11 +122,36 @@ export function MemoryPanel({
     }
   };
 
+  const discardFailure = async () => {
+    setBusy(true);
+    setFeedback('');
+    try {
+      const res = await window.morpho.memory({ type: 'discardFailure', projectId });
+      if (!res.ok) {
+        setFeedback(res.error.message);
+        return;
+      }
+      onUnsavedChange(null);
+      onSaveFailure('');
+      setFeedback('已清除项目记忆保存失败标记。');
+      await onReload();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="m-memory-panel" aria-label="项目记忆" data-testid="memory-panel">
       <div className="m-panel-header">
         <strong>项目记忆 · v{memory?.version ?? 0}</strong>
         <div className="actions">
+          {memory?.hasUnsavedFailure && (
+            <button type="button" className="m-btn-sm" disabled={busy} onClick={() => void discardFailure()}>
+              放弃未保存记忆
+            </button>
+          )}
           {!editing && (
             <button type="button" className="m-btn-sm" disabled={busy} onClick={startEdit}>
               编辑记忆

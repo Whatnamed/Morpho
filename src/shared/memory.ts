@@ -29,7 +29,8 @@ export const MemoryState = z.strictObject({
   content: MemoryContent,
   updatedAt: z.number().int().nonnegative().nullable(),
   lastChange: MemoryRevisionInfo.nullable(),
-  recentRevisions: z.array(MemoryRevisionInfo).default([])
+  recentRevisions: z.array(MemoryRevisionInfo).default([]),
+  hasUnsavedFailure: z.boolean().default(false)
 });
 export type MemoryState = z.infer<typeof MemoryState>;
 
@@ -57,6 +58,10 @@ export const MemoryRequest = z.discriminatedUnion('type', [
     type: z.literal('undo'),
     projectId: Id,
     token: Id
+  }),
+  z.strictObject({
+    type: z.literal('discardFailure'),
+    projectId: Id
   }),
   z.strictObject({
     type: z.literal('exportMarkdown'),

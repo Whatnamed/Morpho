@@ -68,6 +68,7 @@ export function ProjectSettingsPanel({
         setOverview(res.value.project.overview);
         setInstructions(res.value.project.instructions);
       }
+      onSaveFailure('');
       setStatus('已保存项目指令。');
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err));
@@ -108,9 +109,31 @@ export function ProjectSettingsPanel({
           />
         </label>
         {status && <p role="status" data-testid="project-instructions-status">{status}</p>}
-        <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy} onClick={() => void save()}>
-          保存项目指令
-        </button>
+        <div className="actions">
+          <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy} onClick={() => void save()}>
+            保存项目指令
+          </button>
+          {info?.hasUnsavedFailure && (
+            <button
+              type="button"
+              className="m-btn-sm"
+              disabled={!ready || busy}
+              onClick={() => {
+                setBusy(true);
+                void window.morpho
+                  .preferences({ type: 'discardProjectFailure', projectId })
+                  .then((res) => {
+                    if (res.ok && res.value.project) setInfo(res.value.project);
+                    onSaveFailure('');
+                    setStatus('已清除项目指令保存失败标记。');
+                  })
+                  .finally(() => setBusy(false));
+              }}
+            >
+              放弃未保存失败
+            </button>
+          )}
+        </div>
       </div>
       <div className="m-panel-section">
         <SkillsPanel projectId={projectId} ready={ready} onCatalogChange={onCatalogChange} />

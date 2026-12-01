@@ -29,7 +29,8 @@ export const ProjectInstructions = z.strictObject({
   overview: OverviewText,
   instructions: InstructionText,
   rowVersion: z.number().int().positive(),
-  updatedAt: z.number().int().nonnegative()
+  updatedAt: z.number().int().nonnegative(),
+  hasUnsavedFailure: z.boolean().default(false)
 });
 export type ProjectInstructions = z.infer<typeof ProjectInstructions>;
 
@@ -43,7 +44,8 @@ export const PreferencesRequest = z.discriminatedUnion('type', [
     expectedRowVersion: z.number().int().positive(),
     overview: OverviewText,
     instructions: InstructionText
-  })
+  }),
+  z.strictObject({ type: z.literal('discardProjectFailure'), projectId: Id })
 ]);
 export type PreferencesRequest = z.infer<typeof PreferencesRequest>;
 

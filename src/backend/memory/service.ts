@@ -62,7 +62,7 @@ function parseRevisionRow(row: Record<string, unknown>): MemoryRevisionInfo {
   });
 }
 
-function readState(db: DatabaseSync, projectId: string): MemoryState {
+function readState(db: DatabaseSync, projectId: string, hasUnsavedFailure = false): MemoryState {
   const pointer = db
     .prepare('SELECT current_revision_id,row_version,updated_at FROM memory_state WHERE project_id=?')
     .get(projectId);
@@ -74,7 +74,8 @@ function readState(db: DatabaseSync, projectId: string): MemoryState {
       content: '',
       updatedAt: pointer?.updated_at ? Number(pointer.updated_at) : null,
       lastChange: null,
-      recentRevisions: []
+      recentRevisions: [],
+      hasUnsavedFailure
     };
   }
   const currentId = String(pointer.current_revision_id);
@@ -93,7 +94,8 @@ function readState(db: DatabaseSync, projectId: string): MemoryState {
     content: String(currentRow.content),
     updatedAt: Number(pointer.updated_at),
     lastChange: parseRevisionRow(currentRow as Record<string, unknown>),
-    recentRevisions: recent
+    recentRevisions: recent,
+    hasUnsavedFailure
   });
 }
 
@@ -150,7 +152,28 @@ export class MemoryService {
 
   get(projectId: string): MemoryState {
     const p = this.projects.context(projectId);
-    return readState(p.db, projectId);
+    return readState(p.db, projectId, p.memoryRescue.length > 0 || p.failures.has('memory'));
+  }
+
+  private clearMemoryFailure(projectId: string) {
+    const p = this.projects.context(projectId);
+    if (p.memoryRescue.length > 0) p.memoryRescue.length = 0;
+    if (p.failures.delete('memory')) {
+      p.info.saveError = [...p.failures.values()].at(-1) ?? null;
+    }
+  }
+
+  discardFailure(projectId: string): MemoryState {
+    this.clearMemoryFailure(projectId);
+    const state = this.get(projectId);
+    this.notify({
+      projectId,
+      version: state.version,
+      revisionId: state.revisionId,
+      actor: 'user',
+      summary: '已放弃未保存的项目记忆变更'
+    });
+    return state;
   }
 
   private notify(event: MemoryChangeEvent) {
@@ -267,7 +290,11 @@ export class MemoryService {
       );
     }
 
-    const state = readState(p.db, projectId);
+    // Only explicit user-initiated memory commits resolve prior memory save failures; never clear unrelated failures.
+    if (meta.actor === 'user' || meta.actor === 'undo') {
+      this.clearMemoryFailure(projectId);
+    }
+    const state = readState(p.db, projectId, p.memoryRescue.length > 0 || p.failures.has('memory'));
     if (unchanged) return { state, unchanged: true };
 
     let undoToken: string | undefined;
@@ -449,6 +476,9 @@ export class MemoryService {
       if (r.type === 'undo') {
         const res = this.undo(r.projectId, r.token);
         return { ok: true, value: res };
+      }
+      if (r.type === 'discardFailure') {
+        return { ok: true, value: { state: this.discardFailure(r.projectId) } };
       }
       const exportPath = this.exportMarkdown(r.projectId, r.destination);
       return { ok: true, value: { exportPath } };
