@@ -173,7 +173,11 @@ Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 �
 
 ## PM-05 模型接入验证
 
-PM-05 待网页端复审，V08 待真实端点授权与配置。配置、凭证和出站传输的接口及边界见[当前模型接入服务](../architecture/model-access.md)。首页和工作台的「模型设置」共用同一全局配置。问 AI 面板显示对话模型状态并保留草稿和引用，发送随 PM-06 接入。
+PM-05 实现已通过网页端代码复审及离线验收（V01～V07、V09）。固定实现基线为 [`39cb286c817ad7f4ba3441a3ae4a23c897c8a218`](https://github.com/Whatnamed/Morpho/commit/39cb286c817ad7f4ba3441a3ae4a23c897c8a218)，对应的 [Windows Quality CI 46597512029](https://github.com/Whatnamed/Morpho/actions/runs/46597512029) 已核实成功。文档收尾复用该证据。
+
+负责人确认暂缓 V08 真实端点验证，后续开发可按任务授权继续。完整验收待负责人确认实际服务商及调用授权后补测 V08。
+
+配置、凭证和出站传输的接口及边界见[当前模型接入服务](../architecture/model-access.md)。首页和工作台的「模型设置」共用同一全局配置。问 AI 面板显示对话模型状态并保留草稿和引用，发送随 PM-06 接入。
 
 ### 本地离线复现
 
@@ -188,6 +192,8 @@ Windows 本地通过 `npm ci`、lint、typecheck、63 项 Vitest、dev E2E、生
 | V09 | 使用本文开头的工程命令。built 与 packaged 可用 `-- --grep 'PM-05 settings'` 分别复现 PM-05 宿主用例。 |
 
 ### V08 真实服务商验证入口
+
+状态为暂缓。由负责人确认实际服务商、Base URL、Model ID 和调用授权后，按此流程补测。
 
 1. 启动 Windows 打包应用，从「模型设置」录入本次确认的 Responses Base URL（填写 API 根，如 `https://provider.example/v1`）、实际 Model ID 和能力。通过独立凭证窗口录入本次授权的 Key，或选「仅当次使用」。可通过已支持的 `/models` 获取 ID。
 2. 在「连接测试与请求诊断」选择模型。经明确授权后，按允许的次数分别运行「文本」「用户图片」「工具结果图片」。内置图样为蓝色 32 × 32 PNG。图片样本可用提示「用一句话描述收到的图片主色」。若需要区分原生和兼容投影，在模型档案切换「原生支持工具结果带图」，按已授权次数复测。仅选择实际端点声明支持的思考档位。
