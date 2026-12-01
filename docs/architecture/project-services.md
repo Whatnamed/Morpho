@@ -14,7 +14,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 
 ## Schema 与迁移
 
-当前版本 `PRAGMA user_version=4`；PM-02 accepted 基线为 1，PM-03 accepted 基线为 2，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前版本 `PRAGMA user_version=5`；PM-02 accepted 基线为 1，PM-03 accepted 基线为 2，PM-04 accepted 基线为 3，PM-06 accepted 基线为 4，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |
@@ -28,7 +28,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 | instances | UUID、对象、可选固定修订、geometry、独立 row_version、removed |
 | view_settings | Schema 3 新增：轻量视图恢复记录（如 `key='canvas'` 存视口 x/y/zoom、工作位置与基础工作台偏好），不混入对象版本或撤销栈 |
 
-Schema 4 在 3→4 迁移中追加四张会话表。会话、Run、有序消息及摘要检查点见[当前 Runtime 服务](runtime-services.md)。
+Schema 4 在 3→4 迁移中追加四张会话表；Schema 5（PM-07，待网页端复审）在 4→5 迁移中追加 `project_settings`、`project_skill_overrides`、`memory_revisions`、`memory_state`、`revision_memory_refs` 与 `run_deliveries`。会话、记忆与 Skill 服务见[当前 Runtime 服务](runtime-services.md)。
 
 head 使用延迟复合外键，固定摆放也校验修订归属。修订、资产和已建引用（含 `revision_files`）不更新或删除；命令在发布 head 前写全引用，后续编辑仅追加修订。撤销创建改活动/移出状态，保留历史及资产。
 
@@ -79,4 +79,4 @@ Renderer 使用 `window.morpho.project/chooseDirectory/onProjectChange`。Main �
 
 真实存储错误返回 storage，保留打开项目的 saveError。Renderer 在内存逐项保留未保存命令；无关成功操作不清除它们或保存告警。用户明确重试时发送原 command 和 `retry:true`，只有该命令成功才清除对应失败；`discardFailedCommand(projectId,command)` 是明确放弃该未保存操作，仅清除相应进程内失败状态，不撤回已提交数据。两端均无持久化队列或自动重放。断开/超时报告请求未确认，重连查询实际状态。
 
-rescue(projectId,directory,uncommitted?) 写入唯一新目录，包含可读 workspace.json、一致 SQLite 副本及 report.json；读取/备份失败列入 missing。可选 uncommitted 写入 uncommitted.json 并标记 `status:'uncommitted'`。其中 `commands` 保留该项目未解决的 Workspace 命令，`draft` 保留主题卡编辑，`chatDraft` 保存 Renderer 仍持有的未落盘会话草稿（`{ sessionId, draft: { text, refs } }`）。即使草稿超出日常保存的字数或引用数量限制，也可导出。后端握有的未落盘 Session 数据另写 sessions.json。抢救导出只读取已有数据，不执行命令。PM-03 的发布后登记失败也进入同一进程内 saveError/failures；report.json.saveFailures 列出各项失败及已发布未登记路径，无关成功命令不会清除这些失败。内部路径拒绝访问时，仍可导出未提交数据并列出不可读内容。资产仍在原项目，此出口不是完整项目备份。rescueRaw(path,directory) 仅对未打开目录导出原始 DB/WAL/SHM 与说明，先核对全部源路径，越界则拒绝，保留原库。ZIP、恢复和独立项目复制由 PM-22 实施。
+rescue(projectId,directory,uncommitted?) 写入唯一新目录，包含可读 workspace.json、一致 SQLite 副本及 report.json；读取/备份失败列入 missing。可选 uncommitted 写入 uncommitted.json 并标记 `status:'uncommitted'`。其中 `commands` 保留该项目未解决的 Workspace 命令，`draft` 保留主题卡编辑，`chatDraft` 保存 Renderer 仍持有的未落盘会话草稿（`{ sessionId, draft: { text, refs, skills? } }`），`memoryDraft` 保留未落盘的项目记忆编辑草稿（`{ expectedVersion, content }`）。即使草稿超出日常保存的字数或引用数量限制，也可导出。后端握有的未落盘 Session 与 Memory 数据分别写 `sessions.json` 与 `memory.json`。抢救导出只读取已有数据，不执行命令。PM-03 的发布后登记失败也进入同一进程内 saveError/failures；report.json.saveFailures 列出各项失败及已发布未登记路径，无关成功命令不会清除这些失败。内部路径拒绝访问时，仍可导出未提交数据并列出不可读内容。资产仍在原项目，此出口不是完整项目备份。rescueRaw(path,directory) 仅对未打开目录导出原始 DB/WAL/SHM 与说明，先核对全部源路径，越界则拒绝，保留原库。ZIP、恢复和独立项目复制由 PM-22 实施。

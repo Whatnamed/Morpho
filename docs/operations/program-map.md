@@ -105,7 +105,8 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **主要依赖**：PM-02/03/05；PM-07 扩展 Context/Memory/Skill，PM-08 接付费挂起，均不用第二套 Loop。
 - **完成标准**：工具顺序执行；`beforeToolCall` 阻断停止/付费等待/保存失败后的同批副作用，`finishTurn` 结束 Run；重开不重放未知本地写；压缩保留原历史与 call/result 配对；双会话不串历史、共享写冲突不覆盖。
 
-### PM-07｜有效 Context、连续记忆与 Skill 读取
+### PM-07｜有效 Context、连续记忆与 Skill 读取 — 已实施（待网页端复审）
+- **当前状态**：已在任务分支 `codex/pm-07-context-memory-skills` 完成实施与 V01–V13 离线/本地宿主验证，待网页端复审（尚未 accepted、未合入 `main`）。服务接口与 Schema 5 边界见[当前 Runtime 服务](../architecture/runtime-services.md)，验证证据见[运行手册](runbook.md#pm-07-context连续记忆与-skill-验证)。
 - **目标/范围**：三段 Context 的实际装配、每步最新项目事实与冻结输入并存、真实资料/像素送达及预算反馈；连续记忆整体编辑/局部更新、来源修订与独立撤销；有效 Skill 目录、按需正文/参考读取、显式选用基础接口。
 - **主要依赖**：PM-03/06；全局/项目指令与有效 Skill 作用域先落实服务，管理页由 PM-17 接入。
 - **完成标准**：UI 已读范围与模型收到内容一致；超限不静默丢输入；记忆与 Context 共用唯一有效版本、并发受 OCC 保护，明确决定有真实来源；Skill/资料不能扩权，记忆 Undo 不撤画布或改旧产物。

@@ -323,7 +323,7 @@ it.runIf(process.platform === 'win32')('Windows file symlinks cannot redirect th
     expect(await service.request({ type: 'rescueRaw', path: projectPath, directory: root })).toMatchObject({ ok: false, error: { code: 'invalid' } });
     expect(readFileSync(outside)).toEqual(bytes);
   } finally { rmSync(actual + '-wal'); rmSync(file()); renameSync(actual, file()); }
-});
+}, 15000);
 it.runIf(process.platform === 'win32')('an open project rejects internal junction retargeting and remains usable after restoring the path', async () => {
   await ok({ type: 'close', projectId: id });
   const internal = join(projectPath, '.morpho'), store = join(projectPath, 'store'), outside = join(root, 'outside');

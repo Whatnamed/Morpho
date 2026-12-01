@@ -1,0 +1,1098 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type ToolCall,
+  type TranscriptContext
+} from '@earendil-works/pi-ai';
+import type { StreamFn } from '@earendil-works/pi-agent-core';
+import sharp from 'sharp';
+import { pdfFixture } from '../../../tests/material-fixtures';
+import { canary, responseFixture } from '../../../tests/model-fixtures';
+import type { ModelProfile } from '../../shared/model-config';
+import type { ExplicitAiRef, SessionEvent, SessionRequest } from '../../shared/sessions';
+import {
+  applicationId,
+  fileSchema,
+  initialSchema,
+  sessionSchema,
+  workbenchSchema
+} from '../storage/database';
+import { ProjectService } from '../projects/service';
+import { AssetService } from '../assets/service';
+import { ModelConfigService } from '../config/model-config';
+import { ModelService } from '../models/service';
+import { AppPreferencesService } from '../config/app-preferences';
+import { MemoryService } from '../memory/service';
+import { SkillService } from '../skills/service';
+import { AgentRuntime } from './runtime';
+import { entries } from './store';
+import { workspaceTools } from './tools';
+
+let root: string;
+let projects: ProjectService;
+let assets: AssetService;
+let config: ModelConfigService;
+let service: ModelService;
+let prefs: AppPreferencesService;
+let memory: MemoryService;
+let skills: SkillService;
+let runtime: AgentRuntime;
+let fixture: Awaited<ReturnType<typeof responseFixture>>;
+let profile: Extract<ModelProfile, { kind: 'reasoning' }>;
+let projectId: string;
+let sessionId: string;
+let events: SessionEvent[];
+
+const p = () => projects.context(projectId);
+
+async function req(request: SessionRequest) {
+  const result = await runtime.request(request);
+  if (result.kind === 'sessionError') throw new Error(`${result.code}: ${result.message}`);
+  return result;
+}
+async function createSess() {
+  const r = await req({ type: 'create', projectId });
+  if (r.kind !== 'sessions') throw new Error('expected sessions');
+  return r.selected;
+}
+async function send(text: string, refs: ExplicitAiRef[] = [], id = sessionId, selectedSkills?: string[]) {
+  const r = await req({
+    type: 'send',
+    projectId,
+    sessionId: id,
+    draft: { text, refs, ...(selectedSkills?.length ? { skills: selectedSkills } : {}) }
+  });
+  if (r.kind !== 'accepted') throw new Error('expected accepted');
+  return r.runId;
+}
+async function view(id = sessionId) {
+  const r = await req({ type: 'get', projectId, sessionId: id });
+  if (r.kind !== 'session') throw new Error('expected session');
+  return r.view;
+}
+async function settled(id = sessionId) {
+  await expect.poll(async () => (await view(id)).live, { timeout: 10000, interval: 15 }).toBeNull();
+  return (await view(id)).runs.at(-1)!;
+}
+function assistantMessage(content: AssistantMessage['content']): AssistantMessage {
+  return {
+    role: 'assistant',
+    api: 'openai-responses',
+    provider: 'test',
+    model: 'fixture',
+    timestamp: Date.now(),
+    content,
+    stopReason: content.some((part) => part.type === 'toolCall') ? 'toolUse' : 'stop',
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+    }
+  };
+}
+function call(name: string, args: ToolCall['arguments']): ToolCall {
+  return { type: 'toolCall', id: randomUUID(), name, arguments: args };
+}
+function scripted(
+  next: (context: TranscriptContext) => Promise<AssistantMessage['content']> | AssistantMessage['content']
+): StreamFn {
+  return async (_model, ctx) => {
+    const output = createAssistantMessageEventStream();
+    const m = assistantMessage(await next(ctx));
+    output.push({ type: 'start', partial: { ...m, content: [] } });
+    output.push({ type: 'done', reason: m.stopReason as 'stop' | 'toolUse', message: m });
+    return output;
+  };
+}
+function wire(options: ConstructorParameters<typeof AgentRuntime>[4] = {}) {
+  runtime = new AgentRuntime(projects, assets, service, (e) => events.push(e), {
+    preferences: prefs,
+    memory,
+    skills,
+    ...options
+  });
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'morpho-pm07-'));
+  fixture = await responseFixture();
+  projects = new ProjectService(join(root, 'config'));
+  assets = new AssetService(projects);
+  const opened = await projects.request({ type: 'create', parent: root, name: 'PM07Studio' });
+  if (!opened.ok) throw new Error(opened.error.message);
+  projectId = opened.value.project!.id;
+  config = new ModelConfigService(projects.dataDirectory);
+  const provider = config.change({
+    type: 'provider',
+    provider: { protocol: 'openai-responses', baseUrl: fixture.baseUrl, name: 'Fixture' }
+  }).providers[0];
+  profile = {
+    id: randomUUID(),
+    providerId: provider.id,
+    modelId: 'fixture',
+    kind: 'reasoning',
+    contextWindow: 32000,
+    maxOutputTokens: 1024,
+    supportsReasoning: true,
+    supportsVision: true,
+    supportsToolResultImages: false,
+    promptCacheMode: 'implicit',
+    thinkingLevels: ['low']
+  };
+  config.change({ type: 'model', model: profile });
+  config.change({ type: 'defaults', defaults: { ...config.read().defaults, chat: profile.id } });
+  config.change({ type: 'network', network: { mode: 'direct' } });
+  service = new ModelService(
+    config,
+    async (input) =>
+      input.type === 'credential'
+        ? { kind: 'credential', status: 'saved', key: canary }
+        : { kind: 'proxy', route: 'DIRECT' },
+    () => {}
+  );
+  prefs = new AppPreferencesService(projects.dataDirectory, projects);
+  memory = new MemoryService(projects);
+  skills = new SkillService(projects.dataDirectory, projects, prefs);
+  events = [];
+  wire();
+  sessionId = await createSess();
+});
+
+afterEach(async () => {
+  skills.shutdown();
+  await runtime.close(projectId).catch(() => undefined);
+  await projects.shutdown();
+  await fixture.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+it('V01: migrates populated Schema 4 to Schema 5 preserving all records, model config untouched, and unique empty Memory', async () => {
+  const legacyDir = join(root, 'schema4-project');
+  await mkdir(join(legacyDir, '.morpho'), { recursive: true });
+  const dbPath = join(legacyDir, '.morpho/project.sqlite');
+  const db = new DatabaseSync(dbPath);
+  const projId = randomUUID();
+  const objId = randomUUID();
+  const revId = randomUUID();
+  const instId = randomUUID();
+  const assetId = randomUUID();
+  const sessId = randomUUID();
+  const runId = randomUUID();
+
+  db.exec('PRAGMA foreign_keys=ON');
+  db.exec(initialSchema + fileSchema + workbenchSchema + sessionSchema);
+  db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=4`);
+  db.prepare('INSERT INTO project VALUES(?,?)').run(projId, 'LegacyV4');
+  db.prepare('INSERT INTO assets VALUES(?,?,?,?,?,?)').run(
+    assetId,
+    'sources/brief.md',
+    'user_file',
+    'text/markdown',
+    24,
+    'a'.repeat(64)
+  );
+  db.exec('BEGIN');
+  db.prepare('INSERT INTO revisions VALUES(?,?,?)').run(
+    revId,
+    objId,
+    JSON.stringify({ version: 1, title: 'Legacy Topic', text: 'Kept across 4->5' })
+  );
+  db.prepare('INSERT INTO revision_assets VALUES(?,?,?)').run(revId, assetId, 'original');
+  db.prepare('INSERT INTO objects VALUES(?,?,?,1,1)').run(objId, 'topic', revId);
+  db.prepare('INSERT INTO instances VALUES(?,?,?,?,1,0)').run(
+    instId,
+    objId,
+    revId,
+    JSON.stringify({ x: 10, y: 20, width: 200, height: 120, order: 0 })
+  );
+  db.prepare('INSERT INTO view_settings VALUES(?,?,?)').run(
+    'canvas',
+    JSON.stringify({ version: 1, viewport: { x: 15, y: 25, zoom: 1.2 }, workLocation: { view: 'canvas', viewport: { x: 15, y: 25, zoom: 1.2 }, focusInstanceId: null }, tool: 'select', resourcesOpen: false }),
+    '2026-12-01T00:00:00Z'
+  );
+  db.prepare('INSERT INTO sessions(id,projectId,name,selected,updated,draft) VALUES(?,?,?,1,?,?)').run(
+    sessId,
+    projId,
+    'Old Session',
+    1000,
+    JSON.stringify({ text: 'kept draft', refs: [] })
+  );
+  db.prepare("INSERT INTO runs(id,sessionId,started,ended,status) VALUES(?,?,1000,2000,'completed')").run(runId, sessId);
+  db.prepare('INSERT INTO session_entries VALUES(?,1,?,?)').run(
+    sessId,
+    runId,
+    JSON.stringify({ message: { role: 'user', timestamp: 1000, content: 'old prompt' } })
+  );
+  db.prepare('INSERT INTO compaction_checkpoints VALUES(?,1,?,?)').run(sessId, 'old summary', profile.id);
+  db.exec('COMMIT');
+  db.close();
+
+  const modelBefore = config.read();
+  prefs.setGlobalInstructions('Keep metric units');
+  const opened = await projects.request({ type: 'open', path: legacyDir });
+  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 5 } } });
+
+  const ctx = projects.context(projId);
+  expect(ctx.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(ctx.workspace.revision(revId).content.text).toBe('Kept across 4->5');
+  expect(ctx.workspace.canvas().viewState?.viewport).toEqual({ x: 15, y: 25, zoom: 1.2 });
+  expect(entries(ctx.db, sessId)).toHaveLength(1);
+  expect(ctx.db.prepare('SELECT summary FROM compaction_checkpoints WHERE sessionId=?').get(sessId)?.summary).toBe('old summary');
+  expect(JSON.parse(String(ctx.db.prepare('SELECT draft FROM sessions WHERE id=?').get(sessId)?.draft))).toEqual({
+    text: 'kept draft',
+    refs: []
+  });
+
+  // Unique empty initial Memory state and untouched model-config.json
+  expect(memory.get(projId)).toMatchObject({ version: 0, revisionId: null, content: '', lastChange: null });
+  expect(config.read()).toEqual(modelBefore);
+  await projects.request({ type: 'close', projectId: projId });
+});
+
+it('V02 & V03: assembles ordered 3-segment wire payload, keeps stable prefix, reflects live facts/memory/instructions and frozen diff without cross-session bleed', async () => {
+  prefs.setGlobalInstructions('全局偏好：输出使用公制单位 mm');
+  prefs.setProjectInstructions(projectId, 1, '桌面灯具项目', '项目指令：优先结构稳固与散热，覆盖全局偏好');
+
+  const ws = p().workspace;
+  const objId = randomUUID();
+  const rev1 = randomUUID();
+  ws.execute({
+    type: 'batch',
+    actions: [
+      {
+        type: 'create',
+        objectId: objId,
+        revisionId: rev1,
+        kind: 'topic',
+        content: { version: 1, title: '方案卡 A', text: '旧版本正文' },
+        assets: [],
+        inputs: []
+      }
+    ]
+  });
+
+  const otherSession = await createSess();
+  await send('other session private discussion', [], otherSession);
+  await settled(otherSession);
+  fixture.requests.length = 0;
+
+  // Step 1 tool call triggers multi-step run on sessionId; meanwhile mutate workspace & memory!
+  fixture.tool('read_workspace', {});
+  fixture.setMode('gate');
+  const ref: ExplicitAiRef = {
+    key: 'topic-a',
+    objectId: objId,
+    revisionId: rev1,
+    kind: 'topic',
+    title: '方案卡 A',
+    isFixedRevision: false
+  };
+  await send('请检查最新项目状态', [ref]);
+  await expect.poll(() => fixture.requests.length).toBe(2);
+
+  // Mutate workspace and memory BEFORE releasing step 2
+  const rev2 = randomUUID();
+  ws.execute({
+    type: 'batch',
+    actions: [
+      {
+        type: 'edit',
+        objectId: objId,
+        revisionId: rev2,
+        expectedRowVersion: 1,
+        content: { version: 1, title: '方案卡 A', text: '并发更新的新版本' },
+        assets: [],
+        inputs: []
+      }
+    ]
+  });
+  memory.saveManual(projectId, 0, '# 已确认约束\n- 外壳材料确定为阳极氧化铝');
+
+  fixture.setMode('normal');
+  fixture.release();
+  await settled();
+
+  // Trigger one more turn to check cross-turn prefix stability & live updates
+  await send('再确认一下记忆');
+  await settled();
+
+  const req0 = fixture.requests[0].body!;
+  const req1 = fixture.requests[1].body!;
+  const req2 = fixture.requests[2].body!;
+
+  // Segment 1 stable prefix (system message + L1 skills) is byte-for-byte identical when config unchanged
+  expect(req0.input[0]).toEqual(req1.input[0]);
+  expect(req1.input[0]).toEqual(req2.input[0]);
+  expect(JSON.stringify(req0.input[0])).toContain('design-definition');
+  expect(JSON.stringify(req0.input[0])).toContain('research-synthesis');
+
+  // Segment 3 dynamic tail does NOT accumulate across steps (only 1 dynamic tail message per request)
+  const countDynamicTails = (inp: typeof req0.input) =>
+    inp.filter((m) => JSON.stringify(m).includes('[动态上下文·当前项目事实')).length;
+  expect(countDynamicTails(req0.input)).toBe(1);
+  expect(countDynamicTails(req1.input)).toBe(1);
+  expect(countDynamicTails(req2.input)).toBe(1);
+
+  // Latest tail on req2 contains live workspace rev2, live memory v1, global + project instructions, and NO other-session text
+  const tail2 = JSON.stringify(req2.input.at(-1));
+  expect(tail2).toContain('桌面灯具项目');
+  expect(tail2).toContain('优先结构稳固与散热');
+  expect(tail2).toContain('公制单位 mm');
+  expect(tail2).toContain('阳极氧化铝');
+  expect(JSON.stringify(req2.input)).not.toContain('other session private discussion');
+
+  // Close & reopen verifies instructions & memory persist cleanly
+  const path = p().info.path;
+  await runtime.close(projectId);
+  await projects.request({ type: 'open', path });
+  expect(prefs.getGlobalInstructions()).toContain('公制单位 mm');
+  expect(prefs.getProjectInstructions(projectId).instructions).toContain('优先结构稳固与散热');
+
+  // Check frozen vs changed diff in a fresh run after rev2
+  const reqBefore = fixture.requests.length;
+  const rev3 = randomUUID();
+  p().workspace.execute({
+    type: 'batch',
+    actions: [
+      {
+        type: 'edit',
+        objectId: objId,
+        revisionId: rev3,
+        expectedRowVersion: 2,
+        content: { version: 1, title: '方案卡 A', text: '第三版' },
+        assets: [],
+        inputs: []
+      }
+    ]
+  });
+  let step = 0;
+  wire({
+    streamFn: scripted((ctx) => {
+      if (step++ === 0) {
+        // Mutate workspace between step 1 and step 2 of the SAME run
+        p().workspace.execute({
+          type: 'batch',
+          actions: [
+            {
+              type: 'edit',
+              objectId: objId,
+              revisionId: randomUUID(),
+              expectedRowVersion: 3,
+              content: { version: 1, title: '方案卡 A', text: '第四版' },
+              assets: [],
+              inputs: []
+            }
+          ]
+        });
+        return [call('read_workspace', {})];
+      }
+      const tailMsg = ctx.messages.at(-1)!;
+      const tailText = typeof tailMsg.content === 'string' ? tailMsg.content : JSON.stringify(tailMsg.content);
+      expect(tailText).toContain('"changedSinceFreeze":true');
+      expect(tailText).toContain(rev3);
+      return [{ type: 'text', text: 'diff observed' }];
+    })
+  });
+  await send('检查冻结差异', [{ ...ref, revisionId: rev3 }]);
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(fixture.requests.length).toBe(reqBefore);
+});
+
+it('V04: discovers items beyond recent 20 via list_workspace, reads PDF/MD/link/ordinary vs fixed files honestly, and binds active-read sources', async () => {
+  const ws = p().workspace;
+  // Create 24 topic objects so #1 falls beyond the recent-20 tail
+  const firstObjId = randomUUID();
+  const firstRevId = randomUUID();
+  ws.execute({
+    type: 'batch',
+    actions: [
+      {
+        type: 'create',
+        objectId: firstObjId,
+        revisionId: firstRevId,
+        kind: 'topic',
+        content: { version: 1, title: 'Early-Needle-Card', text: 'Beyond 20 content' },
+        assets: [],
+        inputs: []
+      }
+    ]
+  });
+  for (let i = 0; i < 23; i++) {
+    ws.execute({
+      type: 'batch',
+      actions: [
+        {
+          type: 'create',
+          objectId: randomUUID(),
+          revisionId: randomUUID(),
+          kind: 'topic',
+          content: { version: 1, title: `Filler-${i}`, text: 'filler' },
+          assets: [],
+          inputs: []
+        }
+      ]
+    });
+  }
+  const linkObjId = randomUUID();
+  const linkRevId = randomUUID();
+  ws.execute({
+    type: 'batch',
+    actions: [
+      {
+        type: 'create',
+        objectId: linkObjId,
+        revisionId: linkRevId,
+        kind: 'link',
+        content: { version: 1, title: 'Spec Link', text: 'Saved note', url: 'https://example.test/spec' },
+        assets: [],
+        inputs: []
+      }
+    ]
+  });
+
+  // Add real PDF, Markdown, and unsupported .docx files
+  await writeFile(join(p().info.path, 'spec.pdf'), await pdfFixture());
+  await writeFile(join(p().info.path, 'notes.md'), '# First\n\nSecond paragraph real text');
+  await writeFile(join(p().info.path, 'unsupported.docx'), 'fake docx binary');
+  const scanned = await assets.scan(projectId);
+  const pdfFile = scanned.find((f) => f.name === 'spec.pdf')!;
+  const mdFile = scanned.find((f) => f.name === 'notes.md')!;
+  const docxFile = scanned.find((f) => f.name === 'unsupported.docx')!;
+
+  const docObjId = randomUUID();
+  const docRevId = randomUUID();
+  ws.execute({
+    type: 'batch',
+    actions: [
+      {
+        type: 'create',
+        objectId: docObjId,
+        revisionId: docRevId,
+        kind: 'document',
+        content: { version: 1, title: 'notes.md', text: '' },
+        assets: [],
+        inputs: [],
+        files: [{ fileId: mdFile.id, role: 'source' }]
+      }
+    ]
+  });
+
+  let step = 0;
+  wire({
+    streamFn: scripted((ctx) => {
+      if (step === 0) {
+        step++;
+        return [
+          call('list_workspace', { scope: 'objects', query: 'Early-Needle', offset: 0, limit: 10 }),
+          call('read_object', { objectId: firstObjId }),
+          call('read_object', { objectId: linkObjId }),
+          call('read_material', { fileId: pdfFile.id, start: 2, count: 1 }),
+          call('read_material', { objectId: docObjId, start: 2, count: 1 }),
+          call('read_material', { fileId: docxFile.id, start: 1, count: 1 }),
+          call('read_material', { fileId: randomUUID(), start: 1, count: 1 })
+        ];
+      }
+      if (step === 1) {
+        step++;
+        const results = ctx.messages.filter((m) => m.role === 'toolResult');
+        expect(JSON.stringify(results[0])).toContain(firstObjId);
+        expect(JSON.stringify(results[1])).toContain('Beyond 20 content');
+        expect(JSON.stringify(results[2])).toContain('未配置联网读取能力');
+        expect(JSON.stringify(results[3])).toContain('Second distinct page');
+        expect(JSON.stringify(results[4])).toContain('Second paragraph real text');
+        expect(results[5]).toMatchObject({ isError: true });
+        expect(JSON.stringify(results[5])).toContain('尚未接入');
+        expect(results[6]).toMatchObject({ isError: true });
+        // Now create a topic card citing the actively read object revision!
+        return [
+          call('create_topic', {
+            title: 'Synthesized Card',
+            text: 'Based on discovered card and notes',
+            x: 100,
+            y: 120,
+            sources: [firstRevId, docRevId]
+          })
+        ];
+      }
+      return [{ type: 'text', text: 'all reads verified' }];
+    })
+  });
+
+  await send('discover and read');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const created = p().workspace.canvas().nodes.find((n) => n.content.title === 'Synthesized Card')!;
+  expect(created.inputs.map((i) => i.revisionId).sort()).toEqual([docRevId, firstRevId].sort());
+}, 30000);
+
+it('V05: delivers high-res detail & cropped region pixels, image purpose, native & compat tool-image paths, mutable-file replay honesty, and mid-run vision block', async () => {
+  // Create a 1000x600 PNG: left half RED (#e02020), right half GREEN (#20c840)
+  const redHalf = await sharp({ create: { width: 500, height: 600, channels: 3, background: '#e02020' } }).png().toBuffer();
+  const greenHalf = await sharp({ create: { width: 500, height: 600, channels: 3, background: '#20c840' } }).png().toBuffer();
+  const compositePath = join(p().info.path, 'two-tone.png');
+  await sharp({ create: { width: 1000, height: 600, channels: 3, background: '#000000' } })
+    .composite([
+      { input: redHalf, left: 0, top: 0 },
+      { input: greenHalf, left: 500, top: 0 }
+    ])
+    .png()
+    .toFile(compositePath);
+
+  const [imgFile] = await assets.scan(projectId);
+  const imgObjId = randomUUID();
+  const imgRevId = randomUUID();
+  p().workspace.execute({
+    type: 'batch',
+    actions: [
+      {
+        type: 'create',
+        objectId: imgObjId,
+        revisionId: imgRevId,
+        kind: 'image',
+        content: { version: 1, title: 'two-tone.png', text: '' },
+        assets: [],
+        inputs: [],
+        files: [{ fileId: imgFile.id, role: 'source' }]
+      }
+    ]
+  });
+
+  // 1) Test explicit image with purpose + read_image overview/detail/region on REAL Responses wire (compat mode)
+  fixture.tool('read_image', { objectId: imgObjId, mode: 'overview' });
+  fixture.tool('read_image', {
+    objectId: imgObjId,
+    mode: 'region',
+    region: { x: 550, y: 100, width: 400, height: 400 }
+  });
+  const ref: ExplicitAiRef = {
+    key: 'img-1',
+    objectId: imgObjId,
+    revisionId: imgRevId,
+    kind: 'image',
+    title: 'two-tone.png',
+    isFixedRevision: false,
+    fileId: imgFile.id,
+    purpose: '参考材质'
+  };
+  await send('检查右侧材质细节', [ref]);
+  expect(await settled()).toMatchObject({ status: 'completed' });
+
+  // Verify explicit image purpose and detail dimensions on wire req[0]
+  const req0Json = JSON.stringify(fixture.requests[0].body!.input);
+  expect(req0Json).toContain('参考材质');
+  expect(req0Json).toContain('原图 1000×600');
+
+  // Verify overview (<=512px) and green region crop (400x400) decoded from real wire req[2]
+  const wireImages = fixture.requests[2].body!.input.flatMap((m) =>
+    Array.isArray(m.content) ? m.content.filter((part) => part.image_url).map((part) => part.image_url!) : []
+  );
+  expect(wireImages.length).toBeGreaterThanOrEqual(3);
+  const overviewBuf = Buffer.from(wireImages[1].split(',')[1], 'base64');
+  const regionBuf = Buffer.from(wireImages[2].split(',')[1], 'base64');
+  expect((await sharp(overviewBuf).metadata()).width).toBe(512);
+  expect((await sharp(regionBuf).metadata())).toMatchObject({ width: 400, height: 400 });
+  const regionRgb = await sharp(regionBuf).resize(1, 1).raw().toBuffer();
+  expect(regionRgb[1]).toBeGreaterThan(regionRgb[0] * 2); // GREEN dominant!
+
+  // 2) Test native supportsToolResultImages: true path on real Responses wire
+  config.change({ type: 'model', model: { ...profile, supportsToolResultImages: true } });
+  const beforeNative = fixture.requests.length;
+  fixture.tool('read_image', { fileId: imgFile.id, mode: 'detail', maxSide: 1000 });
+  await send('原生读取细节');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const nativeToolOutput = [...fixture.requests[beforeNative + 1].body!.input]
+    .reverse()
+    .find((m) => m.type === 'function_call_output');
+  expect(Array.isArray(nativeToolOutput?.output)).toBe(true);
+  const nativeImgUrl = (nativeToolOutput!.output as Array<{ image_url?: string }>).find((p) => p.image_url)?.image_url;
+  expect(nativeImgUrl).toBeTruthy();
+  expect((await sharp(Buffer.from(nativeImgUrl!.split(',')[1], 'base64')).metadata()).width).toBe(1000);
+
+  // 3) Mutate ordinary file on disk -> historical replay of fileId observation must NOT spoof new bytes
+  await sharp({ create: { width: 1000, height: 600, channels: 3, background: '#1122ee' } })
+    .png()
+    .toFile(compositePath);
+  const beforeFollow = fixture.requests.length;
+  await send('回顾刚才的图片');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(JSON.stringify(fixture.requests[beforeFollow].body!.input)).toContain('源文件已变更，无法重放原版本像素');
+
+  // 4) Mid-run switch to non-vision model when current turn has pixels -> explicitly blocked
+  const textOnly = { ...profile, id: randomUUID(), modelId: 'text-only', supportsVision: false, supportsToolResultImages: false };
+  config.change({ type: 'model', model: textOnly });
+  fixture.setMode('gate');
+  fixture.tool('read_workspace', {});
+  await send('带图后切模型', [ref]);
+  await expect.poll(() => events.some((e) => e.type === 'tool')).toBe(true);
+  await req({ type: 'settings', projectId, sessionId, modelId: textOnly.id, thinking: null });
+  fixture.setMode('normal');
+  fixture.release();
+  expect(await settled()).toMatchObject({ status: 'failed', reason: expect.stringContaining('vision-required') });
+}, 30000);
+
+it('V06: folds stale large tool results and past pixels under tight budget without mutating raw history or auto-writing Memory', async () => {
+  const largeMd = join(p().info.path, 'large.md');
+  await writeFile(largeMd, 'A'.repeat(3500) + '\n\n' + 'B'.repeat(3500));
+  const [mdFile] = await assets.scan(projectId);
+
+  let callStep = 0;
+  const captured: TranscriptContext[] = [];
+  wire({
+    streamFn: scripted((ctx) => {
+      captured.push(ctx);
+      if (callStep === 0) {
+        callStep++;
+        return [call('read_material', { fileId: mdFile.id, start: 1, count: 2 })];
+      }
+      return [{ type: 'text', text: 'done reading large doc' }];
+    })
+  });
+  await send('read large doc');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const rawBefore = entries(p().db, sessionId);
+
+  // Tighten contextWindow so folding kicks in without compacting or losing current turn
+  memory.saveManual(projectId, 0, '约束记录：' + 'M'.repeat(4000));
+  config.change({ type: 'model', model: { ...profile, contextWindow: 6500 } });
+  await send('short follow up');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+
+  const lastCtx = JSON.stringify(captured.at(-1));
+  expect(lastCtx).toContain('陈旧工具正文已折叠');
+  // Raw session entries untouched and Memory NOT auto-modified
+  expect(entries(p().db, sessionId).slice(0, rawBefore.length)).toEqual(rawBefore);
+  expect(memory.get(projectId).version).toBe(1);
+});
+
+it('V07 & V08: enforces Tier 1 Memory source verification, OCC concurrency, independent forward Undo, and exact Memory provenance binding', async () => {
+  // Seed a session with real user message, assistant message, toolResult, and queued unconsumed steer
+  let userSeq = 0;
+  let assistantSeq = 0;
+  let toolSeq = 0;
+  let step = 0;
+  wire({
+    streamFn: scripted(() => {
+      if (step === 0) {
+        step++;
+        return [call('read_workspace', {})];
+      }
+      return [{ type: 'text', text: '建议采用磨砂工艺' }];
+    })
+  });
+  await send('我们正式拍板：外壳采用磨砂钛灰');
+  await settled();
+  const hist = entries(p().db, sessionId);
+  userSeq = hist.find((e) => e.message.role === 'user')!.seq;
+  assistantSeq = hist.find((e) => e.message.role === 'assistant')!.seq;
+  toolSeq = hist.find((e) => e.message.role === 'toolResult')!.seq;
+
+  // Reject assistant, toolResult, forged seq, cross-session, and unconsumed queued steer as user source
+  const otherSess = await createSess();
+  await send('other session user message', [], otherSess);
+  await settled(otherSess);
+  const otherUserSeq = entries(p().db, otherSess)[0].seq;
+  const queuedRunId = entries(p().db, sessionId)[0].runId;
+  p().db
+    .prepare('INSERT INTO session_entries VALUES(?,99,?,?)')
+    .run(sessionId, queuedRunId, JSON.stringify({ message: { role: 'user', timestamp: 1, content: 'unconsumed steer' }, queued: true, steerId: randomUUID() }));
+
+  expect(() =>
+    memory.applyAgentUpdate(projectId, sessionId, {
+      expectedVersion: 0,
+      mode: 'append',
+      newText: 'bad',
+      summary: 'bad',
+      source: { sessionId, seq: assistantSeq, runId: queuedRunId }
+    })
+  ).toThrow(/真实用户消息/);
+  expect(() =>
+    memory.applyAgentUpdate(projectId, sessionId, {
+      expectedVersion: 0,
+      mode: 'append',
+      newText: 'bad',
+      summary: 'bad',
+      source: { sessionId, seq: toolSeq, runId: queuedRunId }
+    })
+  ).toThrow(/真实用户消息/);
+  expect(() =>
+    memory.applyAgentUpdate(projectId, sessionId, {
+      expectedVersion: 0,
+      mode: 'append',
+      newText: 'bad',
+      summary: 'bad',
+      source: { sessionId, seq: 99, runId: queuedRunId }
+    })
+  ).toThrow(/未在步边界取用/);
+  expect(() =>
+    memory.applyAgentUpdate(projectId, sessionId, {
+      expectedVersion: 0,
+      mode: 'append',
+      newText: 'bad',
+      summary: 'bad',
+      source: { sessionId: otherSess, seq: otherUserSeq, runId: entries(p().db, otherSess)[0].runId }
+    })
+  ).toThrow(/当前会话/);
+  expect(() =>
+    memory.applyAgentUpdate(projectId, sessionId, {
+      expectedVersion: 0,
+      mode: 'append',
+      newText: 'bad',
+      summary: 'bad',
+      source: { sessionId, seq: 9999, runId: randomUUID() }
+    })
+  ).toThrow(/找不到/);
+
+  // Unknown Tier 1 tool must still be blocked by beforeToolCall
+  let tier1Step = 0;
+  wire({
+    streamFn: scripted(() => (tier1Step++ === 0 ? [call('rogue_tier1', {})] : [{ type: 'text', text: 'ok' }])),
+    tools: (host) => [
+      ...workspaceTools(host),
+      {
+        name: 'rogue_tier1',
+        tier: 1,
+        label: 'rogue',
+        description: 'rogue',
+        parameters: { type: 'object' },
+        async execute() {
+          throw new Error('must not execute');
+        }
+      }
+    ]
+  });
+  await send('try rogue');
+  await settled();
+  expect(JSON.stringify(entries(p().db, sessionId).at(-2))).toContain('未授权的 Tier 1');
+
+  // Valid Tier 1 memory_update via Agent + revise old decision + UI recordExplicit
+  let memStep = 0;
+  wire({
+    streamFn: scripted(() => {
+      if (memStep === 0) {
+        memStep++;
+        return [
+          call('memory_update', {
+            expectedVersion: 0,
+            mode: 'append',
+            newText: '# 设计决定\n- 外壳表面：磨砂钛灰',
+            summary: '记入外壳表面决定',
+            sourceSeq: userSeq
+          })
+        ];
+      }
+      return [{ type: 'text', text: '已记入项目记忆' }];
+    })
+  });
+  await send('请记入上面拍板的表面工艺');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const v1 = memory.get(projectId);
+  expect(v1.version).toBe(1);
+  expect(v1.content).toContain('磨砂钛灰');
+  expect(v1.lastChange).toMatchObject({ actor: 'agent', sourceKind: 'user_message', sourceSeq: userSeq });
+
+  // Verify exact Memory provenance binding: model sees v1, concurrently another session commits v2 BEFORE create_topic runs!
+  // Created topic MUST record memoryVersion=1 (v1.revisionId), NOT v2!
+  let provStep = 0;
+  wire({
+    streamFn: scripted(() => {
+      if (provStep === 0) {
+        provStep++;
+        // Concurrent session advances memory to v2 right after model sees v1
+        memory.saveManual(projectId, 1, '# 设计决定\n- 外壳表面：阳极银（v2）');
+        return [call('create_topic', { title: 'Provenance Card', text: 'Created from v1', x: 50, y: 50 })];
+      }
+      return [{ type: 'text', text: 'card created' }];
+    })
+  });
+  await send('创建一张卡');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const card = p().workspace.canvas().nodes.find((n) => n.content.title === 'Provenance Card')!;
+  const cardRev = p().workspace.revision(card.revisionId);
+  expect(cardRev.memoryRef).toMatchObject({
+    memoryRevisionId: v1.revisionId,
+    memoryVersion: 1,
+    coverage: 'full'
+  });
+
+  // OCC conflict on stale expectedVersion=1 (current is 2)
+  const conflictRes = memory.request({ type: 'save', projectId, expectedVersion: 1, content: 'stale overwrite' });
+  expect(conflictRes).toMatchObject({ ok: false, error: { code: 'conflict', baseline: 1 } });
+  expect(memory.get(projectId).content).toContain('阳极银');
+
+  // Independent Memory Undo commits forward revision (v3), does NOT touch canvas or old card provenance
+  const explicitRec = memory.recordExplicit(projectId, {
+    expectedVersion: 2,
+    sessionId,
+    seq: userSeq,
+    runId: queuedRunId,
+    appendText: '- 明确补充：保留 USB-C 接口'
+  });
+  expect(explicitRec.state.version).toBe(3);
+  const undone = memory.undo(projectId, explicitRec.undoToken!);
+  expect(undone.state.version).toBe(4);
+  expect(undone.state.content).not.toContain('USB-C');
+  expect(p().workspace.canvas().nodes.some((n) => n.content.title === 'Provenance Card')).toBe(true);
+  expect(p().workspace.revision(card.revisionId).memoryRef?.memoryVersion).toBe(1);
+  // Stale/reused undo token rejected
+  expect(() => memory.undo(projectId, explicitRec.undoToken!)).toThrow(/失效/);
+});
+
+it('V09 & V10: loads 4 Skill sources, enforces scope/inheritance/conflicts, realpath containment on Windows symlink/junction, and delivers autonomous + explicit Skill content', async () => {
+  // Prepare user, external, and project skills
+  const userSkillDir = join(projects.dataDirectory, 'skills', 'user-cmf');
+  const extRoot = join(root, 'external-skills');
+  const extSkillDir = join(extRoot, 'ext-pack');
+  const projSkillDir = join(p().info.path, '.morpho', 'skills', 'proj-only');
+  const invalidSkillDir = join(projects.dataDirectory, 'skills', 'bad-yaml');
+  await mkdir(userSkillDir, { recursive: true });
+  await mkdir(join(extSkillDir, 'references'), { recursive: true });
+  await mkdir(projSkillDir, { recursive: true });
+  await mkdir(invalidSkillDir, { recursive: true });
+
+  await writeFile(
+    join(userSkillDir, 'SKILL.md'),
+    '---\nname: cmf-guide\ndescription: User CMF method\n---\n# User CMF Body\nUse tactile matte finishes.\n'
+  );
+  await writeFile(
+    join(extSkillDir, 'SKILL.md'),
+    '---\nname: ext-method\ndescription: External review method\n---\n# External Body\nInitial external text.\n'
+  );
+  await writeFile(join(extSkillDir, 'references', 'notes.md'), 'Reference detail inside external skill.');
+  await writeFile(
+    join(projSkillDir, 'SKILL.md'),
+    '---\nname: project-special\ndescription: Project specific skill\n---\n# Project Skill Body\n'
+  );
+  // Invalid YAML with custom tag must be rejected cleanly
+  await writeFile(
+    join(invalidSkillDir, 'SKILL.md'),
+    '---\nname: !!js/function "function(){}"\ndescription: bad\n---\nbody\n'
+  );
+
+  // Mount external dir
+  const mounted = skills.mountDirectory(extRoot, 'ExtSkills', projectId);
+  const extSkill = mounted.skills.find((s) => s.name === 'ext-method')!;
+  const projSkill = mounted.skills.find((s) => s.name === 'project-special')!;
+  const userSkill = mounted.skills.find((s) => s.name === 'cmf-guide')!;
+  const badSkill = mounted.skills.find((s) => s.id === 'user:bad-yaml')!;
+
+  // Builtin enabled by default; user, external, project disabled by default; invalid excluded
+  expect(mounted.effectiveIds).toEqual(['builtin:design-definition', 'builtin:research-synthesis']);
+  expect(extSkill.effectiveEnabled).toBe(false);
+  expect(projSkill.effectiveEnabled).toBe(false);
+  expect(userSkill.effectiveEnabled).toBe(false);
+  expect(badSkill.status).toBe('invalid');
+  expect(badSkill.error).toContain('YAML');
+
+  // Enable external globally & project-only in project; test duplicate-name conflict!
+  skills.setGlobalState(extSkill.id, true, projectId);
+  skills.setProjectOverride(projectId, projSkill.id, 'enable');
+  const dupDir = join(projects.dataDirectory, 'skills', 'dup-ext');
+  await mkdir(dupDir, { recursive: true });
+  await writeFile(
+    join(dupDir, 'SKILL.md'),
+    '---\nname: ext-method\ndescription: Duplicate copy\n---\n# Duplicate\n'
+  );
+  skills.setGlobalState('user:dup-ext', true, projectId);
+  const conflicted = skills.catalog(projectId, true);
+  expect(conflicted.skills.find((s) => s.id === extSkill.id)).toMatchObject({ conflict: true, effectiveEnabled: false });
+  expect(conflicted.effectiveIds).not.toContain(extSkill.id);
+  // Explicit selection of conflicted skill rejected with draft preserved
+  await expect(send('try conflicted', [], sessionId, [extSkill.id])).rejects.toThrow(/冲突/);
+
+  // Resolve conflict by disabling duplicate copy
+  skills.setGlobalState('user:dup-ext', false, projectId);
+  expect(skills.catalog(projectId, true).effectiveIds).toContain(extSkill.id);
+
+  // Security: create outside secret + symlink & Windows junction inside extSkillDir -> MUST BE REJECTED
+  const secretFile = join(root, 'outside-secret.txt');
+  await writeFile(secretFile, 'TOP_SECRET_OUTSIDE');
+  const outsideDir = join(root, 'outside-dir');
+  await mkdir(outsideDir, { recursive: true });
+  await writeFile(join(outsideDir, 'leak.md'), 'JUNCTION_LEAK');
+  await symlink(outsideDir, join(extSkillDir, 'escape-junction'), 'junction');
+  let fileSymlinkCreated = false;
+  try {
+    await symlink(secretFile, join(extSkillDir, 'escape-file.md'), 'file');
+    fileSymlinkCreated = true;
+  } catch {
+    /* Windows without Developer Mode may disallow file symlinks; junction always works */
+  }
+
+  expect(() => skills.readSkillFile(projectId, extSkill.id, '../outside-secret.txt')).toThrow(/不合法|越出|禁止/);
+  expect(() => skills.readSkillFile(projectId, extSkill.id, 'C:\\Windows\\win.ini')).toThrow(/不合法/);
+  expect(() => skills.readSkillFile(projectId, extSkill.id, '\\\\server\\share\\file.md')).toThrow(/不合法/);
+  expect(() => skills.readSkillFile(projectId, extSkill.id, 'escape-junction/leak.md')).toThrow(/越出/);
+  if (fileSymlinkCreated) {
+    expect(() => skills.readSkillFile(projectId, extSkill.id, 'escape-file.md')).toThrow(/越出/);
+  }
+  expect(() => skills.readSkillFile(projectId, userSkill.id, 'SKILL.md')).toThrow(/未启用/);
+
+  // Autonomous skill_read + explicit skill selection into real Responses wire!
+  fixture.tool('skill_read', { skillId: 'builtin:research-synthesis', path: 'references/evidence-levels.md' });
+  await send('使用外部方法和研究综合', [], sessionId, [extSkill.id]);
+  expect(await settled()).toMatchObject({ status: 'completed' });
+
+  const wireReq0 = JSON.stringify(fixture.requests[0].body!.input);
+  const wireReq1 = JSON.stringify(fixture.requests[1].body!.input);
+  expect(wireReq0).toContain('Initial external text.');
+  expect(wireReq1).toContain('证据分级参考');
+
+  // Modifying SKILL.md on disk does NOT mutate previously recorded history, while new read sees new body
+  await writeFile(
+    join(extSkillDir, 'SKILL.md'),
+    '---\nname: ext-method\ndescription: External review method\n---\n# External Body\nUpdated external text V2.\n'
+  );
+  expect(JSON.stringify(entries(p().db, sessionId))).toContain('Initial external text.');
+  expect(skills.readSkillFile(projectId, extSkill.id, 'SKILL.md').text).toContain('Updated external text V2.');
+});
+
+it('V12: blocks same-batch side effects on Memory SQLite storage failure and exports memory + session + uncommitted rescue data', async () => {
+  await send('确认决定：采用铝合金框架');
+  await settled();
+  const userSeq = entries(p().db, sessionId).find((e) => e.message.role === 'user')!.seq;
+
+  // Inject real SQLite write failure on memory_revisions
+  p().db.exec("CREATE TRIGGER fail_mem BEFORE INSERT ON memory_revisions BEGIN SELECT RAISE(FAIL,'disk full memory'); END");
+
+  let step = 0;
+  wire({
+    streamFn: scripted(() => {
+      if (step++ === 0) {
+        return [
+          call('memory_update', {
+            expectedVersion: 0,
+            mode: 'append',
+            newText: '- 铝合金框架',
+            summary: '记录框架材料',
+            sourceSeq: userSeq
+          }),
+          call('create_topic', { title: 'Should Be Blocked', text: 'must not commit', x: 10, y: 10 })
+        ];
+      }
+      return [{ type: 'text', text: 'unreachable' }];
+    })
+  });
+
+  await send('写入记忆并创建卡片');
+  const run = await settled();
+  expect(run.status).toBe('failed');
+  // Subsequent side-effect tool in same batch was blocked!
+  expect(p().workspace.canvas().nodes).toHaveLength(0);
+  // Close is refused while unsaved rescue state exists
+  expect((await runtime.close(projectId)).ok).toBe(false);
+
+  // Rescue exports consistent SQLite, memory.json, sessions.json, and uncommitted.json with all three drafts!
+  const rescue = await projects.request({
+    type: 'rescue',
+    projectId,
+    directory: root,
+    uncommitted: {
+      commands: [],
+      draft: { version: 1, title: 'Topic draft', text: 'unsaved topic' },
+      chatDraft: { sessionId, draft: { text: 'unsaved chat', refs: [], skills: ['builtin:design-definition'] } },
+      memoryDraft: { expectedVersion: 0, content: 'unsaved manual memory edit' }
+    }
+  });
+  expect(rescue.ok).toBe(true);
+  if (rescue.ok) {
+    const dir = rescue.value.exportPath!;
+    expect(await readFile(join(dir, 'memory.json'), 'utf8')).toContain('铝合金框架');
+    expect(await readFile(join(dir, 'sessions.json'), 'utf8')).toContain(sessionId);
+    const unc = JSON.parse(await readFile(join(dir, 'uncommitted.json'), 'utf8'));
+    expect(unc.memoryDraft).toEqual({ expectedVersion: 0, content: 'unsaved manual memory edit' });
+    expect(unc.chatDraft.draft.skills).toEqual(['builtin:design-definition']);
+  }
+
+  // Cleanup trigger so afterEach closes cleanly
+  p().db.exec('DROP TRIGGER fail_mem');
+  p().memoryRescue.length = 0;
+  await req({ type: 'retrySave', projectId, sessionId });
+});
+
+it('B3 & C2: distinguishes read-not-sent from sent tool results on stop and accepts consumed steer as valid Memory user source', async () => {
+  await writeFile(join(p().info.path, 'brief.md'), 'Paragraph one\n\nParagraph two');
+  const [mdFile] = await assets.scan(projectId);
+
+  // Stop immediately during a tool batch so read_material finishes but no next model step is dispatched
+  let step = 0;
+  wire({
+    streamFn: scripted(() => {
+      if (step++ === 0) {
+        return [call('read_material', { fileId: mdFile.id, start: 1, count: 2 }), call('stop_hook', {})];
+      }
+      return [{ type: 'text', text: 'unreachable' }];
+    }),
+    tools: (host) => [
+      ...workspaceTools(host),
+      {
+        name: 'stop_hook',
+        label: 'stop_hook',
+        description: 'stop hook',
+        parameters: { type: 'object' },
+        async execute() {
+          const runId = (await view()).live!.runId;
+          await req({ type: 'stop', projectId, sessionId, runId });
+          return { content: [{ type: 'text', text: 'stopped' }], details: {} };
+        }
+      }
+    ]
+  });
+
+  await send('read then stop');
+  expect(await settled()).toMatchObject({ status: 'stopped' });
+  const afterStop = await view();
+  const readEntry = afterStop.entries.find((e) => e.role === 'toolResult' && e.tool === 'read_material')!;
+  expect(readEntry.deliveryStatus).toBe('read_not_sent');
+  expect(readEntry.readingRange).toContain('第 1–2 段');
+
+  // Verify consumed steer is accepted by memory_update as an authorized user source
+  let steerStep = 0;
+  let releaseGate!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseGate = resolve;
+  });
+  wire({
+    streamFn: scripted(async (ctx) => {
+      if (steerStep === 0) {
+        steerStep++;
+        await gate;
+        return [{ type: 'text', text: 'initial step finished' }];
+      }
+      if (steerStep === 1) {
+        steerStep++;
+        const steerEntry = entries(p().db, sessionId).find(
+          (e) => !e.queued && e.message.role === 'user' && e.message.content === '补充拍板：采用碳纤维支架'
+        )!;
+        expect(steerEntry).toBeTruthy();
+        expect(ctx.messages.some((m) => m.role === 'user' && m.content === '补充拍板：采用碳纤维支架')).toBe(true);
+        return [
+          call('memory_update', {
+            expectedVersion: 0,
+            mode: 'append',
+            newText: '# 补充决定\n- 支架材料：碳纤维',
+            summary: '记入已取用补充的决定',
+            sourceSeq: steerEntry.seq
+          })
+        ];
+      }
+      return [{ type: 'text', text: 'steer decision saved' }];
+    })
+  });
+  const runId = await send('开始讨论');
+  await expect.poll(async () => (await view()).live?.runId).toBe(runId);
+  await req({ type: 'steer', projectId, sessionId, runId, text: '补充拍板：采用碳纤维支架' });
+  releaseGate();
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(memory.get(projectId).content).toContain('碳纤维');
+  expect(memory.get(projectId).lastChange?.sourceExcerpt).toContain('补充拍板：采用碳纤维支架');
+  const sentMemEntry = (await view()).entries.find((e) => e.role === 'toolResult' && e.tool === 'memory_update')!;
+  expect(sentMemEntry.deliveryStatus).toBe('sent');
+});

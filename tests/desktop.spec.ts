@@ -154,8 +154,8 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
 
     expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({
       node: 'undefined', process: 'undefined', ipc: 'undefined',
-      keys: ['asset', 'chooseDirectory', 'credential', 'getRuntime', 'getState', 'importDroppedFiles', 'importFiles',
-        'model', 'onDiagnostic', 'onFlush', 'onProjectChange', 'onSession', 'onState', 'openExternal', 'pasteClipboard', 'project', 'reconnect', 'session']
+      keys: ['asset', 'chooseDirectory', 'credential', 'exportMemoryMarkdown', 'getRuntime', 'getState', 'importDroppedFiles', 'importFiles',
+        'memory', 'model', 'mountSkillDirectory', 'onDiagnostic', 'onFlush', 'onMemoryChange', 'onProjectChange', 'onSession', 'onState', 'openExternal', 'pasteClipboard', 'preferences', 'project', 'reconnect', 'session', 'skills']
     });
     const privateFile = join(profile, 'private-fixture.txt');
     await writeFile(privateFile, 'must-not-be-readable-from-renderer');

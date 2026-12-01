@@ -25,7 +25,7 @@ npm.cmd run dev
 
 ## 宿主诊断与边界
 
-- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`asset/importFiles` 及 PM-04 新增的 `importDroppedFiles/pasteClipboard/openExternal`；不暴露原始 Electron、通用文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe，目录须经系统选择或真实项目索引授权，外部链接仅允许 `http(s):`。
+- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`asset/importFiles`、PM-04 新增的 `importDroppedFiles/pasteClipboard/openExternal` 及 PM-07 新增的 `preferences/memory/exportMemoryMarkdown/onMemoryChange/skills/mountSkillDirectory`；不暴露原始 Electron、通用文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe，目录、外部 Skill 目录挂载与 Markdown 导出路径均须经系统对话框或真实项目索引授权，外部链接仅允许 `http(s):`。
 - PM-05 增加 `model/credential/onDiagnostic`，用于业务配置、可信凭证窗口和按诊断 ID 订阅。启动诊断后以事件通报结果，推理上限 45 秒，获取模型列表上限 25 秒。
 - 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、普通请求 5 秒超时，PM-03 资料请求 300 秒、PDF worker 240 秒，启动握手上限 15 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。异常会在 Main 日志中明确报告。
@@ -238,4 +238,25 @@ PM-06 已通过网页端最终复审（accepted）及 V01–V13 离线验收。�
 | V03、V05、V09、V11 | `tests/model-access.spec.ts` 的 PM-06 场景在 built / packaged 工作台内通过本地 fixture 创建、编辑和移动主题卡，验证画布、SQLite、撤销重做、流式输出、草稿校验失败时停止、截断终态、后台会话及重开。`tests/workbench.spec.ts` 验证同次导出包含主题卡编辑和带显式引用的未落盘 AI 草稿。 |
 | V13 | Windows Quality CI 通过 `npm ci`、lint、typecheck、78 项 Vitest、dev E2E 1 项、生产构建、built E2E 11 项、Windows 打包及 packaged E2E 11 项。提交前执行 `git diff --check`。 |
 
-上表使用合成凭证与回环服务。PM-05 V08 实测与定点修复已通过网页端最终复审（accepted，见上方 V08 实测记录）。I1 仍依赖 PM-07～09。
+上表使用合成凭证与回环服务。PM-05 V08 实测与定点修复已通过网页端最终复审（accepted，见上方 V08 实测记录）。I1 仍依赖 PM-07 复审及 PM-08/09。
+
+## PM-07 Context、连续记忆与 Skill 验证
+
+状态：已在任务分支 `codex/pm-07-context-memory-skills` 完成离线及本地宿主验收，待网页端复审（尚未 accepted，未合入 `main`）。本轮使用隔离 fixture、合成凭证、scripted stream 与本地 Responses 回环服务，未修改现有用户模型配置或凭证，未调用真实付费接口。服务边界见[当前 Runtime 服务](../architecture/runtime-services.md)。
+
+真实工作台入口：「模型设置」内编辑全局自定义指令与全局 Skills（含挂载/解除外部目录与刷新）；工作台顶栏「项目设置」编辑项目概况、项目指令及项目级 Skill 覆写（继承/启用/停用）；「问 AI」顶栏打开「项目记忆」查看/整体编辑（含 OCC 冲突对比）/导出 Markdown/独立撤销，消息流支持显式「记入记忆」、读取范围与「已送达模型 / 已读取，尚未送达」状态及 Skill 标记；输入区支持多图用途标签与显式选用有效 Skill，工具读取时对应画布节点呼吸高亮。
+
+| 验收 | 可复现证据 |
+| --- | --- |
+| V01 | `src/backend/agent/pm07.test.ts` 构造真实 Schema 4 项目（含会话、检查点、草稿、资产、画布与视图）迁至 Schema 5，`foreign_key_check` 为空，旧 `model-config.json` 未改，Memory 初始唯一为空；现有 Schema 1/2/3 迁移回归全通过。 |
+| V02–V03 | 本地 Responses 回环实测三段式 wire payload：前缀逐字节稳定、动态尾部不跨步累积、不串他会话；并发改画布/记忆后下一步并存冻结旧版本与最新差异；全局/项目指令保存重开有效且项目优先；E2E 验证单击画布不自动注入。 |
+| V04 | `list_workspace` 发现超最近 20 项对象；真实读取 PDF 指定页/扫描页像素、Markdown 段落、普通与固定历史；未接入 `.docx` 与链接未联网均如实说明；主动读取修订可绑定 `create_topic` 来源。 |
+| V05 | 1000×600 双色图实测 `overview`（512px）、`detail`（1000px）、`region` 裁切（解码绿区 RGB）、可选图片用途标签及原生/兼容双 tool-image 路径；改写普通源文件后重放如实标注不可重放；运行中切无视觉模型拦截。 |
+| V06 | 紧预算下分级折叠较早像素与陈旧大块工具正文，保留原始 `session_entries`、call/result 配对且不自动写 Memory；显式输入/Skill 超限保留草稿并明示数量与预算。 |
+| V07–V08 | Tier 1 `memory_update` 校验真实非 `queued` 用户来源（含已取用 `steer`），拒绝助手/工具/未取用补充/跨会话/伪造来源及未知 Tier 1 工具；手工/多会话 OCC 拒绝旧版；独立前向撤销不改画布栈或旧产物；并发推进 Memory 时新建主题卡准确绑定模型实际所见版本。 |
+| V09–V10 | 四类 Skill 来源（内置 `resources/skills`、用户、挂载外部目录、项目 `.morpho/skills`）、YAML 1.2 安全解析拒绝自定义标签、默认停用与项目覆写、同名冲突排除及刷新；自主 `skill_read` 与显式选用进入真实 wire payload；拒绝 `..`/绝对路径/盘符/UNC/符号链接及 Windows junction 逃逸；改写文件不篡改旧历史。 |
+| V11 | `tests/pm07-context-memory-skills.spec.ts` 在 built 与 packaged Windows exe 验证完整工作台闭环、内置资源打包可读及 IPC 路径边界（未授权 `mount` / 直接 `exportMarkdown` 被拒）。 |
+| V12 | 真实 SQLite trigger 注入 `memory_revisions` 写失败，验证 fatal-stop 阻断同批 `create_topic`、拒绝静默关闭，并导出 `memory.json`、`sessions.json`、`uncommitted.json`（含 `draft`/`chatDraft`/`memoryDraft`）与一致库；PM-06 回归全保留。 |
+| V13 | 本地执行 `lint`、`typecheck`、87 项 Vitest、dev E2E 1 项、`build`、built E2E 12 项、`package`、packaged E2E 12 项、`git diff --check` 及远端 Windows Quality CI。 |
+
+剩余限制：未实施 PM-08 真实付费生图/Tier 2 提交、PM-09 Agent Lab 抓包入口、PM-13–17 完整阅读器/全文搜索/设置与 Skill 管理页；本轮未调用真实外部推理端点，工业设计 Prompt/Skill 实际设计质量效果留待 PM-09/23 实测。

@@ -1,39 +1,38 @@
-# 当前 Agent Runtime 与 Session 服务
+# 当前 Agent Runtime、Context、记忆与 Skill 服务
 
-PM-06 已通过网页端最终复审（accepted）及 V01–V13 离线验收。验收依据为[固定实现 `bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69)和 [Windows Quality CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089)。
+PM-06 已通过网页端最终复审（accepted，[`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69) / [CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089)）。PM-07 在同一 Pi 1.6.1 原生 Runtime 上补齐三段式 Context、按需资料与像素读取、连续项目记忆、有效 Skill 作用域与显式选用，当前处于已实施、待网页端复审状态。
 
-PM-06 在 Electron utilityProcess 内运行。纯 Node 入口是 `src/backend/agent/runtime.ts` 的 `AgentRuntime(projects, assets, models, emit, options?)`。每次受理创建一个 Pi Core 1.6.1 `Agent`，启动一次 `prompt`，由 Pi 执行顺序模型—工具循环。PM-09 可直接 import 此类并通过构造参数提供 StreamFn 和受控工具目录。桌面 IPC 只接受业务请求。
+纯 Node 入口仍为 `src/backend/agent/runtime.ts` 的 `AgentRuntime(projects, assets, models, emit, options?)`，并通过 `options` 共享纯 Node `AppPreferencesService`、`MemoryService` 与 `SkillService`。PM-09 可直接 import 同一内核并注入 `streamFn` 与工具集，无第二套执行循环。
 
-## 接口与所有权
+## 服务与 Schema 5 所有权
 
-| 入口 | 行为 |
+Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`project_settings`（项目概况与项目指令，含 `row_version` OCC）、`project_skill_overrides`（项目级 Skill `inherit/enable/disable`）、`memory_revisions`（不可变记忆修订与来源存根）、`memory_state`（唯一当前指针与 OCC `row_version`）、`revision_memory_refs`（产物修订实际带入的记忆版本/覆盖范围，不可变触发器保护）、`run_deliveries`（单次 Run 实际送达模型的最大消息序号及记忆送达范围）。全局自定义指令与 Skill 全局配置/外部挂载目录存于应用数据目录 `preferences.json`，独立于 `model-config.json` 与安全凭证。
+
+| 入口 | 行为与边界 |
 | --- | --- |
-| `request({type:'list'/'create'/'select'/'get', ...})` | 查询或选择本项目会话。首次进入工作台时建立默认会话。get 返回可显示的历史、Run 终态、检查点、保存告警与当前流式快照。 |
-| `draft / settings / send` | 独立保存草稿、显式引用、可选模型 ID 与思考档位。受理时在同一短事务中插入 running Run、用户输入及冻结引用，并清空该会话草稿。send 返回 runId。 |
-| `steer / stop` | 指定 projectId、sessionId 和 runId。补充先入库，在 Pi 取用时追加用户消息。未取用的补充在会话内显示。停止独立于草稿保存，保留未发送草稿，等待已开始的工具结算。 |
-| `compact / retrySave / activity` | 手动压缩、重试本地会话记录、查询项目活动数。切换项目或会话继续后台执行。 |
-| `window.morpho.onSession` | 文本、思考、工具进度和语义更新携带所属 Run。项目级保存告警带原 Session ID。返回面板时通过查询重建视图。 |
+| `AgentRuntime.request` / `window.morpho.session` | 沿用 `list/create/select/get/draft/settings/send/steer/stop/compact/retrySave/activity`。`ChatDraft` 可选 `skills`（最多 8 项），发送前校验有效性/冲突与预算，失败保留草稿。 |
+| `AppPreferencesService` / `window.morpho.preferences` | 读写 `globalInstructions`（默认空）及项目 `overview`/`instructions`（OCC 保护）。全局指令不写入项目备份或 Memory。 |
+| `MemoryService` / `window.morpho.memory` | 单份连续 Markdown 文档的读取、手工整篇保存（OCC）、UI 显式记入（校验消息身份）、Agent Tier 1 局部更新（`append/replace/remove`，要求唯一 `targetText`）、独立进程内前向撤销（不触碰画布 Ctrl+Z 栈，遇后续新版拒绝覆盖）及经 Main 原生对话框的只读 Markdown 导出（`exportMemoryMarkdown`）。 |
+| `SkillService` / `window.morpho.skills` | 四类来源：内置只读 `resources/skills`（打包经 `extraResources` 位于 `resources/skills`）、`<dataDir>/skills`、经 Main 原生对话框挂载的外部目录（`mountSkillDirectory`）、`<project>/.morpho/skills`。安全 YAML 1.2 解析拒绝自定义标签；内置默认启用、非内置与项目专属默认停用；同名启用的副本标记冲突并排除出有效 L1。 |
+| `window.morpho.onSession` / `onMemoryChange` | 增量文本、思考、工具进度、画布对象读取呼吸事件（`reading`）、记忆更新轻回执（`memory`）及保存告警均按 `projectId/sessionId/runId` 隔离。 |
 
-Schema 4 在原项目连接中增加 `sessions`、`runs`、`session_entries`、`compaction_checkpoints`。每项目至多一个选定会话，每会话至多一个 running Run。消息按复合主键 `(sessionId,seq)` 排序，以复合外键绑定同一 Session 的 Run。消息和检查点均追加写入。网络等待期间不持有 SQLite 事务。
+## 三段式 Context、预算与真实送达
 
-## 每次模型请求
+1. **稳定前缀（Segment 1）**：Core System Prompt（角色、产出落点、诚实边界与不可信资料约束）+ 固定顺序的 11 个 Zod v4 工具声明 + 当前项目有效非冲突 L1 Skill 目录（`id/name/description` 固定排序）。配置不变时前缀逐字节稳定；仅在有效 Skill 集合变化时刷新。
+2. **会话轨迹（Segment 2）**：最新 `CompactionCheckpoint` 及其后的有效消息与配对 `toolCall`/`toolResult`。原 `session_entries` 不可变。
+3. **动态尾部（Segment 3）**：每步由 `transformContext` 现算瞬态投影，绝不持久化或跨步累积。包含实时项目概况/对象与摆放前 20 项及总数提示、项目指令（优先）与全局指令、当前权威项目记忆（附 `memoryRevisionId/memoryVersion/coverage/deliveredChars/totalChars`）、本轮冻结引用与最新 head 的差异标注、本会话可引用的真实用户消息 `seq` 列表及预算折叠说明。
 
-- Pi 系统消息携带 Core Prompt 与真实工具定义。轨迹取最新检查点和之后的消息。请求尾部加入最多 20 个活动对象、20 个摆放的实时标识和版本，以及当前输入的冻结引用。
-- 后端以实际对象、修订、摆放和资产关系核验输入。主题卡、链接提供修订文本。显式文档通过 PM-03 冻结为稳定附件，按需读取 PDF 页或 Markdown 段落。图片使用稳定资产派生的 512 边长以内 PNG，扫描页可读取真实页图。持久历史保存实际有界文本以及像素的 assetId、variant、page。冻结句柄完成附件发布后即释放。
-- 本轮显式图片在受理前检查模型能力，当前请求所需页图及工具图像继续走严格能力检查。有效历史经过压缩选择后，视觉模型从原冻结资产回放像素，纯文本模型收到真实历史文字、稳定资产引用与像素未重新送达的说明。摘要也标明纳入该次压缩的历史图像引用及像素送达情况。
-- 第一个请求使用受理时解析的配置，其后每步重新解析会话模型、思考档位、凭证及路由。PM-05 adapter 实时转递原生事件，验证 Responses 终止后才交付最终助手消息，实际 usage 单独记录。错误仅保留安全分类。每 Run 最多 12 次对话请求和 48 次工具调用，每次对话请求限时 60 秒。
-- 输入估算使用序列化 UTF-8 字节数的一半，图片另计每张 1600 tokens。预留档案输出预算（上限 4096）。实际请求超过可用输入的 72% 时尝试压缩较早完整轮次，保留最近完整轨迹与待确认边界。摘要请求选辅助档案，缺省沿用会话模型，限时 45 秒、至多 2048 输出 tokens。有效摘要和覆盖范围提交后才更新后续前缀。原历史保留。
+- **分级预算与能力护栏**：先折叠较早轮次的历史像素，再折叠陈旧大块工具正文（>800 字符，保留原 `seq`、范围与 ID，不改 SQLite、不拆 call/result 对），随后按需裁剪动态记忆送达并如实标记 `partial`/`omitted`，再触发有界自动压缩；当前显式输入或显式选用 Skill 仍超限时直接拒绝并保留草稿。纯文本续聊沿用带图历史文字与引用；本轮含显式图片或运行中已产生图像观察时，切至无视觉模型立即以 `vision-required` 阻断。
+- **诚实送达状态**：`streamFn` 在实际发出模型请求前更新 `run_deliveries.delivered_through_seq`。UI 据此区分工具结果「已送达模型」与「已读取，尚未送达」（如停止、预算拦截或保存失败后未发出下一步请求）。
 
-## 工具与停止边界
+## 工具、Tier 1 授权与 PM-08/09 接口
 
-`workspaceTools` 注册 read_workspace、read_object、read_material、create_topic、edit_topic、layout_canvas。工具以 Zod 校验执行参数并生成 draft-7 输入 Schema。模型通过 content 收到实际范围、对象标识与冲突，details 为工作台保存定位、撤销和范围信息。
+`workspaceTools` 固定顺序注册 11 个工具：`list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（链接附未联网说明）、`read_material`（项目内 PDF 页/扫描页图与 Markdown 段落，支持 `assetId/fileId/objectId`，本轮冻结引用优先，未接入格式如实拒读）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
 
-创建与初始放置、成组布局均使用一个 Workspace batch。编辑按观察到的修订及对象版本写入，移动使用独立摆放版本，保留原引用。共享命令 COMMIT 后通知现有画布，工作台使用原有撤销栈。固定历史只读。
+- **Tier 1 记忆授权**：`beforeToolCall` 仅放行 `memory_update`，未知 Tier 1 仍拒；后端核验 `sourceSeq` 为当前项目、当前会话中真实且非 `queued` 的 `role='user'` 消息（含已取用 `steer`），拒绝助手、工具、未取用补充、伪造或跨会话来源。`memory_update` 遇 SQLite 存储故障立即触发 fatal-stop 阻断同批后续副作用，未落盘内容随 `memory.json`、`sessions.json` 与 `uncommitted.json.memoryDraft` 一并抢救。
+- **PM-08 / PM-09 消费面**：
+  - `ExplicitAiRef.purpose` / `FrozenInput.purpose`：多图用途标签随输入冻结。
+  - `MemoryProvenance`（`memoryRevisionId/memoryVersion/coverage/deliveredChars/totalChars/sessionId/runId`）：随每步模型请求记录并在 `create_topic`/`edit_topic` 事务内写入不可变 `revision_memory_refs`，记录模型实际看到的版本（不被并发新版漂移），供 PM-08 `ImageService` 直接复用。
+  - `AgentRuntime` 构造选项 `streamFn`/`tools`/`preferences`/`memory`/`skills` 供 PM-09 无 UI 离线与实测同核直连。
 
-Pi 等待 message_end 订阅完成，随后才进入工具。写工具在提交前检查宿主归属和停止原因。Tier 2 在 beforeToolCall 进入 awaiting_approval，同批后续调用产生未执行结果。Tier 1 由宿主拒绝直到 PM-07 提供授权语义。普通参数错误和 OCC 冲突可作为工具结果继续。取消、致命保存失败和待确认经 finishTurn 结束。当模型流尚在途时 Stop 同时中断出站与 Pi。当前生产工具全部为 Tier 0。
-
-Responses 因 `max_output_tokens` 返回 `incomplete` 时，adapter 保留 Pi 的 `length` 终止、已到达的文本及服务商报告用量。Pi 为同一回复中的工具调用生成未执行结果。`finishTurn` 以 `failed` 和输出上限原因结束 Run。
-
-正常关闭项目在 ProjectService 串行入口外等待运行结束。重开将残留 running 改为 interrupted，给未配对调用追加「可能已提交，先核对工作台」的结果。保存故障保留内存中的记录供本地保存重试或抢救导出。抢救目录内的 sessions.json 和一致 SQLite 副本分别保留可得的未落盘数据和已提交数据。重试本地保存只补记录。
-
-操作与验收入口见[运行手册](../operations/runbook.md#pm-06-runtime-与-session-验证)。
+操作与验收入口见[运行手册](../operations/runbook.md#pm-07-context连续记忆与-skill-验证)。

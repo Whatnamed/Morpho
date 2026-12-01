@@ -41,7 +41,7 @@ it('migrates the accepted PM-02 Schema 1 with identity, revisions, asset links a
  db.exec(await readFile('tests/fixtures/pm02-schema1.sql','utf8'));db.exec(`PRAGMA application_id=${applicationId};PRAGMA user_version=1`);
  db.prepare('INSERT INTO project VALUES (?,?)').run(project,'Old');db.prepare('INSERT INTO assets VALUES (?,?,?,?,?,?)').run(asset,'sources/old.md','user_file','text/markdown',3,'0'.repeat(64));
  db.exec('BEGIN');db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(revision,object,JSON.stringify({version:1,title:'Old card',text:'kept'}));db.prepare('INSERT INTO revision_assets VALUES (?,?,?)').run(revision,asset,'original');db.prepare('INSERT INTO objects VALUES (?,?,?,1,1)').run(object,'document',revision);db.prepare('INSERT INTO instances VALUES (?,?,?,?,1,0)').run(instance,object,revision,JSON.stringify({x:10,y:20,width:200,height:100,order:0}));db.exec('COMMIT');db.close();
- expect(await projects.request({type:'open',path:old})).toMatchObject({ok:true,value:{project:{id:project,schemaVersion:4}}});
+ expect(await projects.request({type:'open',path:old})).toMatchObject({ok:true,value:{project:{id:project,schemaVersion:5}}});
  const state=await projects.request({type:'workspace',projectId:project});expect(state).toMatchObject({ok:true,value:{workspace:{objects:[{id:object}],revisions:[{id:revision,assets:[{assetId:asset}]}],instances:[{id:instance,fixedRevisionId:revision}],assets:[{id:asset}]}}});
  expect(projects.context(project).db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
@@ -54,7 +54,7 @@ it('migrates accepted PM-03 Schema 2 to current schema keeping files, metadata, 
  db.prepare('INSERT INTO asset_metadata VALUES (?,?,?,?)').run(asset,JSON.stringify({mime:'image/jpeg',width:1200,height:800}),100,100);
  db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?)').run(fileId,'sources/photo.jpg','photo.jpg','jpg',128,100,'available',asset);
  db.exec('BEGIN');db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(revision,object,JSON.stringify({version:1,title:'photo.jpg',text:''}));db.prepare('INSERT INTO revision_assets VALUES (?,?,?)').run(revision,asset,'original');db.prepare('INSERT INTO objects VALUES (?,?,?,1,1)').run(object,'image',revision);db.prepare('INSERT INTO instances VALUES (?,?,?,?,1,0)').run(instance,object,revision,JSON.stringify({x:10,y:20,width:320,height:213,order:0}));db.exec('COMMIT');db.close();
- expect(await projects.request({type:'open',path:old})).toMatchObject({ok:true,value:{project:{id:project,schemaVersion:4}}});
+ expect(await projects.request({type:'open',path:old})).toMatchObject({ok:true,value:{project:{id:project,schemaVersion:5}}});
  const canvas=await projects.request({type:'canvas',projectId:project});
  expect(canvas).toMatchObject({ok:true,value:{canvas:{viewState:null,nodes:[{instanceId:instance,objectId:object,fixedRevisionId:revision,primaryAsset:{id:asset,width:1200,height:800},primaryFile:null}]}}});
  expect(projects.context(project).db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
