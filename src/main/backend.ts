@@ -5,8 +5,11 @@ import { utilityProcess, type UtilityProcess } from 'electron';
 import hostPath from '../backend/entry/host?modulePath';
 import { ConnectionState, HostMessage, HostRequest, RuntimeInfo } from '../shared/contracts';
 import { ProjectRequest, ProjectResult } from '../shared/projects';
+import { type HostCapability, type HostCapabilityResult, ModelRequest, ModelResult } from '../shared/model-config';
 
 export class Backend extends EventEmitter {
+  constructor(private readonly capability: (input: HostCapability) => Promise<HostCapabilityResult> = async () => ({ kind: 'unavailable' })) { super(); }
+
   state: ConnectionState = { status: 'disconnected', message: '后端未连接' };
   private child?: UtilityProcess;
   private connecting?: Promise<void>;
@@ -33,7 +36,10 @@ export class Backend extends EventEmitter {
     this.change({ status: 'connecting', message: '正在连接后端' });
     try {
       await new Promise<void>((resolve, reject) => {
-        const child = utilityProcess.fork(hostPath, process.argv.includes('--compatibility-probe') ? ['--compatibility-probe'] : [], { serviceName: 'Morpho Backend' });
+        const env = { ...process.env };
+        for (const name of Object.keys(env)) if (name.toUpperCase().startsWith('OPENAI_')) delete env[name];
+        env.OPENAI_LOG = 'off';
+        const child = utilityProcess.fork(hostPath, process.argv.includes('--compatibility-probe') ? ['--compatibility-probe'] : [], { serviceName: 'Morpho Backend', env });
         this.child = child;
         const timer = setTimeout(() => fail('Backend startup timed out'), 15_000);
         const fail = (message: string) => {
@@ -56,6 +62,14 @@ export class Backend extends EventEmitter {
             fail(message.error);
           } else if (message.type === 'change') {
             this.emit('project-change', message.value);
+          } else if (message.type === 'diagnostic') {
+            this.emit('diagnostic', message.value);
+          } else if (message.type === 'capability') {
+            void this.capability(message.input).catch(() => ({ kind: 'unavailable' as const })).then(value => {
+              if (this.child === child && !this.stopping) {
+                child.postMessage(HostRequest.parse({ type: 'capability-result', id: message.id, value }));
+              }
+            }).catch(() => { /* The child may have exited while resolving the capability. */ });
           } else if (message.type === 'result' || message.type === 'failure') {
             const pending = this.pending.get(message.id);
             if (!pending) return;
@@ -83,14 +97,15 @@ export class Backend extends EventEmitter {
   asset(input: AssetRequest): Promise<AssetResult> { return this.request('asset', AssetRequest.parse(input)).then(value => AssetResult.parse(value)); }
   runtime(): Promise<RuntimeInfo> { return this.request('runtime', {}).then(value => RuntimeInfo.parse(value)); }
   project(input: ProjectRequest): Promise<ProjectResult> { return this.request('project', ProjectRequest.parse(input)).then(value => ProjectResult.parse(value)); }
-  private request(method: 'runtime' | 'project' | 'asset', input: unknown): Promise<unknown> {
+  model(input: ModelRequest): Promise<ModelResult> { return this.request('model', ModelRequest.parse(input)).then(value => ModelResult.parse(value)); }
+  private request(method: 'runtime' | 'project' | 'asset' | 'model', input: unknown): Promise<unknown> {
     if (this.stopping || this.state.status !== 'ready' || !this.child) return Promise.reject(new Error('Backend unavailable'));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Backend request timed out'));
-      }, method === 'asset' ? 300_000 : 5_000);
+      }, method === 'asset' ? 300_000 : method === 'model' && (input as ModelRequest).type === 'listModels' ? 30_000 : 5_000);
       this.pending.set(id, { resolve, reject, timer });
       try { this.child!.postMessage(HostRequest.parse({ type: 'request', id, method, input })); }
       catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }

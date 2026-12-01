@@ -1,6 +1,7 @@
 import { AssetRequest, AssetResult } from './assets';
 import { z } from 'zod';
 import { Change, ProjectRequest, ProjectResult } from './projects';
+import { type CredentialRequest, DiagnosticEvent, HostCapability, HostCapabilityResult, ModelRequest, ModelResult } from './model-config';
 
 export const ConnectionState = z.strictObject({
   status: z.enum(['connecting', 'ready', 'disconnected', 'error', 'stopping']),
@@ -22,11 +23,16 @@ export const EmptyRequest = z.strictObject({});
 export const HostRequest = z.union([z.strictObject({
   type: z.literal('request'), id: z.string().min(1),
   method: z.enum(['runtime', 'shutdown']), input: EmptyRequest
-}), z.strictObject({ type: z.literal('request'), id: z.string().min(1), method: z.literal('project'), input: ProjectRequest }), z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('asset'), input: AssetRequest })]);
+}), z.strictObject({ type: z.literal('request'), id: z.string().min(1), method: z.literal('project'), input: ProjectRequest }),
+z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('asset'), input: AssetRequest }),
+z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('model'), input: ModelRequest }),
+z.strictObject({ type: z.literal('capability-result'), id: z.uuid(), value: HostCapabilityResult })]);
 export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ready') }),
   z.strictObject({ type: z.literal('fatal'), error: z.string() }),
-  z.strictObject({ type: z.literal('result'), id: z.string(), value: z.union([RuntimeInfo, ProjectResult, AssetResult]) }),
+  z.strictObject({ type: z.literal('result'), id: z.string(), value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult]) }),
+  z.strictObject({ type: z.literal('capability'), id: z.uuid(), input: HostCapability }),
+  z.strictObject({ type: z.literal('diagnostic'), value: DiagnosticEvent }),
   z.strictObject({ type: z.literal('change'), value: Change }),
   z.strictObject({ type: z.literal('failure'), id: z.string(), error: z.string() }),
   z.strictObject({ type: z.literal('closed'), id: z.string() })
@@ -42,7 +48,8 @@ export const channels = {
   asset: 'asset:request', importFiles: 'asset:import-files', importDropped: 'asset:import-dropped',
   pasteClipboard: 'asset:paste-clipboard', openExternal: 'shell:open-external',
   state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
-  project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory'
+  project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory',
+  model: 'model:request', credential: 'model:credential', diagnostic: 'model:diagnostic'
 } as const;
 export interface DesktopApi {
   asset(request: AssetRequest): Promise<AssetResult>;
@@ -57,4 +64,7 @@ export interface DesktopApi {
   project(request: ProjectRequest): Promise<ProjectResult>;
   chooseDirectory(): Promise<string | null>;
   onProjectChange(listener: (change: Change) => void): () => void;
+  model(request: ModelRequest): Promise<ModelResult>;
+  credential(request: z.infer<typeof CredentialRequest>): Promise<ModelResult>;
+  onDiagnostic(listener: (event: DiagnosticEvent) => void): () => void;
 }

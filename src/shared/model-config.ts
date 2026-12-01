@@ -1,0 +1,128 @@
+import { z } from 'zod';
+
+const Id = z.uuid();
+const Name = z.string().trim().min(1).max(300);
+export const Protocol = z.enum(['openai-responses', 'grsai']);
+export function isLoopback(hostname: string) { return ['localhost', '127.0.0.1', '[::1]'].includes(hostname); }
+export const Endpoint = z.string().trim().max(2048).transform((raw, ctx) => {
+  try {
+    const url = new URL(raw);
+    if ((url.protocol === 'https:' || (url.protocol === 'http:' && isLoopback(url.hostname))) &&
+      !url.username && !url.password && !url.search && !url.hash && !/[?#]/.test(raw)) {
+      return url.href.replace(/\/+$/, '');
+    }
+  } catch { /* Report a single actionable validation issue. */ }
+  ctx.addIssue({ code: 'custom', message: '请输入 HTTPS Base URL（本机回环可用 HTTP），地址不能包含凭证、查询或片段。' });
+  return z.NEVER;
+});
+const ProxyAddress = z.string().trim().max(512);
+export const NetworkProfile = z.discriminatedUnion('mode', [
+  z.strictObject({ mode: z.literal('system') }),
+  z.strictObject({ mode: z.literal('direct') }),
+  z.strictObject({ mode: z.literal('http'), address: ProxyAddress }),
+  z.strictObject({ mode: z.literal('socks5'), address: ProxyAddress })
+]).refine(value => {
+  if (!('address' in value)) return true;
+  if (!/^(?:\[[\da-f:]+\]|[\w.-]+):[0-9]{1,5}$/i.test(value.address)) return false;
+  try { const url = new URL('http://' + value.address); return Number(value.address.split(':').at(-1)) > 0 && Boolean(url.hostname); } catch { return false; }
+}, '代理地址应为主机:端口（IPv6 使用方括号）。');
+export type NetworkProfile = z.infer<typeof NetworkProfile>;
+
+export const ProviderInput = z.strictObject({ id: Id.optional(), name: Name, protocol: Protocol, baseUrl: Endpoint });
+export const Provider = ProviderInput.extend({ id: Id, credentialRef: Id });
+export type Provider = z.infer<typeof Provider>;
+
+export const Thinking = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh']);
+const Limit = z.number().int().positive().max(10_000_000);
+const ModelFields = { id: Id, providerId: Id, modelId: Name, name: Name.optional() };
+export const ModelProfile = z.discriminatedUnion('kind', [
+  z.strictObject({
+    ...ModelFields, kind: z.literal('reasoning'), contextWindow: Limit, maxOutputTokens: Limit.min(16),
+    supportsVision: z.boolean(), supportsToolResultImages: z.boolean(), supportsReasoning: z.boolean(),
+    thinkingLevels: z.array(Thinking).max(5), promptCacheMode: z.enum(['unknown', 'implicit', 'disabled'])
+  }),
+  z.strictObject({
+    ...ModelFields, kind: z.literal('image'),
+    edits: z.boolean().nullable(), maxReferences: z.number().int().min(0).max(100).nullable(),
+    mask: z.boolean().nullable(), outpaint: z.boolean().nullable(),
+    ratios: z.array(Name).max(30), resolutions: z.array(Name).max(30)
+  })
+]).refine(model => model.kind === 'image' || (
+  model.maxOutputTokens <= model.contextWindow && (!model.supportsToolResultImages || model.supportsVision) &&
+  (model.supportsReasoning || model.thinkingLevels.length === 0) &&
+  new Set(model.thinkingLevels).size === model.thinkingLevels.length
+), '模型窗口、视觉或思考档位不一致。');
+export type ModelProfile = z.infer<typeof ModelProfile>;
+
+export const Defaults = z.strictObject({
+  chat: Id.nullable(), auxiliary: Id.nullable(), image: Id.nullable(),
+  ratio: Name.nullable(), resolution: Name.nullable()
+});
+export const ModelConfig = z.strictObject({
+  version: z.literal(1), providers: z.array(Provider), models: z.array(ModelProfile),
+  defaults: Defaults, network: NetworkProfile
+});
+export type ModelConfig = z.infer<typeof ModelConfig>;
+export const CredentialStatus = z.enum(['missing', 'saved', 'temporary', 'unavailable', 'unreadable']);
+export type CredentialStatus = z.infer<typeof CredentialStatus>;
+export const ModelSettings = z.strictObject({ config: ModelConfig, credentials: z.record(Id, CredentialStatus) });
+export type ModelSettings = z.infer<typeof ModelSettings>;
+
+export const DiagnosticInput = z.strictObject({
+  requestId: Id, modelId: Id, prompt: z.string().trim().min(1).max(4000),
+  sample: z.enum(['text', 'image', 'tool-image']), thinking: Thinking.optional()
+});
+export type DiagnosticInput = z.infer<typeof DiagnosticInput>;
+export const UsageReport = z.strictObject({
+  source: z.literal('provider'), input: z.number().nonnegative().int().optional(), output: z.number().nonnegative().int().optional(),
+  total: z.number().nonnegative().int().optional(), cacheRead: z.number().nonnegative().int().optional(),
+  cacheWrite: z.number().nonnegative().int().optional(), reasoning: z.number().nonnegative().int().optional()
+});
+export type UsageReport = z.infer<typeof UsageReport>;
+export const DiagnosticEvent = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('text'), requestId: Id, delta: z.string() }),
+  z.strictObject({ type: z.literal('reasoning'), requestId: Id, delta: z.string() }),
+  z.strictObject({ type: z.literal('done'), requestId: Id, finish: z.enum(['stop', 'length', 'toolUse']), usage: UsageReport.nullable() }),
+  z.strictObject({ type: z.literal('error'), requestId: Id, code: z.string(), message: z.string(), partial: z.boolean() })
+]);
+export type DiagnosticEvent = z.infer<typeof DiagnosticEvent>;
+
+export const ModelRequest = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('get') }),
+  z.strictObject({ type: z.literal('provider'), provider: ProviderInput, resetConnection: z.boolean().optional(), clearDefaults: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('deleteProvider'), id: Id, clearDefaults: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('model'), model: ModelProfile, clearDefaults: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('deleteModel'), id: Id, clearDefaults: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('defaults'), defaults: Defaults }),
+  z.strictObject({ type: z.literal('network'), network: NetworkProfile }),
+  z.strictObject({ type: z.literal('catalog'), providerId: Id, modelId: Name }),
+  z.strictObject({ type: z.literal('listModels'), providerId: Id }),
+  z.strictObject({ type: z.literal('diagnose'), diagnostic: DiagnosticInput }),
+  z.strictObject({ type: z.literal('cancel'), requestId: Id })
+]);
+export type ModelRequest = z.infer<typeof ModelRequest>;
+export const ModelResult = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('config'), config: ModelConfig }),
+  z.strictObject({ kind: z.literal('settings'), settings: ModelSettings }),
+  z.strictObject({ kind: z.literal('modelIds'), ids: z.array(Name) }),
+  z.strictObject({ kind: z.literal('preset'), model: ModelProfile.nullable() }),
+  z.strictObject({ kind: z.literal('ack') }),
+  z.strictObject({ kind: z.literal('error'), code: z.string(), message: z.string() })
+]);
+export type ModelResult = z.infer<typeof ModelResult>;
+
+export const CredentialRequest = z.strictObject({ providerId: Id, action: z.enum(['enter', 'delete']) });
+export const CredentialSubmission = z.strictObject({
+  key: z.string().trim().min(1).max(8192).regex(/^[!-~]+$/), temporary: z.boolean()
+});
+export const HostCapability = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('credential'), provider: Provider }),
+  z.strictObject({ type: z.literal('systemProxy'), url: z.url() })
+]);
+export type HostCapability = z.infer<typeof HostCapability>;
+export const HostCapabilityResult = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('credential'), status: CredentialStatus, key: z.string().optional() }),
+  z.strictObject({ kind: z.literal('proxy'), route: z.string() }),
+  z.strictObject({ kind: z.literal('unavailable') })
+]);
+export type HostCapabilityResult = z.infer<typeof HostCapabilityResult>;

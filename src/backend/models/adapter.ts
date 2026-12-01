@@ -1,0 +1,176 @@
+import { createModels, getSupportedThinkingLevels, normalizeContext, type AssistantMessage, type Context, type Model, type OpenAIResponsesOptions } from '@earendil-works/pi-ai';
+import { stream } from '@earendil-works/pi-ai/api/openai-responses';
+import { z } from 'zod';
+import { Thinking, type ModelProfile, type NetworkProfile, type Provider, type UsageReport } from '../../shared/model-config';
+import { ModelError } from '../config/model-config';
+import type { OutboundNetwork } from '../network/outbound';
+
+export type ReasoningProfile = Extract<ModelProfile, { kind: 'reasoning' }>;
+export type ModelConnection = { provider: Provider; profile: ReasoningProfile; network: NetworkProfile; key: string };
+type StreamDelta = (type: 'text' | 'reasoning', delta: string) => void;
+const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+const models = createModels();
+
+export function responsePreset(providerId: string, modelId: string): ReasoningProfile | null {
+  const catalog = models.getModel('openai', modelId);
+  if (catalog?.api !== 'openai-responses') return null;
+  return {
+    id: providerId, providerId, modelId, kind: 'reasoning',
+    contextWindow: catalog.contextWindow, maxOutputTokens: catalog.maxTokens,
+    supportsVision: catalog.input.includes('image'), supportsToolResultImages: false,
+    supportsReasoning: catalog.reasoning,
+    thinkingLevels: getSupportedThinkingLevels(catalog).flatMap(level => {
+      const parsed = Thinking.safeParse(level);
+      return parsed.success ? [parsed.data] : [];
+    }),
+    promptCacheMode: 'implicit'
+  };
+}
+
+export function convertToLlm(profile: ReasoningProfile, context: Context): Context {
+  const messages: Context['messages'] = [];
+  for (const message of context.messages) {
+    const images = (message.role === 'toolResult' || message.role === 'user') && Array.isArray(message.content)
+      ? message.content.filter(part => part.type === 'image') : [];
+    if (images.length && !profile.supportsVision) {
+      throw new ModelError('vision-required', '此模型不能接收图片。请切换到支持视觉的模型，输入已保留。');
+    }
+    if (images.length && message.role === 'toolResult' && !profile.supportsToolResultImages) {
+      const text = message.content.filter(part => part.type === 'text');
+      messages.push({ ...message, content: text.length ? text : [{ type: 'text', text: '图像见紧随此结果的观察消息。' }] });
+      messages.push({
+        role: 'user', timestamp: message.timestamp,
+        content: [{ type: 'text', text: '只读工具图像观察（' + message.toolName + '，调用 ' + message.toolCallId + '）' }, ...images]
+      });
+    } else {
+      messages.push(message);
+    }
+  }
+  return { ...context, messages };
+}
+
+const Count = z.number().int().nonnegative().optional().catch(undefined);
+const ProviderUsage = z.object({
+  input_tokens: Count, output_tokens: Count, total_tokens: Count,
+  input_tokens_details: z.object({ cached_tokens: Count, cache_write_tokens: Count, cache_creation_input_tokens: Count }).nullish().catch(undefined),
+  output_tokens_details: z.object({ reasoning_tokens: Count }).nullish().catch(undefined)
+});
+const TerminalEvent = z.object({
+  type: z.enum(['response.completed', 'response.incomplete', 'response.failed', 'response.cancelled', 'error']),
+  response: z.object({ usage: ProviderUsage.nullish(), error: z.object({ code: z.string().nullish() }).nullish() }).optional(),
+  code: z.string().nullish()
+});
+
+export function requestFailure(status?: number, code?: string) {
+  if (status === 401 || status === 403) return new ModelError('auth', '服务拒绝请求。请检查密钥及模型访问权限。');
+  if (status === 404 || code === 'model_not_found') return new ModelError('model-unavailable', '服务找不到指定接口或模型。');
+  if (status === 429 || code === 'rate_limit_exceeded' || code === 'insufficient_quota') return new ModelError('rate-limit', '服务限流或额度不足。');
+  if (code === 'context_length_exceeded' || code === 'context_window_exceeded') return new ModelError('context', '请求超过模型上下文窗口。');
+  if (status === 408 || status === 504) return new ModelError('timeout', '服务响应超时。');
+  if (status && status >= 500) return new ModelError('provider', '服务端暂时无法完成请求（HTTP ' + status + '）。');
+  return new ModelError('protocol', status && status >= 300 ? '服务拒绝了请求（HTTP ' + status + '）。' : 'Responses 流未正常完成，或服务返回了不兼容的事件。');
+}
+
+async function readProviderErrorCode(response: Response) {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return;
+  try {
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 16_384) return;
+      chunks.push(value);
+    }
+    return z.object({ error: z.object({ code: z.string() }) }).parse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).error.code;
+  } catch { return undefined; }
+  finally { void reader.cancel().catch(() => undefined); }
+}
+
+export interface ModelCompletion {
+  message: AssistantMessage;
+  usage: UsageReport | null;
+}
+
+export class ModelAdapter {
+  constructor(private readonly outbound: OutboundNetwork) {}
+
+  async run(connection: ModelConnection, context: Context, options: {
+    signal: AbortSignal; thinking?: z.infer<typeof Thinking>; maxTokens?: number; onDelta?: StreamDelta; sessionId?: string
+  }): Promise<ModelCompletion> {
+    const { profile, provider, key, network } = connection;
+    const projected = convertToLlm(profile, context);
+    if (options.thinking && !profile.thinkingLevels.includes(options.thinking)) {
+      throw new ModelError('thinking', '该模型档案未声明所选思考档位。');
+    }
+    if (!key || provider.protocol !== 'openai-responses') throw new ModelError('invalid-provider', '缺少凭证或服务商协议不支持 Responses。');
+    options.signal.throwIfAborted();
+    const model: Model<'openai-responses'> = {
+      id: profile.modelId, name: profile.name ?? profile.modelId, api: 'openai-responses',
+      provider: 'morpho-responses-' + provider.credentialRef,
+      baseUrl: provider.baseUrl, reasoning: profile.supportsReasoning, thinkingLevelMap: { off: null },
+      input: profile.supportsVision ? ['text', 'image'] : ['text'],
+      cost: zeroCost, contextWindow: profile.contextWindow, maxTokens: profile.maxOutputTokens
+    };
+    return this.outbound.withRoute(network, options.signal, async fetch => {
+      let transportError: ModelError | undefined;
+      let status: number | undefined;
+      let code: string | undefined;
+      let usage: UsageReport | null = null;
+      let terminal: string | undefined;
+      const apiOptions: OpenAIResponsesOptions = {
+        apiKey: key, signal: options.signal, maxRetries: 0,
+        maxTokens: Math.min(options.maxTokens ?? profile.maxOutputTokens, profile.maxOutputTokens),
+        reasoningEffort: options.thinking, cacheRetention: profile.promptCacheMode === 'implicit' ? 'short' : 'none',
+        sessionId: profile.promptCacheMode === 'implicit' ? options.sessionId : undefined,
+        fetch: async (input, init) => {
+          try {
+            const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+            if (url !== provider.baseUrl + '/responses') throw new ModelError('protocol', 'SDK 请求目标与已配置的 Responses 端点不一致。');
+            const response = await fetch(input, init);
+            status = response.status;
+            if (status === 400 || status === 422) code = await readProviderErrorCode(response);
+            return response;
+          } catch (error) {
+            if (error instanceof ModelError) transportError = error;
+            throw error;
+          }
+        },
+        onProviderStreamEvent: raw => {
+          const event = TerminalEvent.safeParse(raw);
+          if (!event.success) return;
+          terminal = event.data.type;
+          code = event.data.code ?? event.data.response?.error?.code ?? code;
+          const reported = event.data.response?.usage;
+          if (!reported) return;
+          const counts = {
+            input: reported.input_tokens, output: reported.output_tokens, total: reported.total_tokens,
+            cacheRead: reported.input_tokens_details?.cached_tokens,
+            cacheWrite: reported.input_tokens_details?.cache_write_tokens ?? reported.input_tokens_details?.cache_creation_input_tokens,
+            reasoning: reported.output_tokens_details?.reasoning_tokens
+          };
+          if (Object.values(counts).some(value => value !== undefined)) usage = { source: 'provider', ...counts };
+        }
+      };
+      const output = stream(model, normalizeContext(projected), apiOptions);
+      for await (const event of output) {
+        if (event.type === 'text_delta') options.onDelta?.('text', event.delta);
+        if (event.type === 'thinking_delta') options.onDelta?.('reasoning', event.delta);
+      }
+      options.signal.throwIfAborted();
+      const message = await output.result();
+      if (transportError) throw transportError;
+      if (message.stopReason === 'error' || message.stopReason === 'aborted' ||
+          (terminal !== 'response.completed' && terminal !== 'response.incomplete')) {
+        // Pi's raw error can contain echoed headers, inputs or credentials.
+        if (status === 200 && /terminated|socket hang up|premature close|ECONNRESET/i.test(message.errorMessage ?? '')) {
+          throw new ModelError('network', '连接在 Responses 流结束前中断。');
+        }
+        throw requestFailure(status, code);
+      }
+      return { message, usage };
+    });
+  }
+}

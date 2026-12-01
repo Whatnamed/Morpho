@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { channels, ConnectionState, EmptyRequest, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
 import { Change, ProjectRequest, ProjectResult } from '../shared/projects';
+import { CredentialRequest, DiagnosticEvent, ModelRequest, ModelResult } from '../shared/model-config';
 
 // Only OS-backed File objects observed in a browser-trusted drop event receive host paths.
 const trustedDroppedPaths = new WeakMap<File, string>();
@@ -37,6 +38,13 @@ const api: DesktopApi = {
   reconnect: async () => ConnectionState.parse(await ipcRenderer.invoke(channels.reconnect, EmptyRequest.parse({}))),
   project: async input => ProjectResult.parse(await ipcRenderer.invoke(channels.project, ProjectRequest.parse(input))),
   chooseDirectory: async () => z.string().nullable().parse(await ipcRenderer.invoke(channels.directory, {})),
+  model: async input => ModelResult.parse(await ipcRenderer.invoke(channels.model, ModelRequest.parse(input))),
+  credential: async input => ModelResult.parse(await ipcRenderer.invoke(channels.credential, CredentialRequest.parse(input))),
+  onDiagnostic(listener) {
+    const receive = (_event: unknown, value: unknown) => listener(DiagnosticEvent.parse(value));
+    ipcRenderer.on(channels.diagnostic, receive);
+    return () => { ipcRenderer.removeListener(channels.diagnostic, receive); };
+  },
   onProjectChange(listener) {
     const receive = (_event: unknown, value: unknown) => listener(Change.parse(value));
     ipcRenderer.on(channels.projectChanged, receive);
@@ -48,4 +56,28 @@ const api: DesktopApi = {
     return () => { ipcRenderer.removeListener(channels.changed, receive); };
   }
 };
-contextBridge.exposeInMainWorld('morpho', api);
+if (location.protocol === 'data:') {
+  window.addEventListener('DOMContentLoaded', () => {
+    const form = document.querySelector<HTMLFormElement>('#morpho-credential');
+    const key = document.querySelector<HTMLInputElement>('#key');
+    const feedback = document.querySelector('#credential-feedback');
+    const temporary = document.querySelector<HTMLInputElement>('#temporary');
+    const submit = form?.querySelector<HTMLButtonElement>('button[type=submit]');
+    if (!form || !key || !feedback || !temporary || !submit) return;
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!event.isTrusted || submit.disabled) return;
+      const value = key.value;
+      key.value = '';
+      submit.disabled = true;
+      void ipcRenderer.invoke('credential-input:submit', { key: value, temporary: temporary.checked }).then(message => {
+        feedback.textContent = typeof message === 'string' ? message : '';
+      }).catch(() => { feedback.textContent = '凭证入口不可用。'; }).finally(() => { submit.disabled = false; });
+    });
+    document.querySelector('#cancel')?.addEventListener('click', event => {
+      if (event.isTrusted) void ipcRenderer.invoke('credential-input:cancel').catch(() => undefined);
+    });
+  });
+} else {
+  contextBridge.exposeInMainWorld('morpho', api);
+}

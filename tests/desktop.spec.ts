@@ -152,7 +152,11 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
     await page.evaluate(() => Promise.all([window.morpho.reconnect(), window.morpho.reconnect()]));
     expect((await page.evaluate(() => window.morpho.getRuntime())).pid).toBe(next.pid);
 
-    expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({ node: 'undefined', process: 'undefined', ipc: 'undefined', keys: ['asset', 'chooseDirectory', 'getRuntime', 'getState', 'importDroppedFiles', 'importFiles', 'onProjectChange', 'onState', 'openExternal', 'pasteClipboard', 'project', 'reconnect'] });
+    expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({
+      node: 'undefined', process: 'undefined', ipc: 'undefined',
+      keys: ['asset', 'chooseDirectory', 'credential', 'getRuntime', 'getState', 'importDroppedFiles', 'importFiles',
+        'model', 'onDiagnostic', 'onProjectChange', 'onState', 'openExternal', 'pasteClipboard', 'project', 'reconnect']
+    });
     const privateFile = join(profile, 'private-fixture.txt');
     await writeFile(privateFile, 'must-not-be-readable-from-renderer');
     await expect(page.evaluate(url => fetch(url).then(response => response.status), pathToFileURL(privateFile).href)).rejects.toThrow();
@@ -176,6 +180,7 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
       }, testPreload);
       await page.reload();
       await expect(page.evaluate(() => (window as unknown as { testIpc: { invoke: (channel: string, input: unknown) => Promise<unknown> } }).testIpc.invoke('backend:runtime', { sql: 'SELECT 1' }))).rejects.toThrow();
+      await expect(page.evaluate(() => (window as unknown as { testIpc: { invoke: (channel: string, input: unknown) => Promise<unknown> } }).testIpc.invoke('model:request', { type: 'get', headers: {} }))).rejects.toThrow();
       expect(await app.evaluate(async ({ BrowserWindow }, preload) => {
         const trusted = BrowserWindow.getAllWindows()[0];
         const other = new BrowserWindow({ show: false, webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false } });

@@ -1,20 +1,31 @@
 import { AssetRequest, type AssetResult } from '../shared/assets';
 import { z } from 'zod';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, session, shell, net } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, net } from 'electron';
 import { statSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame } from './security';
 import { channels, ConnectionState, EmptyRequest, PasteResult, RuntimeInfo } from '../shared/contracts';
 import { Change, ProjectRequest } from '../shared/projects';
+import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult } from '../shared/model-config';
+import { Credentials } from './credentials';
+import { openCredentialWindow } from './credential-window';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'morpho-asset', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true
 } }]);
-const backend = new Backend();
+const credentials = new Credentials(process.env.MORPHO_DATA_DIRECTORY ?? join(homedir(), '.morpho'), {
+  available: () => safeStorage.isEncryptionAvailable() &&
+    (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+  encrypt: value => safeStorage.encryptString(value),
+  decrypt: value => safeStorage.decryptString(value)
+});
+const backend = new Backend(async input => input.type === 'credential'
+  ? { kind: 'credential', ...credentials.resolve(input.provider) }
+  : { kind: 'proxy', route: await session.fromPartition('morpho-model-network').resolveProxy(input.url) });
 let window: BrowserWindow | undefined;
 let quitting = false;
 const entry = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
@@ -75,6 +86,70 @@ if (!app.requestSingleInstanceLock()) {
     function trusted(event: Electron.IpcMainInvokeEvent) {
       if (!window || !isTrustedFrame(event.sender.id, window.webContents.id, event.senderFrame, entry)) throw new Error('Untrusted IPC sender');
     }
+    function withStatus(config: ModelConfig): ModelResult {
+      return { kind: 'settings', settings: { config, credentials: Object.fromEntries(
+        config.providers.map(provider => [provider.id, credentials.resolve(provider).status])
+      ) } };
+    }
+    async function settings(): Promise<ModelResult> {
+      const result = await backend.model({ type: 'get' });
+      return result.kind === 'config' ? withStatus(result.config) : result;
+    }
+    let credentialWindowOpen = false;
+    let mutation: Promise<unknown> = Promise.resolve();
+    function serialize<T>(run: () => Promise<T>): Promise<T> {
+      const next = mutation.then(run);
+      mutation = next.catch(() => undefined);
+      return next;
+    }
+    ipcMain.handle(channels.model, async (event, input: unknown) => {
+      trusted(event);
+      const request = ModelRequest.parse(input);
+      if (request.type === 'get') return settings();
+      if (request.type === 'provider' || request.type === 'deleteProvider') {
+        return serialize(async () => {
+          const before = await backend.model({ type: 'get' });
+          if (before.kind !== 'config') return before;
+          const result = await backend.model(request);
+          if (result.kind !== 'config') return result;
+          const active = new Set(result.config.providers.map(provider => provider.credentialRef));
+          for (const provider of before.config.providers) {
+            if (active.has(provider.credentialRef)) continue;
+            try { credentials.remove(provider.credentialRef); }
+            catch { return { kind: 'error', code: 'credential-cleanup', message: '连接配置已保存，但旧加密凭证文件未能移除，请检查凭证目录权限。' }; }
+          }
+          return withStatus(result.config);
+        });
+      }
+      const result = await backend.model(request);
+      return result.kind === 'config' ? withStatus(result.config) : result;
+    });
+    ipcMain.handle(channels.credential, async (event, input: unknown) => {
+      trusted(event);
+      const request = CredentialRequest.parse(input);
+      const config = await backend.model({ type: 'get' });
+      if (config.kind !== 'config') return config;
+      const provider = config.config.providers.find(provider => provider.id === request.providerId);
+      if (!provider) return { kind: 'error', code: 'invalid-provider', message: '服务商已移除。' };
+      const apply = (action: () => void) => serialize(async () => {
+        const current = await backend.model({ type: 'get' }).catch(() => null);
+        if (current?.kind !== 'config' || !current.config.providers.some(item =>
+          item.id === provider.id && item.credentialRef === provider.credentialRef && item.baseUrl === provider.baseUrl && item.protocol === provider.protocol)) {
+          throw new Error('服务商连接已变更或不可用，请重新打开凭证入口。');
+        }
+        action();
+      });
+      if (request.action === 'delete') {
+        try { await apply(() => credentials.remove(provider.credentialRef)); }
+        catch (error) { return { kind: 'error', code: 'credential', message: (error as Error).message }; }
+      } else if (!credentialWindowOpen) {
+        credentialWindowOpen = true;
+        try {
+          await openCredentialWindow(window!, submission => apply(() => credentials.save(provider, submission.key, submission.temporary)));
+        } finally { credentialWindowOpen = false; }
+      }
+      return settings();
+    });
     ipcMain.handle(channels.directory, async (event, input: unknown) => {
       trusted(event); EmptyRequest.parse(input);
       const result = await dialog.showOpenDialog(window!, { properties: ['openDirectory', 'createDirectory'] });
@@ -162,6 +237,9 @@ if (!app.requestSingleInstanceLock()) {
     });
     backend.on('project-change', (change: Change) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.projectChanged, change);
+    });
+    backend.on('diagnostic', (event: DiagnosticEvent) => {
+      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.diagnostic, event);
     });
     backend.on('state', (state: ConnectionState) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.changed, state);
