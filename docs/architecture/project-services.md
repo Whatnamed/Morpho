@@ -14,7 +14,7 @@ PM-02 已通过网页端最终复审（accepted），验收基线 [`8791b0f6b3b5
 
 ## Schema 与迁移
 
-当前生产版本 `PRAGMA user_version=2`；PM-02 accepted 基线为 1，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前生产版本 `PRAGMA user_version=3`；PM-02 accepted 基线为 1，PM-03 accepted 基线为 2，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |
@@ -23,14 +23,16 @@ PM-02 已通过网页端最终复审（accepted），验收基线 [`8791b0f6b3b5
 | revisions | 不可变 UUID、所属对象、经过 Content 合同校验的 version 1 小型 JSON |
 | assets | UUID、相对 POSIX 路径、ownership、MIME、bytes、SHA-256 |
 | revision_assets | 修订与真实资产的外键及 role |
+| revision_files | Schema 3 新增：修订与普通 `project_files(id)` 的外键绑定及 role，带不可变触发器 |
 | revision_inputs | 固定来源修订、purpose、intent |
 | instances | UUID、对象、可选固定修订、geometry、独立 row_version、removed |
+| view_settings | Schema 3 新增：轻量视图恢复记录（如 `key='canvas'` 存视口 x/y/zoom、工作位置与基础工作台偏好），不混入对象版本或撤销栈 |
 
-head 使用延迟复合外键，固定摆放也校验修订归属。修订、资产和已建引用不更新或删除；命令在发布 head 前写全引用，后续编辑仅追加修订。撤销创建改活动/移出状态，保留历史及资产。
+head 使用延迟复合外键，固定摆放也校验修订归属。修订、资产和已建引用（含 `revision_files`）不更新或删除；命令在发布 head 前写全引用，后续编辑仅追加修订。撤销创建改活动/移出状态，保留历史及资产。
 
-PM-03 已增加 1→2 加表迁移（project_files、asset_metadata），原有事实不变，见[资产服务](asset-services.md)。后续新增真实迁移时递增追加并提升 schemaVersion，不制造 v0 或旧 Web 迁移。打开先只读检查版本和完整性，较新版本拒写；写连接执行已有顺序迁移。不可逆升级前 Backup API 创建一致副本并重开校验；失败不推进该步骤版本，已完成前序步骤保留真实版本。受控 fixture 验证 1→2→3 及失败回滚。
+PM-03 增加 1→2 加表迁移（`project_files`、`asset_metadata`），PM-04 增加 2→3 加表迁移（`revision_files`、`view_settings`），均保持原有事实不变。打开先只读检查版本和完整性，较新版本拒写；写连接执行已有顺序迁移。不可逆升级前 Backup API 创建一致副本并重开校验；失败不推进该步骤版本，已完成前序步骤保留真实版本。受控 fixture 验证 1→2→3 及失败回滚。
 
-## Workspace 命令（PM-04）
+## Workspace 命令与画布投影（PM-04 / PM-06 / PM-08 / PM-10–11）
 
 请求为 `{type:'command',projectId,command}`。调用者用平台 randomUUID 产生对象、修订、实例 ID，不得重用；请求不是可自动重放的幂等操作。
 
@@ -38,9 +40,9 @@ PM-03 已增加 1→2 加表迁移（project_files、asset_metadata），原有�
 
 | action.type | 输入 |
 | --- | --- |
-| create | objectId、revisionId、kind、content、assets、inputs |
-| edit | objectId、新 revisionId、expectedRowVersion、完整 content/assets/inputs |
-| copy | sourceRevisionId、新 objectId、新 revisionId；复制正文/资产，保留固定来源 |
+| create | objectId、revisionId、kind、content、assets、inputs、可选 files（普通文件绑定） |
+| edit | objectId、新 revisionId、expectedRowVersion、完整 content/assets/inputs 及可选 files |
+| copy | sourceRevisionId、新 objectId、新 revisionId；复制正文/资产/文件引用，保留固定来源 |
 | asset | 已发布文件的 asset 元数据 |
 | place | instanceId、objectId、可选 fixedRevisionId、geometry |
 | layout | instanceId、expectedRowVersion、完整 geometry |
@@ -48,7 +50,12 @@ PM-03 已增加 1→2 加表迁移（project_files、asset_metadata），原有�
 
 kind 为 `image/document/topic/link/deliverable`。当前 Content 为 `{version:1,title,text,url?}`，link 必须有 URL；类型专属载荷随消费者增量扩展。geometry 为 `{x,y,width,height,order}`。布局不推进对象版本。
 
-workspace 返回真实对象、修订、资产与实例，revision 按 revisionId 返回固定历史。PM-04 按实例解析 head 或 fixedRevisionId，过滤 inactive/removed；React Flow node.id 用 instanceId。当前小规模查询返回全部已建修订，未实现分页/搜索。
+- `{type:'canvas',projectId}` 返回精简 `CanvasProjection`（仅活动摆放的解析后修订 `nodes`、活动内容摘要 `contents` 与 `viewState`），不将完整修订史或图片 Base64 发送给 React Flow。`fixedRevisionId` 摆放只解析该固定修订与不可变资产，绝不回退到可变普通文件。
+- `{type:'saveViewState',projectId,viewState}` 低频写入 `view_settings`，不推进对象/摆放 `rowVersion`，不进入撤销栈，不广播内容变更事件。
+- 后续复用边界：
+  - **PM-06（Runtime）**：通过同一 `command` 提交画布变更、借助 `onProjectChange` 驱动工作台刷新，直接消费 `ExplicitAiRef`（显式带入的 `objectId/revisionId/isFixedRevision/assetId/fileId`）与 `viewState.workLocation`。
+  - **PM-08（ImageService）**：复用 `AssetService.publish(..., 'generated')` 与同一 `create/place` batch 落点及 `placement.ts` 几何辅助，不另建图片存储。
+  - **PM-10/11**：扩展现有 `main.tsx` 应用壳、`home.tsx`、`workbench.tsx`、`canvas/CanvasView.tsx` 与 `canvas/nodes.tsx`，沿用 `instanceId` 节点身份、视口持久化及焦点作用域规则。
 
 冲突返回 `error={code:'conflict',message,baseline,current}`，current 为冲突时实体；整笔事务回滚，不是部分成功。对象与布局分别 OCC，无关对象互不冲突。成功返回 change 及适用的 undoToken；COMMIT 后发送 Change，仅含 projectId、受影响 objects/instances 的 id/rowVersion 和 assets ID，消费者按需查询。
 

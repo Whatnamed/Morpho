@@ -2,7 +2,7 @@
 
 ## 环境与命令
 
-Windows x64 为当前验证平台。开发/CI 使用 Node 24（最低 22.19.0）及 npm；实际宿主 Node 由 Electron 提供。锁定版本：Electron 45.5.0 / electron-vite 6.0.0 / electron-builder 26.18.0 / React 19.2.7 / TypeScript 6.0.3 / Zod 4.6.7 / Pi Core 与 pi-ai 1.6.1。
+Windows x64 为当前验证平台。开发/CI 使用 Node 24（最低 22.19.0）及 npm；实际宿主 Node 由 Electron 提供。锁定版本：Electron 45.5.0 / electron-vite 6.0.0 / electron-builder 26.18.0 / React 19.2.7 / `@xyflow/react` 13.0.3 / TypeScript 6.0.3 / Zod 4.6.7 / Pi Core 与 pi-ai 1.6.1。
 
 ```powershell
 npm.cmd ci
@@ -25,7 +25,7 @@ npm.cmd run dev
 
 ## 宿主诊断与边界
 
-- `window.morpho` 提供 `getState/getRuntime/reconnect/onState` 和 PM-02 的 `project/chooseDirectory/onProjectChange`；不暴露原始 Electron、通用文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe，目录须经系统选择或真实项目索引授权。
+- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`asset/importFiles` 及 PM-04 新增的 `importDroppedFiles/pasteClipboard/openExternal`；不暴露原始 Electron、通用文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe，目录须经系统选择或真实项目索引授权，外部链接仅允许 `http(s):`。
 - 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、普通请求 5 秒超时，PM-03 资料请求 300 秒、PDF worker 240 秒，启动握手上限 15 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。异常会在 Main 日志中明确报告。
 - 默认单窗口、单后端；重复启动恢复/聚焦已有窗口。`morpho-asset://thumb|original/<projectId>/<assetId>` 在实际工作台 session 注册，PM-03 已按已打开项目和真实资产记录授权原件、缩略图及实际源文件页图；未知/已关闭/变化资产拒绝，非法结构或路径参数 400，详见[资产服务](../architecture/asset-services.md)。
@@ -133,3 +133,28 @@ Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 �
 - 真实导入 UI 逐项保留成功/失败结果和文件名，刷新不清掉失败。发布后 DB 失败进入原有持续保存告警与抢救出口；report.json.saveFailures 包含未登记的已发布路径。未知结果不自动重试。
 
 新增 6 项真实文件/SQLite/Windows 路径单测（共 45 项），覆盖无关越界目录不影响发布、索引写入回滚/通知/抢救、生成文件身份复用、固定资产校验后真实字节变化、合法内部别名与旧 ID、冻结读取/释放/关闭清理拒绝越界。新增 built/packaged Electron 操作用例，以真实对话框入口、实际 SQLite trigger、真实 junction/file symlink 验证部分成功、刷新后保留失败、持续告警、抢救导出及 file-original 协议拒读。既有 PDF/高清图片链路继续运行；单宿主 E2E 现为 6 项。
+
+## PM-04 工作台与主画布验证
+
+状态：已完成实施，待网页端复审（分支 `codex/pm-04-workbench-canvas`，基于 PM-03 accepted 收尾 `181de1e`；尚未 accepted、未合入 main）。
+
+真实桌面工作台入口：应用顶栏切换「主页」与已打开项目，右上保留真实连接状态、重连与折叠「系统」诊断；工作台包含 React Flow 主画布、底部创作工具条（选择/抓手/主题卡/新建主题卡/导入/撤销/重做/缩放百分比/适应全画布/聚焦选区/100%）、可收起「资料」面板（项目文件与内容、导入结果及 PM-03 基础资料查看）与可收起「问 AI」基础显式入口。
+
+| 验收 | 实际验证路径 |
+| --- | --- |
+| V01 | built/packaged `workbench.spec.ts`：主页新建 StudioA、原地初始化普通素材目录 StudioB、项目切换、关闭并经目录索引 `expectedId` 重开 |
+| V02 | 图片/PDF/MD/主题卡/链接均落真实 SQLite 并投影为 React Flow 节点，`data-id === instanceId`；普通文件绑定 `revision_files` 零强制复制；固定修订摆放按 `fixedRevisionId` 展示且不回退普通文件；删盘后刷新准确标出缺失 |
+| V03 | 真实 PNG/3 页 PDF/MD 导入及损坏文件部分失败保留各自结果；SQLite trigger 阻断放置时已发布文件留在资源中，可不重复复制重新放上画布，原外部文件不变 |
+| V04 | 非默认缩放平移视口下经真实 CDP `Input.dispatchDragEvent` 拖入 3 张外部 JPEG，进入 `sources/` 并紧凑无重叠落地；Renderer 字符串路径/伪造 `File` 与 `file://` 外部链接均被拒；PM-03 路径与协议回归保留 |
+| V05 | 真实桌面剪贴板写入 PNG / HTTP(S) URL / 多行文本并按 `Ctrl+V` 分别创建图片/链接/主题卡；焦点在「问 AI」输入框内 `Ctrl+V` 仅粘贴文本不建画布节点 |
+| V06 | 单选与 5 项全选真实鼠标拖动（拖动中 0 次 DB 提交，松手 1 次原子提交）、图片四角等比缩放（原图字节与 `objects.row_version` 不变）、抓手平移与缩放 |
+| V07 | `T` 工具画布点击新建主题卡、双击编辑追加不可变修订；`Delete` 仅移出摆放、对象与资产保留，资源「内容」页「重新放上画布」复用原 `objectId` |
+| V08 | 多选移动一步 `Ctrl+Z`/`Ctrl+Shift+Z` 撤销重做；平移视口不入撤销栈；输入框内 `Ctrl+A`/编辑不误操作背景画布；跨调用方领域命令触发实时画布更新 |
+| V09 | 项目 A/B 分别设置不同视口并保存至 `view_settings`，关闭项目及整应用重启后恢复各自内容、工具偏好与视口且不串用，不改变对象版本或撤销栈 |
+| V10 | 单击画布不注入上下文；点「问 AI」显式带入含固定修订版本信息的引用；切选不替换、草稿保留、单项可移除；无模型配置下本地工作台正常，发送禁用且无假回复 |
+| V11 | `desktop.spec.ts` 在真实工作台复跑 SQLite trigger 写失败、双未保存命令、无关布局不清除失败、草稿与未提交命令抢救导出、逐项放弃/重试及断连重连不重放 |
+| V12 | 真实 6000×4000（EXIF 方向 6，有效 4000×6000，约 15.2 MB）JPEG 与其余 4 张图同画布加载，全部画布 `<img>` 仅请求 `thumb`/`file-thumb`（解码 341×512，初始竖图几何 213×320），零 `original` 常驻、零 Base64 入库 |
+| V13 | `service.test.ts` + `assets/service.test.ts` 验证 Schema 1→2→3 与真实 PM-03 Schema 2→3（`tests/fixtures/pm03-schema2.sql`）升级，`foreign_key_check` 为空，PM-01/02/03 全部回归通过 |
+| V14 | `npm ci`、`lint`、`typecheck`、52 项 Vitest、`test:e2e:dev`（1 项）、`build`、`test:e2e`（built 8 项）、`package`、`test:e2e:package`（packaged 8 项）、`git diff --check` 及 Windows CI |
+
+说明：V04 在自动化中通过真实 Chromium CDP `Input.dispatchDragEvent` 触发浏览器可信 `drop`（`isTrusted=true`）并走 Preload `webUtils.getPathForFile` 与 Main `importDroppedFiles` 完整链路；原生 Windows Explorer 跨进程拖拽无法由无头 CI 直接驱动，但运行代码路径与本机桌面窗口拖入一致。当前不包含模型配置、Agent Runtime、完整阅读器、分区叠卡、回收站或正式视觉设计。

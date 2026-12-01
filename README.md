@@ -2,7 +2,7 @@
 
 Morpho 面向产品与工业设计前期、概念设计和视觉迭代，以 Design Agent、工作画布及本地资料支持研究、方案比较和交付。
 
-当前根工程为 **Electron 桌面工程**。PM-01 已通过网页端复审（accepted）：真实 Main / 沙盒 Preload / React Renderer / utilityProcess 后端及 Windows 打包、窄 IPC、状态与重连。PM-02 项目存储与共享领域命令也已 accepted；PM-03 资产与真实资料服务已通过网页端最终复审（accepted），见[接口说明](docs/architecture/asset-services.md)；画布、模型接入等按 [Program Map](docs/operations/program-map.md) 后续任务实施；正式视觉另定。
+当前根工程为 **Electron 桌面工程**。PM-01、PM-02、PM-03 均已通过网页端最终复审（accepted）；PM-04 基础工作台与 React Flow 主画布（I0 本地闭环）已完成实施，当前在独立分支待网页端复审，见[运行手册](docs/operations/runbook.md#pm-04-工作台与主画布验证)与[项目服务](docs/architecture/project-services.md)；模型接入等按 [Program Map](docs/operations/program-map.md) 后续任务实施；正式视觉另定。
 
 ## 开发与验证
 
@@ -13,7 +13,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-`dev` 打开真实 Electron 窗口。当前界面显示真实后端连接及运行版本，可在断连后重新连接。PM-02 项目目录、SQLite 与共享领域命令已通过网页端最终复审（accepted）；临时项目入口可新建、打开、原地初始化、编辑主题卡、撤销及关闭重开，见[运行手册](docs/operations/runbook.md#pm-02-项目操作与验证)。
+`dev` 打开真实 Electron 窗口，提供最小主页与 React Flow 项目工作台：新建/打开/原地初始化项目、导入/拖放/智能粘贴图片/PDF/Markdown/链接/主题卡、移动与等比缩放、双击编辑、移出画布、共享撤销重做、视口恢复与基础显式问 AI 入口，见[运行手册](docs/operations/runbook.md#pm-04-工作台与主画布验证)。
 
 ```powershell
 npm.cmd run lint

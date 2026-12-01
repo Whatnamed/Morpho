@@ -27,7 +27,7 @@ PM-03 已通过网页端最终复审（accepted），固定验收基线为 [`467
 | persist | projectId、source、reason；返回不可变 asset；reason 为 paid-input / derived-source / history / attachment / adopt-version |
 | resolve | projectId、source、variant(original/thumb/page)、page；仅可信 Main 或后端调用，返回实际受控 path，Renderer 直接调用被拒绝 |
 
-Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morpho.importFiles(projectId)` 由可信 Main 打开多选系统对话框，交同一发布服务。后续 PM-04 的拖放/剪贴板由可信宿主取得实际文件后调用同一服务，不能把 Renderer 传入路径视为授权。
+Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morpho.importFiles(projectId)` 由可信 Main 打开多选系统对话框，交同一发布服务。PM-04 接入外部拖放与智能粘贴：Preload 仅对浏览器可信 `drop` 事件中的真实 OS `File` 通过 `webUtils.getPathForFile` 提取路径并交给 Main `importDroppedFiles`（拒绝 Renderer 字符串路径或伪造 `File`，仅允许支持的资料扩展名）；`pasteClipboard(projectId)` 由 Main 仅在用户显式 `Ctrl+V` 时读取系统剪贴板（图片字节在 Main 落盘临时文件后复用同一发布服务，零 Base64 IPC，不监控剪贴板）。普通未导入的 `ProjectFile` 上画布时通过 `revision_files` 绑定原文件，不强制永久复制。
 
 ## 文件发布（PM-04 / PM-08）
 
