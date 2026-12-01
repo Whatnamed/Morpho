@@ -1,0 +1,199 @@
+import { Worker } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
+import { createReadStream } from 'node:fs';
+import { open, stat, mkdir, readdir, unlink, link, readFile } from 'node:fs/promises';
+import { basename, extname } from 'node:path';
+import { randomUUID, createHash } from 'node:crypto';
+import sharp from 'sharp';
+import { ProjectService } from '../projects/service';
+import { projectPath, materialPath } from '../storage/project-paths';
+import { transaction } from '../storage/database';
+import { Asset } from '../../shared/projects';
+import { AssetRequest, AssetResult, ProjectFile, type Source, type AssetValue, Metadata } from '../../shared/assets';
+
+sharp.cache({files:0});
+const workerPath = fileURLToPath(new URL('./reader-worker.js', import.meta.url));
+export async function hashFile(path: string) {
+  const hash = createHash('sha256'); for await (const chunk of createReadStream(path)) hash.update(chunk); return hash.digest('hex');
+}
+function readPdf(path: string, start?: number, count?: number, output?: string): Promise<AssetValue> {
+  return new Promise((resolve,reject) => {
+    const worker = new Worker(workerPath,{workerData:{path,start,count,output}});
+    const timer = setTimeout(() => { void worker.terminate(); reject(new Error('PDF operation timed out')); },240_000);
+    worker.once('message', value => { clearTimeout(timer); if(value.error) reject(new Error(value.error)); else resolve(value.pages ? {metadata:{mime:'application/pdf',pages:value.pages}} : value); });
+    worker.once('error', error => {clearTimeout(timer);reject(error);});
+    worker.once('exit', code => {clearTimeout(timer);if(code)reject(new Error(`PDF worker exited (${code})`));});
+  });
+}
+export async function metadata(path: string, name: string) {
+  const head = await open(path, 'r'); const signature = Buffer.alloc(8);
+  try { await head.read(signature, 0, 8, 0); } finally { await head.close(); }
+  if (signature.subarray(0,5).toString() === '%PDF-') {
+    return (await readPdf(path)).metadata!;
+  }
+  if (/\.md$/i.test(name)) {
+    const bytes = await readFile(path); const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (text.includes('\0')) throw new Error('Invalid Markdown');
+    return { mime: 'text/markdown' };
+  }
+  const image = await sharp(path).metadata();
+  if (!['jpeg','png','webp','tiff','gif','avif'].includes(image.format)) throw new Error('Unsupported image format');
+  const rotated = [5,6,7,8].includes(image.orientation ?? 1);
+  return { mime: `image/${image.format}`, width: rotated ? image.height! : image.width!, height: rotated ? image.width! : image.height! };
+}
+// Copies from one handle and rejects a source changed during the copy.
+async function stableCopy(source: string, destination: string) {
+  const input = await open(source, 'r');
+  let output: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    output = await open(destination, 'wx');
+    const before = await input.stat(); if (!before.isFile()) throw new Error('Not a regular file');
+    const hash = createHash('sha256'), buffer = Buffer.alloc(1024 * 1024); let bytes = 0;
+    for (;;) { const { bytesRead } = await input.read(buffer, 0, buffer.length, null); if (!bytesRead) break; hash.update(buffer.subarray(0, bytesRead)); let written = 0; while (written < bytesRead) written += (await output.write(buffer, written, bytesRead - written)).bytesWritten; bytes += bytesRead; }
+    const after = await input.stat(), current = await stat(source);
+    if (before.size !== bytes || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || current.ino !== before.ino || current.mtimeMs !== before.mtimeMs) throw new Error('Source changed while freezing');
+    await output.sync(); return { bytes, sha256: hash.digest('hex') };
+  } finally { await input.close(); await output?.close(); }
+}
+export class AssetService {
+  private verified = new Map<string,{mtime:number;ctime:number}>();
+  private frozen = new Map<string, { projectId: string; path: string; name: string }>();
+  constructor(private projects: ProjectService) {}
+  async releaseProject(projectId: string) {
+    for(const key of this.verified.keys()) if(key.startsWith(projectId+':')) this.verified.delete(key);
+    for (const [id,f] of this.frozen) if(f.projectId === projectId) { this.frozen.delete(id); await unlink(f.path).catch(() => {}); }
+  }
+  async request(raw: AssetRequest): Promise<AssetResult> {
+    try { const request = AssetRequest.parse(raw), context = this.projects.context(request.projectId); const value = await this.dispatch(request); if (this.projects.context(request.projectId) !== context) throw new Error('Project closed during operation'); return AssetResult.parse({ok:true,value}); }
+    catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+  }
+  async scan(projectId: string) {
+    const context = this.projects.context(projectId), root = context.info.path;
+    const found: { path: string; bytes: number; mtime: number }[] = [];
+    const walk = async (dir: string) => {
+      for (const entry of await readdir(projectPath(root, dir), { withFileTypes: true })) {
+        const path = dir ? `${dir}/${entry.name}` : entry.name;
+        if (entry.name.toLowerCase() === '.morpho' || entry.name.toLowerCase().endsWith('.morpho')) continue;
+        const actual = materialPath(root, path); // Reject escaping junctions; never report a failed scan as empty.
+        const info = await stat(actual);
+        if (entry.isDirectory()) await walk(path);
+        else if (info.isFile()) found.push({ path, bytes: info.size, mtime: info.mtimeMs });
+      }
+    };
+    await walk('');
+    if (this.projects.context(projectId) !== context) throw new Error('Project closed during scan');
+    transaction(context.db, () => {
+      const previous = new Map(context.db.prepare('SELECT * FROM project_files').all().map(f=>[String(f.path),f]));
+      context.db.exec("UPDATE project_files SET status='missing'");
+      for (const f of found) {
+        const prior = previous.get(f.path);
+        const status = prior && (prior.bytes !== f.bytes || prior.mtime !== f.mtime || prior.status === 'changed') ? 'changed' : 'available';
+        context.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT(path) DO UPDATE SET bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status').run(prior?.id ?? randomUUID(), f.path, basename(f.path), extname(f.path).slice(1).toLowerCase(), f.bytes, f.mtime, status);
+      }
+    });
+    return context.db.prepare('SELECT * FROM project_files ORDER BY path').all().map(f => ProjectFile.parse(f));
+  }
+  private async source(projectId: string, source: Source) {
+    const p = this.projects.context(projectId), root = p.info.path;
+    if (source.kind === 'frozen') {
+      const f = this.frozen.get(source.id); if (!f || f.projectId !== projectId) throw new Error('Frozen input is unavailable');
+      return { path: projectPath(root, f.path), name: f.name };
+    }
+    if (source.kind === 'asset') {
+      const row = p.db.prepare('SELECT * FROM assets WHERE id=?').get(source.id); if (!row) throw new Error('Unknown asset');
+      const asset = Asset.parse(row), path = materialPath(root, asset.path, true), info = await stat(path);
+      const key = `${projectId}:${asset.id}`;
+      const saved = this.verified.get(key) ?? p.db.prepare('SELECT mtime,ctime FROM asset_metadata WHERE asset_id=?').get(asset.id);
+      if (info.size !== asset.bytes) throw new Error('Asset changed; fixed version unavailable');
+      if (!saved || info.mtimeMs !== saved.mtime || info.ctimeMs !== saved.ctime) {
+        if (await hashFile(path) !== asset.sha256) throw new Error('Asset changed; fixed version unavailable');
+        this.verified.set(key,{mtime:info.mtimeMs,ctime:info.ctimeMs});
+      }
+      return { path, name: basename(asset.path), asset };
+    }
+    const file = p.db.prepare('SELECT * FROM project_files WHERE id=?').get(source.id); if (!file) throw new Error('Unknown project file');
+    return { path: materialPath(root, String(file.path)), name: String(file.name) };
+  }
+  // Host-authorized source only. Renderer cannot call this with a free path.
+  async publish(projectId: string, source: string, name: string, folder: 'sources'|'generated'|'deliverables'|'.morpho/snapshots') {
+    const p = this.projects.context(projectId), root = p.info.path;
+    name = basename(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || 'material';
+    if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) name = `file-${name}`;
+    const tmpDir = projectPath(root, '.morpho/tmp'); await mkdir(tmpDir, { recursive: true });
+    const temp = projectPath(root, `.morpho/tmp/${randomUUID()}`);
+    try {
+      const version = await stableCopy(source, temp), meta = await metadata(temp, name);
+      if (this.projects.context(projectId) !== p) throw new Error('Project closed during preparation');
+      if (folder === '.morpho/snapshots') {
+        const existing = p.db.prepare("SELECT * FROM assets WHERE sha256=? AND ownership='snapshot'").all(version.sha256);
+        for (const row of existing) { const a = Asset.parse(row); try { await this.source(projectId, { kind: 'asset', id: a.id }); return { asset: a, metadata: meta }; } catch { /* A lost version cannot be reused. */ } }
+      }
+      const id = randomUUID(), directory = folder === '.morpho/snapshots' ? `${folder}/${id}` : folder;
+      await mkdir(projectPath(root, directory), { recursive: true });
+      let path = `${directory}/${name}`;
+      for (let i = 1;; i++) { try { await link(temp, materialPath(root, path, true)); break; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; path = `${directory}/${basename(name, extname(name))} (${i})${extname(name)}`; } }
+      await unlink(temp);
+      const actual = materialPath(root, path, true), info = await stat(actual);
+      if (this.projects.context(projectId) !== p) throw new Error('Project closed before registration');
+      const asset: Asset = { id, path, ownership: folder === 'sources' ? 'user_file' : folder === '.morpho/snapshots' ? 'snapshot' : 'morpho_output', ...version, mime: meta.mime };
+      p.workspace.execute({ type: 'batch', actions: [{ type: 'asset', asset }] }, new Map([[id, { asset, mtime: info.mtimeMs, metadata: meta, ctime:info.ctimeMs }]]));
+      await this.scan(projectId);
+      p.db.prepare('UPDATE project_files SET assetId=? WHERE path=?').run(id, path);
+      const row=p.db.prepare('SELECT * FROM project_files WHERE path=?').get(path);
+      return { asset, metadata: meta, ...(row ? {file:ProjectFile.parse(row)} : {}) };
+    } finally { await unlink(temp).catch(() => {}); }
+  }
+  private async dispatch(r: AssetRequest): Promise<AssetValue> {
+    const p = this.projects.context(r.projectId), root = p.info.path;
+    if (r.type === 'scan') return { files: await this.scan(r.projectId) };
+    if (r.type === 'import') return this.publish(r.projectId, r.path, basename(r.path), 'sources');
+    const s = await this.source(r.projectId, r.source);
+    if (r.type === 'freeze') {
+      if (s.asset && s.asset.ownership !== 'user_file') return { source: r.source };
+      const id = randomUUID(), path = `.morpho/tmp/${id}`;
+      await mkdir(projectPath(root, '.morpho/tmp'), { recursive: true });
+      try { await stableCopy(s.path, projectPath(root, path)); if (this.projects.context(r.projectId) !== p) throw new Error('Project closed'); this.frozen.set(id, { projectId: r.projectId, path: projectPath(root,path), name: s.name }); }
+      catch (error) { await unlink(projectPath(root, path)).catch(() => {}); throw error; }
+      return { source: { kind: 'frozen', id } };
+    }
+    if (r.type === 'release') {
+      if (r.source.kind === 'frozen') { await unlink(s.path); this.frozen.delete(r.source.id); } return {};
+    }
+    if (r.type === 'persist') {
+      if (s.asset && s.asset.ownership !== 'user_file') return { asset: s.asset };
+      return this.publish(r.projectId, s.path, s.name, '.morpho/snapshots');
+    }
+    if(r.type === 'resolve' && r.variant === 'original') return {path:s.path};
+    const stored = s.asset ? p.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(s.asset.id) : undefined;
+    const meta = stored ? Metadata.parse(JSON.parse(String(stored.metadata))) : await metadata(s.path, s.name);
+    if (r.type === 'read') {
+      if (meta.mime.startsWith('image/')) return { metadata: meta, source: r.source };
+      if (meta.mime === 'text/markdown') {
+        const paragraphs = (await readFile(s.path, 'utf8')).split(/\r?\n\s*\r?\n/), end = Math.min(paragraphs.length, r.start + r.count - 1);
+        if (r.start > paragraphs.length) throw new Error('Paragraph out of range');
+        let budget = 64000, truncated = end < paragraphs.length;
+        const parts = paragraphs.slice(r.start - 1,end).map((text,i) => { const result = text.slice(0,Math.max(0,budget)); budget -= result.length; truncated ||= result.length !== text.length; return { position: r.start+i, text: result }; });
+        return { metadata: meta, total: paragraphs.length, start: r.start, end, truncated, parts };
+      }
+      return {metadata:meta,...await readPdf(s.path,r.start,r.count)};
+    }
+    const before = await stat(s.path);
+    const version = s.asset?.sha256 ?? createHash('sha256').update(`${s.path}:${before.size}:${before.mtimeMs}:${before.ctimeMs}`).digest('hex');
+    const directory = projectPath(root, '.morpho/cache'); await mkdir(directory,{recursive:true});
+    const path = projectPath(root, `.morpho/cache/${version}-${r.variant}-${r.page}.png`);
+    try { await stat(path); return { path,metadata:meta }; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const temporary = projectPath(root,`.morpho/cache/${randomUUID()}.tmp`);
+    try {
+    if (r.variant === 'thumb' && meta.mime.startsWith('image/')) await sharp(s.path).rotate().resize({width:512,height:512,fit:'inside',withoutEnlargement:true}).png().toFile(temporary);
+    else {
+      if (meta.mime !== 'application/pdf') throw new Error('Page raster requires PDF');
+      await readPdf(s.path,r.page,1,temporary);
+    }
+    if (this.projects.context(r.projectId) !== p) throw new Error('Project closed during read');
+    const after = await stat(s.path);
+    if(before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new Error('Source changed while rendering');
+    try { await link(temporary,path); } catch(error) { if((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    return {path,metadata:meta};
+    } finally { await unlink(temporary).catch(()=>{}); }
+  }
+}

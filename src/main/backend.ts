@@ -1,3 +1,4 @@
+import { AssetRequest, AssetResult } from '../shared/assets';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { utilityProcess, type UtilityProcess } from 'electron';
@@ -79,16 +80,17 @@ export class Backend extends EventEmitter {
     }
   }
 
+  asset(input: AssetRequest): Promise<AssetResult> { return this.request('asset', AssetRequest.parse(input)).then(value => AssetResult.parse(value)); }
   runtime(): Promise<RuntimeInfo> { return this.request('runtime', {}).then(value => RuntimeInfo.parse(value)); }
   project(input: ProjectRequest): Promise<ProjectResult> { return this.request('project', ProjectRequest.parse(input)).then(value => ProjectResult.parse(value)); }
-  private request(method: 'runtime' | 'project', input: unknown): Promise<unknown> {
+  private request(method: 'runtime' | 'project' | 'asset', input: unknown): Promise<unknown> {
     if (this.stopping || this.state.status !== 'ready' || !this.child) return Promise.reject(new Error('Backend unavailable'));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Backend request timed out'));
-      }, 5_000);
+      }, method === 'asset' ? 300_000 : 5_000);
       this.pending.set(id, { resolve, reject, timer });
       try { this.child!.postMessage(HostRequest.parse({ type: 'request', id, method, input })); }
       catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }

@@ -1,9 +1,12 @@
+import { AssetRequest, AssetResult } from '../shared/assets';
 import { contextBridge, ipcRenderer } from 'electron';
 import { channels, ConnectionState, EmptyRequest, RuntimeInfo, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
 import { Change, ProjectRequest, ProjectResult } from '../shared/projects';
 
 const api: DesktopApi = {
+  asset: async input => AssetResult.parse(await ipcRenderer.invoke(channels.asset, AssetRequest.parse(input))),
+  importFiles: async projectId => z.array(AssetResult).parse(await ipcRenderer.invoke(channels.importFiles, z.uuid().parse(projectId))),
   getState: async () => ConnectionState.parse(await ipcRenderer.invoke(channels.state, EmptyRequest.parse({}))),
   getRuntime: async () => RuntimeInfo.parse(await ipcRenderer.invoke(channels.runtime, EmptyRequest.parse({}))),
   reconnect: async () => ConnectionState.parse(await ipcRenderer.invoke(channels.reconnect, EmptyRequest.parse({}))),

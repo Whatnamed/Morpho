@@ -134,7 +134,7 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
     await page.evaluate(() => Promise.all([window.morpho.reconnect(), window.morpho.reconnect()]));
     expect((await page.evaluate(() => window.morpho.getRuntime())).pid).toBe(next.pid);
 
-    expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({ node: 'undefined', process: 'undefined', ipc: 'undefined', keys: ['chooseDirectory', 'getRuntime', 'getState', 'onProjectChange', 'onState', 'project', 'reconnect'] });
+    expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({ node: 'undefined', process: 'undefined', ipc: 'undefined', keys: ['asset', 'chooseDirectory', 'getRuntime', 'getState', 'importFiles', 'onProjectChange', 'onState', 'project', 'reconnect'] });
     const privateFile = join(profile, 'private-fixture.txt');
     await writeFile(privateFile, 'must-not-be-readable-from-renderer');
     await expect(page.evaluate(url => fetch(url).then(response => response.status), pathToFileURL(privateFile).href)).rejects.toThrow();

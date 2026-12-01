@@ -18,3 +18,13 @@ export function projectDatabaseFiles(root: string) {
   return [db, ...['-wal', '-shm', '-journal'].flatMap(suffix => [projectPath(root, `.morpho/project.sqlite${suffix}`), projectPath(root, db + suffix)])];
 }
 export function projectDatabase(root: string) { return projectDatabaseFiles(root)[0]; }
+
+export function materialPath(root: string, path: string, internal = false) {
+  if (path.includes('\\') || path.includes(':') || path.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p))) throw new ProjectError('invalid', 'Invalid material path');
+  const actual = projectPath(root, path);
+  for (const p of [path, relative(root, actual).split(sep).join('/')]) {
+    const key = pathKey(p);
+    if (key.endsWith('.morpho') || (key.startsWith('.morpho/') && !(internal && (key.startsWith('.morpho/snapshots/') || key.startsWith('.morpho/internal/'))))) throw new ProjectError('invalid', 'Internal file is not a material');
+  }
+  return actual;
+}

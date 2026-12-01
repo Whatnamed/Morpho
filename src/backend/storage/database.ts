@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 1;
+export const schemaVersion = 2;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -22,7 +22,11 @@ export async function consistentBackup(db: DatabaseSync, destination: string) {
 }
 export interface Migration { version: number; irreversible: boolean; sql: string }
 // Schema 1 is the first desktop format; add real subsequent versions here.
-export const projectMigrations: Migration[] = [];
+export const fileSchema = `
+CREATE TABLE project_files (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, type TEXT NOT NULL, bytes REAL NOT NULL, mtime REAL NOT NULL, status TEXT NOT NULL, assetId TEXT REFERENCES assets(id)) STRICT;
+CREATE TABLE asset_metadata (asset_id TEXT PRIMARY KEY REFERENCES assets(id), metadata TEXT NOT NULL, mtime REAL NOT NULL, ctime REAL NOT NULL) STRICT;
+`;
+export const projectMigrations: Migration[] = [{ version: 2, irreversible: false, sql: fileSchema }];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
   const pending = migrations.filter(m => m.version > version);

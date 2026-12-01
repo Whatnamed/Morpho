@@ -1,11 +1,15 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { openSync, readSync, closeSync, statSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Asset, CanvasInstance, Revision, WorkspaceObject, WorkspaceCommand, type WorkspaceAction, type Change, type Workspace as WorkspaceState } from '../../shared/projects';
 import { ProjectError, transaction } from '../storage/database';
-import { pathKey, projectDatabaseFiles, projectPath } from '../storage/project-paths';
+import { pathKey, projectDatabaseFiles, projectPath, materialPath } from '../storage/project-paths';
 
+function hashPublished(path: string) {
+  const fd = openSync(path, 'r'), hash = createHash('sha256'), buffer = Buffer.alloc(1024 * 1024);
+  try { for (;;) { const size = readSync(fd, buffer); if (!size) break; hash.update(buffer.subarray(0, size)); } return hash.digest('hex'); } finally { closeSync(fd); }
+}
 type Entity = WorkspaceObject | CanvasInstance;
 type Saved = { table: 'objects' | 'instances'; before: Entity; after: Entity; expected: number };
 type History = { token: string; changes: Saved[] };
@@ -51,13 +55,13 @@ export class WorkspaceService {
   private validateAsset(asset: Asset) {
     const path = asset.path;
     if (path.includes('\\') || path.includes(':') || isAbsolute(path) || path.split('/').some(part => !part || part === '.' || part === '..')) throw new ProjectError('invalid', 'Invalid published asset path');
-    const real = projectPath(this.root, path);
+    const real = materialPath(this.root, path, true);
     const reserved = (path: string) => { const p = pathKey(path); return p === '.morpho/tmp' || p.startsWith('.morpho/tmp/') || p.startsWith('.morpho/project.sqlite'); };
     const databaseFiles = projectDatabaseFiles(this.root).map(pathKey), tmp = pathKey(projectPath(this.root, '.morpho/tmp')), actual = pathKey(real);
     if (reserved(path) || reserved(relative(this.root, real).split(sep).join('/')) || databaseFiles.includes(actual) || actual === tmp || actual.startsWith(tmp + sep)) throw new ProjectError('invalid', 'Invalid published asset path');
     if (!statSync(real, { throwIfNoEntry: false })) throw new ProjectError('invalid', 'Published asset file is missing');
     const info = statSync(real);
-    if (!info.isFile() || info.size !== asset.bytes || createHash('sha256').update(readFileSync(real)).digest('hex') !== asset.sha256) throw new ProjectError('invalid', 'Asset is not fully published or has changed');
+    if (!info.isFile() || info.size !== asset.bytes || hashPublished(real) !== asset.sha256) throw new ProjectError('invalid', 'Asset is not fully published or has changed');
   }
   private addRevision(id: string, objectId: string, content: Revision['content'], assets: Revision['assets'], inputs: Revision['inputs']) {
     if (this.db.prepare('SELECT id FROM revisions WHERE id=?').get(id)) throw new ProjectError('invalid', 'Revision ID already exists');
@@ -111,14 +115,18 @@ export class WorkspaceService {
     this.write(action.type === 'layout' ? { ...before, geometry: action.geometry } : { ...before, removed: true }, 'instances', before.rowVersion);
     changes.push({ table: 'instances', before, after: this.instance(before.id), expected: before.rowVersion + 1 });
   }
-  execute(raw: WorkspaceCommand): { change: Change; undoToken?: string } {
+  execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown }>()): { change: Change; undoToken?: string } {
     this.assertOpen();
     const command = WorkspaceCommand.parse(raw);
     const assets: string[] = [];
     const changes: Saved[] = [];
     let history: History | undefined;
     if (command.type === 'batch') {
-      for (const action of command.actions) if (action.type === 'asset') this.validateAsset(action.asset);
+      for (const action of command.actions) if (action.type === 'asset') {
+        const proof = prepared.get(action.asset.id);
+        const info = proof ? statSync(projectPath(this.root, action.asset.path)) : undefined;
+        if (!proof || JSON.stringify(Asset.parse(proof.asset)) !== JSON.stringify(action.asset) || info!.mtimeMs !== proof.mtime || info!.ctimeMs !== proof.ctime || info!.size !== action.asset.bytes) this.validateAsset(action.asset);
+      }
     } else {
       history = command.type === 'redo' ? this.redo.at(-1) : command.token ? this.undo.find(item => item.token === command.token) : this.undo.at(-1);
       if (!history) throw new ProjectError('invalid', 'Undo/redo item is unavailable');
@@ -126,6 +134,7 @@ export class WorkspaceService {
     try { transaction(this.db, () => {
       if (command.type === 'batch') {
         for (const action of command.actions) this.apply(action, changes, assets);
+        for (const id of assets) { const proof = prepared.get(id); if (proof) this.db.prepare('INSERT INTO asset_metadata VALUES (?,?,?,?)').run(id,JSON.stringify(proof.metadata),proof.mtime,proof.ctime); }
       } else {
         for (const change of history!.changes) this.expect(this.get(change.table, change.after.id), change.expected);
         for (const change of history!.changes) {

@@ -5,6 +5,6 @@ export function isTrustedFrame(
 }
 
 export function assetStatus(raw: string): 400 | 403 {
-  // No opened-project authority exists until PM-02/03; even valid IDs are denied.
-  return /^morpho-asset:\/\/(thumb|original)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/.test(raw) ? 403 : 400;
+  // Structural gate only; the backend checks the currently open project and source.
+  return /^morpho-asset:\/\/(thumb|original|page|file-original|file-thumb|file-page|frozen-original|frozen-thumb|frozen-page)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(?:\/[1-9][0-9]*)?$/.test(raw) ? 403 : 400;
 }

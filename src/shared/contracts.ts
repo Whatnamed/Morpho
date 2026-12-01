@@ -1,3 +1,4 @@
+import { AssetRequest, AssetResult } from './assets';
 import { z } from 'zod';
 import { Change, ProjectRequest, ProjectResult } from './projects';
 
@@ -21,20 +22,22 @@ export const EmptyRequest = z.strictObject({});
 export const HostRequest = z.union([z.strictObject({
   type: z.literal('request'), id: z.string().min(1),
   method: z.enum(['runtime', 'shutdown']), input: EmptyRequest
-}), z.strictObject({ type: z.literal('request'), id: z.string().min(1), method: z.literal('project'), input: ProjectRequest })]);
+}), z.strictObject({ type: z.literal('request'), id: z.string().min(1), method: z.literal('project'), input: ProjectRequest }), z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('asset'), input: AssetRequest })]);
 export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ready') }),
   z.strictObject({ type: z.literal('fatal'), error: z.string() }),
-  z.strictObject({ type: z.literal('result'), id: z.string(), value: z.union([RuntimeInfo, ProjectResult]) }),
+  z.strictObject({ type: z.literal('result'), id: z.string(), value: z.union([RuntimeInfo, ProjectResult, AssetResult]) }),
   z.strictObject({ type: z.literal('change'), value: Change }),
   z.strictObject({ type: z.literal('failure'), id: z.string(), error: z.string() }),
   z.strictObject({ type: z.literal('closed'), id: z.string() })
 ]);
 export const channels = {
-  state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
+  asset: 'asset:request', importFiles: 'asset:import-files', state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
   project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory'
 } as const;
 export interface DesktopApi {
+  asset(request: AssetRequest): Promise<AssetResult>;
+  importFiles(projectId: string): Promise<AssetResult[]>;
   getState(): Promise<ConnectionState>;
   getRuntime(): Promise<RuntimeInfo>;
   reconnect(): Promise<ConnectionState>;

@@ -1,5 +1,7 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
-import { fileURLToPath } from 'node:url';
+import { AssetRequest } from '../shared/assets';
+import { z } from 'zod';
+import { app, BrowserWindow, dialog, ipcMain, protocol, session, net } from 'electron';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, isTrustedFrame } from './security';
 import { channels, ConnectionState, EmptyRequest, RuntimeInfo } from '../shared/contracts';
@@ -27,7 +29,17 @@ if (!app.requestSingleInstanceLock()) {
     const workbench = session.fromPartition('persist:morpho-workbench');
     workbench.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     workbench.setPermissionCheckHandler(() => false);
-    workbench.protocol.handle('morpho-asset', (request) => new Response(null, { status: assetStatus(request.url) }));
+    workbench.protocol.handle('morpho-asset', async request => {
+      if (assetStatus(request.url) === 400) return new Response(null, { status: 400 });
+      if (!window || window.webContents.mainFrame.url !== entry) return new Response(null, {status:403});
+      const url = new URL(request.url), [projectId, id, page] = url.pathname.slice(1).split('/');
+      if (!z.uuid().safeParse(projectId).success || !z.uuid().safeParse(id).success) return new Response(null,{status:403});
+      const result = await backend.asset({ type:'resolve',projectId,source:{kind:url.hostname.startsWith('file-') ? 'file' : url.hostname.startsWith('frozen-') ? 'frozen' : 'asset',id},variant:url.hostname.endsWith('page') ? 'page' : url.hostname.endsWith('thumb') ? 'thumb' : 'original',page:Number(page ?? 1) }).catch(() => null);
+      if (!result?.ok || !result.value.path) return new Response(null,{status:403});
+      const response = await net.fetch(pathToFileURL(result.value.path).href);
+      const headers = new Headers(response.headers); headers.set('Access-Control-Allow-Origin','*'); headers.set('Cache-Control','no-store');
+      return new Response(response.body,{status:response.status,headers});
+    });
     const devOrigin = new URL(entry).origin;
     const csp = app.isPackaged || !process.env.ELECTRON_RENDERER_URL
       ? "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' morpho-asset:; connect-src morpho-asset:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'"
@@ -65,6 +77,18 @@ if (!app.requestSingleInstanceLock()) {
       const directory = result.canceled ? null : result.filePaths[0] ?? null;
       if (directory) directories.add(directory);
       return directory;
+    });
+    ipcMain.handle(channels.asset, async (event, input: unknown) => {
+      trusted(event); const request = AssetRequest.parse(input);
+      if (request.type === 'import' || request.type === 'resolve') throw new Error('Host-only file capability');
+      return backend.asset(request);
+    });
+    ipcMain.handle(channels.importFiles, async (event, input: unknown) => {
+      trusted(event); const projectId = z.uuid().parse(input);
+      const selected = await dialog.showOpenDialog(window!, { properties:['openFile','multiSelections'], filters:[{name:'资料',extensions:['png','jpg','jpeg','webp','tiff','gif','avif','pdf','md']}] });
+      const results = [];
+      for (const path of selected.canceled ? [] : selected.filePaths) results.push(await backend.asset({type:'import',projectId,path}));
+      return results;
     });
     ipcMain.handle(channels.project, async (event, input: unknown) => {
       trusted(event);

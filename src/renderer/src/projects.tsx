@@ -1,3 +1,4 @@
+import { Materials } from './materials';
 import { useEffect, useState } from 'react';
 import type { ProjectInfo, CatalogItem, ProjectRequest, ProjectValue, Workspace } from '../../shared/projects';
 
@@ -91,6 +92,7 @@ export function Projects({ ready }: { ready: boolean }) {
     </fieldset>
     {active && workspace && <fieldset disabled={!ready || busy}>
       <legend>{active.name}</legend>
+      <Materials key={active.id} projectId={active.id} />
       <p><small>{active.path} · Schema {active.schemaVersion}</small></p>
       <div className="actions">
         <button onClick={() => void run({ type: 'close', projectId: active.id })}>关闭项目</button>

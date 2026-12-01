@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { z } from 'zod';
 import { ProjectRequest, ProjectResult, type ProjectInfo, type CatalogItem, type Change, type ProjectValue } from '../../shared/projects';
-import { applicationId, check, consistentBackup, initialSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
+import { applicationId, check, consistentBackup, initialSchema, fileSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath } from '../storage/project-paths';
 
@@ -92,7 +92,7 @@ export class ProjectService {
     try {
       db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
       transaction(db, () => {
-        db.exec(initialSchema);
+        db.exec(initialSchema + fileSchema);
         db.prepare('INSERT INTO project VALUES (?,?)').run(randomUUID(), name);
         db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=${schemaVersion}`);
       });
@@ -141,6 +141,7 @@ export class ProjectService {
       return { ...info };
     } catch (error) { db.close(); throw error; }
   }
+  context(id: string) { return this.get(id); }
   private get(id: string) {
     const project = this.opened.get(id); if (!project) throw new ProjectError('closed', 'Project is not open');
     if (key(projectDatabase(project.info.path)) !== key(project.file)) throw new ProjectError('invalid', 'Project database path has changed');
