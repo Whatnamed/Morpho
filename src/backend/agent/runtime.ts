@@ -344,15 +344,7 @@ export class AgentRuntime {
       );
       const input: Entry = { message: { role: 'user', timestamp: Date.now(), content: draft.text }, ...frozen };
       const prompt = await materialize(this.assets, p.info.id, input);
-      const history = async () => {
-        const ck = checkpoint(p.db, s.id),
-          messages: Message[] = [];
-        if (ck) messages.push({ role: 'user', timestamp: 0, content: '前段会话摘要：' + ck.summary });
-        for (const e of entries(p.db, s.id, ck?.through))
-          if (!e.queued) messages.push(await materialize(this.assets, p.info.id, e));
-        return messages;
-      };
-      const agent = await this.agent(j, input, connection, history, prompt);
+      const agent = await this.agent(j, input, connection, prompt);
       this.guard(j);
       try {
         transaction(p.db, () => {
@@ -405,11 +397,23 @@ export class AgentRuntime {
     j: Job,
     input: Entry,
     first: ModelConnection,
-    history: () => Promise<Message[]>,
     prompt: Message
   ) {
     const p = j.project,
       guard = () => this.guard(j);
+    const historical = new WeakMap<Message, { entry: Entry; replay?: Message }>();
+    const history = async () => {
+      const ck = checkpoint(p.db, j.sessionId), messages: Message[] = [];
+      if (ck) messages.push({ role: 'user', timestamp: 0, content: '前段会话摘要：' + ck.summary });
+      for (const entry of entries(p.db, j.sessionId, ck?.through)) {
+        if (entry.queued) continue;
+        const pastPixels = entry.runId !== j.id && Boolean(entry.pixels?.length);
+        const message = await materialize(this.assets, p.info.id, entry, !pastPixels);
+        if (pastPixels) historical.set(message, { entry });
+        messages.push(message);
+      }
+      return messages;
+    };
     const host: ToolHost = {
       project: p,
       assets: this.assets,
@@ -433,18 +437,22 @@ export class AgentRuntime {
         JSON.stringify(input.inputs ?? [])
     });
     const prefix = createInitialSystemMessage(systemPrompt, tools.map(toToolDeclaration))!;
+    const estimateInput = (messages: Message[], c: ModelConnection) =>
+      estimate(messages) + (c.profile.supportsVision
+        ? messages.reduce((sum, m) => sum + (historical.get(m)?.entry.pixels?.length ?? 0) * 1600, 0)
+        : 0);
     const checkBudget = (messages: Message[], c: ModelConnection) => {
-      if (estimate(messages) > inputBudget(c.profile))
+      if (estimateInput(messages, c) > inputBudget(c.profile))
         throw new ModelError('context', '输入超出模型预算，请压缩历史、减少引用或切换模型。');
     };
     let prior = await history();
     const autoCompact = async (messages: Message[], session: SessionInfo, c: ModelConnection) => {
-      if (estimate(messages) <= inputBudget(c.profile) * 0.72) return false;
+      if (estimateInput(messages, c) <= inputBudget(c.profile) * 0.72) return false;
       return this.compact(j, session, true);
     };
     const session = sessionInfo(p.db, j.sessionId);
     checkBudget([prefix, prompt, suffix()], first);
-    convertToLlm(first.profile, { messages: [...prior, prompt] });
+    convertToLlm(first.profile, { messages: [prompt] });
     if (await autoCompact([prefix, ...prior, prompt, suffix()], session, first)) prior = await history();
     checkBudget([prefix, ...prior, prompt, suffix()], first);
     let steps = 0,
@@ -488,9 +496,15 @@ export class AgentRuntime {
         }
       },
       transformContext: async (messages) => [...messages, suffix()],
-      convertToLlm: (messages) => {
+      convertToLlm: async (messages) => {
         try {
-          return convertToLlm(connection.profile, { messages }).messages;
+          const projected: Message[] = [];
+          for (const message of messages) {
+            const past = connection.profile.supportsVision ? historical.get(message) : undefined;
+            if (past) past.replay ??= await materialize(this.assets, p.info.id, past.entry);
+            projected.push(past?.replay ?? message);
+          }
+          return convertToLlm(connection.profile, { messages: projected }).messages;
         } catch (error) {
           const e = failure(error);
           this.stop(j, 'failed', e.code + ' · ' + e.message);
@@ -531,8 +545,10 @@ export class AgentRuntime {
           return { block: true, reason: '当前未启用记忆写入。' };
         return undefined;
       },
-      finishTurn: async () => {
+      finishTurn: async ({ message }) => {
         if (p.info.saveError && j.status === 'running') this.stop(j, 'failed', saveWarning);
+        if (message.stopReason === 'length' && j.status === 'running')
+          this.stop(j, 'failed', 'length · 已达到模型输出 Token 上限，回复未完整生成。');
         return j.status !== 'running' ? { action: 'end' } : undefined;
       }
     });

@@ -25,7 +25,7 @@ export async function responseFixture() {
   const requests: FixtureResponse[] = [];
   const releases: Array<() => void> = [];
   const fixtureImage = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#2862d8' } }).png().toBuffer();
-  let mode: 'normal' | 'gate' | 'hang' | 'auth' | 'broken' | 'abrupt' | 'context' | 'rate' | 'tool' | 'echo' | 'redirect' = 'normal';
+  let mode: 'normal' | 'gate' | 'hang' | 'auth' | 'broken' | 'abrupt' | 'context' | 'rate' | 'tool' | 'echo' | 'redirect' | 'length' = 'normal';
   let usage: Record<string, unknown> | undefined = {
     input_tokens: 12, output_tokens: 5, total_tokens: 17,
     input_tokens_details: { cached_tokens: 3 }, output_tokens_details: { reasoning_tokens: 0 }
@@ -61,16 +61,26 @@ export async function responseFixture() {
     reply.on('close', () => { if (!reply.writableEnded) closed++; });
     reply.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     emit(reply, 'response.created', { response: { id: 'resp_fixture' } });
+    const finish = (output: object[]) => {
+      if (behavior === 'length') {
+        emit(reply, 'response.incomplete', { response: {
+          status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, usage, output
+        } });
+      } else emit(reply, 'response.completed', { response: { status: 'completed', usage, output } });
+      reply.end();
+    };
     const planned = calls.shift();
     if (behavior === 'tool' || planned) {
       const serial = requests.length;
       const call = { type:'function_call', id:planned?'fc_'+serial:'fc_fixture', call_id:planned?'call_'+serial:'call_fixture', name:planned?.name??'read_sample',arguments:'' };
-      const args = JSON.stringify(planned?.args??{ok:true});
+      const serialized = JSON.stringify(planned?.args??{ok:true});
+      const args = behavior === 'length' ? serialized.slice(0, -1) : serialized;
       emit(reply,'response.output_item.added',{output_index:0,item:call});
       emit(reply,'response.function_call_arguments.delta',{output_index:0,delta:args});
-      emit(reply,'response.output_item.done',{output_index:0,item:{...call,arguments:args}});
-      if (!planned?.truncate) emit(reply,'response.completed',{response:{status:'completed',usage,output:[]}});
-      reply.end();
+      const item = { ...call, arguments: args, status: behavior === 'length' ? 'incomplete' : 'completed' };
+      emit(reply,'response.output_item.done',{output_index:0,item});
+      if (planned?.truncate) reply.end();
+      else finish([item]);
       return;
     }
     const thinking = { type: 'reasoning', id: 'rs_fixture', summary: [] };
@@ -81,7 +91,7 @@ export async function responseFixture() {
     } });
     const message = { type: 'message', id: 'msg_fixture', role: 'assistant', content: [] };
     const first = behavior === 'echo' ? canary.slice(0, 14) : 'fixture ';
-    const second = behavior === 'echo' ? canary.slice(14) : 'completed';
+    const second = behavior === 'echo' ? canary.slice(14) : behavior === 'length' ? 'cut off at' : 'completed';
     emit(reply, 'response.output_item.added', { output_index: 1, item: message });
     emit(reply, 'response.output_text.delta', { output_index: 1, delta: first });
     if (behavior === 'hang') return;
@@ -90,11 +100,10 @@ export async function responseFixture() {
     if (behavior === 'gate') await new Promise<void>(resolve => releases.push(resolve));
     if (reply.destroyed) return;
     emit(reply, 'response.output_text.delta', { output_index: 1, delta: second });
-    emit(reply, 'response.output_item.done', { output_index: 1, item: {
-      ...message, content: [{ type: 'output_text', text: first + second }]
-    } });
-    emit(reply, 'response.completed', { response: { status: 'completed', usage, output: [] } });
-    reply.end();
+    const item = { ...message, status: behavior === 'length' ? 'incomplete' : 'completed',
+      content: [{ type: 'output_text', text: first + second }] };
+    emit(reply, 'response.output_item.done', { output_index: 1, item });
+    finish([item]);
   });
   const address = await listen(server);
   return {

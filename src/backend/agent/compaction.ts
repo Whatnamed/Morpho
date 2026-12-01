@@ -3,7 +3,7 @@ import type { SessionInfo } from '../../shared/sessions';
 import type { ModelService } from '../models/service';
 import type { ReasoningProfile } from '../models/adapter';
 import { ModelError } from '../config/model-config';
-import { estimate, type Project } from './context';
+import { estimate, historicalPixelNote, type Project } from './context';
 import { checkpoint, entries } from './store';
 
 export const inputBudget = (profile: ReasoningProfile) =>
@@ -66,7 +66,12 @@ export async function compact(
       )
     )
   ];
-  const data = { through, summary: [summary, ...references].join('\n'), modelId: connection.profile.id };
+  const pixels = [...new Map(prefix.flatMap(row => row.pixels ?? []).map(pixel => [JSON.stringify(pixel), pixel])).values()];
+  const data = {
+    through,
+    summary: [summary, ...references, ...(pixels.length ? [historicalPixelNote(pixels)] : [])].join('\n'),
+    modelId: connection.profile.id
+  };
   save(data, () => {
     p.db
       .prepare('INSERT INTO compaction_checkpoints VALUES(?,?,?,?)')

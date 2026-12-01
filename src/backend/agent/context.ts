@@ -102,14 +102,22 @@ export async function imagePart(assets: AssetService, projectId: string, pixel: 
   if (!path || (await stat(path)).size > 4_000_000) throw new ModelError('context', '图像超过单页读取预算。');
   return { type: 'image', mimeType: 'image/png', data: (await readFile(path)).toString('base64') };
 }
-export async function materialize(assets: AssetService, projectId: string, entry: Entry): Promise<Message> {
+export function historicalPixelNote(pixels: Pixel[]): string {
+  return '历史图像观察：本次未重新送达像素。稳定资产引用：' + JSON.stringify(pixels);
+}
+
+export async function materialize(assets: AssetService, projectId: string, entry: Entry, replayPixels = true): Promise<Message> {
   const { message, inputs, pixels } = entry;
   if (message.role === 'assistant' || (!inputs?.length && !pixels?.length)) return message;
   const content =
     typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : [...message.content];
   if (inputs?.length)
     content.push({ type: 'text', text: '发送时的引用（文档内容须按范围读取）：' + JSON.stringify(inputs) });
-  for (const pixel of pixels ?? []) content.push(await imagePart(assets, projectId, pixel));
+  if (pixels?.length) {
+    if (replayPixels) {
+      for (const pixel of pixels) content.push(await imagePart(assets, projectId, pixel));
+    } else content.push({ type: 'text', text: historicalPixelNote(pixels) });
+  }
   return { ...message, content };
 }
 export function projectFacts(p: Project) {

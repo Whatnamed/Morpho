@@ -189,6 +189,31 @@ it('routes native Pi calls through the configured proxy, streams before EOF, pai
   }
 });
 
+it('persists a real output-limit terminal with partial text and usage, and lets Pi block incomplete calls', async () => {
+  fixture.setMode('length');
+  fixture.setUsage({ input_tokens: 12, output_tokens: 1024, total_tokens: 1036 });
+  const id = await send('reply in text');
+  expect(await settled()).toMatchObject({ id, status: 'failed', reason: expect.stringContaining('输出 Token 上限') });
+  expect((await view()).entries.at(-1)).toMatchObject({
+    text: 'fixture cut off at', usage: { source: 'provider', input: 12, output: 1024, total: 1036 }
+  });
+  expect(entries(p().db, sessionId).at(-1)?.message).toMatchObject({ stopReason: 'length' });
+
+  fixture.tool('create_topic', create);
+  const toolRun = await send();
+  expect(await settled()).toMatchObject({ id: toolRun, status: 'failed', reason: expect.stringContaining('length') });
+  const [assistant, result] = entries(p().db, sessionId).filter(e => e.runId === toolRun).slice(1).map(e => e.message);
+  expect(assistant).toMatchObject({ stopReason: 'length' });
+  if (assistant.role !== 'assistant') throw Error('Expected an assistant reply');
+  const toolCall = assistant.content.find(part => part.type === 'toolCall');
+  expect(toolCall?.name).toBe('create_topic');
+  expect(result).toMatchObject({ role: 'toolResult', toolCallId: toolCall?.id, isError: true,
+    content: [{ type: 'text', text: expect.stringContaining('the response hit the output token limit') }]
+  });
+  expect(p().workspace.canvas().nodes).toHaveLength(0);
+  expect(fixture.requests).toHaveLength(2);
+});
+
 it.each(['approval', 'cancel', 'storage', 'assistant-save'] as const)(
   'halts a sequential mixed batch at %s, preserving committed commands and explicit unexecuted results',
   async (mode) => {
@@ -474,16 +499,35 @@ it('freezes explicit bytes and revision before admission, observes changing work
   expect(JSON.stringify(entries(p().db, sessionId))).not.toContain(pixels[0].data);
   expect(JSON.stringify(entries(p().db, sessionId))).not.toContain(p().info.path);
   const img = refs.find((r) => r.kind === 'image')!;
+  const original = entries(p().db, sessionId);
+  const visualAsset = original[0].pixels![0].assetId;
+  const textModel = { ...profile, id: randomUUID(), modelId: 'text-only', supportsVision: false };
+  config.change({ type: 'model', model: textModel });
+  await req({ type: 'settings', projectId, sessionId, modelId: textModel.id, thinking: null });
+  // A text-only follow-up can reference the historical observation without reopening the current source.
+  const originalImage = await readFile(image);
+  await sharp({ create: { width: 18, height: 12, channels: 3, background: 'red' } }).png().toFile(image);
+  await send('normal text follow-up');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const textContext = JSON.stringify(requests[2]);
+  expect(textContext).toContain('Second actual paragraph');
+  expect(textContext).toContain('本次未重新送达像素');
+  expect(textContext).toContain(visualAsset);
+  expect(textContext).toContain(img.revisionId);
+  expect(textContext).not.toContain('"type":"image"');
+  expect(entries(p().db, sessionId).slice(0, original.length)).toEqual(original);
+
   const draft = { text: 'keep', refs: [img] };
   await req({ type: 'draft', projectId, sessionId, draft });
-  config.change({ type: 'model', model: { ...profile, supportsVision: false } });
   await expect(send('keep', [img])).rejects.toThrow('vision-required');
   expect((await view()).session.draft).toEqual(draft);
+  await req({ type: 'settings', projectId, sessionId, modelId: null, thinking: null });
+  await writeFile(image, originalImage);
   config.change({ type: 'model', model: { ...profile, contextWindow: 1025 } });
   await expect(send('keep', [img])).rejects.toThrow('context');
   key = undefined;
   await expect(send('keep', [img])).rejects.toThrow('credential');
-  expect(requests).toHaveLength(2);
+  expect(requests).toHaveLength(3);
   config.change({ type: 'defaults', defaults: { ...config.read().defaults, chat: null } });
   await expect(send('keep', [img])).rejects.toThrow('model-unavailable');
 });
@@ -680,6 +724,18 @@ it('replays a scanned PDF page from its stable attachment and applies PM-05 tool
   await send('review prior read');
   await settled();
   expect(JSON.stringify(fixture.requests.at(-1)!.body!.input)).toContain(image);
+
+  config.change({ type: 'model', model: { ...profile, supportsVision: false } });
+  await send('continue in text');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const textOnly = JSON.stringify(fixture.requests.at(-1)!.body!.input);
+  expect(textOnly).toContain('Second distinct page');
+  expect(textOnly).toContain('本次未重新送达像素');
+  expect(textOnly).toContain(assetId);
+  expect(textOnly).not.toContain('input_image');
+  await req({ type: 'compact', projectId, sessionId });
+  expect(checkpoint(p().db, sessionId)?.summary).toContain('本次未重新送达像素');
+  expect(checkpoint(p().db, sessionId)?.summary).toContain(JSON.stringify(results[1].pixels![0]));
 }, 30000);
 
 it('pins each in-flight profile, resolves later requests again, and enforces timeout and step budgets', async () => {
