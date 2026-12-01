@@ -155,6 +155,17 @@ Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 �
 | V11 | `desktop.spec.ts` 在真实工作台复跑 SQLite trigger 写失败、双未保存命令、无关布局不清除失败、草稿与未提交命令抢救导出、逐项放弃/重试及断连重连不重放 |
 | V12 | 真实 6000×4000（EXIF 方向 6，有效 4000×6000，约 15.2 MB）JPEG 与其余 4 张图同画布加载，全部画布 `<img>` 仅请求 `thumb`/`file-thumb`（解码 341×512，初始竖图几何 213×320），零 `original` 常驻、零 Base64 入库 |
 | V13 | `service.test.ts` + `assets/service.test.ts` 验证 Schema 1→2→3 与真实 PM-03 Schema 2→3（`tests/fixtures/pm03-schema2.sql`）升级，`foreign_key_check` 为空，PM-01/02/03 全部回归通过 |
-| V14 | `npm ci`、`lint`、`typecheck`、52 项 Vitest、`test:e2e:dev`（1 项）、`build`、`test:e2e`（built 8 项）、`package`、`test:e2e:package`（packaged 8 项）、`git diff --check` 及 Windows CI |
+| V14 | `npm ci`、`lint`、`typecheck`、55 项 Vitest、`test:e2e:dev`（1 项）、`build`、`test:e2e`（built 9 项）、`package`、`test:e2e:package`（packaged 9 项）、`git diff --check` 及 Windows CI |
 
-说明：V04 在自动化中通过真实 Chromium CDP `Input.dispatchDragEvent` 触发浏览器可信 `drop`（`isTrusted=true`）并走 Preload `webUtils.getPathForFile` 与 Main `importDroppedFiles` 完整链路；原生 Windows Explorer 跨进程拖拽无法由无头 CI 直接驱动，但运行代码路径与本机桌面窗口拖入一致。当前不包含模型配置、Agent Runtime、完整阅读器、分区叠卡、回收站或正式视觉设计。
+说明：V04 自动化通过真实 Chromium CDP `Input.dispatchDragEvent` 触发浏览器可信 `drop`（`isTrusted=true`）并走 Preload `webUtils.getPathForFile` 与 Main `importDroppedFiles` 完整链路；原生 Windows Explorer 跨进程拖拽无法由无头 CI 直接驱动，但运行代码路径与本机桌面窗口拖入一致。当前不包含模型配置、Agent Runtime、完整阅读器、分区叠卡、回收站或正式视觉设计。
+
+### PM-04 网页端复审定点修复
+
+基于复审基线 `8d9da45` / [Windows CI 46581814002](https://github.com/Whatnamed/Morpho/actions/runs/46581814002) 完成四项定点修复并保留全部已有验证：
+
+- **固定历史主题卡只读**：`TopicNode`、`CanvasView` 选中浮条与 `workbench` 编辑入口统一校验 `fixedRevisionId === null`，固定摆放仅保留选择、移动、缩放、移出与显式问 AI，不再修改原对象 head。
+- **项目关闭与按项目保留现场**：`closeProject` 严格按后端真实关闭结果更新 `opened`，checkpoint 忙碌等关闭失败时保留已打开工作台、编辑草稿与抢救出口；未保存编辑关闭先显式确认且不假报保存；按 `projectId` 进程内保留主题卡草稿、问 AI 草稿、显式引用与工具状态，切项目/回主页及断连重连不串用或误丢待抢救草稿。
+- **主题卡提交期间锁定与 OCC 基线**：提交时同步置 `saving` 禁用输入与重复提交，保持开始编辑时的真实 `expectedRowVersion`，成功才结束编辑，失败或 OCC 冲突保留草稿并恢复可操作态。
+- **三项底层整合修复**：纯 `asset` 登记/快照固化不再清空画布 `redo`；`AssetService.scan` 按发布代次保护并发新发布文件不被旧扫描标 `missing`，Renderer 扫描加序号防乱序覆盖；缩略图/PDF 页图缓存命中与落盘校验 `.morpho/cache` realpath 及普通文件身份，拒绝内部 symlink/junction 指向受保护文件。
+
+新增 3 项真实 SQLite/Windows 路径单测（共 55 项）与 1 项 built/packaged Windows E2E 回归（单宿主共 9 项），覆盖上述全部路径。

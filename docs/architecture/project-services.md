@@ -59,7 +59,7 @@ kind 为 `image/document/topic/link/deliverable`。当前 Content 为 `{version:
 
 冲突返回 `error={code:'conflict',message,baseline,current}`，current 为冲突时实体；整笔事务回滚，不是部分成功。对象与布局分别 OCC，无关对象互不冲突。成功返回 change 及适用的 undoToken；COMMIT 后发送 Change，仅含 projectId、受影响 objects/instances 的 id/rowVersion 和 assets ID，消费者按需查询。
 
-`command={type:'undo',token?}` 撤销最近一项或指定令牌，`{type:'redo'}` 重做最近撤销项。历史最多 100 项，关闭即清除。每组检查全部预期版本后写入，COMMIT 前校验受影响关系的最终状态：活动摆放必须关联活动对象；非法恢复整组回滚，版本与栈均不推进。同批对象/摆放恢复合法，不按中间写入顺序误拒。连续栈操作只重定位已知相邻版本，不替后续修改解除冲突；新 batch 清空 redo。资产登记本身不提供物理删除撤销。
+`command={type:'undo',token?}` 撤销最近一项或指定令牌，`{type:'redo'}` 重做最近撤销项。历史最多 100 项，关闭即清除。每组检查全部预期版本后写入，COMMIT 前校验受影响关系的最终状态：活动摆放必须关联活动对象；非法恢复整组回滚，版本与栈均不推进。同批对象/摆放恢复合法，不按中间写入顺序误拒。连续栈操作只重定位已知相邻版本，不替后续修改解除冲突；仅包含可撤销对象/摆放变更的新 batch 才清空 redo，纯资产登记或快照固化不破坏已有 redo。资产登记本身不提供物理删除撤销。
 
 ## 已发布资产（PM-03）
 
