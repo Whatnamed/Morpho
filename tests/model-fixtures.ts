@@ -18,7 +18,7 @@ function shutdown(server: Server | HttpServer, sockets = new Set<Socket>()) {
 }
 type WirePart = { type: string; image_url?: string; text?: string };
 export type WireInput = { type?: string; role?: string; call_id?: string; content?: WirePart[]; output?: string | WirePart[] };
-type WireRequest = { input: WireInput[]; model: string; reasoning?: { effort: string; summary: string }; max_output_tokens?: number; stream: boolean; store: boolean };
+type WireRequest = { input: WireInput[]; model: string; reasoning?: { effort: string; summary: string }; max_output_tokens?: number; prompt_cache_key?: string; stream: boolean; store: boolean };
 export type FixtureResponse = { url: string; authorization?: string; body?: WireRequest };
 
 export async function responseFixture() {

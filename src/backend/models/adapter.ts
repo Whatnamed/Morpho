@@ -1,5 +1,6 @@
-import { createModels, getSupportedThinkingLevels, normalizeContext, type AssistantMessage, type Context, type Model, type OpenAIResponsesOptions } from '@earendil-works/pi-ai';
+import { getSupportedThinkingLevels, normalizeContext, type AssistantMessage, type Context, type Model, type OpenAIResponsesOptions } from '@earendil-works/pi-ai';
 import { stream } from '@earendil-works/pi-ai/api/openai-responses';
+import { OPENAI_MODELS } from '@earendil-works/pi-ai/providers/openai.models';
 import { z } from 'zod';
 import { Thinking, type ModelProfile, type NetworkProfile, type Provider, type UsageReport } from '../../shared/model-config';
 import { ModelError } from '../config/model-config';
@@ -9,10 +10,9 @@ export type ReasoningProfile = Extract<ModelProfile, { kind: 'reasoning' }>;
 export type ModelConnection = { provider: Provider; profile: ReasoningProfile; network: NetworkProfile; key: string };
 type StreamDelta = (type: 'text' | 'reasoning', delta: string) => void;
 const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-const models = createModels();
 
 export function responsePreset(providerId: string, modelId: string): ReasoningProfile | null {
-  const catalog = models.getModel('openai', modelId);
+  const catalog = Object.values(OPENAI_MODELS).find(model => model.id === modelId);
   if (catalog?.api !== 'openai-responses') return null;
   return {
     id: providerId, providerId, modelId, kind: 'reasoning',

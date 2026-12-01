@@ -41,6 +41,7 @@ function ProviderForm({ provider, request, close }: { provider?: Provider; reque
 function ModelForm({ provider, profile, request, close }: { provider: Provider; profile?: ModelProfile; request: Request; close: () => void }) {
   const id = useRef(profile?.id ?? crypto.randomUUID());
   const [modelId, setModelId] = useState(profile?.modelId ?? '');
+  const modelIdRef = useRef(modelId);
   const [preset, setPreset] = useState<ModelProfile | undefined>(profile);
   const [fieldVersion, setFieldVersion] = useState(0);
   const [ids, setIds] = useState<string[]>([]);
@@ -50,11 +51,20 @@ function ModelForm({ provider, profile, request, close }: { provider: Provider; 
   const reasoning = preset?.kind === 'reasoning' ? preset : undefined;
   const image = preset?.kind === 'image' ? preset : undefined;
   const reasoningProtocol = provider.protocol === 'openai-responses';
+  function updateModelId(value: string) {
+    modelIdRef.current = value;
+    setModelId(value);
+    if (preset && preset !== profile && preset.modelId !== value.trim()) {
+      setPreset(profile);
+      setFieldVersion(version => version + 1);
+      setPresetMessage('');
+    }
+  }
   function applyPreset() {
     if (!modelId.trim()) { setError('请先填写模型 ID。'); return; }
     setError('');
     void request({ type: 'catalog', providerId: provider.id, modelId }).then(result => {
-      if (result?.kind !== 'preset') return;
+      if (result?.kind !== 'preset' || modelIdRef.current !== modelId) return;
       if (!result.model) { setPresetMessage('pi-ai 目录没有此档案，请手填能力。'); return; }
       setPreset(result.model);
       setFieldVersion(version => version + 1);
@@ -93,10 +103,10 @@ function ModelForm({ provider, profile, request, close }: { provider: Provider; 
     setError('');
     void request({ type: 'model', model: parsed.data }).then(result => { if (result?.kind === 'settings') close(); });
   })}>
-    <Field title="模型 ID"><input value={modelId} onChange={event => setModelId(event.target.value)} required maxLength={300} /></Field>
+    <Field title="模型 ID"><input value={modelId} onChange={event => updateModelId(event.target.value)} required maxLength={300} /></Field>
     {reasoningProtocol && <div className="actions">
       <button type="button" onClick={getIds} disabled={listBusy}>{listBusy ? '正在获取…' : '获取模型列表'}</button>
-      {ids.length > 0 && <Field title="服务商模型"><select value={ids.includes(modelId) ? modelId : ''} onChange={event => setModelId(event.target.value)}>
+      {ids.length > 0 && <Field title="服务商模型"><select value={ids.includes(modelId) ? modelId : ''} onChange={event => updateModelId(event.target.value)}>
         <option value="">选择列表中的 ID</option>{ids.map(item => <option key={item}>{item}</option>)}
       </select></Field>}
       <button type="button" onClick={applyPreset}>套用目录能力</button>
@@ -187,7 +197,8 @@ function formatUsage(usage: UsageReport | null) {
     .map(key => fields[key] + ' ' + (usage[key] ?? '未知')).join(' · ');
 }
 
-function Diagnostics({ models, request, ready }: { models: ModelProfile[]; request: Request; ready: boolean }) {
+function Diagnostics({ config, request, ready }: { config: Settings['config']; request: Request; ready: boolean }) {
+  const models = config.models.filter(model => model.kind === 'reasoning');
   const [modelId, setModelId] = useState('');
   const [running, setRunning] = useState(false);
   const [text, setText] = useState('');
@@ -240,7 +251,9 @@ function Diagnostics({ models, request, ready }: { models: ModelProfile[]; reque
     })}>
       <fieldset disabled={!ready || !id || running}>
         <Field title="诊断模型"><select value={id} onChange={event => setModelId(event.target.value)}>
-          {models.map(item => <option key={item.id} value={item.id}>{item.name ?? item.modelId}</option>)}
+          {models.map(item => <option key={item.id} value={item.id}>
+            {item.name ?? item.modelId} · {config.providers.find(provider => provider.id === item.providerId)?.name}
+          </option>)}
         </select></Field>
         <Field title="样本"><select name="sample"><option value="text">文本</option><option value="image">用户图片</option>
           <option value="tool-image">工具结果图片</option></select></Field>
@@ -362,7 +375,7 @@ export function ModelSettings({ value, ready, onUpdate, onClose }: {
         <DefaultRoles key={JSON.stringify([config.models, config.defaults])} config={config} request={request} />
         <NetworkForm key={JSON.stringify(config.network)} network={config.network} request={request} />
       </fieldset>
-      <Diagnostics models={config.models.filter(model => model.kind === 'reasoning')} request={request} ready={ready} />
+      <Diagnostics config={config} request={request} ready={ready} />
     </>}
   </dialog>;
 }

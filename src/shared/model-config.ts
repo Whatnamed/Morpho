@@ -32,14 +32,14 @@ export const ProviderInput = z.strictObject({ id: Id.optional(), name: Name, pro
 export const Provider = ProviderInput.extend({ id: Id, credentialRef: Id });
 export type Provider = z.infer<typeof Provider>;
 
-export const Thinking = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh']);
+export const Thinking = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const Limit = z.number().int().positive().max(10_000_000);
 const ModelFields = { id: Id, providerId: Id, modelId: Name, name: Name.optional() };
 export const ModelProfile = z.discriminatedUnion('kind', [
   z.strictObject({
     ...ModelFields, kind: z.literal('reasoning'), contextWindow: Limit, maxOutputTokens: Limit.min(16),
     supportsVision: z.boolean(), supportsToolResultImages: z.boolean(), supportsReasoning: z.boolean(),
-    thinkingLevels: z.array(Thinking).max(5), promptCacheMode: z.enum(['unknown', 'implicit', 'disabled'])
+    thinkingLevels: z.array(Thinking).max(Thinking.options.length), promptCacheMode: z.enum(['unknown', 'implicit', 'disabled'])
   }),
   z.strictObject({
     ...ModelFields, kind: z.literal('image'),

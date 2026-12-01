@@ -70,6 +70,20 @@ async function pixels(url?: string) {
 }
 
 describe('PM-05 model wire and global configuration', () => {
+  it('loads offline catalog capabilities and keeps enhanced levels tied to the declared profile', async () => {
+    expect(await service.request({ type: 'catalog', providerId: provider.id, modelId: 'gpt-5' }))
+      .toMatchObject({ kind: 'preset', model: { supportsVision: true, thinkingLevels: ['minimal', 'low', 'medium', 'high'] } });
+    expect(await service.request({ type: 'catalog', providerId: provider.id, modelId: 'gpt-5.6-terra' }))
+      .toMatchObject({ kind: 'preset', model: { thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'] } });
+    expect(await service.request({ type: 'catalog', providerId: provider.id, modelId }))
+      .toEqual({ kind: 'preset', model: null });
+    expect(await terminal(await start({ thinking: 'max' }))).toMatchObject({ type: 'error', code: 'thinking' });
+    expect(fixture.requests).toHaveLength(0);
+    config.change({ type: 'model', model: { ...profile, thinkingLevels: ['max'] } });
+    expect(await terminal(await start({ thinking: 'max' }))).toMatchObject({ type: 'done' });
+    expect(fixture.requests[0].body?.reasoning?.effort).toBe('max');
+  });
+
   it('streams real text and reasoning with raw provider counts, including reported zeroes', async () => {
     const id = await start({ thinking: 'low' });
     expect(await terminal(id)).toMatchObject({ type: 'done', finish: 'stop', usage: {
@@ -131,10 +145,11 @@ describe('PM-05 model wire and global configuration', () => {
     fixture.setMode('tool');
     const adapter = new ModelAdapter(new OutboundNetwork(async () => 'DIRECT'));
     const result = await adapter.run({ provider, profile, network: { mode: 'direct' }, key: canary },
-      { messages: [{ role: 'user', content: 'Call a tool', timestamp: 0 }] }, { signal: AbortSignal.timeout(1500) });
+      { messages: [{ role: 'user', content: 'Call a tool', timestamp: 0 }] }, { signal: AbortSignal.timeout(1500), sessionId: 'cache-fixture' });
     expect(result.message).toMatchObject({
       stopReason: 'toolUse', content: [{ type: 'toolCall', name: 'read_sample', arguments: { ok: true } }]
     });
+    expect(fixture.requests[0]?.body?.prompt_cache_key).toBe('cache-fixture');
     const cases = [
       ['auth', 'auth', false], ['context', 'context', false], ['rate', 'rate-limit', false], ['broken', 'protocol', true], ['abrupt', 'network', true]
     ] as const;

@@ -85,8 +85,14 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
     await enterKey(app!, page, false);
 
     await button('添加模型').click();
+    await label('模型 ID').fill('gpt-5');
+    await button('套用目录能力').click();
+    await expect(settings.getByText('已套用 pi-ai 目录参考值，请按实际端点核对。')).toBeVisible();
+    await expect(label('上下文窗口')).toHaveValue('400000');
+    expect(fixture.requests).toHaveLength(0);
     await button('获取模型列表').click();
     await label('服务商模型').selectOption(modelId);
+    await expect(label('上下文窗口')).toHaveValue('8192');
     await label('支持视觉').check();
     await label('原生支持工具结果带图').check();
     await label('支持思考').check();
