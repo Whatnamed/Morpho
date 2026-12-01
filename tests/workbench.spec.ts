@@ -104,7 +104,8 @@ test('PM-04 I0 workbench loop: projects, nodes, imports, drag/resize, edit/remov
     await expect(page.getByRole('list', { name: '导入结果' })).toContainText('导入失败：');
 
     // Placement failure after asset publish: published file remains in Resources and can be placed without re-copying
-    const dbA = new DatabaseSync(join(projectA.path, '.morpho', 'project.sqlite'));
+    // Trigger DDL uses another connection and can coincide with a workbench write.
+    const dbA = new DatabaseSync(join(projectA.path, '.morpho', 'project.sqlite'), { timeout: 2000 });
     try {
       dbA.exec("CREATE TRIGGER fail_place_obj BEFORE INSERT ON objects BEGIN SELECT RAISE(FAIL,'placement blocked after publish'); END");
       await selectDialog([extMd]);
