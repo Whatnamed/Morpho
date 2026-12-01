@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-01 · 总体工程规划已确认。PM-01～PM-04 已 accepted，**I0 本地使用里程碑已达成**。PM-05 实现已通过网页端代码复审及离线验收，V08 待补测。PM-06～30 可按任务授权开展。
+> 2026-12-01 · 总体工程规划已确认。PM-01～PM-04 已 accepted，**I0 本地使用里程碑已达成**。PM-05 已通过网页端代码复审及离线验收，V08 待补测。PM-06 已 accepted。PM-07～30 按任务授权开展。
 > 检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)；两个本地 `main` 均干净且与远端一致。
 
 ## 使用与维护
@@ -98,8 +98,9 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **主要依赖**：PM-01；先接负责人实际使用的推理与图像组合，PM-16 补齐管理体验。
 - **完成标准**：真实端点流式请求、看图/工具结果带图、reasoning/usage 按能力准确处理；无视觉能力不丢图；安全存储不可用仅当次用密钥，打包程序不泄露凭证；未配置模型仍能用本地工作台且保留输入。
 
-### PM-06｜Pi Runtime、Session 与执行控制 — 待网页端复审
-- **实现与验证**：每项目 Schema 4、Pi 原生执行和工作台已接入。基于 `c80fd8c` 网页端复审，已修复历史视觉输入、输出截断终态、停止与草稿保存解耦、Renderer 未落盘草稿抢救，待网页端复审修复结果。详见[当前 Runtime 服务](../architecture/runtime-services.md)与[离线验收入口](runbook.md#pm-06-runtime-与-session-验证)。
+### PM-06｜Pi Runtime、Session 与执行控制 — accepted
+- **当前状态**：已通过网页端最终复审及 V01–V13 离线验收。复审核实了历史视觉输入、输出截断终态、停止与草稿保存解耦和 Renderer 未落盘草稿抢救四项定点修复。运行边界见[当前 Runtime 服务](../architecture/runtime-services.md)。
+- **验收证据**：固定实现基线 [`bb326f9926220afe49b73c0edd92822151b33a69`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69)，[Windows Quality CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089) 已通过。[离线验收入口](runbook.md#pm-06-runtime-与-session-验证)
 - **目标/范围**：纯 Node Runtime、最小 System Prompt/三段 Context 接口、工具双通道与 Tier 0/1/2、独立多 Session 和单 Session 串行、有限运行预算与错误分类、stream/steer/stop、消息持久化、Compaction 和轻量中断恢复；基础聊天 UI 与画布写工具。
 - **主要依赖**：PM-02/03/05；PM-07 扩展 Context/Memory/Skill，PM-08 接付费挂起，均不用第二套 Loop。
 - **完成标准**：工具顺序执行；`beforeToolCall` 阻断停止/付费等待/保存失败后的同批副作用，`finishTurn` 结束 Run；重开不重放未知本地写；压缩保留原历史与 call/result 配对；双会话不串历史、共享写冲突不覆盖。
@@ -271,6 +272,6 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**首批推荐：**PM-01～PM-04 已 accepted，I0 本地使用里程碑已达成。PM-05 已通过网页端代码复审及离线验收，V08 待补测。PM-06 已实施，待网页端复审。PM-07～09 仍待授权，I1 尚未达成。PM-23 的首个真实设计任务随功能推进。
+**首批进度** · PM-01～PM-04 已 accepted，I0 本地使用里程碑已达成。PM-05 已通过网页端代码复审及离线验收，V08 待补测。PM-06 已 accepted。PM-07～09 仍待授权，I1 尚未达成。PM-23 的首个真实设计任务随功能推进。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。

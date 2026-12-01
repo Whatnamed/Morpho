@@ -2,7 +2,7 @@
 
 Morpho 面向产品与工业设计前期、概念设计和视觉迭代，以 Design Agent、工作画布及本地资料支持研究、方案比较和交付。
 
-当前根工程为 **Electron 桌面工程**。PM-01～PM-04 已通过网页端最终复审（accepted），**I0 本地使用闭环里程碑已达成**。PM-05 已接入全局模型设置、安全凭证、Responses 诊断与出站代理，并通过网页端代码复审及离线验收。V08 待负责人确认实际服务商及调用授权后补测，后续开发可按任务授权继续。[工作台验证](docs/operations/runbook.md#pm-04-工作台与主画布验证) · [模型接入验证](docs/operations/runbook.md#pm-05-模型接入验证) · [Program Map](docs/operations/program-map.md)
+当前根工程为 **Electron 桌面工程**。PM-01～PM-04 已通过网页端最终复审（accepted），**I0 本地使用闭环里程碑已达成**。PM-05 已接入全局模型设置、安全凭证、Responses 诊断与出站代理，并通过网页端代码复审及离线验收。V08 待负责人确认实际服务商及调用授权后补测。PM-06 的 Pi Runtime、持久会话与基础聊天工作台已通过网页端最终复审（accepted）及 V01–V13 离线验收。I1 尚未达成。[工作台验证](docs/operations/runbook.md#pm-04-工作台与主画布验证) · [模型接入验证](docs/operations/runbook.md#pm-05-模型接入验证) · [Runtime 与 Session 验收](docs/operations/runbook.md#pm-06-runtime-与-session-验证) · [Program Map](docs/operations/program-map.md)
 
 ## 开发与验证
 

@@ -1,5 +1,7 @@
 # 当前 Agent Runtime 与 Session 服务
 
+PM-06 已通过网页端最终复审（accepted）及 V01–V13 离线验收。验收依据为[固定实现 `bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69)和 [Windows Quality CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089)。
+
 PM-06 在 Electron utilityProcess 内运行。纯 Node 入口是 `src/backend/agent/runtime.ts` 的 `AgentRuntime(projects, assets, models, emit, options?)`。每次受理创建一个 Pi Core 1.6.1 `Agent`，启动一次 `prompt`，由 Pi 执行顺序模型—工具循环。PM-09 可直接 import 此类并通过构造参数提供 StreamFn 和受控工具目录。桌面 IPC 只接受业务请求。
 
 ## 接口与所有权

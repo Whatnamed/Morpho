@@ -202,7 +202,9 @@ Windows 本地通过 `npm ci`、lint、typecheck、63 项 Vitest、dev E2E、生
 
 ## PM-06 Runtime 与 Session 验证
 
-实现基于 main 的 `ca7f583`。网页端复审核对了 [c80fd8c](https://github.com/Whatnamed/Morpho/commit/c80fd8c4d2a013afc58458409eb7fe773ce8e697) 及其 [Windows Quality CI](https://github.com/Whatnamed/Morpho/actions/runs/46617746344)。复审定点修复覆盖切换到纯文本模型、输出上限终止、草稿校验失败时停止，以及同时抢救两类未落盘草稿。CI 串行运行各 Vitest 文件，避免并发建库、迁移和 PDF worker 争用资源。会话并发测试仍在同一内核内并行发送。修复后的结果见[任务分支 Quality 记录](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-06-agent-runtime-sessions)。
+PM-06 已通过网页端最终复审（accepted）及 V01–V13 离线验收。固定验收实现为 [`bb326f9926220afe49b73c0edd92822151b33a69`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69)，对应的 [Windows Quality CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089) 已核实成功。文档收尾复用此证据。
+
+最终复审核实了带图历史切换到纯文本模型、输出上限终止、草稿校验失败时停止，以及同时抢救主题卡编辑与未落盘 AI 草稿四项定点修复。CI 串行运行各 Vitest 文件，避免并发建库、迁移和 PDF worker 争用资源。会话并发测试在同一内核内并行发送。
 
 打开项目，在「问 AI」选择或新建会话。模型和凭证配置沿用 PM-05 设置。输入消息或从画布、资源显式带入对象后发送。运行中可以输入补充或停止，切换会话、返回主页、收起面板均可让任务在后台继续。重新进入可恢复选定会话、草稿、历史和运行状态。工具创建的主题卡可定位，在画布使用「撤销」「重做」。会话支持手动压缩和按阈值压缩。
 
@@ -215,6 +217,6 @@ Windows 本地通过 `npm ci`、lint、typecheck、63 项 Vitest、dev E2E、生
 | V03、V04、V10 | 同核并发会话、旧对象版本冲突、独立布局版本、原来源保留、固定修订、可变文件冻结、PDF 文本/页图、Markdown 段落、图像和历史回放。切换到纯文本模型后验证正常续聊和本轮显式带图拦截。 |
 | V07 | 辅助模型手动和自动摘要、失败保留旧检查点、重开后的实际请求和完整原始轨迹。 |
 | V03、V05、V09、V11 | `tests/model-access.spec.ts` 的 PM-06 场景在 built / packaged 工作台内通过本地 fixture 创建、编辑和移动主题卡，验证画布、SQLite、撤销重做、流式输出、草稿校验失败时停止、截断终态、后台会话及重开。`tests/workbench.spec.ts` 验证同次导出包含主题卡编辑和带显式引用的未落盘 AI 草稿。 |
-| V13 | Windows 顺序运行 `npm ci`、lint、typecheck、test、test:e2e:dev、build、test:e2e、package、test:e2e:package，提交前执行 `git diff --check`。 |
+| V13 | Windows Quality CI 通过 `npm ci`、lint、typecheck、78 项 Vitest、dev E2E 1 项、生产构建、built E2E 11 项、Windows 打包及 packaged E2E 11 项。提交前执行 `git diff --check`。 |
 
 上表使用合成凭证与回环服务。PM-05 V08 的实际服务商和实机代理继续暂缓。I1 还依赖 PM-07～09。

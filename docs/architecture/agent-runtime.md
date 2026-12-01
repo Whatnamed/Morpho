@@ -1,6 +1,6 @@
 # Agent Harness 与 Runtime
 
-> 已确认的桌面端目标架构。PM-06 已实现的范围见[当前 Runtime 服务](runtime-services.md)，待网页端复审。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)；探针结论仅适用于原验证环境。
+> 已确认的桌面端目标架构。PM-06 已通过网页端最终复审（accepted），已验收范围见[当前 Runtime 服务](runtime-services.md)。产品行为见[产品规格](../product/README.md)。探针结论适用于原验证环境。[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)
 
 ## 架构选择与范围
 
