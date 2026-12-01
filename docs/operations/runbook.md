@@ -202,7 +202,7 @@ Windows 本地通过 `npm ci`、lint、typecheck、63 项 Vitest、dev E2E、生
 
 ## PM-06 Runtime 与 Session 验证
 
-本轮基于 main 的 `ca7f583`。Runtime、工作台和对应测试固定在[实现提交 93c17a6](https://github.com/Whatnamed/Morpho/commit/93c17a6053adc763ebe1521c6aa23c756c7814d4)。单测共 77 项，dev 入口 1 项，built 与 packaged 各 11 项。最终提交的 Windows 结果可在[任务分支 Quality 记录](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-06-agent-runtime-sessions)查看。
+本轮基于 main 的 `ca7f583`。Runtime 与工作台功能实现固定在[实现提交 93c17a6](https://github.com/Whatnamed/Morpho/commit/93c17a6053adc763ebe1521c6aa23c756c7814d4)。本地 Windows 已通过单测 77 项、dev 1 项、built 11 项、packaged 11 项。CI 串行运行各 Vitest 文件，避免并发建库、迁移和 PDF worker 争用资源；会话并发测试仍在同一内核内并行发送。最终提交的 Windows 结果可在[任务分支 Quality 记录](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-06-agent-runtime-sessions)查看。
 
 打开项目，在「问 AI」选择或新建会话。模型和凭证配置沿用 PM-05 设置。输入消息或从画布、资源显式带入对象后发送。运行中可以输入补充或停止，切换会话、返回主页、收起面板均可让任务在后台继续。重新进入可恢复选定会话、草稿、历史和运行状态。工具创建的主题卡可定位，在画布使用「撤销」「重做」。会话支持手动压缩和按阈值压缩。
 

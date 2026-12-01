@@ -12,6 +12,7 @@ import {
 } from '@earendil-works/pi-ai';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import sharp from 'sharp';
+import { pdfFixture } from '../../../tests/material-fixtures';
 import { canary, httpProxy, responseFixture } from '../../../tests/model-fixtures';
 import { type ExplicitAiRef, type SessionEvent, type SessionRequest } from '../../shared/sessions';
 import { type ModelProfile } from '../../shared/model-config';
@@ -624,8 +625,7 @@ it('drains an active run on project close, retains the workbench on checkpoint f
 });
 
 it('replays a scanned PDF page from its stable attachment and applies PM-05 tool-image compatibility on the wire', async () => {
-  const { materialFixtures } = await import('../../../tests/material-fixtures');
-  const { pdf } = await materialFixtures(),
+  const pdf = await pdfFixture(),
     file = join(p().info.path, 'pages.pdf');
   await writeFile(file, pdf);
   const [doc] = await assets.scan(projectId),
