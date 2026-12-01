@@ -1,6 +1,8 @@
 # 全局设置与设计能力
 
-> 桌面端目标规格（已确认，尚未实施）。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
+> 桌面端目标规格（已确认）。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
+
+PM-05 已有从首页与工作台打开的基础模型设置，提供模型配置、凭证、默认角色、出站代理与显式连接诊断。当前入口及验证见[桌面运行手册](../operations/runbook.md#pm-05-模型接入验证)，下文为完整设置的目标形态。
 
 ## 全局设置与 Skills
 

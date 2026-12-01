@@ -81,6 +81,8 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 
 ### 模型接入与显式能力档案（`ModelProfile`）
 
+PM-05 的进程边界、可调用接口、现有能力与限制见[当前模型接入服务](model-access.md)。
+
 文本/多模态推理统一走 `pi-ai`（初期先打通当前 Morpho 使用的 OpenAI-compatible Responses 路径，按需启用 Anthropic、Google 及其他 `pi-ai` 适配器），不再维护自写 Responses SSE 解析器。图像生成走独立 `ImageProviderAdapter`，与推理模型解耦。
 
 全局模型配置按服务商 → 模型两级管理；服务商共享协议、Base URL 和凭证引用。对话与图像模型分别维护能力档案和默认角色，单会话对话模型/思考设置只影响后续请求，单次图像任务可覆盖默认模型、比例、分辨率；辅助模型未配置时沿用主模型。后端测试连接与拉取模型列表，不把密钥暴露到 Renderer。移除默认模型时由用户重新选择，不静默替换。未配置可用模型时的入口行为见[设置与 Skills](../product/settings-and-skills.md)。推理模型 `ModelProfile` 的核心维度包括（具体字段留到工程落地）：

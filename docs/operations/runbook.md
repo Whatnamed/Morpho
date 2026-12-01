@@ -26,6 +26,7 @@ npm.cmd run dev
 ## 宿主诊断与边界
 
 - `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`asset/importFiles` 及 PM-04 新增的 `importDroppedFiles/pasteClipboard/openExternal`；不暴露原始 Electron、通用文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe，目录须经系统选择或真实项目索引授权，外部链接仅允许 `http(s):`。
+- PM-05 增加 `model/credential/onDiagnostic`，用于业务配置、可信凭证窗口和按诊断 ID 订阅。启动诊断后以事件通报结果，推理上限 45 秒，获取模型列表上限 25 秒。
 - 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、普通请求 5 秒超时，PM-03 资料请求 300 秒、PDF worker 240 秒，启动握手上限 15 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。异常会在 Main 日志中明确报告。
 - 默认单窗口、单后端；重复启动恢复/聚焦已有窗口。`morpho-asset://thumb|original/<projectId>/<assetId>` 在实际工作台 session 注册，PM-03 已按已打开项目和真实资产记录授权原件、缩略图及实际源文件页图；未知/已关闭/变化资产拒绝，非法结构或路径参数 400，详见[资产服务](../architecture/asset-services.md)。
@@ -169,3 +170,26 @@ Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 �
 - **三项底层整合修复**：纯 `asset` 登记/快照固化不再清空画布 `redo`；`AssetService.scan` 按发布代次保护并发新发布文件不被旧扫描标 `missing`，Renderer 扫描加序号防乱序覆盖；缩略图/PDF 页图缓存命中与落盘校验 `.morpho/cache` realpath 及普通文件身份，拒绝内部 symlink/junction 指向受保护文件。
 
 新增 3 项真实 SQLite/Windows 路径单测（共 55 项）与 1 项 built/packaged Windows E2E 回归（单宿主共 9 项），覆盖上述全部路径。
+
+## PM-05 模型接入验证
+
+PM-05 待网页端复审，V08 待真实端点授权与配置。配置、凭证和出站传输的接口及边界见[当前模型接入服务](../architecture/model-access.md)。首页和工作台的「模型设置」共用同一全局配置。问 AI 面板显示对话模型状态并保留草稿和引用，发送随 PM-06 接入。
+
+### 本地离线复现
+
+Windows 本地通过 `npm ci`、lint、typecheck、63 项 Vitest、dev E2E、生产构建和 Windows 打包。built 与 packaged 完整回归各通过 10 项。目录预设修复后，重新构建和打包，并复跑 dev 与两种 PM-05 宿主用例。
+
+| 验收 | 复现方式与观测 |
+| --- | --- |
+| V01–V03 | built/packaged 的 `tests/model-access.spec.ts` 通过实际界面操作设置，录入测试专用凭证，重启后用 Windows 安全存储解密并完成实际流。检查请求路径、模型、鉴权、增量、结束状态、取消和日志/磁盘/DTO 中的敏感信息边界。Vitest 补充错误、超时、断开和坏文件。 |
+| V04–V05 | `src/backend/models/model-access.test.ts` 从实际请求解码用户图、原生工具结果图和兼容投影，校验像素与顺序。另检验不支持视觉时零出站、工具语义、档位、reasoning 和完整/部分/缺失用量。 |
+| V06 | Vitest 记录本机 HTTP CONNECT、SOCKS5、直连、失败、TLS、取消和模型/列表/图片/搜索请求。built/packaged 测试经实际 Electron Session 解析系统代理模式，利用隔离 Session 设置代理和绕过规则。Windows 账户实际系统代理、企业 PAC 与代理认证需按实机环境验证。 |
+| V07 | 新增用例覆盖在真实工作台打开设置、保存配置、回到草稿和显式引用，以及在损坏配置下重开工作台。原 I0 项目、资料、画布和撤销回归仍随内置测试执行。 |
+| V09 | 使用本文开头的工程命令。built 与 packaged 可用 `-- --grep 'PM-05 settings'` 分别复现 PM-05 宿主用例。 |
+
+### V08 真实服务商验证入口
+
+1. 启动 Windows 打包应用，从「模型设置」录入本次确认的 Responses Base URL（填写 API 根，如 `https://provider.example/v1`）、实际 Model ID 和能力。通过独立凭证窗口录入本次授权的 Key，或选「仅当次使用」。可通过已支持的 `/models` 获取 ID。
+2. 在「连接测试与请求诊断」选择模型。经明确授权后，按允许的次数分别运行「文本」「用户图片」「工具结果图片」。内置图样为蓝色 32 × 32 PNG。图片样本可用提示「用一句话描述收到的图片主色」。若需要区分原生和兼容投影，在模型档案切换「原生支持工具结果带图」，按已授权次数复测。仅选择实际端点声明支持的思考档位。
+3. 记录实际 Base URL、Model ID、请求数、完成/失败、输出、reasoning、服务商报告的 usage 及实用代理路线。用量缺失标未知。Windows 系统代理实机核对时选择「跟随系统」，根据本机既有代理配置与已有连接记录确认出站路径及绕过效果。测试输入、检查记录与报告均不附 Key 或 Authorization。
+4. GrsAI 在同一界面建立图像档案，核对比例、分辨率与其他能力的来源。本阶段只检查配置及用户提供的非付费连接信息。图像请求由 PM-08 接入后验证。
