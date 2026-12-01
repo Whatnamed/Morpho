@@ -14,7 +14,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 
 ## Schema 与迁移
 
-当前版本 `PRAGMA user_version=5`；PM-02 accepted 基线为 1，PM-03 accepted 基线为 2，PM-04 accepted 基线为 3，PM-06 accepted 基线为 4，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前版本 `PRAGMA user_version=5`；PM-02 accepted 基线为 1，PM-03 accepted 基线为 2，PM-04 accepted 基线为 3，PM-06 accepted 基线为 4，PM-07 accepted 基线为 5，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |
@@ -28,7 +28,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 | instances | UUID、对象、可选固定修订、geometry、独立 row_version、removed |
 | view_settings | Schema 3 新增：轻量视图恢复记录（如 `key='canvas'` 存视口 x/y/zoom、工作位置与基础工作台偏好），不混入对象版本或撤销栈 |
 
-Schema 4 在 3→4 迁移中追加四张会话表；Schema 5（PM-07，待网页端复审）在 4→5 迁移中追加 `project_settings`、`project_skill_overrides`、`memory_revisions`、`memory_state`、`revision_memory_refs` 与 `run_deliveries`。会话、记忆与 Skill 服务见[当前 Runtime 服务](runtime-services.md)。
+Schema 4 在 3→4 迁移中追加四张会话表；Schema 5（PM-07 accepted）在 4→5 迁移中追加 `project_settings`、`project_skill_overrides`、`memory_revisions`、`memory_state`、`revision_memory_refs` 与 `run_deliveries`。会话、记忆与 Skill 服务见[当前 Runtime 服务](runtime-services.md)。
 
 head 使用延迟复合外键，固定摆放也校验修订归属。修订、资产和已建引用（含 `revision_files`）不更新或删除；命令在发布 head 前写全引用，后续编辑仅追加修订。撤销创建改活动/移出状态，保留历史及资产。
 
@@ -71,7 +71,7 @@ Asset 为 `{id,path,ownership,mime,bytes,sha256}`；ownership 为 `user_file/mor
 
 修订 assets 为 `[{assetId,role}]`，inputs 为 `[{revisionId,purpose,intent}]`，intent 支持 `directed_edit/variation/derived_from/cropped_from/sourced_from`。引用须已存在或在 batch 前序 action 建立。普通 copy 共享不可变字节，副本编辑单独追加修订。
 
-文件导入、扫描、冻结、真实读取和协议现由 [PM-03 资产服务](asset-services.md) 实现，已通过网页端最终复审（accepted）。PM-06 使用真实 Session；Memory 与 ImageOperation 由后续任务接入。
+文件导入、扫描、冻结、真实读取和协议现由 [PM-03 资产服务](asset-services.md) 实现，已通过网页端最终复审（accepted）。PM-06/07 已接入真实 Session、Memory 与 Skill；ImageOperation 由 PM-08 接入。
 
 ## IPC、失败与抢救
 

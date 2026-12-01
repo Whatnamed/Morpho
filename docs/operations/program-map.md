@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-01 · 总体工程规划已确认。PM-01～PM-04 已 accepted，**I0 本地使用里程碑已达成**。PM-05 与 PM-06 均已 accepted，I1 仍待 PM-07～09。PM-07～30 按任务授权开展。
+> 2026-12-01 · 总体工程规划已确认。PM-01～PM-04 已 accepted，**I0 本地使用里程碑已达成**。PM-05～PM-07 均已 accepted，I1 仍待 PM-08～09。PM-08～30 按任务授权开展。
 > 检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)；两个本地 `main` 均干净且与远端一致。
 
 ## 使用与维护
@@ -105,8 +105,9 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **主要依赖**：PM-02/03/05；PM-07 扩展 Context/Memory/Skill，PM-08 接付费挂起，均不用第二套 Loop。
 - **完成标准**：工具顺序执行；`beforeToolCall` 阻断停止/付费等待/保存失败后的同批副作用，`finishTurn` 结束 Run；重开不重放未知本地写；压缩保留原历史与 call/result 配对；双会话不串历史、共享写冲突不覆盖。
 
-### PM-07｜有效 Context、连续记忆与 Skill 读取 — 已实施（待网页端复审）
-- **当前状态**：已在任务分支 `codex/pm-07-context-memory-skills` 完成实施与 V01–V13 离线/本地宿主验证，待网页端复审（尚未 accepted、未合入 `main`）。服务接口与 Schema 5 边界见[当前 Runtime 服务](../architecture/runtime-services.md)，验证证据见[运行手册](runbook.md#pm-07-context连续记忆与-skill-验证)。
+### PM-07｜有效 Context、连续记忆与 Skill 读取 — accepted
+- **当前状态**：已通过网页端最终复审（accepted）及 V01–V13 验收。复审核实了保存失败真实恢复、可变 PDF 页图历史保真、Skill 来源根目录边界授权、基于 HTTP 2xx 实际送达状态及请求级图像总字节预算五项定点修复。真实设计质量效果、真实端点 Prompt Cache 表现及 PM-08/09/13–17 分期功能按既定边界留待后续任务，I1 尚未达成。服务接口与 Schema 5 边界见[当前 Runtime 服务](../architecture/runtime-services.md)。
+- **验收证据**：固定验收实现 [`27325d981ba5929db570ff245f1c041414bdacdf`](https://github.com/Whatnamed/Morpho/commit/27325d981ba5929db570ff245f1c041414bdacdf) / [Windows Quality CI 46655938188](https://github.com/Whatnamed/Morpho/actions/runs/46655938188)（初审基线 [`b632d93bad5564d53251e96acedaf09f58a5c8ac`](https://github.com/Whatnamed/Morpho/commit/b632d93bad5564d53251e96acedaf09f58a5c8ac) / [CI 46650571992](https://github.com/Whatnamed/Morpho/actions/runs/46650571992)）。[验收与修复记录](runbook.md#pm-07-context连续记忆与-skill-验证)
 - **目标/范围**：三段 Context 的实际装配、每步最新项目事实与冻结输入并存、真实资料/像素送达及预算反馈；连续记忆整体编辑/局部更新、来源修订与独立撤销；有效 Skill 目录、按需正文/参考读取、显式选用基础接口。
 - **主要依赖**：PM-03/06；全局/项目指令与有效 Skill 作用域先落实服务，管理页由 PM-17 接入。
 - **完成标准**：UI 已读范围与模型收到内容一致；超限不静默丢输入；记忆与 Context 共用唯一有效版本、并发受 OCC 保护，明确决定有真实来源；Skill/资料不能扩权，记忆 Undo 不撤画布或改旧产物。
@@ -273,6 +274,6 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**首批进度** · PM-01～PM-04 已 accepted，I0 本地使用里程碑已达成。PM-05 与 PM-06 均已 accepted。PM-07～09 仍待授权，I1 尚未达成。PM-23 的首个真实设计任务随功能推进。
+**首批进度** · PM-01～PM-04 已 accepted，I0 本地使用里程碑已达成。PM-05～PM-07 均已 accepted。PM-08～09 仍待授权，I1 尚未达成。PM-23 的首个真实设计任务随功能推进。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。
