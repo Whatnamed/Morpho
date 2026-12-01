@@ -11,9 +11,9 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 | 入口 | 行为与边界 |
 | --- | --- |
 | `AgentRuntime.request` / `window.morpho.session` | 沿用 `list/create/select/get/draft/settings/send/steer/stop/compact/retrySave/activity`。`ChatDraft` 可选 `skills`（最多 8 项），发送前校验有效性/冲突与预算，失败保留草稿。 |
-| `AppPreferencesService` / `window.morpho.preferences` | 读写 `globalInstructions`（默认空）及项目 `overview`/`instructions`（OCC 保护）。全局指令不写入项目备份或 Memory。 |
-| `MemoryService` / `window.morpho.memory` | 单份连续 Markdown 文档的读取、手工整篇保存（OCC）、UI 显式记入（校验消息身份）、Agent Tier 1 局部更新（`append/replace/remove`，要求唯一 `targetText`）、独立进程内前向撤销（不触碰画布 Ctrl+Z 栈，遇后续新版拒绝覆盖）及经 Main 原生对话框的只读 Markdown 导出（`exportMemoryMarkdown`）。 |
-| `SkillService` / `window.morpho.skills` | 四类来源：内置只读 `resources/skills`（打包经 `extraResources` 位于 `resources/skills`）、`<dataDir>/skills`、经 Main 原生对话框挂载的外部目录（`mountSkillDirectory`）、`<project>/.morpho/skills`。安全 YAML 1.2 解析拒绝自定义标签；内置默认启用、非内置与项目专属默认停用；同名启用的副本标记冲突并排除出有效 L1。 |
+| `AppPreferencesService` / `window.morpho.preferences` | 读写 `globalInstructions`（默认空）及项目 `overview`/`instructions`（OCC 保护）；保存失败后可通过重新成功保存或显式 `discardProjectFailure` 解除该项失败标记，不清除其他未解决故障。全局指令不写入项目备份或 Memory。 |
+| `MemoryService` / `window.morpho.memory` | 单份连续 Markdown 文档的读取、手工整篇保存（OCC）、UI 显式记入（校验消息身份）、Agent Tier 1 局部更新（`append/replace/remove`，要求唯一 `targetText`）、独立进程内前向撤销（不触碰画布 Ctrl+Z 栈，遇后续新版拒绝覆盖）、显式故障解除（`discardFailure` 或后续手工成功保存仅解除记忆失败，不重放 Agent 操作）及经 Main 原生对话框的只读 Markdown 导出（`exportMemoryMarkdown`）。 |
+| `SkillService` / `window.morpho.skills` | 四类来源：内置只读 `resources/skills`（打包经 `extraResources` 位于 `resources/skills`）、`<dataDir>/skills`、经 Main 原生对话框挂载的外部目录（`mountSkillDirectory`）、`<project>/.morpho/skills`。扫描与读取均校验来源根目录及包内完整权限链（拒根目录 junction/重定向与包内逃逸）；安全 YAML 1.2 解析拒绝自定义标签；内置默认启用、非内置与项目专属默认停用；同名启用的副本标记冲突并排除出有效 L1。 |
 | `window.morpho.onSession` / `onMemoryChange` | 增量文本、思考、工具进度、画布对象读取呼吸事件（`reading`）、记忆更新轻回执（`memory`）及保存告警均按 `projectId/sessionId/runId` 隔离。 |
 
 ## 三段式 Context、预算与真实送达
@@ -22,12 +22,12 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 2. **会话轨迹（Segment 2）**：最新 `CompactionCheckpoint` 及其后的有效消息与配对 `toolCall`/`toolResult`。原 `session_entries` 不可变。
 3. **动态尾部（Segment 3）**：每步由 `transformContext` 现算瞬态投影，绝不持久化或跨步累积。包含实时项目概况/对象与摆放前 20 项及总数提示、项目指令（优先）与全局指令、当前权威项目记忆（附 `memoryRevisionId/memoryVersion/coverage/deliveredChars/totalChars`）、本轮冻结引用与最新 head 的差异标注、本会话可引用的真实用户消息 `seq` 列表及预算折叠说明。
 
-- **分级预算与能力护栏**：先折叠较早轮次的历史像素，再折叠陈旧大块工具正文（>800 字符，保留原 `seq`、范围与 ID，不改 SQLite、不拆 call/result 对），随后按需裁剪动态记忆送达并如实标记 `partial`/`omitted`，再触发有界自动压缩；当前显式输入或显式选用 Skill 仍超限时直接拒绝并保留草稿。纯文本续聊沿用带图历史文字与引用；本轮含显式图片或运行中已产生图像观察时，切至无视觉模型立即以 `vision-required` 阻断。
-- **诚实送达状态**：`streamFn` 在实际发出模型请求前更新 `run_deliveries.delivered_through_seq`。UI 据此区分工具结果「已送达模型」与「已读取，尚未送达」（如停止、预算拦截或保存失败后未发出下一步请求）。
+- **分级预算与能力护栏**：先折叠较早轮次的历史像素，再折叠陈旧大块工具正文（>800 字符，保留原 `seq`、范围与 ID，不改 SQLite、不拆 call/result 对），随后按需裁剪动态记忆送达并如实标记 `partial`/`omitted`，再触发有界自动压缩；请求级总图像字节预算（默认 12 MB）在最终有效输入层统一约束多条消息合计大小，优先收敛较早历史像素，当前显式图片或本轮工具图像超限时明确报错并保留草稿。纯文本续聊沿用带图历史文字与引用；本轮含显式图片或运行中已产生图像观察时，切至无视觉模型立即以 `vision-required` 阻断。
+- **诚实送达状态**：`ModelAdapter` 仅在服务商返回 HTTP 2xx 接受请求后回调 `onDispatched` 更新 `run_deliveries.delivered_through_seq`，且序号严格取自本次实际进入有效模型输入的消息集合。发送前网络/代理/鉴权失败或工具后停止均保持「已读取，尚未送达」。
 
 ## 工具、Tier 1 授权与 PM-08/09 接口
 
-`workspaceTools` 固定顺序注册 11 个工具：`list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（链接附未联网说明）、`read_material`（项目内 PDF 页/扫描页图与 Markdown 段落，支持 `assetId/fileId/objectId`，本轮冻结引用优先，未接入格式如实拒读）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
+`workspaceTools` 固定顺序注册 11 个工具：`list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（链接附未联网说明）、`read_material`（项目内 PDF 页/扫描页图与 Markdown 段落，支持 `assetId/fileId/objectId`，本轮冻结引用优先，普通可变 PDF 页图记录观察时 SHA-256 防源文件变更后冒充历史，文本读取不强制建永久快照，未接入格式如实拒读）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
 
 - **Tier 1 记忆授权**：`beforeToolCall` 仅放行 `memory_update`，未知 Tier 1 仍拒；后端核验 `sourceSeq` 为当前项目、当前会话中真实且非 `queued` 的 `role='user'` 消息（含已取用 `steer`），拒绝助手、工具、未取用补充、伪造或跨会话来源。`memory_update` 遇 SQLite 存储故障立即触发 fatal-stop 阻断同批后续副作用，未落盘内容随 `memory.json`、`sessions.json` 与 `uncommitted.json.memoryDraft` 一并抢救。
 - **PM-08 / PM-09 消费面**：

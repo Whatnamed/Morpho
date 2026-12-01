@@ -256,7 +256,7 @@ PM-06 已通过网页端最终复审（accepted）及 V01–V13 离线验收。�
 | V07–V08 | Tier 1 `memory_update` 校验真实非 `queued` 用户来源（含已取用 `steer`），拒绝助手/工具/未取用补充/跨会话/伪造来源及未知 Tier 1 工具；手工/多会话 OCC 拒绝旧版；独立前向撤销不改画布栈或旧产物；并发推进 Memory 时新建主题卡准确绑定模型实际所见版本。 |
 | V09–V10 | 四类 Skill 来源（内置 `resources/skills`、用户、挂载外部目录、项目 `.morpho/skills`）、YAML 1.2 安全解析拒绝自定义标签、默认停用与项目覆写、同名冲突排除及刷新；自主 `skill_read` 与显式选用进入真实 wire payload；拒绝 `..`/绝对路径/盘符/UNC/符号链接及 Windows junction 逃逸；改写文件不篡改旧历史。 |
 | V11 | `tests/pm07-context-memory-skills.spec.ts` 在 built 与 packaged Windows exe 验证完整工作台闭环、内置资源打包可读及 IPC 路径边界（未授权 `mount` / 直接 `exportMarkdown` 被拒）。 |
-| V12 | 真实 SQLite trigger 注入 `memory_revisions` 写失败，验证 fatal-stop 阻断同批 `create_topic`、拒绝静默关闭，并导出 `memory.json`、`sessions.json`、`uncommitted.json`（含 `draft`/`chatDraft`/`memoryDraft`）与一致库；PM-06 回归全保留。 |
-| V13 | 本地执行 `lint`、`typecheck`、87 项 Vitest、dev E2E 1 项、`build`、built E2E 12 项、`package`、packaged E2E 12 项、`git diff --check` 及远端 Windows Quality CI。 |
+| V12 | 真实 SQLite trigger 注入 `memory_revisions` 与 `project_settings` 写失败，验证 fatal-stop 阻断同批 `create_topic`、导出 `memory.json`/`sessions.json`/`uncommitted.json`（含 `draft`/`chatDraft`/`memoryDraft`），并通过生产 `discardFailure` / `save` / `setProjectInstructions` 逐项解除对应故障后继续运行及正常关闭；PM-06 回归全保留。 |
+| V13 | 本地执行 `lint`、`typecheck`、91 项 Vitest（含网页端复审 5 项定点修复回归：保存失败真实恢复、可变 PDF 页图 SHA-256 历史保真、Skill 根目录 junction 授权、HTTP 2xx 实际送达与请求级图像总字节预算）、dev E2E 1 项、`build`、built E2E 12 项、`package`、packaged E2E 12 项、`git diff --check` 及远端 Windows Quality CI。 |
 
 剩余限制：未实施 PM-08 真实付费生图/Tier 2 提交、PM-09 Agent Lab 抓包入口、PM-13–17 完整阅读器/全文搜索/设置与 Skill 管理页；本轮未调用真实外部推理端点，工业设计 Prompt/Skill 实际设计质量效果留待 PM-09/23 实测。

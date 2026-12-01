@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1011,10 +1011,67 @@ it('V12: blocks same-batch side effects on Memory SQLite storage failure and exp
     expect(unc.chatDraft.draft.skills).toEqual(['builtin:design-definition']);
   }
 
-  // Cleanup trigger so afterEach closes cleanly
+  // Drop memory trigger and verify production recovery:
+  // 1) Session retrySave clears session failure ONLY; memory failure remains and still blocks close!
   p().db.exec('DROP TRIGGER fail_mem');
-  p().memoryRescue.length = 0;
   await req({ type: 'retrySave', projectId, sessionId });
+  expect(memory.get(projectId).hasUnsavedFailure).toBe(true);
+  expect(p().info.saveError).toBeTruthy();
+  expect((await runtime.close(projectId)).ok).toBe(false);
+
+  // 2) Inject project_settings failure too, then discard memory failure -> ONLY memory failure clears, project-settings remains!
+  p().db.exec("CREATE TRIGGER fail_proj_settings BEFORE INSERT ON project_settings BEGIN SELECT RAISE(FAIL,'settings write fail'); END");
+  expect(
+    prefs.request({
+      type: 'setProjectInstructions',
+      projectId,
+      expectedRowVersion: 1,
+      overview: 'failed overview',
+      instructions: 'failed inst'
+    })
+  ).toMatchObject({ ok: false, error: { code: 'storage' } });
+  expect(prefs.getProjectInstructions(projectId).hasUnsavedFailure).toBe(true);
+
+  const discarded = memory.request({ type: 'discardFailure', projectId });
+  expect(discarded).toMatchObject({ ok: true, value: { state: { hasUnsavedFailure: false } } });
+  expect(p().memoryRescue).toHaveLength(0);
+  // Unrelated project-settings failure is NOT cleared by memory discard
+  expect(prefs.getProjectInstructions(projectId).hasUnsavedFailure).toBe(true);
+  expect(p().info.saveError).toContain('项目指令保存失败');
+
+  // 3) Drop settings trigger and save via production entrypoint -> clears project-settings failure & saveError
+  p().db.exec('DROP TRIGGER fail_proj_settings');
+  expect(
+    prefs.request({
+      type: 'setProjectInstructions',
+      projectId,
+      expectedRowVersion: 1,
+      overview: 'recovered overview',
+      instructions: 'recovered inst'
+    })
+  ).toMatchObject({ ok: true, value: { project: { hasUnsavedFailure: false, instructions: 'recovered inst' } } });
+  expect(p().info.saveError).toBeNull();
+
+  // 4) Also verify manual Memory retry save clears a failed Memory save without touching internal fields
+  p().db.exec("CREATE TRIGGER fail_mem2 BEFORE INSERT ON memory_revisions BEGIN SELECT RAISE(FAIL,'disk full 2'); END");
+  expect(memory.request({ type: 'save', projectId, expectedVersion: 0, content: '# Recovered Memory' })).toMatchObject({
+    ok: false,
+    error: { code: 'storage' }
+  });
+  expect(memory.get(projectId).hasUnsavedFailure).toBe(true);
+  expect((await runtime.close(projectId)).ok).toBe(false);
+  p().db.exec('DROP TRIGGER fail_mem2');
+  expect(memory.request({ type: 'save', projectId, expectedVersion: 0, content: '# Recovered Memory' })).toMatchObject({
+    ok: true,
+    value: { state: { version: 1, content: '# Recovered Memory', hasUnsavedFailure: false } }
+  });
+  expect(p().info.saveError).toBeNull();
+
+  // 5) Continue using session normally and close cleanly via production runtime.close
+  wire();
+  await send('continue after recovery');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect((await runtime.close(projectId)).ok).toBe(true);
 });
 
 it('B3 & C2: distinguishes read-not-sent from sent tool results on stop and accepts consumed steer as valid Memory user source', async () => {
@@ -1096,3 +1153,213 @@ it('B3 & C2: distinguishes read-not-sent from sent tool results on stop and acce
   const sentMemEntry = (await view()).entries.find((e) => e.role === 'toolResult' && e.tool === 'memory_update')!;
   expect(sentMemEntry.deliveryStatus).toBe('sent');
 });
+
+it('Review Fix 2: preserves historical fidelity for autonomous mutable PDF page reads after file replacement and reopen', async () => {
+  const pdfPath = join(p().info.path, 'mutable-spec.pdf');
+  const originalPdf = await pdfFixture();
+  await writeFile(pdfPath, originalPdf);
+  const [pdfFile] = await assets.scan(projectId);
+  expect(pdfFile.assetId).toBeNull();
+
+  // Turn 1: Autonomous PDF scanned page pixel read on ordinary mutable file (NOT explicitly attached)
+  fixture.tool('read_material', { fileId: pdfFile.id, start: 3, count: 1, pixel: true });
+  await send('自主查看普通 PDF 第 3 页扫描图');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const toolEntries = entries(p().db, sessionId).filter((e) => e.message.role === 'toolResult');
+  expect(toolEntries[0].pixels?.[0]).toMatchObject({ fileId: pdfFile.id, variant: 'page', page: 3 });
+  expect(toolEntries[0].pixels?.[0]?.fileSha256).toMatch(/^[a-f0-9]{64}$/);
+  // Confirm real red scanned page pixels arrived on Turn 1 step 2 wire
+  const firstWireImg = fixture.requests[1].body!.input
+    .flatMap((m) => (Array.isArray(m.content) ? m.content.filter((part) => part.image_url) : []))
+    .at(-1)?.image_url;
+  expect(firstWireImg).toBeTruthy();
+
+  // Mutate the ordinary PDF on disk (append trailing PDF comment bytes to produce a valid different version), close & reopen
+  await writeFile(pdfPath, Buffer.concat([originalPdf, Buffer.from('\n% modified-version\n')]));
+  const projPath = p().info.path;
+  expect((await runtime.close(projectId)).ok).toBe(true);
+  await projects.request({ type: 'open', path: projPath });
+
+  // Turn 2: Follow-up after reopen MUST NOT spoof the modified PDF's page as the old observation
+  const reqBefore = fixture.requests.length;
+  await send('回顾刚才看到的第 3 页');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const followWire = JSON.stringify(fixture.requests[reqBefore].body!.input);
+  expect(followWire).toContain('源文件已变更，无法重放原版本像素');
+  expect(followWire).not.toContain('input_image');
+}, 30000);
+
+it.runIf(process.platform === 'win32')('Review Fix 3: rejects redirected Windows junction roots for project, user, and external Skill sources', async () => {
+  const outsideSkills = join(root, 'outside-skill-root');
+  const outsidePack = join(outsideSkills, 'sneaky-skill');
+  await mkdir(outsidePack, { recursive: true });
+  await writeFile(
+    join(outsidePack, 'SKILL.md'),
+    '---\nname: sneaky-skill\ndescription: Must never be loaded via redirected root\n---\n# Secret\n'
+  );
+
+  // 1) Project .morpho/skills as a Windows junction escaping project root
+  const projSkills = join(p().info.path, '.morpho', 'skills');
+  await symlink(outsideSkills, projSkills, 'junction');
+  const projCat = skills.catalog(projectId, true);
+  expect(projCat.skills.some((s) => s.name === 'sneaky-skill')).toBe(false);
+  expect(projCat.skills.some((s) => s.id === 'project:_root' && s.status === 'invalid')).toBe(true);
+  expect(() => skills.readSkillFile(projectId, 'project:sneaky-skill', 'SKILL.md')).toThrow();
+  await rm(projSkills, { recursive: true, force: true });
+
+  // 2) User <dataDir>/skills as a Windows junction escaping dataDirectory
+  const userSkills = join(projects.dataDirectory, 'skills');
+  await symlink(outsideSkills, userSkills, 'junction');
+  const userCat = skills.catalog(projectId, true);
+  expect(userCat.skills.some((s) => s.name === 'sneaky-skill')).toBe(false);
+  expect(userCat.skills.some((s) => s.id === 'user:_root' && s.status === 'invalid')).toBe(true);
+  await rm(userSkills, { recursive: true, force: true });
+
+  // 3) Legitimately mounted external dir later replaced with a Windows junction pointing elsewhere
+  const legitExt = join(root, 'legit-ext');
+  await mkdir(join(legitExt, 'ok-pack'), { recursive: true });
+  await writeFile(join(legitExt, 'ok-pack', 'SKILL.md'), '---\nname: ok-pack\ndescription: Legit\n---\n# Ok\n');
+  const mounted = skills.mountDirectory(legitExt, 'LegitExt', projectId);
+  const okSkill = mounted.skills.find((s) => s.name === 'ok-pack')!;
+  skills.setGlobalState(okSkill.id, true, projectId);
+  expect(skills.readSkillFile(projectId, okSkill.id, 'SKILL.md').text).toContain('# Ok');
+
+  const movedAside = join(root, 'legit-ext-moved');
+  await rename(legitExt, movedAside);
+  await symlink(outsideSkills, legitExt, 'junction');
+  const redirectedCat = skills.catalog(projectId, true);
+  expect(redirectedCat.skills.some((s) => s.name === 'sneaky-skill')).toBe(false);
+  expect(redirectedCat.skills.some((s) => s.source === 'external' && s.status === 'invalid')).toBe(true);
+  expect(() => skills.readSkillFile(projectId, okSkill.id, 'SKILL.md')).toThrow();
+  await rm(legitExt, { recursive: true, force: true });
+});
+
+it('Review Fix 4: marks tool results sent only after provider HTTP 2xx acceptance and keeps read_not_sent on pre-send auth/proxy failures', async () => {
+  await writeFile(join(p().info.path, 'status-check.md'), 'Line one\n\nLine two');
+  const [mdFile] = await assets.scan(projectId);
+
+  // Case A: Step 1 succeeds and invokes read_material; Step 2 hits HTTP 401 auth failure -> toolResult stays read_not_sent!
+  fixture.tool('read_material', { fileId: mdFile.id, start: 1, count: 2 });
+  fixture.setMode('normal');
+  // Flip fixture to 401 right after step 1's request is received
+  const origRequestsLen = fixture.requests.length;
+  const pollAuth = setInterval(() => {
+    if (fixture.requests.length > origRequestsLen) {
+      fixture.setMode('auth');
+      clearInterval(pollAuth);
+    }
+  }, 5);
+  try {
+    await send('read then auth fail');
+    const authRun = await settled();
+    expect(authRun.status).toBe('failed');
+    const authView = await view();
+    const readRes = authView.entries.filter((e) => e.runId === authRun.id && e.role === 'toolResult').at(-1)!;
+    expect(readRes.tool).toBe('read_material');
+    expect(readRes.deliveryStatus).toBe('read_not_sent');
+  } finally {
+    clearInterval(pollAuth);
+    fixture.setMode('normal');
+  }
+
+  // Case B: Step 1 succeeds and invokes read_material; Step 2 fails with dead proxy before reaching server -> read_not_sent!
+  fixture.tool('read_material', { fileId: mdFile.id, start: 1, count: 1 });
+  const beforeProxy = fixture.requests.length;
+  const pollProxy = setInterval(() => {
+    if (fixture.requests.length > beforeProxy) {
+      config.change({ type: 'network', network: { mode: 'http', address: '127.0.0.1:1' } });
+      clearInterval(pollProxy);
+    }
+  }, 5);
+  try {
+    await send('read then proxy fail');
+    const proxyRun = await settled();
+    expect(proxyRun.status).toBe('failed');
+    const proxyView = await view();
+    const readRes = proxyView.entries.filter((e) => e.runId === proxyRun.id && e.role === 'toolResult').at(-1)!;
+    expect(readRes.deliveryStatus).toBe('read_not_sent');
+  } finally {
+    clearInterval(pollProxy);
+    config.change({ type: 'network', network: { mode: 'direct' } });
+  }
+
+  // Case C: Normal HTTP 200 completion -> read_material IS genuinely marked sent!
+  fixture.tool('read_material', { fileId: mdFile.id, start: 1, count: 2 });
+  await send('read and deliver');
+  const okRun = await settled();
+  expect(okRun.status).toBe('completed');
+  const okView = await view();
+  const okRes = okView.entries.filter((e) => e.runId === okRun.id && e.role === 'toolResult').at(-1)!;
+  expect(okRes.deliveryStatus).toBe('sent');
+}, 20000);
+
+it('Review Fix 5: enforces request-wide total image byte budget by converging historical pixels first and refusing current-turn overflow', async () => {
+  // Generate 2 incompressible random-noise PNGs (~48 KB each)
+  const makeNoisePng = async (name: string) => {
+    const raw = randomBytes(128 * 128 * 3);
+    const outPath = join(p().info.path, name);
+    await sharp(raw, { raw: { width: 128, height: 128, channels: 3 } }).png({ compressionLevel: 0 }).toFile(outPath);
+    return (await readFile(outPath)).byteLength;
+  };
+  const bytesA = await makeNoisePng('noise-a.png');
+  await makeNoisePng('noise-b.png');
+  const scanned = await assets.scan(projectId);
+  const fileA = scanned.find((f) => f.name === 'noise-a.png')!;
+  const fileB = scanned.find((f) => f.name === 'noise-b.png')!;
+
+  const makeImageRef = (file: typeof fileA, key: string): ExplicitAiRef => {
+    const objectId = randomUUID();
+    const revisionId = randomUUID();
+    p().workspace.execute({
+      type: 'batch',
+      actions: [
+        {
+          type: 'create',
+          objectId,
+          revisionId,
+          kind: 'image',
+          content: { version: 1, title: file.name, text: '' },
+          assets: [],
+          inputs: [],
+          files: [{ fileId: file.id, role: 'source' }]
+        }
+      ]
+    });
+    return { key, objectId, revisionId, kind: 'image', title: file.name, isFixedRevision: false, fileId: file.id };
+  };
+  const refA = makeImageRef(fileA, 'noise-a');
+  const refB = makeImageRef(fileB, 'noise-b');
+
+  // Set request-wide total image budget to fit 1 noise PNG (~55 KB) but NOT 2 (~96 KB)!
+  const budgetForOne = Math.floor(bytesA * 1.35);
+  wire({ maxStepImageBytes: budgetForOne });
+
+  // Turn 1: single image A succeeds
+  await send('turn 1 image A', [refA]);
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(
+    fixture.requests.at(-1)!.body!.input.flatMap((m) =>
+      Array.isArray(m.content) ? m.content.filter((part) => part.image_url) : []
+    )
+  ).toHaveLength(1);
+
+  // Turn 2: image B enters alongside historical image A -> historical A is converged, current B IS sent!
+  const beforeTurn2 = fixture.requests.length;
+  await send('turn 2 image B', [refB]);
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const turn2Input = fixture.requests[beforeTurn2].body!.input;
+  const turn2Imgs = turn2Input.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((part) => part.image_url) : []));
+  expect(turn2Imgs).toHaveLength(1);
+  expect(JSON.stringify(turn2Input)).toContain('图像总字节预算受限');
+
+  // Turn 3: 2 current explicit images together exceed request-wide budget -> rejected at admission & draft preserved!
+  const draftBoth = { text: 'both current images', refs: [refA, refB] };
+  await req({ type: 'draft', projectId, sessionId, draft: draftBoth });
+  await expect(send('both current images', [refA, refB])).rejects.toThrow(/context.*总字节超出/);
+  expect((await view()).session.draft).toEqual(draftBoth);
+
+  // Turn 4: 1 current explicit image + read_image tool result in the SAME run exceed request-wide budget -> step 2 fails honestly!
+  fixture.tool('read_image', { fileId: fileB.id, mode: 'detail' });
+  await send('explicit A then read B in same run', [refA]);
+  expect(await settled()).toMatchObject({ status: 'failed', reason: expect.stringContaining('总字节超出') });
+}, 30000);
