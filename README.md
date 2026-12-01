@@ -2,7 +2,7 @@
 
 Morpho 面向产品与工业设计前期、概念设计和视觉迭代，以 Design Agent、工作画布及本地资料支持研究、方案比较和交付。
 
-当前根工程为 **Electron 桌面工程**。PM-01、PM-02、PM-03 均已通过网页端最终复审（accepted）；PM-04 基础工作台与 React Flow 主画布（I0 本地闭环）已完成实施，当前在独立分支待网页端复审，见[运行手册](docs/operations/runbook.md#pm-04-工作台与主画布验证)与[项目服务](docs/architecture/project-services.md)；模型接入等按 [Program Map](docs/operations/program-map.md) 后续任务实施；正式视觉另定。
+当前根工程为 **Electron 桌面工程**。PM-01～PM-04 均已通过网页端最终复审（accepted），**I0 本地使用闭环里程碑已达成**，见[工作台与主画布验证](docs/operations/runbook.md#pm-04-工作台与主画布验证)、[项目服务](docs/architecture/project-services.md)与[资产服务](docs/architecture/asset-services.md)；模型接入、Agent Runtime 与图像生成按 [Program Map](docs/operations/program-map.md) 后续任务实施；正式视觉另定。
 
 ## 开发与验证
 

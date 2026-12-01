@@ -136,7 +136,7 @@ Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 �
 
 ## PM-04 工作台与主画布验证
 
-状态：已完成实施，待网页端复审（分支 `codex/pm-04-workbench-canvas`，基于 PM-03 accepted 收尾 `181de1e`；尚未 accepted、未合入 main）。
+状态：已通过网页端最终复审（accepted），**I0 本地使用里程碑已达成**；固定验收基线为 [`3604bc2a3bfaf0a575818d2c5be168caadfe99f6`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6)，[Windows Quality CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315) 已核实成功。实施基于 PM-03 accepted 收尾 `181de1e`，主体实现与四项复审定点修复均包含在固定验收提交中；本次纯文档收尾复用有效验证证据并 fast-forward 合入 main，不重跑整套本地测试，不启动 PM-05 或后续任务。
 
 真实桌面工作台入口：应用顶栏切换「主页」与已打开项目，右上保留真实连接状态、重连与折叠「系统」诊断；工作台包含 React Flow 主画布、底部创作工具条（选择/抓手/主题卡/新建主题卡/导入/撤销/重做/缩放百分比/适应全画布/聚焦选区/100%）、可收起「资料」面板（项目文件与内容、导入结果及 PM-03 基础资料查看）与可收起「问 AI」基础显式入口。
 
@@ -161,7 +161,7 @@ Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 �
 
 ### PM-04 网页端复审定点修复
 
-基于复审基线 `8d9da45` / [Windows CI 46581814002](https://github.com/Whatnamed/Morpho/actions/runs/46581814002) 完成四项定点修复并保留全部已有验证：
+基于初审提交 [`8d9da45`](https://github.com/Whatnamed/Morpho/commit/8d9da458853d8c2f0039dfbecfda27e7970d2aab) / [Windows CI 46581814002](https://github.com/Whatnamed/Morpho/actions/runs/46581814002) 完成四项定点修复，并随最终验收基线 [`3604bc2a3bfaf0a575818d2c5be168caadfe99f6`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6) / [Windows Quality CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315) 通过网页端最终复审：
 
 - **固定历史主题卡只读**：`TopicNode`、`CanvasView` 选中浮条与 `workbench` 编辑入口统一校验 `fixedRevisionId === null`，固定摆放仅保留选择、移动、缩放、移出与显式问 AI，不再修改原对象 head。
 - **项目关闭与按项目保留现场**：`closeProject` 严格按后端真实关闭结果更新 `opened`，checkpoint 忙碌等关闭失败时保留已打开工作台、编辑草稿与抢救出口；未保存编辑关闭先显式确认且不假报保存；按 `projectId` 进程内保留主题卡草稿、问 AI 草稿、显式引用与工具状态，切项目/回主页及断连重连不串用或误丢待抢救草稿。
