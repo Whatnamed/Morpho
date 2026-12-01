@@ -102,7 +102,7 @@ async function readProviderErrorCode(response: Response) {
 }
 
 type AdapterOptions = {
-  signal: AbortSignal; thinking?: z.infer<typeof Thinking>; maxTokens?: number; onDelta?: StreamDelta; sessionId?: string; onEvent?: (event: AssistantMessageEvent) => void
+  signal: AbortSignal; thinking?: z.infer<typeof Thinking>; maxTokens?: number; onDelta?: StreamDelta; sessionId?: string; onEvent?: (event: AssistantMessageEvent) => void; onDispatched?: () => void
 };
 
 export interface ModelCompletion {
@@ -200,6 +200,7 @@ export class ModelAdapter {
             if (url !== provider.baseUrl + '/responses') throw new ModelError('protocol', 'SDK 请求目标与已配置的 Responses 端点不一致。');
             const response = await fetch(input, init);
             status = response.status;
+            if (response.ok) options.onDispatched?.();
             if (status === 400 || status === 422) code = await readProviderErrorCode(response);
             return response;
           } catch (error) {

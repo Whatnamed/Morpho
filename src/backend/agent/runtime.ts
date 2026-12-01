@@ -41,7 +41,9 @@ import {
   estimate,
   foldStaleToolResult,
   freezeInputs,
+  imageBytesOf,
   materialize,
+  MAX_STEP_IMAGE_BYTES,
   type Project
 } from './context';
 import { workspaceTools, type RuntimeTool, type ToolHost } from './tools';
@@ -76,6 +78,7 @@ type Options = {
   tools?: (host: ToolHost) => RuntimeTool[];
   maxSteps?: number;
   timeoutMs?: number;
+  maxStepImageBytes?: number;
   preferences?: AppPreferencesService;
   memory?: MemoryService;
   skills?: SkillService;
@@ -440,14 +443,24 @@ export class AgentRuntime {
         ...(frozen.skills.length ? { skills: frozen.skills } : {})
       };
       const prompt = await materialize(this.assets, p.info.id, input);
-      const agent = await this.agent(j, input, connection, prompt);
+      const maxImageBytes = this.options.maxStepImageBytes ?? MAX_STEP_IMAGE_BYTES;
+      const promptImageBytes = imageBytesOf(prompt);
+      if (promptImageBytes > maxImageBytes) {
+        throw new ModelError(
+          'context',
+          `本轮显式图片总字节超出请求上限（${(promptImageBytes / 1_000_000).toFixed(2)} MB > ${(maxImageBytes / 1_000_000).toFixed(2)} MB），请减少带入图片数量或分批发送。`
+        );
+      }
+      const messageSeq = new WeakMap<Message, number>();
+      const agent = await this.agent(j, input, connection, prompt, messageSeq);
       this.guard(j);
       try {
         transaction(p.db, () => {
           p.db
             .prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,?,'running')")
             .run(j.id, s.id, Date.now());
-          append(p.db, s.id, j.id, input);
+          const seq = append(p.db, s.id, j.id, input);
+          messageSeq.set(prompt, seq);
           p.db
             .prepare(
               "UPDATE sessions SET updated=?,name=CASE WHEN name='新会话' THEN ? ELSE name END,draft=? WHERE id=?"
@@ -489,10 +502,17 @@ export class AgentRuntime {
     if (s.thinking && !c.profile.thinkingLevels.includes(s.thinking))
       throw new ModelError('thinking', '请选择此模型支持的思考档位。');
   }
-  private async agent(j: Job, input: Entry, first: ModelConnection, prompt: Message) {
+  private async agent(
+    j: Job,
+    input: Entry,
+    first: ModelConnection,
+    prompt: Message,
+    messageSeq: WeakMap<Message, number>
+  ) {
     const p = j.project,
       guard = () => this.guard(j);
-    const historical = new WeakMap<Message, { seq: number; runId: string; entry: Entry; replay?: Message }>();
+    const maxImageBytes = this.options.maxStepImageBytes ?? MAX_STEP_IMAGE_BYTES;
+    const historical = new WeakMap<Message, { seq: number; runId: string; entry: Entry; replay?: Message; omitted?: Message }>();
     const history = async () => {
       const ck = checkpoint(p.db, j.sessionId),
         messages: Message[] = [];
@@ -770,23 +790,72 @@ export class AgentRuntime {
         const assembled = assembleStep(messages, connection);
         lastDeliveredMemory = assembled.tail.memoryDelivery;
         stepReplayHistoricalPixels = assembled.replayPast;
-        const latestEntries = entries(p.db, j.sessionId);
-        stepMaxSeq = latestEntries.reduce((max, e) => (!e.queued && e.seq > max ? e.seq : max), 0);
+        let maxSeq = 0;
+        for (const m of assembled.messages) {
+          const seq = messageSeq.get(m) ?? historical.get(m)?.seq;
+          if (seq && seq > maxSeq) maxSeq = seq;
+        }
+        stepMaxSeq = maxSeq;
         return assembled.messages;
       },
       convertToLlm: async (messages) => {
         try {
+          // Enforce request-wide total image byte budget: keep current turn/run pixels, converge oldest historical pixels first.
+          let currentImageBytes = 0;
+          const historicalImageIndices: number[] = [];
+          for (let i = 0; i < messages.length; i++) {
+            const m = messages[i];
+            const meta = historical.get(m);
+            const isPastPixels = Boolean(meta && meta.runId !== j.id && meta.entry.pixels?.length);
+            if (isPastPixels) {
+              historicalImageIndices.push(i);
+            } else {
+              currentImageBytes += imageBytesOf(m);
+            }
+          }
+          if (currentImageBytes > maxImageBytes) {
+            throw new ModelError(
+              'context',
+              `本步请求图像总字节超出预算（${(currentImageBytes / 1_000_000).toFixed(2)} MB > ${(maxImageBytes / 1_000_000).toFixed(2)} MB），请减少带入图片数量、缩小读取尺寸或分批观察。`
+            );
+          }
+
+          const replayIndices = new Set<number>();
+          const budgetOmittedIndices = new Set<number>();
+          if (connection.profile.supportsVision && stepReplayHistoricalPixels) {
+            let remaining = maxImageBytes - currentImageBytes;
+            for (let k = historicalImageIndices.length - 1; k >= 0; k--) {
+              const idx = historicalImageIndices[k];
+              const meta = historical.get(messages[idx])!;
+              meta.replay ??= await materialize(this.assets, p.info.id, meta.entry);
+              const bytes = imageBytesOf(meta.replay);
+              if (bytes <= remaining) {
+                remaining -= bytes;
+                replayIndices.add(idx);
+              } else {
+                budgetOmittedIndices.add(idx);
+              }
+            }
+          }
+
           const projected: Message[] = [];
-          for (const message of messages) {
+          for (let i = 0; i < messages.length; i++) {
+            const message = messages[i];
             const meta = historical.get(message);
-            const shouldReplayPast =
-              connection.profile.supportsVision &&
-              stepReplayHistoricalPixels &&
-              meta &&
-              meta.runId !== j.id &&
-              Boolean(meta.entry.pixels?.length);
-            if (shouldReplayPast) meta.replay ??= await materialize(this.assets, p.info.id, meta.entry);
-            projected.push(shouldReplayPast ? (meta.replay ?? message) : message);
+            if (replayIndices.has(i) && meta?.replay) {
+              projected.push(meta.replay);
+            } else if (budgetOmittedIndices.has(i) && meta) {
+              meta.omitted ??= await materialize(
+                this.assets,
+                p.info.id,
+                meta.entry,
+                false,
+                '因本步请求图像总字节预算受限，未重新送达该历史像素'
+              );
+              projected.push(meta.omitted);
+            } else {
+              projected.push(message);
+            }
           }
           return convertToLlm(connection.profile, { messages: projected }).messages;
         } catch (error) {
@@ -803,18 +872,27 @@ export class AgentRuntime {
           this.stop(j, 'failed', failure(error).message);
           throw error;
         }
-        // Record actual delivery boundary right before dispatching to the provider.
-        this.save(j, { delivery: { stepMaxSeq, memory: lastDeliveredMemory } }, () =>
-          recordDelivery(p.db, j.id, stepMaxSeq, lastDeliveredMemory)
-        );
-        guard();
+        const deliveredSeq = stepMaxSeq;
+        const deliveredMem = lastDeliveredMemory;
+        let recorded = false;
+        const commitDelivery = () => {
+          if (recorded) return;
+          recorded = true;
+          this.save(j, { delivery: { stepMaxSeq: deliveredSeq, memory: deliveredMem } }, () =>
+            recordDelivery(p.db, j.id, deliveredSeq, deliveredMem)
+          );
+        };
         const timeout = AbortSignal.timeout(this.options.timeoutMs ?? 60000),
           signal = AbortSignal.any([j.controller.signal, timeout]);
-        if (this.options.streamFn) return this.options.streamFn(model, context, { ...options, signal });
+        if (this.options.streamFn) {
+          const stream = await this.options.streamFn(model, context, { ...options, signal });
+          if (!signal.aborted && j.status === 'running') commitDelivery();
+          return stream;
+        }
         return this.models.adapter.stream(
           connection,
           context,
-          { signal, thinking: thinking ?? undefined, maxTokens: 4096, sessionId: j.sessionId },
+          { signal, thinking: thinking ?? undefined, maxTokens: 4096, sessionId: j.sessionId, onDispatched: commitDelivery },
           (value) => {
             usage = value;
           },
@@ -892,7 +970,10 @@ export class AgentRuntime {
         j.live.readingObjectIds = undefined;
         j.live.readingLabel = undefined;
       } else entry = { message, steerId: j.steers.get(message) };
-      this.save(j, entry, () => append(p.db, j.sessionId, j.id, entry));
+      this.save(j, entry, () => {
+        const seq = append(p.db, j.sessionId, j.id, entry);
+        messageSeq.set(message, seq);
+      });
       this.event(j);
     });
     return agent;

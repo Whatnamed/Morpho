@@ -352,10 +352,21 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         try {
           if (args.pixel) {
             if (!host.vision()) throw new ProjectError('invalid', '当前模型不支持视觉/页图，请切换到视觉模型。');
+            let fileSha256: string | undefined;
+            if (resolved.source.kind === 'file') {
+              const orig = await assetRequest(host.assets, {
+                type: 'resolve',
+                projectId: p.info.id,
+                source: resolved.source,
+                variant: 'original',
+                page: 1
+              });
+              if (orig.path) fileSha256 = await hashFile(orig.path);
+            }
             const pixel: Pixel =
               resolved.source.kind === 'asset'
                 ? { assetId: resolved.source.id, variant: 'page', page: args.start }
-                : { fileId: resolved.source.id, variant: 'page', page: args.start };
+                : { fileId: resolved.source.id, fileSha256, variant: 'page', page: args.start };
             const rendered = await renderImageObservation(host.assets, p.info.id, pixel);
             if (!rendered) throw new ProjectError('invalid', '无法渲染 PDF 页图。');
             host.guard();

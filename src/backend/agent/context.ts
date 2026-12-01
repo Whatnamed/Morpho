@@ -58,6 +58,20 @@ export async function renderImageObservation(
   if (pixel.variant === 'page') {
     if (!pixel.assetId && !pixel.fileId) throw new ModelError('context', '缺少 PDF 页图来源标识。');
     const source: Source = pixel.assetId ? { kind: 'asset', id: pixel.assetId } : { kind: 'file', id: pixel.fileId! };
+    if (pixel.fileId && pixel.fileSha256) {
+      try {
+        const orig = await assetRequest(assets, {
+          type: 'resolve',
+          projectId,
+          source,
+          variant: 'original',
+          page: 1
+        });
+        if (!orig.path || (await hashFile(orig.path)) !== pixel.fileSha256) return null;
+      } catch {
+        return null;
+      }
+    }
     const { path } = await assetRequest(assets, {
       type: 'resolve',
       projectId,
@@ -109,27 +123,38 @@ export async function renderImageObservation(
     };
   }
 
-  const resolved = await assetRequest(assets, {
-    type: 'resolve',
-    projectId,
-    source,
-    variant: 'original',
-    page: 1
-  });
-  if (!resolved.path) throw new ModelError('context', '无法解析原图路径。');
+  let resolvedPath: string | undefined;
+  try {
+    const resolved = await assetRequest(assets, {
+      type: 'resolve',
+      projectId,
+      source,
+      variant: 'original',
+      page: 1
+    });
+    resolvedPath = resolved.path;
+  } catch (error) {
+    if (pixel.fileId && pixel.fileSha256) return null;
+    throw error;
+  }
+  if (!resolvedPath) throw new ModelError('context', '无法解析原图路径。');
   if (pixel.fileId && pixel.fileSha256) {
-    const currentHash = await hashFile(resolved.path);
-    if (currentHash !== pixel.fileSha256) return null;
+    try {
+      const currentHash = await hashFile(resolvedPath);
+      if (currentHash !== pixel.fileSha256) return null;
+    } catch {
+      return null;
+    }
   }
 
-  const oriented = sharp(resolved.path).rotate();
+  const oriented = sharp(resolvedPath).rotate();
   const baseMeta = await oriented.metadata();
   const rotated = [5, 6, 7, 8].includes(baseMeta.orientation ?? 1);
   const originalWidth = rotated ? (baseMeta.height ?? 0) : (baseMeta.width ?? 0);
   const originalHeight = rotated ? (baseMeta.width ?? 0) : (baseMeta.height ?? 0);
   if (!originalWidth || !originalHeight) throw new ProjectError('invalid', '无法读取图像尺寸。');
 
-  let pipeline = sharp(resolved.path).rotate();
+  let pipeline = sharp(resolvedPath).rotate();
   if (pixel.variant === 'region') {
     const region = pixel.region;
     if (!region) throw new ProjectError('invalid', '区域读取缺少坐标范围。');
@@ -308,11 +333,21 @@ export function historicalPixelNote(pixels: Pixel[], reason = '本次未重新�
   return `历史图像观察：${reason}。稳定资产引用：${JSON.stringify(pixels)}`;
 }
 
+export function imageBytesOf(message: Message): number {
+  if (!Array.isArray(message.content)) return 0;
+  let total = 0;
+  for (const part of message.content) {
+    if (part.type === 'image') total += Buffer.byteLength(part.data, 'base64');
+  }
+  return total;
+}
+
 export async function materialize(
   assets: AssetService,
   projectId: string,
   entry: Entry,
-  replayPixels = true
+  replayPixels = true,
+  omitReason = '本次未重新送达像素'
 ): Promise<Message> {
   const { message, inputs, skills, pixels } = entry;
   if (message.role === 'assistant' || (!inputs?.length && !skills?.length && !pixels?.length)) return message;
@@ -335,20 +370,12 @@ export async function materialize(
   }
   if (pixels?.length) {
     if (replayPixels) {
-      let stepBytes = 0;
       const skipped: Pixel[] = [];
       for (const pixel of pixels) {
         const rendered = await renderImageObservation(assets, projectId, pixel);
         if (!rendered) {
           skipped.push(pixel);
           continue;
-        }
-        stepBytes += rendered.bytes;
-        if (stepBytes > MAX_STEP_IMAGE_BYTES) {
-          throw new ModelError(
-            'context',
-            `本步图像像素总字节超出 ${Math.round(MAX_STEP_IMAGE_BYTES / 1_000_000)} MB 上限，请减少单轮图片数量或分批观察。`
-          );
         }
         const label =
           pixel.variant === 'page'
@@ -364,7 +391,7 @@ export async function materialize(
         });
       }
     } else {
-      content.push({ type: 'text', text: historicalPixelNote(pixels) });
+      content.push({ type: 'text', text: historicalPixelNote(pixels, omitReason) });
     }
   }
   return { ...message, content };
