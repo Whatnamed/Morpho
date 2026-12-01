@@ -1,0 +1,63 @@
+# 资产与真实资料服务
+
+PM-03 的当前实现；待网页端复审。项目与领域命令见 [项目服务](project-services.md)，验收证据见 [运行手册](../operations/runbook.md#pm-03-资产与资料验证)。
+
+## 所有权和存储
+
+- `AssetService(ProjectService)` 位于 `src/backend/assets/service.ts`，业务无 Electron 依赖，PDF 使用 Node worker_threads；Main 只负责系统选择和流式协议响应。
+- 生产 Schema 2 通过顺序迁移从 accepted PM-02 Schema 1 增加 `project_files` 和 `asset_metadata`。这是加表迁移，不改原对象、修订、引用或布局；沿用 PM-02 不可逆迁移的一致备份机制，本次可逆加表不产生无意义备份。
+- ProjectFile：稳定 `id`、POSIX `path`、`name/type/bytes/mtime/status/assetId`。目录扫描不创建内容对象、修订或摆放。按路径保留身份、缺失记录和已有绑定；资源查询用 `scan`，失败返回错误，不以空目录冒充成功。
+- Asset 沿用原合同 `{id,path,ownership,mime,bytes,sha256}`；尺寸、PDF 页数及登记时的文件状态在 `asset_metadata`，不可变资产和元数据在同一领域事务提交。
+- 普通目录扫描排除入口和内部文件；路径输入和 realpath 都核对项目边界。越界 symlink/junction 拒绝；不跟随目录链接递归，以免目录循环。合法根目录大小写别名仍由 ProjectService 处理。
+
+## 正式调用入口
+
+`src/shared/assets.ts` 定义 Zod 合同与 TS 类型。`request(AssetRequest)` 返回 `{ok:true,value}` 或 `{ok:false,error:string}`；错误内容保留实际解析、缺失、变化、关闭及 I/O 原因。
+
+`Source={kind:'file'|'asset'|'frozen',id:UUID}`；ID 始终在当前 projectId 下解析，不接受 Renderer 自由路径。
+
+| 请求 | 输入与返回 |
+| --- | --- |
+| scan | projectId；返回 files，补扫当前磁盘状态 |
+| import | projectId、Main 选择授权的 path；返回 asset、metadata 和普通文件 file；Renderer 直接请求 import 被拒绝 |
+| read | projectId、source、start、count；范围从 1 开始，count 1–20，返回 metadata、parts、total/start/end/truncated |
+| freeze | projectId、source；返回本次稳定 source；Morpho 不变产物直接复用资产 |
+| release | projectId、source；释放临时冻结，原件和永久资产不受影响 |
+| persist | projectId、source、reason；返回不可变 asset；reason 为 paid-input / derived-source / history / attachment / adopt-version |
+| resolve | projectId、source、variant(original/thumb/page)、page；仅可信 Main 或后端调用，返回实际受控 path，Renderer 直接调用被拒绝 |
+
+Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morpho.importFiles(projectId)` 由可信 Main 打开多选系统对话框，交同一发布服务。后续 PM-04 的拖放/剪贴板由可信宿主取得实际文件后调用同一服务，不能把 Renderer 传入路径视为授权。
+
+## 文件发布（PM-04 / PM-08）
+
+`publish(projectId, source, name, folder)` 是后端共用入口，folder 为 `sources/generated/deliverables/.morpho/snapshots`，source 必须由调用方在可信宿主或后端取得权限。
+
+1. 从实际文件句柄分块读取到同卷 `.morpho/tmp/<uuid>`，复制时计算 SHA-256；前后核对大小、mtime、ctime 和文件身份。
+2. 完成实际格式/尺寸校验，flush/close。
+3. NTFS hard link 原子发布完整文件到唯一可读名称；重名加编号，绝不覆盖。移除本次临时链接。
+4. 回查项目仍是同一打开实例；通过 Workspace 的 batch asset action 短事务提交资产及元数据，COMMIT 后通知。
+5. 更新普通文件索引与 assetId 绑定，返回真实身份。失败反馈错误；DB 失败允许已发布但未引用文件留存，不做后台 GC。
+
+准备凭据只在后端内存传给共享领域命令，避免同一已准备文件重复全量哈希；Renderer 没有跳过核验的合同。其他既有 asset action 仍验证真实路径、大小和哈希，改为固定大小分块读取以免整文件驻留。
+
+导入不强制创建对象或摆放。PM-04 可用既有 create/edit 命令，在修订 assets 中引用返回的 assetId；固定来源使用 revision_inputs，布局仍使用独立 place 命令。PM-08 的 generated/deliverables 产物 ownership=morpho_output，直接复用其资产，不再复制 snapshot。
+
+## 阅读与稳定输入（PM-06 / PM-07）
+
+- 普通文件直接按当前磁盘读取，不建立永久快照。
+- 显式 freeze 从稳定句柄复制到 `.morpho/tmp`；冻结后原文件修改不改变本次内容。调用者在完成/取消后 release；正常关闭项目或退出清理已知冻结。崩溃遗留文件不自动清扫，重连也不复用旧冻结身份。
+- persist 将选定稳定输入发布为 `.morpho/snapshots/<assetId>/<原名>`；同内容且仍有效的 snapshot 复用。已丢失的旧字节报错，不伪造恢复。
+- 固定资产读取使用大小、mtime/ctime 检测；状态异常或旧 Schema 无状态时针对性流式核验 SHA-256，匹配后进程内复用核验状态；不在每次普通读取全量哈希。
+- 图片 metadata 给出有效方向下宽高；实际像素通过受限协议/后端 resolve 读取。read 不把文字描述当图像，不做模型编码。
+- PDF 原页文本与栅格化用 pdfjs-dist 6.5.438；`parts.position` 为真实页码，`noText:true` 明确无文字层。按范围返回原文，总文本预算 64,000 字符，返回 truncated；超出页数报错。PDF 解析、加密错误保留实际原因。扫描页用 @napi-rs/canvas 1.2.1 实际栅格化，1.5 倍页面尺寸，缓存可重建，无 OCR。
+- Markdown 严格 UTF-8 校验，以空行分段，标题保留为原文段落；position 是实际段落编号，没有 PDF 页码。范围/截断规则同上。
+- sharp 0.35.6 按需生成最长边 512 的方向校正 PNG 缩略图，支持 JPEG/PNG/WebP/TIFF/GIF/AVIF。关闭文件句柄缓存，使 Windows 外部编辑可用；没有第二套图像 fallback。
+
+## 协议和执行边界
+
+- 既定 `morpho-asset://original/<projectId>/<assetId>`、`thumb/<projectId>/<assetId>` 按 DB 与当前打开状态授权。
+- 普通可变文件使用 `file-original/file-thumb/file-page/<projectId>/<fileId>`；临时冻结使用 `frozen-original/frozen-thumb/frozen-page/<projectId>/<frozenId>`，page 末尾附真实页号。它们都只接受已登记 ID，无任意路径参数。PDF 资产使用 `page/<projectId>/<assetId>/<页号>`，后端也可直接 resolve asset/page。
+- 协议只挂载工作台 session，Main 核对当前可信工作台仍有效，再交后端解析；关闭、断连后新请求拒绝。原件由 net.fetch 流式输出，不经 Base64 IPC。响应 no-store，避免浏览器缓存掩盖固定版本已变化。
+- 缩略图和页图缓存绑定资产哈希或普通文件路径与真实状态；临时生成后原子发布，检查生成期间源未变化。并发生成不会暴露半个缓存文件；删除缓存可重建。
+- 资料请求不进入 ProjectService 的串行链，PDF 专用 worker 不占 SQLite 事务；Main 资料请求上限 300 秒，PDF worker 240 秒。超时不自动重放写入，调用者应查询实际状态。普通小请求维持原有 5 秒超时。
+- 当前真实 UI 仅为临时资料操作入口：打开/回焦扫描、显式刷新、导入、按范围读取、原图/缩略图/PDF 页、冻结和固化。完整资源面板、画布、正式阅读器、Agent、ImageService 仍归后续任务。

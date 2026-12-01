@@ -1,6 +1,6 @@
 # 本地项目存储与文件管理
 
-PM-02 项目存储与领域命令已通过网页端最终复审（accepted），实际范围及接口见[当前项目服务](project-services.md)；下文其余文件管线、检索和备份产品仍是目标架构。
+PM-02 项目存储与领域命令已通过网页端最终复审（accepted），实际范围及接口见[当前项目服务](project-services.md)；PM-03 文件管线及真实资料读取已实现、待网页端复审，见[资产服务](asset-services.md)；检索和备份产品仍是目标架构。
 
 > 已确认的桌面端目标架构，PM-02 实施部分见上方说明。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)；探针结论仅适用于原验证环境。
 
@@ -67,7 +67,7 @@ PM-02 项目存储与领域命令已通过网页端最终复审（accepted），
 Electron Main Process 注册特权自定义协议 **`morpho-asset://`**：
 
 - **严格按 ID 授权**：仅接受 `(projectId, assetId)`（如 `morpho-asset://thumb/<projectId>/<assetId>` 与 `morpho-asset://original/<projectId>/<assetId>`），由后端查当前已打开项目的 DB 解析为项目相对路径，**严禁暴露任意 `?path=` 本地文件读取**，并在解析层拒绝 `..`、越界与 symlink / junction 逃出项目根目录。
-- **流式直出与按需缩略图**：画布与面板默认请求缩略图，未命中 `.morpho/cache/thumbs/` 时在后台任务按需生成并落盘缓存；进入 Image Editor、高清放大或交付预览时再通过 Electron `net.fetch(pathToFileURL(...))` 流式读取原件，零 Base64 IPC 拷贝。缩略图生成选用 `sharp` 还是 Electron `nativeImage` 留待桌面打包早期实测定案。
+- **流式直出与按需缩略图**：画布与面板默认请求缩略图，未命中 `.morpho/cache/thumbs/` 时在后台任务按需生成并落盘缓存；进入 Image Editor、高清放大或交付预览时再通过 Electron `net.fetch(pathToFileURL(...))` 流式读取原件，零 Base64 IPC 拷贝。PM-03 采用 sharp 单一实现，PDF 栅格化采用 pdfjs-dist 与 @napi-rs/canvas，当前宿主证据见运行手册。
 
 ## Agent 资料读取与本地检索
 

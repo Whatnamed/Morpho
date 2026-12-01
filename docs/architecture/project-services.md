@@ -4,7 +4,7 @@ PM-02 已通过网页端最终复审（accepted），验收基线 [`8791b0f6b3b5
 
 ## 项目服务与连接
 
-- `src/backend/projects/service.ts`：纯 Node `ProjectService(dataDirectory?)`，默认 `~/.morpho`；`request(ProjectRequest): Promise<ProjectResult>` 串行执行，`subscribe` 返回 unsubscribe，`shutdown` 关闭全部连接。
+- `src/backend/projects/service.ts`：纯 Node `ProjectService(dataDirectory?)`，默认 `~/.morpho`；`request(ProjectRequest): Promise<ProjectResult>` 串行执行（PM-03 耗时资料请求使用独立通道），`subscribe` 返回 unsubscribe，`shutdown` 关闭全部连接。
 - `src/shared/projects.ts`：Zod 合同及同名 TS 类型。结果为 `{ok:true,value}` 或 `{ok:false,error}`，错误码有 `conflict / invalid / closed / corrupt / newer-schema / storage / identity / not-project`。
 - 请求支持 `list/create/open/initialize/relocate/close/workspace/revision/command/discardFailedCommand/rescue/rescueRaw`。创建输入为 parent/name；open 支持目录或入口文件，从目录索引打开必须携带 expectedId，直接选择目录可省略。`resolveEntry(path)` 可供 PM-10 系统打开适配。入口只标明格式，DB 决定身份。
 - list 返回实际 opened 和 catalog，缺失记录保留。relocate 必须匹配已登记 projectId；realpath（Windows 忽略大小写）复用相同目录连接，同 ID 的另一目录拒绝激活。名称来自 DB，不据此移动根目录。
@@ -12,9 +12,9 @@ PM-02 已通过网页端最终复审（accepted），验收基线 [`8791b0f6b3b5
 - `MORPHO_DATA_DIRECTORY` 是宿主侧隔离目录覆盖；测试不使用真实用户索引，Renderer 无法更改。
 - 内部路径通过 `storage/project-paths.ts` 核对 realpath；数据库、SQLite sidecar、入口文件及原始抢救源不得经 junction/symlink 越出已授权项目根目录。已打开项目再次访问也检查内部路径；合法的项目内链接与根目录别名仍可使用。
 
-## Schema 1 与迁移
+## Schema 与迁移
 
-生产版本 `PRAGMA user_version=1`，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前生产版本 `PRAGMA user_version=2`；PM-02 accepted 基线为 1，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |
@@ -28,7 +28,7 @@ PM-02 已通过网页端最终复审（accepted），验收基线 [`8791b0f6b3b5
 
 head 使用延迟复合外键，固定摆放也校验修订归属。修订、资产和已建引用不更新或删除；命令在发布 head 前写全引用，后续编辑仅追加修订。撤销创建改活动/移出状态，保留历史及资产。
 
-目前没有旧桌面生产格式，`projectMigrations=[]`。后续新增真实迁移时递增追加并提升 schemaVersion，不制造 v0 或旧 Web 迁移。打开先只读检查版本和完整性，较新版本拒写；写连接执行已有顺序迁移。不可逆升级前 Backup API 创建一致副本并重开校验；失败不推进该步骤版本，已完成前序步骤保留真实版本。受控 fixture 验证 1→2→3 及失败回滚。
+PM-03 已增加 1→2 加表迁移（project_files、asset_metadata），原有事实不变，见[资产服务](asset-services.md)。后续新增真实迁移时递增追加并提升 schemaVersion，不制造 v0 或旧 Web 迁移。打开先只读检查版本和完整性，较新版本拒写；写连接执行已有顺序迁移。不可逆升级前 Backup API 创建一致副本并重开校验；失败不推进该步骤版本，已完成前序步骤保留真实版本。受控 fixture 验证 1→2→3 及失败回滚。
 
 ## Workspace 命令（PM-04）
 
@@ -62,7 +62,7 @@ Asset 为 `{id,path,ownership,mime,bytes,sha256}`；ownership 为 `user_file/mor
 
 修订 assets 为 `[{assetId,role}]`，inputs 为 `[{revisionId,purpose,intent}]`，intent 支持 `directed_edit/variation/derived_from/cropped_from/sourced_from`。引用须已存在或在 batch 前序 action 建立。普通 copy 共享不可变字节，副本编辑单独追加修订。
 
-文件导入、扫描、冻结、缩略图和原件协议授权留给 PM-03；morpho-asset 仍拒绝尚未授权的访问。未建 Session、Memory、ImageOperation 等未来空表。
+文件导入、扫描、冻结、真实读取和协议现由 [PM-03 资产服务](asset-services.md) 实现，待网页端复审。未建 Session、Memory、ImageOperation 等未来空表。
 
 ## IPC、失败与抢救
 

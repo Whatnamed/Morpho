@@ -26,9 +26,9 @@ npm.cmd run dev
 ## 宿主诊断与边界
 
 - `window.morpho` 提供 `getState/getRuntime/reconnect/onState` 和 PM-02 的 `project/chooseDirectory/onProjectChange`；不暴露原始 Electron、通用文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe，目录须经系统选择或真实项目索引授权。
-- 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、5 秒超时，启动握手上限 15 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
+- 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、普通请求 5 秒超时，PM-03 资料请求 300 秒、PDF worker 240 秒，启动握手上限 15 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。异常会在 Main 日志中明确报告。
-- 默认单窗口、单后端；重复启动恢复/聚焦已有窗口。`morpho-asset://thumb|original/<projectId>/<assetId>` 在实际工作台 session 注册，目前没有项目授权，合法 ID 请求一律 403，非法结构 400。项目目录授权已由 PM-02 接入，真实资产读取授权由 PM-03 实施。
+- 默认单窗口、单后端；重复启动恢复/聚焦已有窗口。`morpho-asset://thumb|original/<projectId>/<assetId>` 在实际工作台 session 注册，PM-03 已按已打开项目和真实资产记录授权原件、缩略图及实际源文件页图；未知/已关闭/变化资产拒绝，非法结构或路径参数 400，详见[资产服务](../architecture/asset-services.md)。
 - `--compatibility-probe` 是显式离线诊断参数：在真实 utilityProcess 中导入 Pi、创建临时 SQLite 文件库、验证后删除；报告位于 `getRuntime().probe`，日常启动没有该字段。例：`npm.cmd run dev -- -- --compatibility-probe`，或 `.\dist\win-unpacked\Morpho.exe --compatibility-probe`。零 Provider 请求。
 - 测试只使用隔离 profile、临时数据库；故障控制、临时 test preload 和 Main 调试注入均留在测试侧，不进入发布 IPC。
 
@@ -93,3 +93,32 @@ Playwright 截图输出到忽略的 `test-results/`，每次执行覆盖前次�
 Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 项，全部使用隔离目录和真实 node:sqlite，Windows 用例建立真实 file symlink/junction，不用路径 mock。另有 PM-01 原 10 项合同/宿主单测。Electron `tests/desktop.spec.ts` 的项目用例在 Main 测试侧控制原生对话框选择，全部业务写入仍走发布 IPC；新增身份替换/内部路径用例，实际读取抢救产物核对未提交数据。故障 trigger 只存在于临时 fixture，不进入生产接口。复审基线 `29c42a8` / [Windows CI 46540203494](https://github.com/Whatnamed/Morpho/actions/runs/46540203494) 的有效验证保留；四项修复已随最终验收基线 [`8791b0f6b3b5f699d86681058059e8ce992782f6`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6) 通过网页端复审，最终证据为 [Windows Quality CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668)。
 
 未验证 macOS、断电耐久或真实大规模设计资料；未实施 PM-03 的完整文件管线、PM-04 画布、Provider、备份恢复产品或系统文件关联。
+
+## PM-03 资产与资料验证
+
+状态：已实施，待网页端复审；独立分支 `codex/pm-03-asset-pipeline`，从 main `f650963`（包含 PM-02 accepted `8791b0f`）开始。没有合入 main，也没有启动 PM-04。实现提交 [`625d54a`](https://github.com/Whatnamed/Morpho/commit/625d54ab667c4d849ba1cb6439fc1a143b9a5e6d)，[Windows Quality CI 46567336544](https://github.com/Whatnamed/Morpho/actions/runs/46567336544)；远端运行状态以该记录为准，下表为实际本地验证。
+
+真实临时入口位于打开项目后的「项目资料」：打开及窗口回焦扫描；「刷新文件」「导入资料」；选择文件读取指定页/段落，查看原图、缩略图、PDF 页图；显式冻结、释放和固化历史版本。操作走正式受限 IPC；不修改外部原件，不自动建立画布摆放。后端、Renderer、PM-04/06/07/08 可复用接口见[资产服务](../architecture/asset-services.md)。
+
+实际环境：Windows 11 x64 10.0.26300；Electron 45.5.0 / utilityProcess Node 24.22.3。使用 sharp 0.35.6、pdfjs-dist 6.5.438、@napi-rs/canvas 1.2.1。PDF worker 独立构建为 `out/main/chunks/reader-worker.js`，原生依赖由 electron-builder 随 asar/unpacked 依赖打包；没有 Electron nativeImage fallback。
+
+| 验收 | 实际证据 |
+| --- | --- |
+| V01 | materials E2E：已有目录文件、稳定 ID、外部改写 changed、删除 missing；扫描不建 objects/instances。扫描失败明确报错；UI 打开/回焦及显式刷新使用同一 scan |
+| V02 | built/packaged：系统对话框选择实际 JPEG/PDF/Markdown，外部原字节保留；sources 重名加编号；元数据和真实 DB/文件一致 |
+| V03 | built/packaged：sources 被实际普通文件阻断导致发布失败；真实 SQLite trigger 拒绝登记；单测用延迟外键在 COMMIT 失败，assets/metadata 均零残留，保留已发布未引用文件；原 PM-02 OCC 回归有效 |
+| V04 | 原 Windows 路径 E2E、项目测试和新增 materialPath 测试：绝对路径/穿越/内部数据/大小写别名与 junction 逃逸；实际 IPC 未授权 import 被拒；项目关闭后协议拒绝 |
+| V05 | built/packaged：真实 Markdown 冻结后改源，冻结仍旧段落、普通阅读新段落；release 不影响源和永久快照；关闭清理已知临时冻结 |
+| V06 | built/packaged：冻结提升 snapshot，相同字节复用 ID；单测 generated 产物固化直接复用，无二次快照；旧字节未保存/固定文件改写时不伪称可恢复 |
+| V07 | Renderer 的实际 Image.decode：original/thumb、普通 PDF 页及资产 PDF 页；未知项目、恶意 query、变化资产、关闭项目被拒；无 Node/raw IPC 权限 |
+| V08 | 6000×4000、约 15.2 MB 随机像素 JPEG，EXIF orientation=6；有效尺寸 4000×6000，缩略图 341×512；缓存复用不改 mtime、清除后重建；Windows 外部修改能成功并使固定资产拒读 |
+| V09 | 实际有效三页 PDF，前两页不同文本；指定第 2 页返回正确原文、真实页码及 truncated；真实 PDF worker 执行，无 mock 文本 |
+| V10 | 第 3 页嵌入真实 JPEG 扫描图，无文字层；真实输出 600×450，Renderer 解码并核验红色中心像素；built 和 Windows exe/asar 均执行 |
+| V11 | Markdown 两个标题和不同段落，按段落范围返回；冻结/当前版本差异正确，无伪造页码 |
+| V12 | 24MP 大图实际导入期间填写 Renderer 输入并请求真实后端 runtime 均成功；复制和哈希分块、sharp 异步、PDF worker；事务不等待 I/O；单测在准备中关闭，迟到登记拒绝；既有断连/重连 E2E 验证不重放 |
+| V13 | 从 accepted `8791b0f` 原 DDL 导出的真实 Schema 1 fixture，含项目/对象/修订/资产引用/固定布局；1→2 后身份引用保留且 foreign_key_check 为空；PM-02 24 项测试仍通过 |
+| V14 | npm ci、lint、typecheck、39 项 Vitest、dev 1 项、build、built 5 项、package、packaged 5 项及 diff --check；沿用 Windows Quality 工作流 |
+
+`tests/material-fixtures.ts` 生成真实编码文件：24MP JPEG、3 页 PDF（第 3 页为嵌入扫描图片）和分段 Markdown；不提交高清二进制。`tests/materials.spec.ts` 在发布 IPC 和真实工作台 session 验证；对话框选择和 SQLite 故障只在测试侧控制，没有生产故障 API。每次 E2E 附加 material-evidence JSON；CI 的 desktop-test-results 保留实际结果。迁移 SQL fixture 来自 accepted PM-02，不用新版 Schema 冒充旧项目。
+
+未验证 macOS/APFS、断电耐久或设计语义质量；扫描页提供真实像素，没有 OCR。完整资源面板、画布、Agent Runtime、ImageService 和正式阅读器按原计划留待对应任务。
