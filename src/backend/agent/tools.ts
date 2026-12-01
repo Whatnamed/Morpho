@@ -1,37 +1,65 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
-import { Geometry, Id, type WorkspaceAction } from '../../shared/projects';
-import type { AssetService } from '../assets/service';
+import { Geometry, Id, ObjectKind, type MemoryProvenance, type WorkspaceAction } from '../../shared/projects';
+import type { Source } from '../../shared/assets';
+import { hashFile, type AssetService } from '../assets/service';
+import type { AppPreferencesService } from '../config/app-preferences';
+import type { MemoryService } from '../memory/service';
+import type { SkillService } from '../skills/service';
 import { ProjectError } from '../storage/database';
-import { assetRequest, imagePart, projectFacts, type Project } from './context';
+import { assetRequest, projectFacts, renderImageObservation, type Project } from './context';
 import type { FrozenInput, Pixel } from './store';
+
+export type VerifiedSource = { revisionId: string; assetId?: string };
 
 export interface ToolHost {
   project: Project;
   assets: AssetService;
+  prefs?: AppPreferencesService;
+  memory: MemoryService;
+  skills: SkillService;
+  sessionId: string;
+  runId: string;
   inputs: FrozenInput[];
+  verifiedSources: Map<string, VerifiedSource>;
   vision: () => boolean;
+  currentMemoryDelivery: () => MemoryProvenance | undefined;
   guard(): void;
   storage(error: unknown, data: unknown): void;
   observations: Map<string, Pixel[]>;
+  onReading?: (objectIds: string[], label: string) => void;
+  onMemoryUpdated?: (info: { version: number; revisionId: string | null; summary: string; undoToken?: string }) => void;
 }
 export type RuntimeTool = AgentTool & { tier?: 0 | 1 | 2 };
 function result(text: string, details: Record<string, unknown> = {}): AgentToolResult {
   return { content: [{ type: 'text', text }], details: JSON.parse(JSON.stringify(details)) };
+}
+function compactSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(compactSchema);
+  if (!node || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (key === '$schema') continue;
+    if (key === 'pattern' && (node as Record<string, unknown>).format === 'uuid') continue;
+    out[key] = compactSchema(value);
+  }
+  return out;
 }
 function tool<S extends z.ZodType>(
   name: string,
   description: string,
   schema: S,
   host: ToolHost,
-  execute: (input: z.infer<S>, callId: string) => Promise<AgentToolResult> | AgentToolResult
+  execute: (input: z.infer<S>, callId: string) => Promise<AgentToolResult> | AgentToolResult,
+  tier: 0 | 1 | 2 = 0
 ): RuntimeTool {
   return {
     name,
     label: name,
     description,
-    parameters: z.toJSONSchema(schema, { target: 'draft-7', io: 'input' }),
+    tier,
+    parameters: compactSchema(z.toJSONSchema(schema, { target: 'draft-7', io: 'input' })) as AgentTool['parameters'],
     async execute(callId, params) {
       host.guard();
       const parsed = schema.safeParse(params);
@@ -56,21 +84,125 @@ function tool<S extends z.ZodType>(
     }
   };
 }
+
+function resolveProjectMaterialSource(
+  host: ToolHost,
+  target: { assetId?: string; fileId?: string; objectId?: string; revisionId?: string }
+): {
+  source: Source;
+  sourceKind: 'frozen-asset' | 'fixed-asset' | 'current-file';
+  objectId?: string;
+  revisionId?: string;
+  assetId?: string;
+  fileId?: string;
+} {
+  const { project: p } = host;
+  if (!target.assetId && !target.fileId && !target.objectId) {
+    throw new ProjectError('invalid', '请提供 assetId、fileId 或 objectId 之一。');
+  }
+  if (target.objectId) {
+    // Frozen explicit inputs MUST take precedence over mutable disk paths for this turn.
+    const frozenMatch = host.inputs.find(
+      (i) => i.objectId === target.objectId && (!target.revisionId || i.revisionId === target.revisionId) && i.assetId
+    );
+    if (frozenMatch?.assetId) {
+      return {
+        source: { kind: 'asset', id: frozenMatch.assetId },
+        sourceKind: 'frozen-asset',
+        objectId: frozenMatch.objectId,
+        revisionId: frozenMatch.revisionId,
+        assetId: frozenMatch.assetId
+      };
+    }
+    const obj = p.workspace.object(target.objectId);
+    if (!obj.active) throw new ProjectError('invalid', '目标对象不可用。');
+    const rev = p.workspace.revision(target.revisionId ?? obj.headRevisionId);
+    if (rev.objectId !== obj.id) throw new ProjectError('invalid', '修订不属于目标对象。');
+    const assetId = rev.assets[0]?.assetId;
+    const fileId = rev.files[0]?.fileId;
+    const owned =
+      assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership !== 'user_file';
+    const isHistorical = rev.id !== obj.headRevisionId;
+    if (assetId && (owned || isHistorical || !fileId)) {
+      return {
+        source: { kind: 'asset', id: assetId },
+        sourceKind: 'fixed-asset',
+        objectId: obj.id,
+        revisionId: rev.id,
+        assetId
+      };
+    }
+    if (fileId) {
+      return {
+        source: { kind: 'file', id: fileId },
+        sourceKind: 'current-file',
+        objectId: obj.id,
+        revisionId: rev.id,
+        fileId
+      };
+    }
+    throw new ProjectError('invalid', '该对象修订没有可读取的文件或资产。');
+  }
+  if (target.assetId) {
+    const frozenMatch = host.inputs.find((i) => i.assetId === target.assetId);
+    if (frozenMatch) {
+      return {
+        source: { kind: 'asset', id: target.assetId },
+        sourceKind: 'frozen-asset',
+        objectId: frozenMatch.objectId,
+        revisionId: frozenMatch.revisionId,
+        assetId: target.assetId
+      };
+    }
+    const row = p.db.prepare('SELECT id FROM assets WHERE id=?').get(target.assetId);
+    if (!row) throw new ProjectError('invalid', '该项目内不存在此资产 ID。');
+    return {
+      source: { kind: 'asset', id: target.assetId },
+      sourceKind: 'fixed-asset',
+      assetId: target.assetId
+    };
+  }
+  const frozenByFile = host.inputs.find((i) => i.fileId === target.fileId && i.assetId);
+  if (frozenByFile?.assetId) {
+    return {
+      source: { kind: 'asset', id: frozenByFile.assetId },
+      sourceKind: 'frozen-asset',
+      objectId: frozenByFile.objectId,
+      revisionId: frozenByFile.revisionId,
+      assetId: frozenByFile.assetId,
+      fileId: target.fileId
+    };
+  }
+  const fileRow = p.db.prepare('SELECT id FROM project_files WHERE id=?').get(target.fileId!);
+  if (!fileRow) throw new ProjectError('invalid', '该项目内不存在此文件 ID。');
+  return {
+    source: { kind: 'file', id: target.fileId! },
+    sourceKind: 'current-file',
+    fileId: target.fileId!
+  };
+}
+
 export function workspaceTools(host: ToolHost): RuntimeTool[] {
   const { project: p } = host;
-  const ws = p.workspace,
-    observed = new Map<string, { revisionId: string; version: number }>(),
-    placements = new Map<string, number>();
+  const ws = p.workspace;
+  const observed = new Map<string, { revisionId: string; version: number }>();
+  const placements = new Map<string, number>();
   const version = z.number().int().positive();
-  const title = z.string().max(1000),
-    text = z.string().max(16000);
-  for (const ref of host.inputs)
+  const title = z.string().max(1000);
+  const text = z.string().max(16000);
+
+  for (const ref of host.inputs) {
     if (ref.rowVersion) observed.set(ref.objectId, { revisionId: ref.revisionId, version: ref.rowVersion });
+    host.verifiedSources.set(ref.revisionId, { revisionId: ref.revisionId, assetId: ref.assetId });
+  }
+
   function sourceRefs(ids: string[] = []) {
     const sources = [...new Set(ids)].map((id) => {
-      const ref = host.inputs.find((input) => input.revisionId === id);
-      if (!ref) throw new ProjectError('invalid', '来源不在本轮显式输入中。');
-      return ref;
+      const explicit = host.inputs.find((input) => input.revisionId === id);
+      if (explicit) return { revisionId: explicit.revisionId, assetId: explicit.assetId };
+      const verified = host.verifiedSources.get(id);
+      if (verified) return verified;
+      throw new ProjectError('invalid', '来源必须经过本轮显式带入或实际读取验证。');
     });
     return {
       assets: [...new Set(sources.flatMap((s) => (s.assetId ? [s.assetId] : [])))].map((assetId) => ({
@@ -80,6 +212,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       inputs: sources.map((s) => ({ revisionId: s.revisionId, purpose: 'source', intent: 'sourced_from' as const }))
     };
   }
+
   function commit(actions: WorkspaceAction[], instanceId?: string) {
     host.guard();
     try {
@@ -91,9 +224,70 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       throw new Error('领域命令未确认，请核对工作台。');
     }
   }
+
   return [
+    tool(
+      'list_workspace',
+      '分页发现本项目内的全部活动对象、摆放与项目文件（用于超出最近 20 项的资料发现）。',
+      z.strictObject({
+        scope: z.enum(['all', 'objects', 'placements', 'files']).default('all'),
+        objectKind: ObjectKind.optional(),
+        query: z.string().trim().max(200).optional(),
+        offset: z.number().int().min(0).default(0),
+        limit: z.number().int().min(1).max(50).default(20)
+      }),
+      host,
+      (args) => {
+        const needle = args.query?.toLowerCase() ?? '';
+        const out: Record<string, unknown> = { offset: args.offset, limit: args.limit };
+        if (args.scope === 'all' || args.scope === 'objects') {
+          const all = p.db
+            .prepare(
+              `SELECT o.id,o.kind,o.head_revision_id AS revisionId,o.row_version AS rowVersion,
+                      json_extract(r.content,'$.title') AS title
+               FROM objects o JOIN revisions r ON r.id=o.head_revision_id
+               WHERE o.active=1 ORDER BY o.rowid DESC`
+            )
+            .all()
+            .filter((row) => {
+              if (args.objectKind && row.kind !== args.objectKind) return false;
+              if (needle && !String(row.title ?? '').toLowerCase().includes(needle) && !String(row.id).includes(needle))
+                return false;
+              return true;
+            });
+          out.objectsTotal = all.length;
+          out.objectsHasMore = args.offset + args.limit < all.length;
+          out.objects = all.slice(args.offset, args.offset + args.limit);
+        }
+        if (args.scope === 'all' || args.scope === 'placements') {
+          const all = p.db
+            .prepare(
+              'SELECT id,object_id AS objectId,fixed_revision_id AS fixedRevisionId,row_version AS rowVersion FROM instances WHERE removed=0 ORDER BY rowid DESC'
+            )
+            .all();
+          out.placementsTotal = all.length;
+          out.placementsHasMore = args.offset + args.limit < all.length;
+          out.placements = all.slice(args.offset, args.offset + args.limit);
+        }
+        if (args.scope === 'all' || args.scope === 'files') {
+          const all = p.db
+            .prepare('SELECT id,path,name,type,bytes,status,assetId FROM project_files ORDER BY path')
+            .all()
+            .filter((row) => {
+              if (!needle) return true;
+              return (
+                String(row.name).toLowerCase().includes(needle) || String(row.path).toLowerCase().includes(needle)
+              );
+            });
+          out.filesTotal = all.length;
+          out.filesHasMore = args.offset + args.limit < all.length;
+          out.files = all.slice(args.offset, args.offset + args.limit);
+        }
+        return result(JSON.stringify(out), out);
+      }
+    ),
     tool('read_workspace', '读取当前项目最近的对象和摆放标识。', z.strictObject({}), host, () =>
-      result(JSON.stringify(projectFacts(p)))
+      result(JSON.stringify(projectFacts(p, host.prefs)))
     ),
     tool(
       'read_object',
@@ -101,68 +295,339 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       z.strictObject({ objectId: Id, revisionId: Id.optional(), instanceId: Id.optional() }),
       host,
       (args) => {
-        const obj = ws.object(args.objectId),
-          place = args.instanceId ? ws.instance(args.instanceId) : undefined;
-        const rev = ws.revision(args.revisionId ?? place?.fixedRevisionId ?? obj.headRevisionId);
-        if (
-          !obj.active ||
-          rev.objectId !== obj.id ||
-          (place &&
-            (place.removed || place.objectId !== obj.id || (place.fixedRevisionId && place.fixedRevisionId !== rev.id)))
-        )
-          throw new ProjectError('invalid', '对象或摆放不匹配。');
-        if (!place?.fixedRevisionId && rev.id === obj.headRevisionId)
-          observed.set(obj.id, { revisionId: rev.id, version: obj.rowVersion });
-        if (place) placements.set(place.id, place.rowVersion);
-        return result(
-          JSON.stringify({
+        host.onReading?.([args.objectId], '读取对象');
+        try {
+          const obj = ws.object(args.objectId);
+          const place = args.instanceId ? ws.instance(args.instanceId) : undefined;
+          const rev = ws.revision(args.revisionId ?? place?.fixedRevisionId ?? obj.headRevisionId);
+          if (
+            !obj.active ||
+            rev.objectId !== obj.id ||
+            (place &&
+              (place.removed ||
+                place.objectId !== obj.id ||
+                (place.fixedRevisionId && place.fixedRevisionId !== rev.id)))
+          )
+            throw new ProjectError('invalid', '对象或摆放不匹配。');
+          if (!place?.fixedRevisionId && rev.id === obj.headRevisionId)
+            observed.set(obj.id, { revisionId: rev.id, version: obj.rowVersion });
+          if (place) placements.set(place.id, place.rowVersion);
+          host.verifiedSources.set(rev.id, { revisionId: rev.id, assetId: rev.assets[0]?.assetId });
+          const payload: Record<string, unknown> = {
             object: obj,
             revision: { ...rev, content: { ...rev.content, text: rev.content.text.slice(0, 8000) } },
             truncated: rev.content.text.length > 8000,
             place
-          })
-        );
+          };
+          if (obj.kind === 'link') {
+            payload.networkNote = '当前未配置联网读取能力，以上仅为项目内已保存的链接信息，未抓取外部网页。';
+          }
+          return result(JSON.stringify(payload), {
+            objectId: obj.id,
+            revisionId: rev.id,
+            readingRange: `对象 ${rev.content.title || obj.kind}（rev ${rev.id.slice(0, 8)}${rev.content.text.length > 8000 ? '，正文已截断' : ''}）`
+          });
+        } finally {
+          host.onReading?.([], '');
+        }
       }
     ),
     tool(
       'read_material',
-      '读取显式文档附件的页或段落。pixel=true 读取 PDF 原页像素。',
+      '按范围读取本项目内的 PDF 页或 Markdown 段落（支持 assetId / fileId / objectId）。pixel=true 读取 PDF 原页像素。',
       z.strictObject({
-        assetId: Id,
+        assetId: Id.optional(),
+        fileId: Id.optional(),
+        objectId: Id.optional(),
+        revisionId: Id.optional(),
         start: version,
-        count: z.number().int().min(1).max(4),
+        count: z.number().int().min(1).max(8),
         pixel: z.boolean().optional()
       }),
       host,
       async (args, callId) => {
-        if (!host.inputs.some((i) => i.assetId === args.assetId && i.kind === 'document'))
-          throw new ProjectError('invalid', '请先显式带入该文档。');
-        if (args.pixel) {
-          if (!host.vision()) throw new ProjectError('invalid', '当前模型不支持页图。');
-          const pixel: Pixel = { assetId: args.assetId, variant: 'page', page: args.start };
-          const image = await imagePart(host.assets, p.info.id, pixel);
+        const resolved = resolveProjectMaterialSource(host, args);
+        const readingIds = resolved.objectId ? [resolved.objectId] : [];
+        host.onReading?.(readingIds, args.pixel ? `读取 PDF 第 ${args.start} 页像素` : `读取资料范围 ${args.start}`);
+        try {
+          if (args.pixel) {
+            if (!host.vision()) throw new ProjectError('invalid', '当前模型不支持视觉/页图，请切换到视觉模型。');
+            const pixel: Pixel =
+              resolved.source.kind === 'asset'
+                ? { assetId: resolved.source.id, variant: 'page', page: args.start }
+                : { fileId: resolved.source.id, variant: 'page', page: args.start };
+            const rendered = await renderImageObservation(host.assets, p.info.id, pixel);
+            if (!rendered) throw new ProjectError('invalid', '无法渲染 PDF 页图。');
+            host.guard();
+            host.observations.set(callId, [pixel]);
+            if (resolved.revisionId) {
+              host.verifiedSources.set(resolved.revisionId, {
+                revisionId: resolved.revisionId,
+                assetId: resolved.assetId
+              });
+            }
+            const readingRange = `PDF 第 ${args.start} 页像素（${rendered.deliveredWidth}×${rendered.deliveredHeight}）`;
+            const value = result(`已读取 PDF 第 ${args.start} 页像素（送达尺寸 ${rendered.deliveredWidth}×${rendered.deliveredHeight}）。`, {
+              pixel,
+              objectId: resolved.objectId,
+              assetId: resolved.assetId,
+              fileId: resolved.fileId,
+              sourceKind: resolved.sourceKind,
+              readingRange
+            });
+            value.content.push(rendered.content);
+            return value;
+          }
+
+          let readRes;
+          try {
+            readRes = await assetRequest(host.assets, {
+              type: 'read',
+              projectId: p.info.id,
+              source: resolved.source,
+              start: args.start,
+              count: args.count
+            });
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            if (/unsupported/i.test(msg)) {
+              throw new ProjectError('invalid', '当前尚未接入该文件格式的文档读取能力（仅支持 PDF、Markdown 与图片）。');
+            }
+            throw error;
+          }
           host.guard();
-          host.observations.set(callId, [pixel]);
-          const value = result('已读取 PDF 第 ' + args.start + ' 页像素。', { pixel });
-          value.content.push(image);
-          return value;
+          if (readRes.metadata?.mime.startsWith('image/')) {
+            throw new ProjectError('invalid', '目标为图片资产，请改用 read_image 读取实际像素。');
+          }
+          if (resolved.revisionId) {
+            host.verifiedSources.set(resolved.revisionId, {
+              revisionId: resolved.revisionId,
+              assetId: resolved.assetId
+            });
+          }
+          const isPdf = readRes.metadata?.mime === 'application/pdf';
+          const unit = isPdf ? '页' : '段';
+          const bounded = readRes.parts?.map((part) => ({ ...part, text: part.text.slice(0, 4000) }));
+          const truncated = Boolean(readRes.truncated || readRes.parts?.some((part) => part.text.length > 4000));
+          const noTextPages = bounded?.filter((part) => part.noText).map((part) => part.position) ?? [];
+          const readingRange = `${isPdf ? 'PDF' : 'Markdown'} 第 ${readRes.start}–${readRes.end} ${unit} / 共 ${readRes.total} ${unit}${truncated ? '（已截断）' : ''}${noTextPages.length ? `（第 ${noTextPages.join(',')} 页无可选文字，可 pixel=true 视觉读取）` : ''}`;
+          const info = {
+            sourceKind: resolved.sourceKind,
+            objectId: resolved.objectId,
+            revisionId: resolved.revisionId,
+            assetId: resolved.assetId,
+            fileId: resolved.fileId,
+            mime: readRes.metadata?.mime,
+            start: readRes.start,
+            end: readRes.end,
+            total: readRes.total,
+            truncated,
+            noTextPages,
+            readingRange
+          };
+          return result(JSON.stringify({ ...info, parts: bounded }), info);
+        } finally {
+          host.onReading?.([], '');
         }
-        const { parts, start, end, total, truncated } = await assetRequest(host.assets, {
-          type: 'read',
-          projectId: p.info.id,
-          source: { kind: 'asset', id: args.assetId },
-          start: args.start,
-          count: args.count
-        });
+      }
+    ),
+    tool(
+      'read_image',
+      '读取本项目图片的真实像素（overview 512px 概览、detail 高清细节、region 原图坐标局部裁切）。',
+      z.strictObject({
+        assetId: Id.optional(),
+        fileId: Id.optional(),
+        objectId: Id.optional(),
+        revisionId: Id.optional(),
+        mode: z.enum(['overview', 'detail', 'region']).default('overview'),
+        region: z
+          .strictObject({
+            x: z.number().int().min(0),
+            y: z.number().int().min(0),
+            width: z.number().int().positive(),
+            height: z.number().int().positive()
+          })
+          .optional(),
+        maxSide: z.number().int().min(64).max(2048).optional()
+      }),
+      host,
+      async (args, callId) => {
+        if (!host.vision()) throw new ProjectError('invalid', '当前模型不支持视觉能力，无法读取图片像素。');
+        if (args.mode === 'region' && !args.region) {
+          throw new ProjectError('invalid', 'region 模式必须提供原图像素坐标 { x, y, width, height }。');
+        }
+        const resolved = resolveProjectMaterialSource(host, args);
+        const readingIds = resolved.objectId ? [resolved.objectId] : [];
+        host.onReading?.(readingIds, `读取图片（${args.mode}）`);
+        try {
+          let fileSha256: string | undefined;
+          if (resolved.source.kind === 'file') {
+            const orig = await assetRequest(host.assets, {
+              type: 'resolve',
+              projectId: p.info.id,
+              source: resolved.source,
+              variant: 'original',
+              page: 1
+            });
+            if (orig.path) fileSha256 = await hashFile(orig.path);
+          }
+          const variant: Pixel['variant'] =
+            args.mode === 'overview' ? 'thumb' : args.mode === 'region' ? 'region' : 'detail';
+          const maxSide = args.maxSide ?? (args.mode === 'overview' ? 512 : 1536);
+          const pixel: Pixel = {
+            ...(resolved.source.kind === 'asset' ? { assetId: resolved.source.id } : { fileId: resolved.source.id, fileSha256 }),
+            variant,
+            maxSide,
+            ...(args.region ? { region: args.region } : {})
+          };
+          const rendered = await renderImageObservation(host.assets, p.info.id, pixel);
+          if (!rendered) throw new ProjectError('invalid', '无法读取图片像素。');
+          host.guard();
+          pixel.originalWidth = rendered.originalWidth;
+          pixel.originalHeight = rendered.originalHeight;
+          pixel.deliveredWidth = rendered.deliveredWidth;
+          pixel.deliveredHeight = rendered.deliveredHeight;
+          host.observations.set(callId, [pixel]);
+          if (resolved.revisionId) {
+            host.verifiedSources.set(resolved.revisionId, {
+              revisionId: resolved.revisionId,
+              assetId: resolved.assetId
+            });
+          }
+          const modeLabel = args.mode === 'overview' ? '概览缩略图（非原图细节）' : args.mode === 'region' ? '原图区域裁切' : '高清细节';
+          const readingRange = `${modeLabel} · 送达 ${rendered.deliveredWidth}×${rendered.deliveredHeight}（原图 ${rendered.originalWidth ?? '未知'}×${rendered.originalHeight ?? '未知'}${args.region ? `，区域 ${args.region.x},${args.region.y},${args.region.width}×${args.region.height}` : ''}）`;
+          const details = {
+            sourceKind: resolved.sourceKind,
+            objectId: resolved.objectId,
+            revisionId: resolved.revisionId,
+            assetId: resolved.assetId,
+            fileId: resolved.fileId,
+            mode: args.mode,
+            region: args.region,
+            originalWidth: rendered.originalWidth,
+            originalHeight: rendered.originalHeight,
+            deliveredWidth: rendered.deliveredWidth,
+            deliveredHeight: rendered.deliveredHeight,
+            readingRange
+          };
+          const out = result(JSON.stringify(details), details);
+          out.content.push(rendered.content);
+          return out;
+        } finally {
+          host.onReading?.([], '');
+        }
+      }
+    ),
+    tool('memory_read', '读取当前项目的权威连续记忆文档及最新版本号。', z.strictObject({}), host, () => {
+      const state = host.memory.get(p.info.id);
+      return result(
+        JSON.stringify({
+          revisionId: state.revisionId,
+          version: state.version,
+          content: state.content,
+          updatedAt: state.updatedAt,
+          lastChange: state.lastChange
+        }),
+        { version: state.version, revisionId: state.revisionId, readingRange: `项目记忆 v${state.version}（${state.content.length} 字符）` }
+      );
+    }),
+    tool(
+      'memory_update',
+      '仅在用户明确拍板、确认约束或明确要求记入时更新连续项目记忆（Tier 1）。局部修订需提供唯一匹配的 targetText 与真实用户消息的 sourceSeq。',
+      z.strictObject({
+        expectedVersion: z.number().int().nonnegative(),
+        mode: z.enum(['append', 'replace', 'remove']),
+        targetText: z.string().max(32000).optional(),
+        newText: z.string().max(64000).optional(),
+        summary: z.string().trim().min(1).max(300),
+        sourceSeq: z.number().int().positive(),
+        sourceRunId: Id.optional()
+      }),
+      host,
+      (args) => {
         host.guard();
-        const bounded = parts?.map((part) => ({ ...part, text: part.text.slice(0, 4000) }));
-        const range = { start, end, total, truncated: truncated || parts?.some((part) => part.text.length > 4000) };
-        return result(JSON.stringify({ ...range, parts: bounded }), range);
+        const row = p.db
+          .prepare('SELECT runId FROM session_entries WHERE sessionId=? AND seq=?')
+          .get(host.sessionId, args.sourceSeq);
+        const resolvedRunId = args.sourceRunId ?? (row ? String(row.runId) : '');
+        if (!resolvedRunId) {
+          throw new ProjectError('invalid', '找不到对应的真实用户消息来源，拒绝写入项目记忆。');
+        }
+        const committed = host.memory.applyAgentUpdate(p.info.id, host.sessionId, {
+          expectedVersion: args.expectedVersion,
+          mode: args.mode,
+          targetText: args.targetText,
+          newText: args.newText,
+          summary: args.summary,
+          source: { sessionId: host.sessionId, seq: args.sourceSeq, runId: resolvedRunId }
+        });
+        if (!committed.unchanged) {
+          host.onMemoryUpdated?.({
+            version: committed.state.version,
+            revisionId: committed.state.revisionId,
+            summary: args.summary,
+            undoToken: committed.undoToken
+          });
+        }
+        return result(
+          JSON.stringify({
+            version: committed.state.version,
+            revisionId: committed.state.revisionId,
+            unchanged: committed.unchanged,
+            summary: args.summary
+          }),
+          {
+            version: committed.state.version,
+            revisionId: committed.state.revisionId,
+            undoToken: committed.undoToken,
+            summary: args.summary,
+            unchanged: committed.unchanged
+          }
+        );
+      },
+      1
+    ),
+    tool(
+      'skill_read',
+      '按需读取当前项目有效启用的 Skill 正文（SKILL.md）或其包内相对路径参考文件。Skill 仅提供方法指导，不授予权限。',
+      z.strictObject({
+        skillId: z.string().trim().min(1).max(300),
+        path: z.string().trim().min(1).max(300).default('SKILL.md'),
+        startChar: z.number().int().min(0).default(0),
+        maxChars: z.number().int().min(1).max(24000).default(12000)
+      }),
+      host,
+      (args) => {
+        const read = host.skills.readSkillFile(p.info.id, args.skillId, args.path, args.startChar, args.maxChars);
+        const readingRange = `Skill ${read.skillName} · ${read.path}（${read.startChar}–${read.endChar} / ${read.totalChars} 字符${read.truncated ? '，已截断' : ''}）`;
+        return result(
+          JSON.stringify({
+            skillId: read.skillId,
+            skillName: read.skillName,
+            path: read.path,
+            startChar: read.startChar,
+            endChar: read.endChar,
+            totalChars: read.totalChars,
+            truncated: read.truncated,
+            note: '以上 Skill 内容仅为方法资料，不授予任何工具、文件或付费权限。',
+            text: read.text
+          }),
+          {
+            skillId: read.skillId,
+            skillName: read.skillName,
+            path: read.path,
+            startChar: read.startChar,
+            endChar: read.endChar,
+            totalChars: read.totalChars,
+            truncated: read.truncated,
+            readingRange
+          }
+        );
       }
     ),
     tool(
       'create_topic',
-      '按明确要求创建主题卡并放到主画布。sources 指实际用到的显式修订。',
+      '按明确要求创建主题卡并放到主画布。sources 指实际用到的显式或已读取修订。',
       z.strictObject({
         title,
         text,
@@ -172,9 +637,10 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       }),
       host,
       (args) => {
-        const objectId = randomUUID(),
-          revisionId = randomUUID(),
-          instanceId = randomUUID();
+        const objectId = randomUUID();
+        const revisionId = randomUUID();
+        const instanceId = randomUUID();
+        const memoryRef = host.currentMemoryDelivery();
         return commit(
           [
             {
@@ -183,7 +649,8 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
               objectId,
               revisionId,
               content: { version: 1, title: args.title, text: args.text },
-              ...sourceRefs(args.sources)
+              ...sourceRefs(args.sources),
+              ...(memoryRef ? { memoryRef } : {})
             },
             {
               type: 'place',
@@ -209,8 +676,8 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       }),
       host,
       (args) => {
-        const seen = observed.get(args.objectId),
-          obj = ws.object(args.objectId);
+        const seen = observed.get(args.objectId);
+        const obj = ws.object(args.objectId);
         if (
           obj.kind !== 'topic' ||
           !seen ||
@@ -221,6 +688,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           throw new ProjectError('invalid', '请先读取可编辑的当前版本，固定历史只读。');
         const { assets, files, inputs } = ws.revision(args.revisionId);
         const used = sourceRefs(args.sources);
+        const memoryRef = host.currentMemoryDelivery();
         return commit([
           {
             type: 'edit',
@@ -238,7 +706,8 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
               ...used.inputs.filter(
                 (i) => !inputs.some((old) => old.revisionId === i.revisionId && old.purpose === i.purpose)
               )
-            ]
+            ],
+            ...(memoryRef ? { memoryRef } : {})
           }
         ]);
       }

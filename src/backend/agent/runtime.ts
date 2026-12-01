@@ -10,8 +10,12 @@ import {
   type SessionResult,
   type SessionInfo
 } from '../../shared/sessions';
+import type { MemoryProvenance } from '../../shared/projects';
 import type { UsageReport } from '../../shared/model-config';
 import { ModelError } from '../config/model-config';
+import { AppPreferencesService } from '../config/app-preferences';
+import { MemoryService } from '../memory/service';
+import { SkillService } from '../skills/service';
 import type { ModelService } from '../models/service';
 import { convertToLlm, transcriptAssistant, redactDeltas, type ModelConnection } from '../models/adapter';
 import type { ProjectService } from '../projects/service';
@@ -24,11 +28,22 @@ import {
   entries,
   entryView,
   finish,
+  readDelivery,
+  recordDelivery,
   selectSession,
   sessionInfo,
   type Entry
 } from './store';
-import { estimate, freezeInputs, materialize, projectFacts, systemPrompt, type Project } from './context';
+import {
+  buildDynamicTail,
+  buildSystemPrompt,
+  collectAuthorizedUserSources,
+  estimate,
+  foldStaleToolResult,
+  freezeInputs,
+  materialize,
+  type Project
+} from './context';
 import { workspaceTools, type RuntimeTool, type ToolHost } from './tools';
 import { compact, inputBudget } from './compaction';
 
@@ -46,13 +61,24 @@ type Job = {
   steers: WeakMap<UserMessage, string>;
   agent?: Agent;
   batch?: boolean;
-  live: { runId: string; version: number; text: string; reasoning: string; tool: string };
+  live: {
+    runId: string;
+    version: number;
+    text: string;
+    reasoning: string;
+    tool: string;
+    readingObjectIds?: string[];
+    readingLabel?: string;
+  };
 };
 type Options = {
   streamFn?: StreamFn;
   tools?: (host: ToolHost) => RuntimeTool[];
   maxSteps?: number;
   timeoutMs?: number;
+  preferences?: AppPreferencesService;
+  memory?: MemoryService;
+  skills?: SkillService;
 };
 function failure(error: unknown) {
   return error instanceof ModelError || error instanceof ProjectError
@@ -63,14 +89,22 @@ export class AgentRuntime {
   private jobs = new Map<string, Job>();
   private closing = new Set<string>();
   private retries = new Map<Project, Map<string, Array<() => void>>>();
+  readonly preferences: AppPreferencesService;
+  readonly memory: MemoryService;
+  readonly skills: SkillService;
+
   constructor(
     private projects: ProjectService,
     private assets: AssetService,
     private models: ModelService,
     private emit: (event: SessionEvent) => void,
     private options: Options = {}
-  ) {}
-  private event(j: Job, type: Exclude<SessionEvent['type'], 'warning'> = 'changed', value?: string) {
+  ) {
+    this.preferences = options.preferences ?? new AppPreferencesService(projects.dataDirectory, projects);
+    this.memory = options.memory ?? new MemoryService(projects);
+    this.skills = options.skills ?? new SkillService(projects.dataDirectory, projects, this.preferences);
+  }
+  private event(j: Job, type: 'changed' | 'text' | 'reasoning' | 'tool' = 'changed', value?: string) {
     this.emit({
       version: ++j.live.version,
       projectId: j.project.info.id,
@@ -78,6 +112,31 @@ export class AgentRuntime {
       runId: j.id,
       type,
       value
+    });
+  }
+  private emitReading(j: Job, objectIds: string[], label: string) {
+    j.live.readingObjectIds = objectIds.length ? objectIds : undefined;
+    j.live.readingLabel = label || undefined;
+    this.emit({
+      version: ++j.live.version,
+      projectId: j.project.info.id,
+      sessionId: j.sessionId,
+      runId: j.id,
+      type: 'reading',
+      objectIds,
+      value: label
+    });
+  }
+  private emitMemory(j: Job, versionNumber: number, summary: string, undoToken?: string) {
+    this.emit({
+      version: ++j.live.version,
+      projectId: j.project.info.id,
+      sessionId: j.sessionId,
+      runId: j.id,
+      type: 'memory',
+      versionNumber,
+      value: summary,
+      ...(undoToken ? { undoToken } : {})
     });
   }
   private stop(j: Job, status: RunStatus, reason: string) {
@@ -170,28 +229,52 @@ export class AgentRuntime {
     const effective = history.filter((e) => !e.queued && e.seq > (ck?.through ?? 0));
     const consumed = new Set(history.flatMap((e) => (e.steerId && !e.queued ? [e.steerId] : [])));
     const liveJob = this.jobs.get(p.info.id + '/' + id);
+    const deliveries = new Map<string, ReturnType<typeof readDelivery>>();
+    const runs = p.db
+      .prepare('SELECT * FROM runs WHERE sessionId=? ORDER BY rowid')
+      .all(id)
+      .map((row) => {
+        const base = RunInfo.parse(row);
+        const delivery = readDelivery(p.db, base.id);
+        deliveries.set(base.id, delivery);
+        const enriched = {
+          ...base,
+          ...(delivery
+            ? {
+                deliveredThroughSeq: delivery.deliveredThroughSeq,
+                memoryVersion: delivery.memoryVersion,
+                memoryRevisionId: delivery.memoryRevisionId,
+                memoryCoverage: delivery.memoryCoverage
+              }
+            : {})
+        };
+        if (enriched.status === 'running' && !liveJob && p.sessionRescue.has(id))
+          return { ...enriched, status: 'failed' as const, reason: saveWarning };
+        return enriched;
+      });
+    const mem = this.memory.get(p.info.id);
+    const globalInst = this.preferences.getGlobalInstructions();
+    const projInst = this.preferences.getProjectInstructions(p.info.id).instructions;
     return {
       kind: 'session',
       view: {
         session: sessionInfo(p.db, id),
-        entries: history.filter((e) => !e.queued || !consumed.has(e.steerId!)).map(entryView),
-        runs: p.db
-          .prepare('SELECT * FROM runs WHERE sessionId=? ORDER BY rowid')
-          .all(id)
-          .map((row) => {
-            const run = RunInfo.parse(row);
-            if (run.status === 'running' && !liveJob && p.sessionRescue.has(id))
-              return { ...run, status: 'failed' as const, reason: saveWarning };
-            return run;
-          }),
+        entries: history
+          .filter((e) => !e.queued || !consumed.has(e.steerId!))
+          .map((e) => entryView(e, deliveries.get(e.runId)?.deliveredThroughSeq ?? 0)),
+        runs,
         estimate:
           estimate(effective.map((e) => e.message)) +
           effective.reduce(
             (total, e) =>
-              total + (e.pixels?.length ?? 0) * 1600 + Math.ceil(Buffer.byteLength(JSON.stringify(e.inputs ?? [])) / 2),
+              total +
+              (e.pixels?.length ?? 0) * 1600 +
+              Math.ceil(Buffer.byteLength(JSON.stringify(e.inputs ?? [])) / 2) +
+              Math.ceil(Buffer.byteLength(JSON.stringify(e.skills ?? [])) / 2),
             0
           ) +
-          Math.ceil((ck?.summary.length ?? 0) / 2),
+          Math.ceil((ck?.summary.length ?? 0) / 2) +
+          Math.ceil(Buffer.byteLength(mem.content + globalInst + projInst) / 2),
         checkpoint: ck?.through ?? null,
         saveError: p.info.saveError,
         live: liveJob?.agent ? liveJob.live : null
@@ -301,7 +384,7 @@ export class AgentRuntime {
       await Promise.all(jobs.map((j) => j.done));
       for (const { id } of opened) {
         const project = this.projects.context(id);
-        if (project.sessionRescue.size) throw new ProjectError('storage', saveWarning);
+        if (project.sessionRescue.size || project.memoryRescue.length) throw new ProjectError('storage', saveWarning);
         if (project.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy)
           throw new ProjectError('storage', '项目仍有读取者，请稍后重试退出。');
       }
@@ -318,10 +401,12 @@ export class AgentRuntime {
       for (const job of jobs) this.stop(job, 'stopped', '关闭项目，已停止。');
       await Promise.all(jobs.map((j) => j.done));
       const p = this.projects.context(projectId);
-      if (p.sessionRescue.size) throw new ProjectError('storage', saveWarning);
+      if (p.sessionRescue.size || p.memoryRescue.length) throw new ProjectError('storage', saveWarning);
+      this.skills.closeProject(projectId);
       const result = await this.projects.request({ type: 'close', projectId });
       if (result.ok) {
         this.retries.delete(p);
+        this.memory.clearProject(projectId);
         await this.assets.releaseProject(projectId);
       }
       return result;
@@ -339,10 +424,21 @@ export class AgentRuntime {
       this.guard(j);
       const connection = await this.models.connection(s.modelId);
       this.validateThinking(s, connection);
-      const frozen = await freezeInputs(p, this.assets, draft.refs, connection.profile.supportsVision, () =>
-        this.guard(j)
+      const frozen = await freezeInputs(
+        p,
+        this.assets,
+        draft.refs,
+        connection.profile.supportsVision,
+        () => this.guard(j),
+        this.skills,
+        draft.skills ?? []
       );
-      const input: Entry = { message: { role: 'user', timestamp: Date.now(), content: draft.text }, ...frozen };
+      const input: Entry = {
+        message: { role: 'user', timestamp: Date.now(), content: draft.text },
+        inputs: frozen.inputs,
+        pixels: frozen.pixels,
+        ...(frozen.skills.length ? { skills: frozen.skills } : {})
+      };
       const prompt = await materialize(this.assets, p.info.id, input);
       const agent = await this.agent(j, input, connection, prompt);
       this.guard(j);
@@ -393,68 +489,218 @@ export class AgentRuntime {
     if (s.thinking && !c.profile.thinkingLevels.includes(s.thinking))
       throw new ModelError('thinking', '请选择此模型支持的思考档位。');
   }
-  private async agent(
-    j: Job,
-    input: Entry,
-    first: ModelConnection,
-    prompt: Message
-  ) {
+  private async agent(j: Job, input: Entry, first: ModelConnection, prompt: Message) {
     const p = j.project,
       guard = () => this.guard(j);
-    const historical = new WeakMap<Message, { entry: Entry; replay?: Message }>();
+    const historical = new WeakMap<Message, { seq: number; runId: string; entry: Entry; replay?: Message }>();
     const history = async () => {
-      const ck = checkpoint(p.db, j.sessionId), messages: Message[] = [];
+      const ck = checkpoint(p.db, j.sessionId),
+        messages: Message[] = [];
       if (ck) messages.push({ role: 'user', timestamp: 0, content: '前段会话摘要：' + ck.summary });
       for (const entry of entries(p.db, j.sessionId, ck?.through)) {
         if (entry.queued) continue;
         const pastPixels = entry.runId !== j.id && Boolean(entry.pixels?.length);
         const message = await materialize(this.assets, p.info.id, entry, !pastPixels);
-        if (pastPixels) historical.set(message, { entry });
+        historical.set(message, { seq: entry.seq, runId: entry.runId, entry });
         messages.push(message);
       }
       return messages;
     };
+
+    let lastDeliveredMemory: MemoryProvenance | undefined;
+    let stepReplayHistoricalPixels = true;
+    let stepMaxSeq = 0;
+
     const host: ToolHost = {
       project: p,
       assets: this.assets,
+      prefs: this.preferences,
+      memory: this.memory,
+      skills: this.skills,
+      sessionId: j.sessionId,
+      runId: j.id,
       inputs: input.inputs ?? [],
+      verifiedSources: new Map(),
       vision: () => connection.profile.supportsVision,
+      currentMemoryDelivery: () => lastDeliveredMemory,
       guard,
       observations: new Map(),
+      onReading: (objectIds, label) => this.emitReading(j, objectIds, label),
+      onMemoryUpdated: (info) => this.emitMemory(j, info.version, info.summary, info.undoToken),
       storage: (_error, data) => {
         this.unsaved(p, j.sessionId, data);
         this.stop(j, 'failed', saveWarning);
       }
     };
     const tools = (this.options.tools ?? workspaceTools)(host);
-    const suffix = (): UserMessage => ({
-      role: 'user',
-      timestamp: input.message.timestamp,
-      content:
-        '当前工作台（最多 20 项）' +
-        JSON.stringify(projectFacts(p)) +
-        '\n本轮冻结引用：' +
-        JSON.stringify(input.inputs ?? [])
-    });
-    const prefix = createInitialSystemMessage(systemPrompt, tools.map(toToolDeclaration))!;
-    const estimateInput = (messages: Message[], c: ModelConnection) =>
-      estimate(messages) + (c.profile.supportsVision
-        ? messages.reduce((sum, m) => sum + (historical.get(m)?.entry.pixels?.length ?? 0) * 1600, 0)
+    const toolDecls = tools.map(toToolDeclaration);
+    let currentSystemPromptText = buildSystemPrompt(this.skills.effectiveSkills(p.info.id));
+    const buildPrefix = (text: string) => createInitialSystemMessage(text, toolDecls)!;
+    let prefix = buildPrefix(currentSystemPromptText);
+
+    const estimateMessages = (messages: Message[], c: ModelConnection, replayPastPixels: boolean) =>
+      estimate(messages) +
+      (c.profile.supportsVision && replayPastPixels
+        ? messages.reduce((sum, m) => {
+            const meta = historical.get(m);
+            return sum + (meta && meta.runId !== j.id ? (meta.entry.pixels?.length ?? 0) * 1600 : 0);
+          }, 0)
         : 0);
-    const checkBudget = (messages: Message[], c: ModelConnection) => {
-      if (estimateInput(messages, c) > inputBudget(c.profile))
-        throw new ModelError('context', '输入超出模型预算，请压缩历史、减少引用或切换模型。');
+
+    const budgetError = (est: number, limit: number) =>
+      new ModelError(
+        'context',
+        `输入超出模型预算（估算 ${est} > 可用 ${limit} tokens；含显式引用 ${input.inputs?.length ?? 0} 项、图片 ${input.pixels?.length ?? 0} 张、Skill ${input.skills?.length ?? 0} 个），请压缩历史、减少带入内容或切换模型。`
+      );
+
+    const effectiveAuthorizedSources = () => {
+      const ck = checkpoint(p.db, j.sessionId);
+      return collectAuthorizedUserSources(entries(p.db, j.sessionId, ck?.through));
     };
+
+    const assembleStep = (messages: Message[], c: ModelConnection) => {
+      const limit = inputBudget(c.profile);
+      const authorizedSources = effectiveAuthorizedSources();
+      const notes: string[] = [];
+      let replayPast = true;
+      let working = messages;
+      let memoryCharBudget = 128_000;
+
+      let tail = buildDynamicTail({
+        project: p,
+        prefs: this.preferences,
+        memory: this.memory,
+        input,
+        sessionId: j.sessionId,
+        runId: j.id,
+        authorizedSources,
+        memoryCharBudget,
+        notes
+      });
+
+      let est = estimateMessages([...working, tail.message], c, replayPast);
+
+      // Step 1: Fold older-run historical pixels first while preserving current turn's images.
+      if (est > limit && c.profile.supportsVision) {
+        const hasPastPixels = working.some((m) => {
+          const meta = historical.get(m);
+          return meta && meta.runId !== j.id && Boolean(meta.entry.pixels?.length);
+        });
+        if (hasPastPixels) {
+          replayPast = false;
+          notes.push('因上下文预算紧张，较早轮次的历史图像已改为稳定引用（未重新送达像素）。');
+          tail = buildDynamicTail({
+            project: p,
+            prefs: this.preferences,
+            memory: this.memory,
+            input,
+            sessionId: j.sessionId,
+            runId: j.id,
+            authorizedSources,
+            memoryCharBudget,
+            notes
+          });
+          est = estimateMessages([...working, tail.message], c, replayPast);
+        }
+      }
+
+      // Step 2: Fold stale large historical tool results without touching SQLite or breaking call/result pairing.
+      if (est > limit) {
+        let foldedCount = 0;
+        const keepTailFrom = Math.max(0, working.length - 2);
+        working = working.map((m, idx) => {
+          const meta = historical.get(m);
+          if (idx >= keepTailFrom || !meta || meta.runId === j.id || m.role !== 'toolResult') return m;
+          const folded = foldStaleToolResult(m, meta.seq);
+          if (folded !== m) foldedCount++;
+          return folded;
+        });
+        if (foldedCount > 0) {
+          notes.push(`因上下文预算紧张，已将 ${foldedCount} 条较早的大块工具正文折叠为带范围引用（原记录完整保留）。`);
+          tail = buildDynamicTail({
+            project: p,
+            prefs: this.preferences,
+            memory: this.memory,
+            input,
+            sessionId: j.sessionId,
+            runId: j.id,
+            authorizedSources,
+            memoryCharBudget,
+            notes
+          });
+          est = estimateMessages([...working, tail.message], c, replayPast);
+        }
+      }
+
+      // Step 3: If project memory alone pushes over budget while explicit inputs fit, bound memory honestly.
+      if (est > limit) {
+        const memTotal = this.memory.get(p.info.id).content.length;
+        if (memTotal > 0) {
+          const zeroTail = buildDynamicTail({
+            project: p,
+            prefs: this.preferences,
+            memory: this.memory,
+            input,
+            sessionId: j.sessionId,
+            runId: j.id,
+            authorizedSources,
+            memoryCharBudget: 0,
+            notes
+          });
+          const baseEst = estimateMessages([...working, zeroTail.message], c, replayPast);
+          if (baseEst <= limit) {
+            const availChars = Math.max(0, (limit - baseEst) * 2 - 200);
+            memoryCharBudget = availChars >= 120 ? availChars : 0;
+            tail = buildDynamicTail({
+              project: p,
+              prefs: this.preferences,
+              memory: this.memory,
+              input,
+              sessionId: j.sessionId,
+              runId: j.id,
+              authorizedSources,
+              memoryCharBudget,
+              notes
+            });
+            est = estimateMessages([...working, tail.message], c, replayPast);
+          }
+        }
+      }
+
+      return { messages: [...working, tail.message], tail, replayPast, est, limit };
+    };
+
+    const checkBudget = (messages: Message[], c: ModelConnection, replayPast = true) => {
+      const est = estimateMessages(messages, c, replayPast);
+      const limit = inputBudget(c.profile);
+      if (est > limit) throw budgetError(est, limit);
+    };
+
     let prior = await history();
     const autoCompact = async (messages: Message[], session: SessionInfo, c: ModelConnection) => {
-      if (estimateInput(messages, c) <= inputBudget(c.profile) * 0.72) return false;
+      const est = estimateMessages(messages, c, true);
+      if (est <= inputBudget(c.profile) * 0.72) return false;
       return this.compact(j, session, true);
     };
+
     const session = sessionInfo(p.db, j.sessionId);
-    checkBudget([prefix, prompt, suffix()], first);
+    const bareCheck = assembleStep([prefix, prompt], first);
+    if (bareCheck.est > bareCheck.limit) throw budgetError(bareCheck.est, bareCheck.limit);
     convertToLlm(first.profile, { messages: [prompt] });
-    if (await autoCompact([prefix, ...prior, prompt, suffix()], session, first)) prior = await history();
-    checkBudget([prefix, ...prior, prompt, suffix()], first);
+    const preTail = buildDynamicTail({
+      project: p,
+      prefs: this.preferences,
+      memory: this.memory,
+      input,
+      sessionId: j.sessionId,
+      runId: j.id,
+      authorizedSources: effectiveAuthorizedSources(),
+      memoryCharBudget: 128_000
+    });
+    if (await autoCompact([prefix, ...prior, prompt, preTail.message], session, first)) prior = await history();
+    const admitted = assembleStep([prefix, ...prior, prompt], first);
+    if (admitted.est > admitted.limit) throw budgetError(admitted.est, admitted.limit);
+
     let steps = 0,
       toolCount = 0,
       connection = first,
@@ -466,7 +712,7 @@ export class AgentRuntime {
     let delta = redactDeltas(first.key, emitDelta);
     let thinking = sessionInfo(p.db, j.sessionId).thinking;
     const agent = new Agent({
-      initialState: { systemPrompt, tools, messages: prior, model: this.models.adapter.model(first) },
+      initialState: { systemPrompt: currentSystemPromptText, tools, messages: prior, model: this.models.adapter.model(first) },
       toolExecution: 'sequential',
       sessionId: j.sessionId,
       prepareRequest: async ({ context }) => {
@@ -478,11 +724,36 @@ export class AgentRuntime {
           connection = steps === 1 ? first : await this.models.connection(session.modelId);
           guard();
           this.validateThinking(session, connection);
+          const turnHasPixels = Boolean(input.pixels?.length || host.observations.size > 0);
+          if (turnHasPixels && !connection.profile.supportsVision) {
+            throw new ModelError('vision-required', '当前任务包含图片输入或图像观察，无法切换到不支持视觉的模型。');
+          }
           thinking = session.thinking;
           usage = null;
           delta = redactDeltas(connection.key, emitDelta);
-          const compacted = steps > 1 && (await autoCompact([...context.messages, suffix()], session, connection));
-          const messages = compacted ? [prefix, ...(await history())] : context.messages;
+
+          // Update stable prefix ONLY when the effective Skill catalog actually changed.
+          const nextSystemText = buildSystemPrompt(this.skills.effectiveSkills(p.info.id));
+          let baseMessages = context.messages;
+          if (nextSystemText !== currentSystemPromptText) {
+            currentSystemPromptText = nextSystemText;
+            prefix = buildPrefix(currentSystemPromptText);
+            baseMessages =
+              baseMessages[0]?.role === 'system' ? [prefix, ...baseMessages.slice(1)] : [prefix, ...baseMessages];
+          }
+
+          const stepTail = buildDynamicTail({
+            project: p,
+            prefs: this.preferences,
+            memory: this.memory,
+            input,
+            sessionId: j.sessionId,
+            runId: j.id,
+            authorizedSources: effectiveAuthorizedSources(),
+            memoryCharBudget: 128_000
+          });
+          const compacted = steps > 1 && (await autoCompact([...baseMessages, stepTail.message], session, connection));
+          const messages = compacted ? [prefix, ...(await history())] : baseMessages;
           guard();
           return {
             context: { ...context, messages },
@@ -495,14 +766,27 @@ export class AgentRuntime {
           throw e;
         }
       },
-      transformContext: async (messages) => [...messages, suffix()],
+      transformContext: async (messages) => {
+        const assembled = assembleStep(messages, connection);
+        lastDeliveredMemory = assembled.tail.memoryDelivery;
+        stepReplayHistoricalPixels = assembled.replayPast;
+        const latestEntries = entries(p.db, j.sessionId);
+        stepMaxSeq = latestEntries.reduce((max, e) => (!e.queued && e.seq > max ? e.seq : max), 0);
+        return assembled.messages;
+      },
       convertToLlm: async (messages) => {
         try {
           const projected: Message[] = [];
           for (const message of messages) {
-            const past = connection.profile.supportsVision ? historical.get(message) : undefined;
-            if (past) past.replay ??= await materialize(this.assets, p.info.id, past.entry);
-            projected.push(past?.replay ?? message);
+            const meta = historical.get(message);
+            const shouldReplayPast =
+              connection.profile.supportsVision &&
+              stepReplayHistoricalPixels &&
+              meta &&
+              meta.runId !== j.id &&
+              Boolean(meta.entry.pixels?.length);
+            if (shouldReplayPast) meta.replay ??= await materialize(this.assets, p.info.id, meta.entry);
+            projected.push(shouldReplayPast ? (meta.replay ?? message) : message);
           }
           return convertToLlm(connection.profile, { messages: projected }).messages;
         } catch (error) {
@@ -514,11 +798,16 @@ export class AgentRuntime {
       streamFn: async (model, context, options) => {
         guard();
         try {
-          checkBudget(context.messages, connection);
+          checkBudget(context.messages, connection, false);
         } catch (error) {
           this.stop(j, 'failed', failure(error).message);
           throw error;
         }
+        // Record actual delivery boundary right before dispatching to the provider.
+        this.save(j, { delivery: { stepMaxSeq, memory: lastDeliveredMemory } }, () =>
+          recordDelivery(p.db, j.id, stepMaxSeq, lastDeliveredMemory)
+        );
+        guard();
         const timeout = AbortSignal.timeout(this.options.timeoutMs ?? 60000),
           signal = AbortSignal.any([j.controller.signal, timeout]);
         if (this.options.streamFn) return this.options.streamFn(model, context, { ...options, signal });
@@ -537,12 +826,14 @@ export class AgentRuntime {
       },
       beforeToolCall: async ({ toolCall }) => {
         if (++toolCount > 48 && j.status === 'running') this.stop(j, 'failed', '达到工具调用预算。');
-        if (j.status === 'running' && tools.find((t) => t.name === toolCall.name)?.tier === 2)
+        const targetTool = tools.find((t) => t.name === toolCall.name);
+        if (j.status === 'running' && targetTool?.tier === 2)
           this.stop(j, 'awaiting_approval', '等待用户确认，未提交。');
         if (j.status !== 'running') return { block: true, reason: '未执行。' + j.reason };
         guard();
-        if (tools.find((t) => t.name === toolCall.name)?.tier === 1)
-          return { block: true, reason: '当前未启用记忆写入。' };
+        // Tier 1 is strictly scoped to memory_update; any other Tier 1 tool remains blocked.
+        if (targetTool?.tier === 1 && targetTool.name !== 'memory_update')
+          return { block: true, reason: '未授权的 Tier 1 操作。' };
         return undefined;
       },
       finishTurn: async ({ message }) => {
@@ -584,7 +875,12 @@ export class AgentRuntime {
           message.content.some((c) => c.type === 'toolCall')
         )
           this.stop(j, 'failed', '服务响应含敏感信息，工具未执行。');
-        entry = { message: cleaned, usage, profileId: connection.profile.id };
+        entry = {
+          message: cleaned,
+          usage,
+          profileId: connection.profile.id,
+          ...(lastDeliveredMemory ? { memoryDelivery: lastDeliveredMemory } : {})
+        };
         j.live.text = '';
         j.live.reasoning = '';
       } else if (message.role === 'toolResult') {
@@ -593,6 +889,8 @@ export class AgentRuntime {
           pixels: host.observations.get(message.toolCallId)
         };
         j.live.tool = '';
+        j.live.readingObjectIds = undefined;
+        j.live.readingLabel = undefined;
       } else entry = { message, steerId: j.steers.get(message) };
       this.save(j, entry, () => append(p.db, j.sessionId, j.id, entry));
       this.event(j);

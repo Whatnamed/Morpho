@@ -1,10 +1,13 @@
 import { z } from 'zod';
-import { ExplicitAiRef, Id } from './projects';
+import { ExplicitAiRef, Id, MemoryProvenance } from './projects';
 import { Thinking, UsageReport } from './model-config';
 
-export { ExplicitAiRef };
-export type ExplicitAiRef = z.infer<typeof ExplicitAiRef>;
-export const ChatDraft = z.strictObject({ text: z.string().max(64000), refs: z.array(ExplicitAiRef).max(24) });
+export { ExplicitAiRef, MemoryProvenance };
+export const ChatDraft = z.strictObject({
+  text: z.string().max(64000),
+  refs: z.array(ExplicitAiRef).max(24),
+  skills: z.array(z.string().min(1).max(300)).max(8).optional()
+});
 export type ChatDraft = z.infer<typeof ChatDraft>;
 const session = { projectId: Id, sessionId: Id };
 export const SessionRequest = z.discriminatedUnion('type', [
@@ -23,7 +26,15 @@ export const SessionRequest = z.discriminatedUnion('type', [
 export type SessionRequest = z.infer<typeof SessionRequest>;
 export const RunStatus = z.enum(['running', 'completed', 'stopped', 'failed', 'interrupted', 'awaiting_approval']);
 export type RunStatus = z.infer<typeof RunStatus>;
-export const RunInfo = z.object({ id: Id, status: RunStatus, reason: z.string().nullable() });
+export const RunInfo = z.object({
+  id: Id,
+  status: RunStatus,
+  reason: z.string().nullable(),
+  deliveredThroughSeq: z.number().int().nonnegative().optional(),
+  memoryVersion: z.number().int().nonnegative().optional(),
+  memoryRevisionId: Id.nullable().optional(),
+  memoryCoverage: z.enum(['empty', 'full', 'partial', 'omitted']).optional()
+});
 export const SessionInfo = z.object({
   id: Id,
   name: z.string(),
@@ -42,7 +53,17 @@ const EntryView = z.object({
   tool: z.string().optional(),
   isError: z.boolean().optional(),
   instanceId: Id.optional(),
-  usage: UsageReport.nullish()
+  usage: UsageReport.nullish(),
+  deliveryStatus: z.enum(['sent', 'read_not_sent']).optional(),
+  readingRange: z.string().optional(),
+  skillUsed: z
+    .object({ id: z.string(), name: z.string(), path: z.string(), explicit: z.boolean() })
+    .optional(),
+  explicitSkills: z.array(z.object({ id: z.string(), name: z.string() })).optional(),
+  memoryUpdate: z
+    .object({ version: z.number().int().nonnegative(), undoToken: Id.optional(), summary: z.string() })
+    .optional(),
+  memoryRef: MemoryProvenance.nullish()
 });
 export const SessionView = z.object({
   session: SessionInfo,
@@ -52,7 +73,15 @@ export const SessionView = z.object({
   estimate: z.number(),
   checkpoint: z.number().nullable(),
   live: z
-    .object({ runId: Id, version: z.number(), text: z.string(), reasoning: z.string(), tool: z.string() })
+    .object({
+      runId: Id,
+      version: z.number(),
+      text: z.string(),
+      reasoning: z.string(),
+      tool: z.string(),
+      readingObjectIds: z.array(Id).optional(),
+      readingLabel: z.string().optional()
+    })
     .nullable()
 });
 export type SessionView = z.infer<typeof SessionView>;
@@ -73,6 +102,23 @@ export const SessionEvent = z.union([
     version: z.number(),
     type: z.enum(['changed', 'text', 'reasoning', 'tool']),
     value: z.string().optional()
+  }),
+  z.strictObject({
+    ...session,
+    runId: Id,
+    version: z.number(),
+    type: z.literal('reading'),
+    objectIds: z.array(Id),
+    value: z.string()
+  }),
+  z.strictObject({
+    ...session,
+    runId: Id,
+    version: z.number(),
+    type: z.literal('memory'),
+    versionNumber: z.number().int().nonnegative(),
+    value: z.string(),
+    undoToken: Id.optional()
   })
 ]);
 export type SessionEvent = z.infer<typeof SessionEvent>;

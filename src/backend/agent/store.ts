@@ -2,10 +2,25 @@ import type { Message } from '@earendil-works/pi-ai';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { SessionInfo, type SessionView, type RunStatus } from '../../shared/sessions';
+import type { MemoryProvenance } from '../../shared/projects';
 import type { UsageReport } from '../../shared/model-config';
 import { ProjectError, transaction } from '../storage/database';
 
-export type Pixel = { assetId: string; variant: 'thumb' | 'page'; page: number };
+export type ImageRegion = { x: number; y: number; width: number; height: number };
+export type Pixel = {
+  assetId?: string;
+  fileId?: string;
+  fileSha256?: string;
+  variant: 'thumb' | 'page' | 'detail' | 'region';
+  page?: number;
+  maxSide?: number;
+  region?: ImageRegion;
+  originalWidth?: number;
+  originalHeight?: number;
+  deliveredWidth?: number;
+  deliveredHeight?: number;
+  purpose?: string;
+};
 export type FrozenInput = {
   objectId: string;
   revisionId: string;
@@ -15,19 +30,43 @@ export type FrozenInput = {
   text: string;
   url?: string;
   assetId?: string;
+  fileId?: string;
   rowVersion?: number;
   instanceId?: string;
+  purpose?: string;
+  originalWidth?: number;
+  originalHeight?: number;
+};
+export type FrozenSkill = {
+  id: string;
+  name: string;
+  path: string;
+  text: string;
+  startChar: number;
+  endChar: number;
+  totalChars: number;
+  truncated: boolean;
 };
 export type Entry = {
   message: Exclude<Message, { role: 'system' }>;
   queued?: boolean;
   steerId?: string;
   inputs?: FrozenInput[];
+  skills?: FrozenSkill[];
   pixels?: Pixel[];
   usage?: UsageReport | null;
   profileId?: string;
+  memoryDelivery?: MemoryProvenance;
 };
 export type Stored = Entry & { seq: number; runId: string };
+export type RunDelivery = {
+  deliveredThroughSeq: number;
+  memoryRevisionId: string | null;
+  memoryVersion: number;
+  memoryCoverage: 'empty' | 'full' | 'partial' | 'omitted';
+  deliveredChars: number;
+  totalChars: number;
+};
 
 export function entries(db: DatabaseSync, sessionId: string, after = 0): Stored[] {
   return db
@@ -35,10 +74,50 @@ export function entries(db: DatabaseSync, sessionId: string, after = 0): Stored[
     .all(sessionId, after)
     .map((row) => ({ ...(JSON.parse(String(row.payload)) as Entry), seq: Number(row.seq), runId: String(row.runId) }));
 }
-export function append(db: DatabaseSync, sessionId: string, runId: string, entry: Entry) {
+export function append(db: DatabaseSync, sessionId: string, runId: string, entry: Entry): number {
+  const row = db
+    .prepare(
+      'INSERT INTO session_entries SELECT ?,COALESCE(MAX(seq),0)+1,?,? FROM session_entries WHERE sessionId=? RETURNING seq'
+    )
+    .get(sessionId, runId, JSON.stringify(entry), sessionId);
+  return Number(row!.seq);
+}
+export function recordDelivery(
+  db: DatabaseSync,
+  runId: string,
+  deliveredThroughSeq: number,
+  memoryDelivery?: MemoryProvenance
+) {
+  const prev = readDelivery(db, runId);
+  const nextSeq = Math.max(prev?.deliveredThroughSeq ?? 0, deliveredThroughSeq);
+  const memRevId = memoryDelivery ? memoryDelivery.memoryRevisionId : (prev?.memoryRevisionId ?? null);
+  const memVersion = memoryDelivery ? memoryDelivery.memoryVersion : (prev?.memoryVersion ?? 0);
+  const memCov = memoryDelivery ? memoryDelivery.coverage : (prev?.memoryCoverage ?? 'empty');
+  const delChars = memoryDelivery ? memoryDelivery.deliveredChars : (prev?.deliveredChars ?? 0);
+  const totChars = memoryDelivery ? memoryDelivery.totalChars : (prev?.totalChars ?? 0);
   db.prepare(
-    'INSERT INTO session_entries SELECT ?,COALESCE(MAX(seq),0)+1,?,? FROM session_entries WHERE sessionId=?'
-  ).run(sessionId, runId, JSON.stringify(entry), sessionId);
+    `INSERT INTO run_deliveries(run_id,delivered_through_seq,memory_revision_id,memory_version,memory_coverage,delivered_chars,total_chars)
+     VALUES(?,?,?,?,?,?,?)
+     ON CONFLICT(run_id) DO UPDATE SET
+       delivered_through_seq=MAX(run_deliveries.delivered_through_seq,excluded.delivered_through_seq),
+       memory_revision_id=excluded.memory_revision_id,
+       memory_version=excluded.memory_version,
+       memory_coverage=excluded.memory_coverage,
+       delivered_chars=excluded.delivered_chars,
+       total_chars=excluded.total_chars`
+  ).run(runId, nextSeq, memRevId, memVersion, memCov, delChars, totChars);
+}
+export function readDelivery(db: DatabaseSync, runId: string): RunDelivery | null {
+  const row = db.prepare('SELECT * FROM run_deliveries WHERE run_id=?').get(runId);
+  if (!row) return null;
+  return {
+    deliveredThroughSeq: Number(row.delivered_through_seq),
+    memoryRevisionId: row.memory_revision_id ? String(row.memory_revision_id) : null,
+    memoryVersion: Number(row.memory_version),
+    memoryCoverage: String(row.memory_coverage) as RunDelivery['memoryCoverage'],
+    deliveredChars: Number(row.delivered_chars),
+    totalChars: Number(row.total_chars)
+  };
 }
 export function finish(db: DatabaseSync, sessionId: string, runId: string, status: RunStatus, reason: string | null) {
   if (
@@ -106,15 +185,20 @@ export function checkpoint(db: DatabaseSync, sessionId: string) {
     .get(sessionId);
   return row ? { through: Number(row.through), summary: String(row.summary) } : null;
 }
-export function entryView({
-  seq,
-  runId,
-  message,
-  inputs,
-  pixels,
-  queued,
-  usage
-}: Stored): SessionView['entries'][number] {
+
+function summarizeReadingRange(details: Record<string, unknown> | null): string | undefined {
+  if (!details) return undefined;
+  if (typeof details.readingRange === 'string' && details.readingRange) return details.readingRange;
+  if (typeof details.start === 'number' && typeof details.end === 'number' && typeof details.total === 'number') {
+    return `范围 ${details.start}–${details.end} / 共 ${details.total}${details.truncated ? '（已截断）' : ''}`;
+  }
+  return undefined;
+}
+
+export function entryView(
+  { seq, runId, message, inputs, skills, pixels, queued, usage, memoryDelivery }: Stored,
+  deliveredThroughSeq = 0
+): SessionView['entries'][number] {
   const text =
     typeof message.content === 'string'
       ? message.content
@@ -126,8 +210,53 @@ export function entryView({
           })
           .filter(Boolean)
           .join('\n');
-  const references = inputs?.map((input) => input.title + ' · ' + input.revisionId).join('\n');
-  const details = message.role === 'toolResult' ? message.details : null;
+  const references = inputs
+    ?.map((input) => `${input.title} · ${input.revisionId}${input.purpose ? `（用途：${input.purpose}）` : ''}`)
+    .join('\n');
+  const details =
+    message.role === 'toolResult' && message.details && typeof message.details === 'object'
+      ? (message.details as Record<string, unknown>)
+      : null;
+
+  const isTool = message.role === 'toolResult';
+  const deliveryStatus =
+    isTool && !message.isError
+      ? seq <= deliveredThroughSeq
+        ? ('sent' as const)
+        : ('read_not_sent' as const)
+      : undefined;
+
+  const skillUsed =
+    isTool &&
+    !message.isError &&
+    message.toolName === 'skill_read' &&
+    details &&
+    typeof details.skillId === 'string' &&
+    typeof details.skillName === 'string'
+      ? {
+          id: details.skillId,
+          name: details.skillName,
+          path: typeof details.path === 'string' ? details.path : 'SKILL.md',
+          explicit: false
+        }
+      : undefined;
+
+  const memoryUpdate =
+    isTool &&
+    !message.isError &&
+    message.toolName === 'memory_update' &&
+    details &&
+    typeof details.version === 'number'
+      ? {
+          version: details.version,
+          undoToken: typeof details.undoToken === 'string' ? details.undoToken : undefined,
+          summary: typeof details.summary === 'string' ? details.summary : '更新项目记忆'
+        }
+      : undefined;
+
+  const explicitSkills = skills?.length ? skills.map((s) => ({ id: s.id, name: s.name })) : undefined;
+  const readingRange = isTool ? summarizeReadingRange(details) : undefined;
+
   return {
     seq,
     runId,
@@ -137,12 +266,15 @@ export function entryView({
       message.role === 'assistant'
         ? message.content.flatMap((p) => (p.type === 'thinking' ? [p.thinking] : [])).join('')
         : undefined,
-    tool: message.role === 'toolResult' ? message.toolName : undefined,
-    isError: message.role === 'toolResult' && message.isError,
-    instanceId:
-      details && typeof details === 'object' && 'instanceId' in details && typeof details.instanceId === 'string'
-        ? details.instanceId
-        : undefined,
-    usage
+    tool: isTool ? message.toolName : undefined,
+    isError: isTool && message.isError,
+    instanceId: details && typeof details.instanceId === 'string' ? details.instanceId : undefined,
+    usage,
+    ...(deliveryStatus ? { deliveryStatus } : {}),
+    ...(readingRange ? { readingRange } : {}),
+    ...(skillUsed ? { skillUsed } : {}),
+    ...(explicitSkills ? { explicitSkills } : {}),
+    ...(memoryUpdate ? { memoryUpdate } : {}),
+    ...(memoryDelivery ? { memoryRef: memoryDelivery } : {})
   };
 }

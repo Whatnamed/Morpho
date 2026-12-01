@@ -33,7 +33,13 @@ export async function compact(
   const prefix = history.slice(0, boundary);
   const source = prefix
     .filter((e) => !e.queued)
-    .map(({ message, inputs, pixels }) => ({ role: message.role, content: message.content, inputs, pixels }));
+    .map(({ message, inputs, skills, pixels }) => ({
+      role: message.role,
+      content: message.content,
+      inputs,
+      ...(skills?.length ? { skills: skills.map((s) => ({ id: s.id, name: s.name })) } : {}),
+      pixels
+    }));
   const connection = await models.connection(session.modelId, true);
   guard();
   const messages: Message[] = [
