@@ -24,7 +24,7 @@ import {
 import type { AppPreferencesService } from '../config/app-preferences';
 import type { ProjectService } from '../projects/service';
 import { ProjectError, transaction } from '../storage/database';
-import { pathKey } from '../storage/project-paths';
+import { pathKey, projectPath } from '../storage/project-paths';
 
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
 const STANDARD_YAML_TAGS = new Set([
@@ -157,6 +157,7 @@ function validateRelativeSkillFile(relPath: string): string {
 }
 
 export class SkillService {
+  private readonly dataDirectory: string;
   private readonly builtinDir: string;
   private readonly userSkillsDir: string;
   private watchers = new Map<string, FSWatcher>();
@@ -169,8 +170,72 @@ export class SkillService {
     private prefs: AppPreferencesService,
     options: { builtinDir?: string } = {}
   ) {
+    this.dataDirectory = dataDirectory;
     this.builtinDir = options.builtinDir ?? defaultBuiltinSkillsDir();
     this.userSkillsDir = join(dataDirectory, 'skills');
+  }
+
+  private authorizeSourceRoot(
+    source: SkillSource,
+    rootDir: string,
+    projectRoot?: string
+  ): { status: 'missing' } | { status: 'ok'; realRoot: string } | { status: 'rejected'; error: string } {
+    if (source === 'project') {
+      if (!projectRoot) return { status: 'rejected', error: '缺少项目根目录授权。' };
+      try {
+        const checked = projectPath(projectRoot, '.morpho/skills');
+        if (!existsSync(checked)) return { status: 'missing' };
+        const realProject = realpathSync(projectRoot);
+        const realRoot = realpathSync(checked);
+        if (!isWithin(realRoot, realProject) || !statSync(realRoot).isDirectory()) {
+          return { status: 'rejected', error: '项目 .morpho/skills 越出项目根目录，已拒绝访问。' };
+        }
+        return { status: 'ok', realRoot };
+      } catch {
+        return { status: 'rejected', error: '项目 .morpho/skills 经符号链接或目录联接越出项目根目录，已拒绝访问。' };
+      }
+    }
+
+    if (!existsSync(rootDir)) return { status: 'missing' };
+
+    if (source === 'user') {
+      try {
+        const realData = realpathSync(this.dataDirectory);
+        const realRoot = realpathSync(rootDir);
+        if (!isWithin(realRoot, realData) || !statSync(realRoot).isDirectory()) {
+          return { status: 'rejected', error: '用户 Skill 目录越出应用数据根目录，已拒绝访问。' };
+        }
+        return { status: 'ok', realRoot };
+      } catch {
+        return { status: 'rejected', error: '无法验证用户 Skill 目录授权边界，已拒绝访问。' };
+      }
+    }
+
+    if (source === 'external') {
+      try {
+        const linfo = lstatSync(rootDir);
+        if (linfo.isSymbolicLink() || !linfo.isDirectory()) {
+          return { status: 'rejected', error: '外部挂载 Skill 目录已被重定向或不再是有效目录，已拒绝访问。' };
+        }
+        const realRoot = realpathSync(rootDir);
+        if (pathKey(realRoot) !== pathKey(rootDir)) {
+          return { status: 'rejected', error: '外部挂载 Skill 目录路径已发生重定向，请重新挂载确认授权。' };
+        }
+        return { status: 'ok', realRoot };
+      } catch {
+        return { status: 'rejected', error: '外部挂载 Skill 目录不可访问或已重定向，已拒绝访问。' };
+      }
+    }
+
+    try {
+      const linfo = lstatSync(rootDir);
+      if (linfo.isSymbolicLink() || !linfo.isDirectory()) {
+        return { status: 'rejected', error: '内置 Skill 目录路径无效。' };
+      }
+      return { status: 'ok', realRoot: realpathSync(rootDir) };
+    } catch {
+      return { status: 'missing' };
+    }
   }
 
   private ensureWatch(dir: string) {
@@ -229,15 +294,27 @@ export class SkillService {
     this.watchers.clear();
   }
 
-  private scanRoot(source: SkillSource, rootDir: string, mountId?: string): DiscoveredSkill[] {
-    if (!existsSync(rootDir)) return [];
-    let realRoot: string;
-    try {
-      if (!statSync(rootDir).isDirectory()) return [];
-      realRoot = realpathSync(rootDir);
-    } catch {
-      return [];
+  private scanRoot(source: SkillSource, rootDir: string, mountId?: string, projectRoot?: string): DiscoveredSkill[] {
+    const auth = this.authorizeSourceRoot(source, rootDir, projectRoot);
+    if (auth.status === 'missing') return [];
+    if (auth.status === 'rejected') {
+      const id = source === 'external' ? `external:${mountId}:_root` : `${source}:_root`;
+      return [
+        {
+          id,
+          source,
+          mountId,
+          sourceRoot: rootDir,
+          skillRoot: rootDir,
+          relativePath: '.',
+          name: basename(rootDir) || source,
+          description: '',
+          status: 'invalid',
+          error: auth.error
+        }
+      ];
     }
+    const realRoot = auth.realRoot;
     this.ensureWatch(realRoot);
 
     const inspectSkillDir = (dirPath: string, relDir: string): DiscoveredSkill | null => {
@@ -370,7 +447,7 @@ export class SkillService {
     if (projectId) {
       const p = this.projects.context(projectId);
       projectSkillsDir = join(p.info.path, '.morpho', 'skills');
-      items.push(...this.scanRoot('project', projectSkillsDir));
+      items.push(...this.scanRoot('project', projectSkillsDir, undefined, p.info.path));
       projectOverrides = this.readProjectOverrides(projectId);
     }
 
@@ -514,8 +591,14 @@ export class SkillService {
     const discovered = discoveredMap.get(skillId);
     if (!discovered) throw new ProjectError('invalid', `找不到 Skill 路径：${skillId}`);
 
+    const projectRoot = discovered.source === 'project' ? this.projects.context(projectId).info.path : undefined;
+    const rootAuth = this.authorizeSourceRoot(discovered.source, discovered.sourceRoot, projectRoot);
+    if (rootAuth.status !== 'ok') {
+      throw new ProjectError('invalid', rootAuth.status === 'rejected' ? rootAuth.error : 'Skill 来源根目录不可访问。');
+    }
+
     const cleanRel = validateRelativeSkillFile(relativePath);
-    const realSourceRoot = realpathSync(discovered.sourceRoot);
+    const realSourceRoot = rootAuth.realRoot;
     const realSkillRoot = realpathSync(discovered.skillRoot);
     if (!isWithin(realSkillRoot, realSourceRoot)) {
       throw new ProjectError('invalid', 'Skill 目录已越出授权作用域，拒绝读取。');
