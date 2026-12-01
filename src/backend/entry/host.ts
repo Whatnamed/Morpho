@@ -1,3 +1,4 @@
+import { AgentRuntime } from '../agent/runtime';
 import { AssetService } from '../assets/service';
 import { HostMessage, HostRequest } from '../../shared/contracts';
 import { getRuntime } from '../runtime';
@@ -28,6 +29,7 @@ function capability(input: HostCapability): Promise<HostCapabilityResult> {
   });
 }
 const models = new ModelService(new ModelConfigService(projects.dataDirectory), capability, value => send({ type: 'diagnostic', value }));
+const agent = new AgentRuntime(projects, assets, models, value => send({ type:'sessionEvent',value }));
 async function start() {
   if (process.argv.includes('--compatibility-probe')) probe = await runCompatibilityProbe();
   projects.subscribe(value => send({ type: 'change', value }));
@@ -43,21 +45,26 @@ async function start() {
       pendingCapabilities.delete(request.id);
       return;
     }
-    if (closing) {
+    if (closing && request.method!=='shutdown') {
       send({ type: 'failure', id: request.id, error: 'Backend is closing' });
       return;
     }
+    if (request.method==='prepareShutdown') {
+      closing=true;const value=await agent.prepareShutdown();if (!value.ok) closing=false;
+      send({type:'result',id:request.id,value});return;
+    }
     if (request.method === 'shutdown') {
       closing = true;
-      try { const opened = await projects.request({type:'list'}); if(opened.ok) for(const p of opened.value.opened ?? []) await assets.releaseProject(p.id); await projects.shutdown(); } catch (error) { console.error(error); process.exit(1); }
+      try { const opened = await projects.request({type:'list'}); if(opened.ok) for(const p of opened.value.opened ?? []) await agent.close(p.id); await projects.shutdown(); } catch (error) { console.error(error); process.exit(1); }
       send({ type: 'closed', id: request.id });
       port!.removeAllListeners();
       process.exit(0);
     }
-    const value = request.method === 'asset' ? await assets.request(request.input) :
+    const value = request.method === 'session' ? await agent.request(request.input) :
+      request.method === 'project' && request.input.type==='close' ? await agent.close(request.input.projectId) :
+      request.method === 'asset' ? await assets.request(request.input) :
       request.method === 'project' ? await projects.request(request.input) :
       request.method === 'model' ? await models.request(request.input) : getRuntime(probe);
-    if(request.method==='project' && request.input.type==='close' && 'ok' in value && value.ok) await assets.releaseProject(request.input.projectId);
     send({type:'result',id:request.id,value});
   });
   send({ type: 'ready' });

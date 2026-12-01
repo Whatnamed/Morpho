@@ -1,3 +1,4 @@
+import { SessionRequest, SessionResult, SessionEvent } from '../shared/sessions';
 import { AssetRequest, AssetResult } from '../shared/assets';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { channels, ConnectionState, EmptyRequest, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
@@ -16,6 +17,21 @@ window.addEventListener('drop', (event) => {
 }, true);
 
 const api: DesktopApi = {
+  onFlush(listener) {
+    const receive = async (_event:unknown,id:unknown) => {
+      if (!z.uuid().safeParse(id).success) return;
+      try { await listener();ipcRenderer.send(channels.flushed,id,true); }
+      catch { ipcRenderer.send(channels.flushed,id,false); }
+    };
+    ipcRenderer.on(channels.flush,receive);
+    return () => { ipcRenderer.removeListener(channels.flush,receive); };
+  },
+  session: async input => SessionResult.parse(await ipcRenderer.invoke(channels.session,SessionRequest.parse(input))),
+  onSession(listener) {
+    const receive = (_event:unknown,value:unknown) => listener(SessionEvent.parse(value));
+    ipcRenderer.on(channels.sessionEvent,receive);
+    return () => { ipcRenderer.removeListener(channels.sessionEvent,receive); };
+  },
   asset: async input => AssetResult.parse(await ipcRenderer.invoke(channels.asset, AssetRequest.parse(input))),
   importFiles: async projectId => z.array(AssetResult).parse(await ipcRenderer.invoke(channels.importFiles, z.uuid().parse(projectId))),
   importDroppedFiles: async (projectId, files) => {

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { SessionRequest, type SessionEvent } from '../shared/sessions';
 import { AssetRequest, type AssetResult } from '../shared/assets';
 import { z } from 'zod';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, net } from 'electron';
@@ -28,6 +30,24 @@ const backend = new Backend(async input => input.type === 'credential'
   : { kind: 'proxy', route: await session.fromPartition('morpho-model-network').resolveProxy(input.url) });
 let window: BrowserWindow | undefined;
 let quitting = false;
+let preparingQuit = false;
+async function flushWindow() {
+  if (!window || window.isDestroyed()) return;
+  const contents=window.webContents;
+  if (!contents || contents.isDestroyed() || contents.mainFrame.url!==entry) return;
+  const id=randomUUID();
+  await new Promise<void>((resolve,reject)=>{
+    const finish=(ok:boolean)=>{
+      clearTimeout(timer);ipcMain.off(channels.flushed,receive);
+      if(ok) resolve();else reject(new Error('工作台尚有未保存内容，请检查保存状态或抢救导出。'));
+    };
+    const receive=(event:Electron.IpcMainEvent,reply:unknown,ok:unknown)=>{
+      if(reply===id && isTrustedFrame(event.sender.id,contents.id,event.senderFrame,entry)) finish(ok===true);
+    };
+    const timer=setTimeout(()=>finish(false),10000);
+    ipcMain.on(channels.flushed,receive);contents.send(channels.flush,id);
+  });
+}
 const entry = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
   ? new URL(process.env.ELECTRON_RENDERER_URL).href
   : new URL('../renderer/index.html', import.meta.url).href;
@@ -69,6 +89,7 @@ if (!app.requestSingleInstanceLock()) {
         sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false
       }
     });
+    window.on('close',event=>{ if(!quitting){event.preventDefault();setImmediate(()=>app.quit());} });
     window.setMenu(null);
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -235,6 +256,12 @@ if (!app.requestSingleInstanceLock()) {
       }
       return result;
     });
+    ipcMain.handle(channels.session,(event,input:unknown) => {
+      trusted(event); return backend.session(SessionRequest.parse(input));
+    });
+    backend.on('sessionEvent',(event:SessionEvent) => {
+      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.sessionEvent,event);
+    });
     backend.on('project-change', (change: Change) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.projectChanged, change);
     });
@@ -251,7 +278,19 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', (event) => {
     if (quitting) return;
     event.preventDefault();
-    quitting = true;
-    backend.stop().catch((error: unknown) => console.error('Backend shutdown failed:', error)).finally(() => app.quit());
+    if (preparingQuit) return;
+    preparingQuit=true;
+    void (async()=>{
+      if (backend.state.status==='ready') {
+        await flushWindow();
+        const result=await backend.prepareShutdown();
+        if(!result.ok) throw new Error(result.error.message);
+      }
+      await backend.stop();
+      quitting=true;app.quit();
+    })().catch(error=>{
+      preparingQuit=false;
+      dialog.showErrorBox('退出未完成',error instanceof Error ? error.message : '请检查工作台的保存状态。');
+    });
   });
 }

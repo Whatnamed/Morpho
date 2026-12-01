@@ -140,3 +140,7 @@ textarea { display: block; width: 100%; resize: vertical; }
 
 .m-link-title { padding: 2px 8px; font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-link-url { padding: 0 8px 4px; font-size: 11px; color: #265442; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.m-ai-panel { overflow-y: auto; }
+.m-chat-history article { padding: 6px 10px; border-bottom: 1px solid #ddd; }
+.m-chat-history p, .m-chat-history details { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }

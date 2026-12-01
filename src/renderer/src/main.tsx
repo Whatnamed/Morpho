@@ -98,6 +98,10 @@ function App() {
     setBusy(true);
     setMessage('');
     try {
+      if (request.type==='close') {
+        const activity=await window.morpho.session({type:'activity',projectId:request.projectId});
+        if (activity.kind==='activity' && activity.count && !window.confirm('关闭项目将停止其中的活动会话。继续关闭？')) return false;
+      }
       const value = await callProject(request);
       if (!value) return false;
       if (value.exportPath) setMessage(`已导出可抢救数据：${value.exportPath}`);
@@ -181,7 +185,7 @@ function App() {
     const ui = sessionsRef.current[projectId];
     const draft: Content = ui?.editing
       ? { version: 1, title: ui.editing.title, text: ui.editing.text }
-      : { version: 1, title: ui?.aiDraft ? '问 AI 草稿' : '', text: ui?.aiDraft ?? '' };
+      : { version: 1, title: ui?.unsavedChat?.draft.text ? '问 AI 草稿' : '', text: ui?.unsavedChat?.draft.text ?? '' };
     await chooseDirectory(async directory => {
       await runHomeRequest({ type: 'rescue', projectId, directory, uncommitted: { commands, draft } });
     });
@@ -207,11 +211,9 @@ function App() {
     beforeLeaveRef.current = fn;
   }, []);
 
+  useEffect(()=>window.morpho.onFlush(async()=>{ if (activeId) await beforeLeaveRef.current?.(); }),[activeId]);
+
   const activeProject = opened.find(item => item.id === activeId);
-  const chatModel = modelSettings?.config.models.find(model => model.id === modelSettings.config.defaults.chat);
-  const chatStatus = chatModel && modelSettings ? {
-    name: chatModel.name ?? chatModel.modelId, credential: modelSettings.credentials[chatModel.providerId]
-  } : undefined;
 
   return (
     <div className="m-app-shell">
@@ -282,7 +284,7 @@ function App() {
             onGoHome={handleGoHome}
             onMessage={setMessage}
             registerBeforeLeave={registerBeforeLeave}
-            chatModel={ready ? chatStatus : undefined}
+            modelSettings={ready ? modelSettings : null}
             onModelSettings={() => setSettingsOpen(true)}
           />
         ) : (

@@ -10,7 +10,10 @@ import type {
   WorkspaceCommand,
   WorkspaceContentSummary
 } from '../../shared/projects';
-import { AskAiPanel, type ChatModelStatus } from './ask-ai';
+import { useChat } from './use-chat';
+import type { ChatDraft } from '../../shared/sessions';
+import type { ModelSettings } from '../../shared/model-config';
+import { AskAiPanel } from './ask-ai';
 import { CanvasView, type CanvasTool, type EditingTopic } from './canvas/CanvasView';
 import {
   DEFAULT_DOC_SIZE,
@@ -28,8 +31,7 @@ export type FailedCommand = { projectId: string; command: WorkspaceCommand; mess
 
 export interface ProjectUiState {
   editing: EditingTopic | null;
-  aiRefs: ExplicitAiRef[];
-  aiDraft: string;
+  unsavedChat: { sessionId:string; draft:ChatDraft } | null;
   aiOpen: boolean;
   resourcesOpen: boolean;
   resourcesTouched: boolean;
@@ -40,8 +42,7 @@ export interface ProjectUiState {
 export function defaultProjectUiState(): ProjectUiState {
   return {
     editing: null,
-    aiRefs: [],
-    aiDraft: '',
+    unsavedChat: null,
     aiOpen: false,
     resourcesOpen: false,
     resourcesTouched: false,
@@ -66,7 +67,7 @@ interface ProjectWorkbenchProps {
   onGoHome: () => Promise<void>;
   onMessage: (message: string) => void;
   registerBeforeLeave: (fn: () => Promise<void>) => void;
-  chatModel?: ChatModelStatus;
+  modelSettings: ModelSettings|null;
   onModelSettings: () => void;
 }
 
@@ -76,7 +77,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     onExecuteCommand, onDiscardFailed, onRescue, onSaveFailure, onCloseProject, onGoHome, onMessage, registerBeforeLeave
   } = props;
 
-  const { editing, aiRefs, aiDraft, aiOpen, resourcesOpen, resourcesTouched, tool, imports } = uiState;
+  const { editing, aiOpen, resourcesOpen, resourcesTouched, tool, imports } = uiState;
 
   const [projection, setProjection] = useState<CanvasProjection | null>(null);
   const [files, setFiles] = useState<ProjectFile[]>([]);
@@ -97,12 +98,15 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   projectionRef.current = projection;
   const editingRef = useRef<EditingTopic | null>(editing);
   editingRef.current = editing;
-  const viewportBridgeRef = useRef<{ flush: () => Promise<void>; center: () => { x: number; y: number } } | null>(null);
+  const viewportBridgeRef = useRef<{ locate:(id:string)=>void; flush: () => Promise<void>; center: () => { x: number; y: number } } | null>(null);
 
   const updateUi = useCallback((updater: (prev: ProjectUiState) => ProjectUiState) => {
     onUpdateUiState(project.id, updater);
   }, [project.id, onUpdateUiState]);
 
+  const rememberChat = useCallback((local:ProjectUiState['unsavedChat'])=>updateUi(prev=>({...prev,unsavedChat:local})),[updateUi]);
+  const chat = useChat(project.id,uiState.unsavedChat,rememberChat);
+  const flushChat = chat.flush;
   const loadCanvas = useCallback(async (isInitial = false) => {
     const seq = ++requestSeqRef.current;
     const targetId = project.id;
@@ -179,10 +183,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }, [project.id, ready, onSaveFailure]);
 
   const flushBeforeLeave = useCallback(async () => {
+    await flushChat();
     if (viewportBridgeRef.current) {
       await viewportBridgeRef.current.flush();
     }
-  }, []);
+  }, [flushChat]);
 
   useEffect(() => {
     registerBeforeLeave(flushBeforeLeave);
@@ -505,13 +510,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     updateUi(prev => (prev.editing?.instanceId === instanceId && !prev.editing.saving ? { ...prev, editing: null } : prev));
   }, [updateUi]);
 
-  const handleAskAi = useCallback((incoming: ExplicitAiRef[]) => {
-    updateUi(prev => {
-      const existingKeys = new Set(prev.aiRefs.map(r => r.key));
-      const added = incoming.filter(r => !existingKeys.has(r.key));
-      return { ...prev, aiRefs: [...prev.aiRefs, ...added], aiOpen: true };
-    });
-  }, [updateUi]);
+  const handleAskAi = (incoming: ExplicitAiRef[]) => {
+    const keys = new Set(chat.draft.refs.map(r => r.key));
+    chat.change({...chat.draft,refs:[...chat.draft.refs,...incoming.filter(ref=>!keys.has(ref.key))]});
+    updateUi(prev=>({...prev,aiOpen:true}));
+  };
 
   const handleOpenDocument = useCallback((node: CanvasNodeProjection) => {
     updateUi(prev => ({ ...prev, resourcesOpen: true, resourcesTouched: true }));
@@ -549,7 +552,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     void performClose();
   }, [hasUnsavedWork, confirmClose, performClose]);
 
-  const alertMessage = unresolved[0]?.message || project.saveError || extraFailure;
+  const alertMessage = chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
 
   return (
     <section className="m-workbench" aria-label={`项目工作台：${project.name}`} data-testid="project-workbench" data-project-id={project.id}>
@@ -573,7 +576,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             aria-pressed={aiOpen}
             onClick={() => updateUi(prev => ({ ...prev, aiOpen: !prev.aiOpen }))}
           >
-            问 AI ({aiRefs.length})
+            问 AI ({chat.draft.refs.length})
           </button>
           <button type="button" disabled={busy} onClick={() => void flushBeforeLeave().then(onGoHome)}>主页</button>
           <button type="button" disabled={!ready || busy} onClick={handleCloseClick}>关闭项目</button>
@@ -671,12 +674,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
         <AskAiPanel
           open={aiOpen}
-          model={props.chatModel}
+          chat={chat}
+          settings={props.modelSettings}
           onSettings={props.onModelSettings}
-          refs={aiRefs}
-          draft={aiDraft}
-          onDraftChange={value => updateUi(prev => ({ ...prev, aiDraft: value }))}
-          onRemoveRef={key => updateUi(prev => ({ ...prev, aiRefs: prev.aiRefs.filter(r => r.key !== key) }))}
+          onLocate={id=>viewportBridgeRef.current?.locate(id)}
           onClose={() => updateUi(prev => ({ ...prev, aiOpen: false }))}
         />
       </div>

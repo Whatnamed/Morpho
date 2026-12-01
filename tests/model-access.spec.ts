@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { ModelConfigService } from '../src/backend/config/model-config';
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -264,4 +267,60 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
     await Promise.all([fixture.close(), proxy.close()]);
     await rm(profile, { recursive: true, force: true });
   }
+});
+
+test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, stop and reopen',async({},testInfo)=>{
+  test.skip(testInfo.project.name==='dev','Development startup has its own host check.');
+  test.setTimeout(120000);
+  const profile=await mkdtemp(join(tmpdir(),'morpho-runtime-e2e-')),data=join(profile,'catalog'),fixture=await responseFixture();
+  let app:ElectronApplication|undefined;
+  const packaged=testInfo.project.name==='packaged';
+  try {
+    const config=new ModelConfigService(data);
+    const provider=config.change({type:'provider',provider:{name:'Local Runtime',protocol:'openai-responses',baseUrl:fixture.baseUrl}}).providers[0];
+    const model=randomUUID();
+    config.change({type:'model',model:{id:model,providerId:provider.id,kind:'reasoning',modelId,contextWindow:32000,maxOutputTokens:1024,supportsVision:true,supportsReasoning:true,thinkingLevels:['low'],supportsToolResultImages:false,promptCacheMode:'implicit'}});
+    config.change({type:'defaults',defaults:{...config.read().defaults,chat:model}});config.change({type:'network',network:{mode:'direct'}});
+    app=await electron.launch({...(packaged?{executablePath:resolve('dist/win-unpacked/Morpho.exe')}:{}),args:[...(packaged?[]:['.']),'--user-data-dir='+profile],
+      env:{...process.env,MORPHO_DATA_DIRECTORY:data,ELECTRON_RENDERER_URL:''}});
+    const page=await app.firstWindow();const button=(name:string)=>page.getByRole('button',{name,exact:true});
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+    await app.evaluate(({dialog},directory)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[directory]});},profile);
+    await page.getByLabel('项目名称').fill('Agent Studio');await button('选择父目录并新建').click();
+    await page.getByRole('button',{name:/^问 AI \(/}).click();
+    const input=page.getByLabel('问 AI 输入',{exact:true}),current=page.getByLabel('当前会话'),history=page.getByLabel('消息历史');
+    await input.fill('Create the target topic');await expect(button('发送（未接入模型）')).toBeDisabled();
+    await button('配置模型').click();await enterKey(app,page,true);await button('关闭设置').click();
+    await expect(input).toHaveValue('Create the target topic');
+    fixture.tool('create_topic',{title:'Workbench topic',text:'through Responses',x:120,y:140});fixture.setMode('gate');
+    await button('发送').click();await expect(page.getByTestId('chat-live')).toContainText('fixture ');
+    await expect(page.getByTestId('canvas-node')).toContainText('Workbench topic');
+    const first=await current.inputValue();
+    await button('新建会话').click();await expect(current).not.toHaveValue(first);const second=await current.inputValue();
+    await input.fill('unsent independent draft');await expect(history).not.toContainText('Workbench topic');
+    await current.selectOption(first);await expect(page.getByTestId('chat-live')).toContainText('fixture');
+    await input.fill('continue at the next boundary');await button('补充').click();await expect(input).toHaveValue('');fixture.setMode('normal');fixture.release();
+    await expect(history).toContainText('已完成');expect(JSON.stringify(fixture.requests.at(-1)?.body)).toContain('continue at the next boundary');
+    const node=page.getByTestId('canvas-node'),objectId=(await node.getAttribute('data-object-id'))!,instanceId=(await node.getAttribute('data-instance-id'))!;
+    const db=new DatabaseSync(join(profile,'Agent Studio','.morpho','project.sqlite'),{readOnly:true});
+    try {
+      const object=db.prepare('SELECT head_revision_id AS rev,row_version AS v FROM objects WHERE id=?').get(objectId)!;
+      fixture.tool('read_object',{objectId,instanceId});
+      fixture.tool('edit_topic',{objectId,revisionId:object.rev,expectedRowVersion:object.v,title:'Edited by Agent',text:'persisted'});
+      fixture.tool('layout_canvas',{items:[{instanceId,expectedRowVersion:1,geometry:{x:310,y:80,width:260,height:150,order:0}}]});
+      await input.fill('Edit and move the card');await button('发送').click();
+      await expect(node).toContainText('Edited by Agent');
+      const x=()=>JSON.parse(String(db.prepare('SELECT geometry FROM instances WHERE id=?').get(instanceId)?.geometry)).x;
+      await expect.poll(x).toBe(310);await expect(history.getByText('已完成',{exact:true})).toHaveCount(2);
+      await button('撤销').click();await expect.poll(x).toBe(120);await button('重做').click();await expect.poll(x).toBe(310);
+      await button('撤销').click();await button('撤销').click();await expect(node).toContainText('Workbench topic');await button('重做').click();await expect(node).toContainText('Edited by Agent');
+    } finally {db.close();}
+    fixture.setMode('hang');await input.fill('Stop this stream');await button('发送').click();await expect(page.getByTestId('chat-live')).toContainText('fixture');
+    await button('停止').click();await expect(history).toContainText('已停止');
+    await current.selectOption(second);await expect(input).toHaveValue('unsent independent draft');
+    await button('关闭项目').click();await expect(page.getByTestId('home-view')).toBeVisible();await button('Agent Studio').click();
+    await page.getByRole('button',{name:/^问 AI \(/}).click();await expect(current).toHaveValue(second);await expect(input).toHaveValue('unsent independent draft');
+    await current.selectOption(first);await expect(history).toContainText('Edited by Agent');await expect(history).toContainText('已停止');
+    await noKeyInFiles(join(profile,'Agent Studio'));
+  } finally {await app?.close();await fixture.close();await rm(profile,{recursive:true,force:true});}
 });

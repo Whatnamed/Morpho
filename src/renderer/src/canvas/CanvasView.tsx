@@ -67,7 +67,7 @@ interface CanvasViewProps {
   onOpenDocument: (projection: CanvasNodeProjection) => void;
   onOpenExternal: (url: string) => void;
   onSaveViewState: (viewState: CanvasViewState) => Promise<void>;
-  registerViewportBridge: (bridge: { flush: () => Promise<void>; center: () => { x: number; y: number } }) => void;
+  registerViewportBridge: (bridge: { locate:(id:string)=>void; flush: () => Promise<void>; center: () => { x: number; y: number } }) => void;
 }
 
 function toFlowNodes(
@@ -182,8 +182,8 @@ export function CanvasView(props: CanvasViewProps) {
   }, [rf]);
 
   useEffect(() => {
-    registerViewportBridge({ flush: () => persistViewportNow(), center: getViewportCenter });
-  }, [registerViewportBridge, persistViewportNow, getViewportCenter]);
+    registerViewportBridge({ locate:id=>{ if(rf.getNode(id)) void rf.fitView({nodes:[{id}],maxZoom:1}); }, flush: () => persistViewportNow(), center: getViewportCenter });
+  }, [registerViewportBridge, persistViewportNow, getViewportCenter, rf]);
 
   useEffect(() => () => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);

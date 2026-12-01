@@ -1,0 +1,142 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ChatDraft, SessionRequest, SessionResult, SessionView } from '../../shared/sessions';
+
+const empty: ChatDraft = { text: '', refs: [] };
+type Items = Extract<SessionResult, { kind: 'sessions' }>['items'];
+type LocalDraft = { sessionId: string; draft: ChatDraft };
+export function useChat(projectId: string, recovered: LocalDraft | null, remember: (local: LocalDraft | null) => void) {
+  const [items, setItems] = useState<Items>([]),
+    [view, setView] = useState<SessionView | null>(null);
+  const [draft, setDraft] = useState<ChatDraft>(recovered?.draft ?? empty),
+    [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  const selected = useRef(''),
+    dirty = useRef<LocalDraft | null>(recovered);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
+    seq = useRef(0),
+    locked = useRef(false);
+  const call = useCallback(async (request: SessionRequest) => {
+    const result = await window.morpho.session(request);
+    if (result.kind === 'sessionError') throw new Error(result.message);
+    return result;
+  }, []);
+  const flush = useCallback(async () => {
+    clearTimeout(timer.current);
+    const local = dirty.current;
+    if (!local) return;
+    try {
+      await call({ type: 'draft', projectId, sessionId: local.sessionId, draft: local.draft });
+      if (dirty.current === local) {
+        dirty.current = null;
+        remember(null);
+      }
+    } catch (e) {
+      setError(String(e));
+      throw e;
+    }
+  }, [projectId, call, remember]);
+  const change = (next: ChatDraft) => {
+    if (!selected.current || locked.current) return;
+    setDraft(next);
+    dirty.current = { sessionId: selected.current, draft: next };
+    remember(dirty.current);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => void flush().catch(() => undefined), 250);
+  };
+  const refresh = useCallback(
+    async (id: string, loadDraft = false) => {
+      const generation = ++seq.current;
+      const r = await call({ type: 'get', projectId, sessionId: id });
+      if (selected.current !== id || r.kind !== 'session' || generation !== seq.current) return;
+      setView((prev) =>
+        prev?.live && r.view.live && prev.live.runId === r.view.live.runId && prev.live.version > r.view.live.version
+          ? { ...r.view, live: prev.live }
+          : r.view
+      );
+      setItems((prev) => prev.map((item) => (item.id === id ? { id, name: r.view.session.name } : item)));
+      if (loadDraft) {
+        const next = dirty.current?.sessionId === id ? dirty.current.draft : r.view.session.draft;
+        setDraft(next);
+      }
+    },
+    [call, projectId]
+  );
+  useEffect(() => {
+    let active = true;
+    void call({ type: 'list', projectId })
+      .then(async (r) => {
+        if (!active || r.kind !== 'sessions') return;
+        selected.current = r.selected;
+        setItems(r.items);
+        await refresh(r.selected, true);
+      })
+      .catch((e) => {
+        if (active) setError(String(e));
+      });
+    const unsubscribe = window.morpho.onSession((e) => {
+      if (e.projectId !== projectId) return;
+      if (e.type === 'warning') {
+        setView((v) => (v ? { ...v, saveError: e.value || null } : v));
+        return;
+      }
+      if (e.sessionId !== selected.current) return;
+      if (e.type === 'changed') void refresh(e.sessionId).catch((err) => setError(String(err)));
+      else
+        setView((prev) =>
+          prev?.live?.runId === e.runId && prev.live.version < e.version
+            ? {
+                ...prev,
+                live: {
+                  ...prev.live,
+                  version: e.version,
+                  [e.type]: e.type === 'tool' ? e.value : prev.live[e.type as 'text' | 'reasoning'] + (e.value ?? '')
+                }
+              }
+            : prev
+        );
+    });
+    const unload = () => {
+      void flush().catch(() => undefined);
+    };
+    window.addEventListener('beforeunload', unload);
+    return () => {
+      active = false;
+      selected.current = '';
+      unsubscribe();
+      window.removeEventListener('beforeunload', unload);
+      unload();
+    };
+  }, [projectId, call, refresh, flush]);
+  const action = async (request: SessionRequest) => {
+    if (locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      if (request.type !== 'retrySave') await flush();
+      const result = await call(request);
+      if (request.type === 'create' && result.kind === 'sessions') {
+        selected.current = result.selected;
+        setItems(result.items);
+        await refresh(result.selected, true);
+      } else if (request.type === 'select' && result.kind === 'session') {
+        selected.current = request.sessionId;
+        await refresh(request.sessionId, true);
+      } else {
+        if (result.kind === 'accepted' || request.type === 'steer') {
+          setDraft(empty);
+          remember(null);
+        }
+        await refresh(selected.current);
+      }
+    } catch (e) {
+      setError(String(e));
+      if (selected.current) await refresh(selected.current).catch(() => undefined);
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  };
+  return { items, view, draft, busy, error, change, flush, action, projectId };
+}
+export type Chat = ReturnType<typeof useChat>;

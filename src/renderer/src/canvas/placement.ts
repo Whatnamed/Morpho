@@ -1,21 +1,12 @@
-import type { CanvasNodeProjection, Geometry, WorkspaceObject } from '../../../shared/projects';
+import type { CanvasNodeProjection, Geometry } from '../../../shared/projects';
 
 export const DEFAULT_TOPIC_SIZE = { width: 260, height: 150 } as const;
 export const DEFAULT_DOC_SIZE = { width: 240, height: 180 } as const;
 export const DEFAULT_LINK_SIZE = { width: 280, height: 112 } as const;
 export const DEFAULT_VIEWPORT = { x: 40, y: 40, zoom: 1 } as const;
 
-export interface ExplicitAiRef {
-  key: string;
-  objectId: string;
-  instanceId?: string;
-  kind: WorkspaceObject['kind'];
-  title: string;
-  revisionId: string;
-  isFixedRevision: boolean;
-  assetId?: string;
-  fileId?: string;
-}
+export type { ExplicitAiRef } from '../../../shared/sessions';
+import type { ExplicitAiRef } from '../../../shared/sessions';
 
 export function imageInitialSize(width?: number, height?: number, maxSide = 320): { width: number; height: number } {
   if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
