@@ -17,7 +17,7 @@ type Capability = (request: HostCapability) => Promise<HostCapabilityResult>;
 async function diagnosticContext(input: DiagnosticInput): Promise<Context> {
   const timestamp = Date.now();
   if (input.sample === 'text') return { messages: [{ role: 'user', content: input.prompt, timestamp }] };
-  const png = await sharp({ create: { width: 32, height: 32, channels: 3, background: '#2862d8' } }).png().toBuffer();
+  const png = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#2862d8' } }).png().toBuffer();
   const image = { type: 'image' as const, mimeType: 'image/png', data: png.toString('base64') };
   if (input.sample === 'image') return { messages: [{ role: 'user', content: [{ type: 'text', text: input.prompt }, image], timestamp }] };
   return {

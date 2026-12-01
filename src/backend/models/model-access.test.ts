@@ -65,7 +65,7 @@ function lastInput(): WireInput[] { return fixture.requests.at(-1)!.body!.input;
 async function pixels(url?: string) {
   expect(url).toMatch(/^data:image\/png;base64,/);
   const decoded = await sharp(Buffer.from(url!.split(',')[1], 'base64')).raw().toBuffer({ resolveWithObject: true });
-  expect(decoded.info).toMatchObject({ width: 32, height: 32, channels: 3 });
+  expect(decoded.info).toMatchObject({ width: 256, height: 256, channels: 3 });
   expect([...decoded.data.subarray(0, 3)]).toEqual([40, 98, 216]);
 }
 
