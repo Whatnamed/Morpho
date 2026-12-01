@@ -13,13 +13,24 @@ export const ExplicitAiRef = z.strictObject({
   revisionId: Id,
   isFixedRevision: z.boolean(),
   assetId: Id.optional(),
-  fileId: Id.optional()
+  fileId: Id.optional(),
+  purpose: z.string().trim().max(80).optional()
 });
+export const MemoryProvenance = z.strictObject({
+  memoryRevisionId: Id.nullable(),
+  memoryVersion: z.number().int().nonnegative(),
+  coverage: z.enum(['empty', 'full', 'partial', 'omitted']),
+  deliveredChars: z.number().int().nonnegative(),
+  totalChars: z.number().int().nonnegative(),
+  sessionId: Id.optional(),
+  runId: Id.optional()
+});
+export type MemoryProvenance = z.infer<typeof MemoryProvenance>;
 export const Asset = z.strictObject({ id: Id, path: z.string().min(1), ownership: z.enum(['user_file', 'morpho_output', 'snapshot', 'internal']), mime: z.string().min(1), bytes: z.number().int().nonnegative(), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
 export const AssetRef = z.strictObject({ assetId: Id, role: z.string().min(1).max(100) });
 export const FileRef = z.strictObject({ fileId: Id, role: z.string().min(1).max(100) });
 export const SourceRef = z.strictObject({ revisionId: Id, purpose: z.string().min(1).max(100), intent: z.enum(['directed_edit', 'variation', 'derived_from', 'cropped_from', 'sourced_from']) });
-export const Revision = z.strictObject({ id: Id, objectId: Id, content: Content, assets: z.array(AssetRef), inputs: z.array(SourceRef), files: z.array(FileRef).default([]) });
+export const Revision = z.strictObject({ id: Id, objectId: Id, content: Content, assets: z.array(AssetRef), inputs: z.array(SourceRef), files: z.array(FileRef).default([]), memoryRef: MemoryProvenance.nullable().optional() });
 export const WorkspaceObject = z.strictObject({ id: Id, kind: ObjectKind, headRevisionId: Id, rowVersion: Version, active: z.boolean() });
 export const Geometry = z.strictObject({ x: z.number().finite(), y: z.number().finite(), width: z.number().positive().finite(), height: z.number().positive().finite(), order: z.number().int() });
 export const CanvasInstance = z.strictObject({ id: Id, objectId: Id, fixedRevisionId: Id.nullable(), geometry: Geometry, rowVersion: Version, removed: z.boolean() });
@@ -90,8 +101,8 @@ const Refs = {
   files: z.array(FileRef).max(100).refine(refs => new Set(refs.map(ref => `${ref.fileId}:${ref.role}`)).size === refs.length, 'Duplicate file reference').optional()
 };
 export const WorkspaceAction = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs }),
-  z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs }),
+  z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
+  z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
   z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, objectId: Id, revisionId: Id }),
   z.strictObject({ type: z.literal('asset'), asset: Asset }),
   z.strictObject({ type: z.literal('place'), instanceId: Id, objectId: Id, fixedRevisionId: Id.optional(), geometry: Geometry }),
@@ -109,7 +120,11 @@ export const Uncommitted = z.strictObject({
   chatDraft: z.strictObject({
     sessionId: Id,
     // Rescue also accepts drafts that exceeded normal draft-save limits.
-    draft: z.strictObject({ text: z.string(), refs: z.array(ExplicitAiRef) })
+    draft: z.strictObject({ text: z.string(), refs: z.array(ExplicitAiRef), skills: z.array(z.string()).optional() })
+  }).optional(),
+  memoryDraft: z.strictObject({
+    expectedVersion: z.number().int().nonnegative(),
+    content: z.string()
   }).optional()
 });
 export const ProjectInfo = z.strictObject({ id: Id, name: z.string(), path: z.string(), schemaVersion: Version, saveError: z.string().nullable() });
@@ -140,6 +155,7 @@ export const ProjectResult = z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), value: ProjectValue }),
   z.strictObject({ ok: z.literal(false), error: z.strictObject({ code: z.enum(['conflict', 'invalid', 'closed', 'corrupt', 'newer-schema', 'storage', 'identity', 'not-project']), message: z.string(), baseline: z.number().optional(), current: z.union([WorkspaceObject, CanvasInstance]).optional() }) })
 ]);
+export type ExplicitAiRef = z.infer<typeof ExplicitAiRef>;
 export type Content = z.infer<typeof Content>;
 export type Asset = z.infer<typeof Asset>;
 export type FileRef = z.infer<typeof FileRef>;

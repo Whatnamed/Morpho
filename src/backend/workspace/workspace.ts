@@ -54,10 +54,20 @@ export class WorkspaceService {
     this.assertOpen();
     const row = this.db.prepare('SELECT id,object_id AS objectId,content FROM revisions WHERE id=?').get(id);
     if (!row) throw new ProjectError('invalid', `Revision not found: ${id}`);
+    const memRow = this.db.prepare('SELECT memory_revision_id AS memoryRevisionId,memory_version AS memoryVersion,coverage,delivered_chars AS deliveredChars,total_chars AS totalChars,session_id AS sessionId,run_id AS runId FROM revision_memory_refs WHERE revision_id=?').get(id);
     return Revision.parse({ ...row, content: JSON.parse(String(row.content)),
       assets: this.db.prepare('SELECT asset_id AS assetId,role FROM revision_assets WHERE revision_id=?').all(id),
       inputs: this.db.prepare('SELECT input_id AS revisionId,purpose,intent FROM revision_inputs WHERE revision_id=?').all(id),
-      files: this.db.prepare('SELECT file_id AS fileId,role FROM revision_files WHERE revision_id=?').all(id) });
+      files: this.db.prepare('SELECT file_id AS fileId,role FROM revision_files WHERE revision_id=?').all(id),
+      ...(memRow ? { memoryRef: {
+        memoryRevisionId: memRow.memoryRevisionId ? String(memRow.memoryRevisionId) : null,
+        memoryVersion: Number(memRow.memoryVersion),
+        coverage: String(memRow.coverage),
+        deliveredChars: Number(memRow.deliveredChars),
+        totalChars: Number(memRow.totalChars),
+        ...(memRow.sessionId ? { sessionId: String(memRow.sessionId) } : {}),
+        ...(memRow.runId ? { runId: String(memRow.runId) } : {})
+      } } : {}) });
   }
   state(): WorkspaceState {
     this.assertOpen();
@@ -177,15 +187,33 @@ export class WorkspaceService {
     const info = statSync(real);
     if (!info.isFile() || info.size !== asset.bytes || hashPublished(real) !== asset.sha256) throw new ProjectError('invalid', 'Asset is not fully published or has changed');
   }
-  private addRevision(id: string, objectId: string, content: Revision['content'], assets: Revision['assets'], inputs: Revision['inputs'], files: Revision['files']) {
+  private addRevision(id: string, objectId: string, content: Revision['content'], assets: Revision['assets'], inputs: Revision['inputs'], files: Revision['files'], memoryRef?: Revision['memoryRef']) {
     if (this.db.prepare('SELECT id FROM revisions WHERE id=?').get(id)) throw new ProjectError('invalid', 'Revision ID already exists');
     for (const ref of assets) if (!this.db.prepare('SELECT id FROM assets WHERE id=?').get(ref.assetId)) throw new ProjectError('invalid', 'Unknown asset');
     for (const ref of files) if (!this.db.prepare('SELECT id FROM project_files WHERE id=?').get(ref.fileId)) throw new ProjectError('invalid', 'Unknown project file');
     for (const ref of inputs) this.revision(ref.revisionId);
+    if (memoryRef && memoryRef.memoryRevisionId) {
+      const mem = this.db.prepare('SELECT project_id,version FROM memory_revisions WHERE id=?').get(memoryRef.memoryRevisionId);
+      if (!mem || String(mem.project_id) !== this.projectId || Number(mem.version) !== memoryRef.memoryVersion) {
+        throw new ProjectError('invalid', 'Unknown or mismatched memory revision provenance');
+      }
+    }
     this.db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(id, objectId, JSON.stringify(content));
     for (const ref of assets) this.db.prepare('INSERT INTO revision_assets VALUES (?,?,?)').run(id, ref.assetId, ref.role);
     for (const ref of inputs) this.db.prepare('INSERT INTO revision_inputs VALUES (?,?,?,?)').run(id, ref.revisionId, ref.purpose, ref.intent);
     for (const ref of files) this.db.prepare('INSERT INTO revision_files VALUES (?,?,?)').run(id, ref.fileId, ref.role);
+    if (memoryRef) {
+      this.db.prepare('INSERT INTO revision_memory_refs VALUES (?,?,?,?,?,?,?,?)').run(
+        id,
+        memoryRef.memoryRevisionId,
+        memoryRef.memoryVersion,
+        memoryRef.coverage,
+        memoryRef.deliveredChars,
+        memoryRef.totalChars,
+        memoryRef.sessionId ?? null,
+        memoryRef.runId ?? null
+      );
+    }
   }
   private write(entity: Entity, table: Saved['table'], expected: number) {
     const result = table === 'objects'
@@ -207,7 +235,7 @@ export class WorkspaceService {
       const draft = action.type === 'create' ? action : { ...action, kind: this.object(source!.objectId).kind, content: source!.content, assets: source!.assets, inputs: [{ revisionId: source!.id, purpose: 'source', intent: 'derived_from' as const }], files: source!.files };
       const { kind, content, assets, inputs, files } = draft;
       if (kind === 'link' && !content.url) throw new ProjectError('invalid', 'Link requires URL');
-      this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? []);
+      this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? [], action.type === 'create' ? action.memoryRef : undefined);
       this.db.prepare('INSERT INTO objects VALUES (?,?,?,1,1)').run(action.objectId, kind, action.revisionId);
       const after = this.object(action.objectId);
       changes.push({ table: 'objects', before: { ...after, active: false }, after, expected: 1 }); return;
@@ -215,7 +243,7 @@ export class WorkspaceService {
     if (action.type === 'edit') {
       const before = this.object(action.objectId); this.expect(before, action.expectedRowVersion);
       if (!before.active || (before.kind === 'link' && !action.content.url)) throw new ProjectError('invalid', 'Object is inactive or link URL is missing');
-      this.addRevision(action.revisionId, before.id, action.content, action.assets, action.inputs, action.files ?? []);
+      this.addRevision(action.revisionId, before.id, action.content, action.assets, action.inputs, action.files ?? [], action.memoryRef);
       this.write({ ...before, headRevisionId: action.revisionId }, 'objects', action.expectedRowVersion);
       changes.push({ table: 'objects', before, after: this.object(before.id), expected: before.rowVersion + 1 }); return;
     }

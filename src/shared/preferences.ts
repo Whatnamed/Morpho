@@ -1,0 +1,68 @@
+import { z } from 'zod';
+import { Id } from './projects';
+
+export const InstructionText = z.string().max(16_000);
+export const OverviewText = z.string().max(8_000);
+
+export const MountedSkillDir = z.strictObject({
+  id: Id,
+  path: z.string().min(1).max(2000),
+  label: z.string().trim().min(1).max(200)
+});
+export type MountedSkillDir = z.infer<typeof MountedSkillDir>;
+
+export const SkillGlobalState = z.enum(['enabled', 'disabled']);
+export type SkillGlobalState = z.infer<typeof SkillGlobalState>;
+
+export const AppPreferences = z.strictObject({
+  version: z.literal(1),
+  globalInstructions: InstructionText.default(''),
+  skills: z.strictObject({
+    mountedDirs: z.array(MountedSkillDir).max(32).default([]),
+    states: z.record(z.string().min(1).max(300), SkillGlobalState).default({})
+  }).default({ mountedDirs: [], states: {} })
+});
+export type AppPreferences = z.infer<typeof AppPreferences>;
+
+export const ProjectInstructions = z.strictObject({
+  projectId: Id,
+  overview: OverviewText,
+  instructions: InstructionText,
+  rowVersion: z.number().int().positive(),
+  updatedAt: z.number().int().nonnegative()
+});
+export type ProjectInstructions = z.infer<typeof ProjectInstructions>;
+
+export const PreferencesRequest = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('getGlobal') }),
+  z.strictObject({ type: z.literal('setGlobalInstructions'), instructions: InstructionText }),
+  z.strictObject({ type: z.literal('getProject'), projectId: Id }),
+  z.strictObject({
+    type: z.literal('setProjectInstructions'),
+    projectId: Id,
+    expectedRowVersion: z.number().int().positive(),
+    overview: OverviewText,
+    instructions: InstructionText
+  })
+]);
+export type PreferencesRequest = z.infer<typeof PreferencesRequest>;
+
+export const PreferencesResult = z.discriminatedUnion('ok', [
+  z.strictObject({
+    ok: z.literal(true),
+    value: z.strictObject({
+      globalInstructions: InstructionText.optional(),
+      project: ProjectInstructions.optional()
+    })
+  }),
+  z.strictObject({
+    ok: z.literal(false),
+    error: z.strictObject({
+      code: z.enum(['conflict', 'invalid', 'closed', 'storage']),
+      message: z.string(),
+      baseline: z.number().optional(),
+      current: ProjectInstructions.optional()
+    })
+  })
+]);
+export type PreferencesResult = z.infer<typeof PreferencesResult>;

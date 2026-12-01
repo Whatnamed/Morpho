@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 4;
+export const schemaVersion = 5;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -59,10 +59,71 @@ CREATE TABLE compaction_checkpoints (
 CREATE TRIGGER immutable_checkpoint_update BEFORE UPDATE ON compaction_checkpoints BEGIN SELECT RAISE(ABORT,'Immutable checkpoint'); END;
 CREATE TRIGGER immutable_checkpoint_delete BEFORE DELETE ON compaction_checkpoints BEGIN SELECT RAISE(ABORT,'Immutable checkpoint'); END;
 `;
+export const contextMemorySchema = `
+CREATE TABLE project_settings (
+ project_id TEXT PRIMARY KEY REFERENCES project(id),
+ overview TEXT NOT NULL DEFAULT '',
+ instructions TEXT NOT NULL DEFAULT '',
+ row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version > 0),
+ updated_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE project_skill_overrides (
+ skill_id TEXT PRIMARY KEY,
+ mode TEXT NOT NULL CHECK(mode IN ('inherit','enable','disable')),
+ updated_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE memory_revisions (
+ id TEXT PRIMARY KEY,
+ project_id TEXT NOT NULL REFERENCES project(id),
+ version INTEGER NOT NULL CHECK(version > 0),
+ content TEXT NOT NULL,
+ parent_revision_id TEXT REFERENCES memory_revisions(id),
+ actor TEXT NOT NULL CHECK(actor IN ('user','agent','undo')),
+ summary TEXT NOT NULL DEFAULT '',
+ source_kind TEXT NOT NULL CHECK(source_kind IN ('user_edit','user_message','ui_explicit','undo')),
+ source_session_id TEXT,
+ source_seq INTEGER,
+ source_run_id TEXT,
+ source_excerpt TEXT NOT NULL DEFAULT '',
+ created_at INTEGER NOT NULL,
+ UNIQUE(project_id, version)
+) STRICT;
+CREATE TRIGGER immutable_memory_rev_update BEFORE UPDATE ON memory_revisions BEGIN SELECT RAISE(ABORT,'Immutable memory revision'); END;
+CREATE TRIGGER immutable_memory_rev_delete BEFORE DELETE ON memory_revisions BEGIN SELECT RAISE(ABORT,'Immutable memory revision'); END;
+CREATE TABLE memory_state (
+ project_id TEXT PRIMARY KEY REFERENCES project(id),
+ current_revision_id TEXT REFERENCES memory_revisions(id),
+ row_version INTEGER NOT NULL DEFAULT 0 CHECK(row_version >= 0),
+ updated_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE revision_memory_refs (
+ revision_id TEXT PRIMARY KEY REFERENCES revisions(id),
+ memory_revision_id TEXT REFERENCES memory_revisions(id),
+ memory_version INTEGER NOT NULL CHECK(memory_version >= 0),
+ coverage TEXT NOT NULL CHECK(coverage IN ('empty','full','partial','omitted')),
+ delivered_chars INTEGER NOT NULL DEFAULT 0 CHECK(delivered_chars >= 0),
+ total_chars INTEGER NOT NULL DEFAULT 0 CHECK(total_chars >= 0),
+ session_id TEXT,
+ run_id TEXT
+) STRICT;
+CREATE TRIGGER immutable_rev_mem_update BEFORE UPDATE ON revision_memory_refs BEGIN SELECT RAISE(ABORT,'Immutable memory provenance'); END;
+CREATE TRIGGER immutable_rev_mem_delete BEFORE DELETE ON revision_memory_refs BEGIN SELECT RAISE(ABORT,'Immutable memory provenance'); END;
+CREATE TRIGGER immutable_rev_mem_insert BEFORE INSERT ON revision_memory_refs WHEN EXISTS(SELECT 1 FROM objects WHERE head_revision_id=NEW.revision_id) BEGIN SELECT RAISE(ABORT,'Published revision'); END;
+CREATE TABLE run_deliveries (
+ run_id TEXT PRIMARY KEY REFERENCES runs(id),
+ delivered_through_seq INTEGER NOT NULL DEFAULT 0 CHECK(delivered_through_seq >= 0),
+ memory_revision_id TEXT REFERENCES memory_revisions(id),
+ memory_version INTEGER NOT NULL DEFAULT 0 CHECK(memory_version >= 0),
+ memory_coverage TEXT NOT NULL DEFAULT 'empty' CHECK(memory_coverage IN ('empty','full','partial','omitted')),
+ delivered_chars INTEGER NOT NULL DEFAULT 0 CHECK(delivered_chars >= 0),
+ total_chars INTEGER NOT NULL DEFAULT 0 CHECK(total_chars >= 0)
+) STRICT;
+`;
 export const projectMigrations: Migration[] = [
   { version: 2, irreversible: false, sql: fileSchema },
   { version: 3, irreversible: false, sql: workbenchSchema },
-  { version: 4, irreversible: false, sql: sessionSchema }
+  { version: 4, irreversible: false, sql: sessionSchema },
+  { version: 5, irreversible: false, sql: contextMemorySchema }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

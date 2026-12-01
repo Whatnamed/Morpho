@@ -1,0 +1,166 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  AppPreferences,
+  InstructionText,
+  OverviewText,
+  PreferencesRequest,
+  PreferencesResult,
+  ProjectInstructions
+} from '../../shared/preferences';
+import { ProjectError, transaction } from '../storage/database';
+import type { ProjectService } from '../projects/service';
+import { writeAtomicJson } from './atomic-json';
+
+function defaultPreferences(): AppPreferences {
+  return { version: 1, globalInstructions: '', skills: { mountedDirs: [], states: {} } };
+}
+
+export class AppPreferencesService {
+  readonly path: string;
+  constructor(
+    directory: string,
+    private projects?: ProjectService
+  ) {
+    this.path = join(directory, 'preferences.json');
+  }
+
+  readGlobal(): AppPreferences {
+    try {
+      return AppPreferences.parse(JSON.parse(readFileSync(this.path, 'utf8')));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return defaultPreferences();
+      throw new ProjectError('storage', '无法读取应用偏好配置（preferences.json），原文件已保留。');
+    }
+  }
+
+  updateGlobal(mutate: (current: AppPreferences) => AppPreferences): AppPreferences {
+    const current = this.readGlobal();
+    const next = AppPreferences.parse(mutate(structuredClone(current)));
+    try {
+      writeAtomicJson(this.path, next);
+    } catch {
+      throw new ProjectError('storage', '无法保存应用偏好配置，原配置已保留。');
+    }
+    return next;
+  }
+
+  getGlobalInstructions(): string {
+    return this.readGlobal().globalInstructions;
+  }
+
+  setGlobalInstructions(raw: string): string {
+    const instructions = InstructionText.parse(raw);
+    return this.updateGlobal((current) => ({ ...current, globalInstructions: instructions })).globalInstructions;
+  }
+
+  getProjectInstructions(projectId: string): ProjectInstructions {
+    if (!this.projects) throw new ProjectError('closed', '项目服务不可用。');
+    const p = this.projects.context(projectId);
+    const row = p.db
+      .prepare('SELECT overview,instructions,row_version AS rowVersion,updated_at AS updatedAt FROM project_settings WHERE project_id=?')
+      .get(projectId);
+    if (!row) {
+      return { projectId, overview: '', instructions: '', rowVersion: 1, updatedAt: 0 };
+    }
+    return ProjectInstructions.parse({
+      projectId,
+      overview: String(row.overview),
+      instructions: String(row.instructions),
+      rowVersion: Number(row.rowVersion),
+      updatedAt: Number(row.updatedAt)
+    });
+  }
+
+  setProjectInstructions(
+    projectId: string,
+    expectedRowVersion: number,
+    rawOverview: string,
+    rawInstructions: string
+  ): ProjectInstructions {
+    if (!this.projects) throw new ProjectError('closed', '项目服务不可用。');
+    const overview = OverviewText.parse(rawOverview);
+    const instructions = InstructionText.parse(rawInstructions);
+    const p = this.projects.context(projectId);
+    const now = Date.now();
+    try {
+      transaction(p.db, () => {
+        const existing = p.db
+          .prepare('SELECT overview,instructions,row_version AS rowVersion,updated_at AS updatedAt FROM project_settings WHERE project_id=?')
+          .get(projectId);
+        if (!existing) {
+          if (expectedRowVersion !== 1) {
+            throw new ProjectError('conflict', '项目指令版本已变化，请刷新后重试。', expectedRowVersion, {
+              projectId,
+              overview: '',
+              instructions: '',
+              rowVersion: 1,
+              updatedAt: 0
+            });
+          }
+          p.db
+            .prepare('INSERT INTO project_settings(project_id,overview,instructions,row_version,updated_at) VALUES(?,?,?,2,?)')
+            .run(projectId, overview, instructions, now);
+          return;
+        }
+        const current: ProjectInstructions = {
+          projectId,
+          overview: String(existing.overview),
+          instructions: String(existing.instructions),
+          rowVersion: Number(existing.rowVersion),
+          updatedAt: Number(existing.updatedAt)
+        };
+        if (current.rowVersion !== expectedRowVersion) {
+          throw new ProjectError('conflict', '项目指令已有新版，请核对后再保存。', expectedRowVersion, current);
+        }
+        if (current.overview === overview && current.instructions === instructions) return;
+        const result = p.db
+          .prepare('UPDATE project_settings SET overview=?,instructions=?,row_version=row_version+1,updated_at=? WHERE project_id=? AND row_version=?')
+          .run(overview, instructions, now, projectId, expectedRowVersion);
+        if (result.changes !== 1) {
+          throw new ProjectError('conflict', '项目指令已有新版，请核对后再保存。', expectedRowVersion, this.getProjectInstructions(projectId));
+        }
+      });
+    } catch (error) {
+      if (error instanceof ProjectError) throw error;
+      const message = `项目指令保存失败：${error instanceof Error ? error.message : String(error)}`;
+      p.failures.set('project-settings', message);
+      p.info.saveError = message;
+      throw new ProjectError('storage', message);
+    }
+    return this.getProjectInstructions(projectId);
+  }
+
+  request(raw: PreferencesRequest): PreferencesResult {
+    try {
+      const r = PreferencesRequest.parse(raw);
+      if (r.type === 'getGlobal') return { ok: true, value: { globalInstructions: this.getGlobalInstructions() } };
+      if (r.type === 'setGlobalInstructions') {
+        return { ok: true, value: { globalInstructions: this.setGlobalInstructions(r.instructions) } };
+      }
+      if (r.type === 'getProject') return { ok: true, value: { project: this.getProjectInstructions(r.projectId) } };
+      return {
+        ok: true,
+        value: { project: this.setProjectInstructions(r.projectId, r.expectedRowVersion, r.overview, r.instructions) }
+      };
+    } catch (error) {
+      if (error instanceof ProjectError) {
+        const code =
+          error.code === 'conflict' || error.code === 'closed' || error.code === 'storage' ? error.code : 'invalid';
+        return {
+          ok: false,
+          error: {
+            code,
+            message: error.message,
+            ...(error.baseline !== undefined ? { baseline: error.baseline } : {}),
+            ...(error.current ? { current: error.current as ProjectInstructions } : {})
+          }
+        };
+      }
+      return {
+        ok: false,
+        error: { code: 'invalid', message: error instanceof Error ? error.message : '偏好请求无效。' }
+      };
+    }
+  }
+}
