@@ -6,7 +6,7 @@ import { basename, extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { ProjectService } from '../projects/service';
-import { projectPath, materialPath } from '../storage/project-paths';
+import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath } from '../storage/project-paths';
 import { transaction } from '../storage/database';
 import { Asset } from '../../shared/projects';
 import { AssetRequest, AssetResult, ProjectFile, type Source, type AssetValue, Metadata } from '../../shared/assets';
@@ -42,7 +42,7 @@ export async function metadata(path: string, name: string) {
   return { mime: `image/${image.format}`, width: rotated ? image.height! : image.width!, height: rotated ? image.width! : image.height! };
 }
 // Copies from one handle and rejects a source changed during the copy.
-async function stableCopy(source: string, destination: string) {
+async function stableCopy(source: string, destination: string, expectedSha256?: string) {
   const input = await open(source, 'r');
   let output: Awaited<ReturnType<typeof open>> | undefined;
   try {
@@ -52,29 +52,34 @@ async function stableCopy(source: string, destination: string) {
     for (;;) { const { bytesRead } = await input.read(buffer, 0, buffer.length, null); if (!bytesRead) break; hash.update(buffer.subarray(0, bytesRead)); let written = 0; while (written < bytesRead) written += (await output.write(buffer, written, bytesRead - written)).bytesWritten; bytes += bytesRead; }
     const after = await input.stat(), current = await stat(source);
     if (before.size !== bytes || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || current.ino !== before.ino || current.mtimeMs !== before.mtimeMs) throw new Error('Source changed while freezing');
-    await output.sync(); return { bytes, sha256: hash.digest('hex') };
+    const sha256 = hash.digest('hex');
+    if (expectedSha256 && sha256 !== expectedSha256) throw new Error('Asset changed; copied bytes do not match fixed version');
+    await output.sync(); return { bytes, sha256 };
   } finally { await input.close(); await output?.close(); }
 }
+class AssetSaveError extends Error { constructor(message: string, readonly publishedPath: string) { super(message); } }
 export class AssetService {
   private verified = new Map<string,{mtime:number;ctime:number}>();
-  private frozen = new Map<string, { projectId: string; path: string; name: string }>();
+  private frozen = new Map<string, { projectId: string; root: string; path: string; name: string }>();
   constructor(private projects: ProjectService) {}
   async releaseProject(projectId: string) {
     for(const key of this.verified.keys()) if(key.startsWith(projectId+':')) this.verified.delete(key);
-    for (const [id,f] of this.frozen) if(f.projectId === projectId) { this.frozen.delete(id); await unlink(f.path).catch(() => {}); }
+    for (const [id,f] of this.frozen) if(f.projectId === projectId) { try { await unlink(temporaryPath(f.root, f.path)); this.frozen.delete(id); } catch(error) { if((error as NodeJS.ErrnoException).code === 'ENOENT') this.frozen.delete(id); else console.error('Frozen input cleanup failed', error); } }
   }
   async request(raw: AssetRequest): Promise<AssetResult> {
-    try { const request = AssetRequest.parse(raw), context = this.projects.context(request.projectId); const value = await this.dispatch(request); if (this.projects.context(request.projectId) !== context) throw new Error('Project closed during operation'); return AssetResult.parse({ok:true,value}); }
-    catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+    try { const request = AssetRequest.parse(raw), context = this.projects.context(request.projectId); const value = await this.dispatch(request); if (request.type !== 'import' && request.type !== 'persist' && this.projects.context(request.projectId) !== context) throw new Error('Project closed during operation'); return AssetResult.parse({ok:true,value}); }
+    catch (error) { return { ok: false, error: `${raw?.type === 'import' && typeof raw.path === 'string' ? `${basename(raw.path)}: ` : ''}${error instanceof Error ? error.message : String(error)}`, ...(error instanceof AssetSaveError ? {saveFailed:true,publishedPath:error.publishedPath} : {}) }; }
   }
   async scan(projectId: string) {
     const context = this.projects.context(projectId), root = context.info.path;
+    const protectedPaths = internalMaterialPaths(root);
     const found: { path: string; bytes: number; mtime: number }[] = [];
     const walk = async (dir: string) => {
       for (const entry of await readdir(projectPath(root, dir), { withFileTypes: true })) {
         const path = dir ? `${dir}/${entry.name}` : entry.name;
         if (entry.name.toLowerCase() === '.morpho' || entry.name.toLowerCase().endsWith('.morpho')) continue;
-        const actual = materialPath(root, path); // Reject escaping junctions; never report a failed scan as empty.
+        const actual = projectPath(root, path);
+        if (isInternalMaterial(root, actual, protectedPaths)) continue;
         const info = await stat(actual);
         if (entry.isDirectory()) await walk(path);
         else if (info.isFile()) found.push({ path, bytes: info.size, mtime: info.mtimeMs });
@@ -91,13 +96,13 @@ export class AssetService {
         context.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT(path) DO UPDATE SET bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status').run(prior?.id ?? randomUUID(), f.path, basename(f.path), extname(f.path).slice(1).toLowerCase(), f.bytes, f.mtime, status);
       }
     });
-    return context.db.prepare('SELECT * FROM project_files ORDER BY path').all().map(f => ProjectFile.parse(f));
+    return context.db.prepare('SELECT * FROM project_files ORDER BY path').all().filter(f => !isInternalMaterial(root, projectPath(root, String(f.path)), protectedPaths)).map(f => ProjectFile.parse(f));
   }
-  private async source(projectId: string, source: Source) {
+  private async source(projectId: string, source: Source): Promise<{path:string;name:string;asset?:Asset}> {
     const p = this.projects.context(projectId), root = p.info.path;
     if (source.kind === 'frozen') {
       const f = this.frozen.get(source.id); if (!f || f.projectId !== projectId) throw new Error('Frozen input is unavailable');
-      return { path: projectPath(root, f.path), name: f.name };
+      return { path: temporaryPath(root, f.path), name: f.name };
     }
     if (source.kind === 'asset') {
       const row = p.db.prepare('SELECT * FROM assets WHERE id=?').get(source.id); if (!row) throw new Error('Unknown asset');
@@ -112,17 +117,26 @@ export class AssetService {
       return { path, name: basename(asset.path), asset };
     }
     const file = p.db.prepare('SELECT * FROM project_files WHERE id=?').get(source.id); if (!file) throw new Error('Unknown project file');
-    return { path: materialPath(root, String(file.path)), name: String(file.name) };
+    const path = materialPath(root, String(file.path)), name = String(file.name);
+    if (file.assetId) {
+      const row = p.db.prepare('SELECT * FROM assets WHERE id=?').get(file.assetId);
+      if (row && materialPath(root, String(row.path), true) === path) {
+        try { return await this.source(projectId, {kind:'asset',id:String(file.assetId)}); }
+        catch { /* Ordinary files keep current-byte semantics after an external edit. */ }
+      }
+    }
+    return { path, name };
+
   }
   // Host-authorized source only. Renderer cannot call this with a free path.
-  async publish(projectId: string, source: string, name: string, folder: 'sources'|'generated'|'deliverables'|'.morpho/snapshots') {
+  async publish(projectId: string, source: string, name: string, folder: 'sources'|'generated'|'deliverables'|'.morpho/snapshots', expectedSha256?: string) {
     const p = this.projects.context(projectId), root = p.info.path;
     name = basename(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || 'material';
     if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) name = `file-${name}`;
     const tmpDir = projectPath(root, '.morpho/tmp'); await mkdir(tmpDir, { recursive: true });
     const temp = projectPath(root, `.morpho/tmp/${randomUUID()}`);
     try {
-      const version = await stableCopy(source, temp), meta = await metadata(temp, name);
+      const version = await stableCopy(source, temp, expectedSha256), meta = await metadata(temp, name);
       if (this.projects.context(projectId) !== p) throw new Error('Project closed during preparation');
       if (folder === '.morpho/snapshots') {
         const existing = p.db.prepare("SELECT * FROM assets WHERE sha256=? AND ownership='snapshot'").all(version.sha256);
@@ -136,11 +150,15 @@ export class AssetService {
       const actual = materialPath(root, path, true), info = await stat(actual);
       if (this.projects.context(projectId) !== p) throw new Error('Project closed before registration');
       const asset: Asset = { id, path, ownership: folder === 'sources' ? 'user_file' : folder === '.morpho/snapshots' ? 'snapshot' : 'morpho_output', ...version, mime: meta.mime };
-      p.workspace.execute({ type: 'batch', actions: [{ type: 'asset', asset }] }, new Map([[id, { asset, mtime: info.mtimeMs, metadata: meta, ctime:info.ctimeMs }]]));
-      await this.scan(projectId);
-      p.db.prepare('UPDATE project_files SET assetId=? WHERE path=?').run(id, path);
-      const row=p.db.prepare('SELECT * FROM project_files WHERE path=?').get(path);
-      return { asset, metadata: meta, ...(row ? {file:ProjectFile.parse(row)} : {}) };
+      const file = folder === '.morpho/snapshots' ? undefined : ProjectFile.parse({id:p.db.prepare('SELECT id FROM project_files WHERE path=?').get(path)?.id ?? randomUUID(),path,name:basename(path),type:extname(path).slice(1).toLowerCase(),bytes:info.size,mtime:info.mtimeMs,status:'available',assetId:id});
+      try {
+        p.workspace.execute({ type: 'batch', actions: [{ type: 'asset', asset }] }, new Map([[id, { asset, mtime: info.mtimeMs, metadata: meta, ctime:info.ctimeMs, file }]]));
+      } catch(error) {
+        const message = `保存失败：文件已发布到 ${path}，尚未登记资产；${error instanceof Error ? error.message : String(error)}`;
+        this.projects.recordAssetFailure(projectId, path, message);
+        throw new AssetSaveError(message, path);
+      }
+      return {asset,metadata:meta,...(file ? {file} : {})};
     } finally { await unlink(temp).catch(() => {}); }
   }
   private async dispatch(r: AssetRequest): Promise<AssetValue> {
@@ -149,11 +167,11 @@ export class AssetService {
     if (r.type === 'import') return this.publish(r.projectId, r.path, basename(r.path), 'sources');
     const s = await this.source(r.projectId, r.source);
     if (r.type === 'freeze') {
-      if (s.asset && s.asset.ownership !== 'user_file') return { source: r.source };
+      if (s.asset && s.asset.ownership !== 'user_file') return { source: {kind:'asset',id:s.asset.id} };
       const id = randomUUID(), path = `.morpho/tmp/${id}`;
       await mkdir(projectPath(root, '.morpho/tmp'), { recursive: true });
-      try { await stableCopy(s.path, projectPath(root, path)); if (this.projects.context(r.projectId) !== p) throw new Error('Project closed'); this.frozen.set(id, { projectId: r.projectId, path: projectPath(root,path), name: s.name }); }
-      catch (error) { await unlink(projectPath(root, path)).catch(() => {}); throw error; }
+      try { await stableCopy(s.path, temporaryPath(root, path), s.asset?.sha256); if (this.projects.context(r.projectId) !== p) throw new Error('Project closed'); this.frozen.set(id, { projectId: r.projectId, root, path, name: s.name }); }
+      catch (error) { await unlink(temporaryPath(root, path)).catch(() => {}); throw error; }
       return { source: { kind: 'frozen', id } };
     }
     if (r.type === 'release') {
@@ -161,7 +179,7 @@ export class AssetService {
     }
     if (r.type === 'persist') {
       if (s.asset && s.asset.ownership !== 'user_file') return { asset: s.asset };
-      return this.publish(r.projectId, s.path, s.name, '.morpho/snapshots');
+      return this.publish(r.projectId, s.path, s.name, '.morpho/snapshots', s.asset?.sha256);
     }
     if(r.type === 'resolve' && r.variant === 'original') return {path:s.path};
     const stored = s.asset ? p.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(s.asset.id) : undefined;

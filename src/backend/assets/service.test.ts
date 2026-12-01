@@ -45,3 +45,58 @@ it('migrates the accepted PM-02 Schema 1 with identity, revisions, asset links a
  const state=await projects.request({type:'workspace',projectId:project});expect(state).toMatchObject({ok:true,value:{workspace:{objects:[{id:object}],revisions:[{id:revision,assets:[{assetId:asset}]}],instances:[{id:instance,fixedRevisionId:revision}],assets:[{id:asset}]}}});
  expect(projects.context(project).db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
+
+it('commits a published file and its binding without scanning unrelated broken directories',async()=>{
+ const input=join(root,'input.md');await writeFile(input,'# Real import');
+ if(process.platform==='win32')await symlink(root,join(path,'escape'),'junction');
+ const events: unknown[]=[];projects.subscribe(change=>{const db=new DatabaseSync(join(path,'.morpho/project.sqlite'));try{expect(db.prepare('SELECT assetId FROM project_files').get()!.assetId).toBe(change.assets[0]);events.push(change);}finally{db.close();}});
+ const result=await assets.request({type:'import',projectId:id,path:input});expect(result).toMatchObject({ok:true,value:{file:{assetId:expect.any(String)}}});expect(events).toHaveLength(1);
+ if(process.platform==='win32')expect(await assets.request({type:'scan',projectId:id})).toMatchObject({ok:false});
+});
+it('rolls back the asset, metadata and file binding when indexing fails and preserves rescue details',async()=>{
+ const input=join(root,'input.md');await writeFile(input,'# Recoverable bytes');const p=projects.context(id),events:unknown[]=[];projects.subscribe(e=>events.push(e));
+ p.db.exec("CREATE TRIGGER fail_index BEFORE INSERT ON project_files BEGIN SELECT RAISE(FAIL,'index fixture failure'); END");
+ const result=await assets.request({type:'import',projectId:id,path:input});expect(result).toMatchObject({ok:false,saveFailed:true,publishedPath:'sources/input.md',error:expect.stringContaining('index fixture failure')});
+ for(const table of ['assets','asset_metadata','project_files'])expect(p.db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n).toBe(0);
+ expect(events).toHaveLength(0);expect(await readFile(join(path,'sources/input.md'),'utf8')).toBe('# Recoverable bytes');
+ p.db.exec('DROP TRIGGER fail_index');await assets.request({type:'scan',projectId:id});
+ expect(p.info.saveError).toContain('sources/input.md');const rescue=await projects.request({type:'rescue',projectId:id,directory:root});if(!rescue.ok)throw Error(rescue.error.message);
+ expect(JSON.parse(await readFile(join(rescue.value.exportPath!,'report.json'),'utf8')).saveFailures[0]).toContain('sources/input.md');
+});
+it('reuses generated files by file ID and reads changed files independently from their fixed asset',async()=>{
+ const input=join(root,'input.md');await writeFile(input,'# First');const output=await assets.publish(id,input,'output.md','generated');const source={kind:'file' as const,id:output.file!.id};
+ expect(await assets.request({type:'freeze',projectId:id,source})).toMatchObject({ok:true,value:{source:{kind:'asset',id:output.asset.id}}});
+ expect(await assets.request({type:'persist',projectId:id,source,reason:'history'})).toMatchObject({ok:true,value:{asset:{id:output.asset.id}}});
+ await writeFile(join(path,output.asset.path),'# Second');
+ expect(await assets.request({type:'read',projectId:id,source,start:1,count:1})).toMatchObject({ok:true,value:{parts:[{text:'# Second'}]}});
+ expect(await assets.request({type:'read',projectId:id,source:{kind:'asset',id:output.asset.id},start:1,count:1})).toMatchObject({ok:false});
+ const frozen=await assets.request({type:'freeze',projectId:id,source});expect(frozen).toMatchObject({ok:true,value:{source:{kind:'frozen'}}});
+ expect(projects.context(id).db.prepare('SELECT count(*) n FROM assets').get()!.n).toBe(1);
+});
+it('rejects actual copied bytes changed after fixed asset validation for freeze and persist',async()=>{
+ const input=join(root,'input.md');await writeFile(input,'# Version one');const output=await assets.publish(id,input,'input.md','sources');
+ const original = Reflect.get(assets,'source').bind(assets) as (projectId:string,source:import('../../shared/assets').Source)=>Promise<{path:string;name:string;asset?:import('../../shared/projects').Asset}>;
+ Reflect.set(assets,'source',async(projectId:string,source:import('../../shared/assets').Source)=>{const value=await original(projectId,source);await writeFile(value.path,'# Wrong fixed version');return value;});
+ for(const type of ['freeze','persist'] as const){await writeFile(join(path,output.asset.path),'# Version one');expect(await assets.request(type==='freeze'?{type,projectId:id,source:{kind:'asset',id:output.asset.id}}:{type,projectId:id,source:{kind:'asset',id:output.asset.id},reason:'history'})).toMatchObject({ok:false,error:expect.stringContaining('copied bytes do not match')});}
+ expect(projects.context(id).db.prepare('SELECT count(*) n FROM assets').get()!.n).toBe(1);
+ expect(projects.context(id).db.prepare('SELECT count(*) n FROM project_files').get()!.n).toBe(1);
+});
+it.runIf(process.platform==='win32')('hides relocated internal directories and real database aliases, including stale file IDs',async()=>{
+ const visible=join(path,'visible.md');await writeFile(visible,'# Ordinary');const files=await assets.scan(id);const fileId=files[0].id;
+ await projects.request({type:'close',projectId:id});
+ const {rename}=await import('node:fs/promises');await rename(join(path,'.morpho'),join(path,'store'));await symlink(join(path,'store'),join(path,'.morpho'),'junction');
+ await rename(join(path,'store/project.sqlite'),join(path,'database.sqlite'));await symlink(join(path,'database.sqlite'),join(path,'store/project.sqlite'),'file');
+ expect(await projects.request({type:'open',path})).toMatchObject({ok:true});
+ await rm(visible);await symlink(join(path,'database.sqlite'),visible,'file');await mkdir(join(path,'store/cache'),{recursive:true});await writeFile(join(path,'store/cache/private.txt'),'private');
+ expect((await assets.scan(id)).filter(f=>f.status!=='missing')).toEqual([]);
+ expect(await assets.request({type:'resolve',projectId:id,source:{kind:'file',id:fileId},variant:'original',page:1})).toMatchObject({ok:false});
+ expect(()=>materialPath(path,'store/cache/private.txt')).toThrow();expect(()=>materialPath(path,'database.sqlite')).toThrow();
+});
+it.runIf(process.platform==='win32')('checks temporary paths again for frozen reads, release and closed-project cleanup',async()=>{
+ const {rename}=await import('node:fs/promises');const input=join(root,'input.md');await writeFile(input,'# Frozen original');const output=await assets.publish(id,input,'input.md','sources');
+ const result=await assets.request({type:'freeze',projectId:id,source:{kind:'file',id:output.file!.id}});if(!result.ok||!result.value.source)throw Error('Freeze failed');const source=result.value.source;
+ const tmp=join(path,'.morpho/tmp'),kept=join(path,'.morpho/tmp-kept'),outside=join(root,'outside-temp');await mkdir(outside);await writeFile(join(outside,source.id),'outside protected');await rename(tmp,kept);await symlink(outside,tmp,'junction');
+ expect(await assets.request({type:'read',projectId:id,source,start:1,count:1})).toMatchObject({ok:false});expect(await assets.request({type:'release',projectId:id,source})).toMatchObject({ok:false});
+ await projects.request({type:'close',projectId:id});await assets.releaseProject(id);expect(await readFile(join(outside,source.id),'utf8')).toBe('outside protected');
+ await rm(tmp);await rename(kept,tmp);await assets.releaseProject(id);expect(await readFile(join(tmp,source.id)).catch(()=>null)).toBeNull();
+});

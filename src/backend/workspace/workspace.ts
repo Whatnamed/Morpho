@@ -1,3 +1,4 @@
+import type { ProjectFile } from '../../shared/assets';
 import { randomUUID, createHash } from 'node:crypto';
 import { openSync, readSync, closeSync, statSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
@@ -115,7 +116,7 @@ export class WorkspaceService {
     this.write(action.type === 'layout' ? { ...before, geometry: action.geometry } : { ...before, removed: true }, 'instances', before.rowVersion);
     changes.push({ table: 'instances', before, after: this.instance(before.id), expected: before.rowVersion + 1 });
   }
-  execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown }>()): { change: Change; undoToken?: string } {
+  execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown; file?: ProjectFile }>()): { change: Change; undoToken?: string } {
     this.assertOpen();
     const command = WorkspaceCommand.parse(raw);
     const assets: string[] = [];
@@ -134,7 +135,14 @@ export class WorkspaceService {
     try { transaction(this.db, () => {
       if (command.type === 'batch') {
         for (const action of command.actions) this.apply(action, changes, assets);
-        for (const id of assets) { const proof = prepared.get(id); if (proof) this.db.prepare('INSERT INTO asset_metadata VALUES (?,?,?,?)').run(id,JSON.stringify(proof.metadata),proof.mtime,proof.ctime); }
+        for (const id of assets) {
+          const proof = prepared.get(id);
+          if (proof) {
+            this.db.prepare('INSERT INTO asset_metadata VALUES (?,?,?,?)').run(id, JSON.stringify(proof.metadata), proof.mtime, proof.ctime);
+            const f = proof.file;
+            if (f) this.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,type=excluded.type,bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status,assetId=excluded.assetId').run(f.id, f.path, f.name, f.type, f.bytes, f.mtime, f.status, id);
+          }
+        }
       } else {
         for (const change of history!.changes) this.expect(this.get(change.table, change.after.id), change.expected);
         for (const change of history!.changes) {

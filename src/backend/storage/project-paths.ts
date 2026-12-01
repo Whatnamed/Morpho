@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { ProjectError } from './database';
 
@@ -19,12 +19,28 @@ export function projectDatabaseFiles(root: string) {
 }
 export function projectDatabase(root: string) { return projectDatabaseFiles(root)[0]; }
 
+function within(path: string, directory: string) {
+  const rel = relative(pathKey(directory), pathKey(path));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+function protectedFiles(root: string) {
+  return [...projectDatabaseFiles(root), ...readdirSync(root).filter(name => name.toLowerCase().endsWith('.morpho')).map(name => projectPath(root, name))].map(pathKey);
+}
+export function internalMaterialPaths(root: string) { return [...protectedFiles(root), projectPath(root, '.morpho')]; }
+export function isInternalMaterial(root: string, actual: string, paths = internalMaterialPaths(root)) {
+  return paths.some(path => within(actual, path));
+}
 export function materialPath(root: string, path: string, internal = false) {
   if (path.includes('\\') || path.includes(':') || path.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p))) throw new ProjectError('invalid', 'Invalid material path');
   const actual = projectPath(root, path);
-  for (const p of [path, relative(root, actual).split(sep).join('/')]) {
-    const key = pathKey(p);
-    if (key.endsWith('.morpho') || (key.startsWith('.morpho/') && !(internal && (key.startsWith('.morpho/snapshots/') || key.startsWith('.morpho/internal/'))))) throw new ProjectError('invalid', 'Internal file is not a material');
-  }
+  if (protectedFiles(root).includes(pathKey(actual))) throw new ProjectError('invalid', 'Internal file is not a material');
+  const allowedAsset = internal && ['snapshots', 'internal'].some(dir => within(actual, projectPath(root, `.morpho/${dir}`)));
+  if (!allowedAsset && (pathKey(path).startsWith('.morpho/') || isInternalMaterial(root, actual))) throw new ProjectError('invalid', 'Internal file is not a material');
+  return actual;
+}
+export function temporaryPath(root: string, path: string) {
+  if (!/^\.morpho\/tmp\/[a-f0-9-]+$/.test(path)) throw new ProjectError('invalid', 'Invalid frozen input path');
+  const actual = projectPath(root, path);
+  if (!within(actual, projectPath(root, '.morpho/tmp'))) throw new ProjectError('invalid', 'Frozen input escaped temporary directory');
   return actual;
 }

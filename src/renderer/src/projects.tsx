@@ -92,7 +92,7 @@ export function Projects({ ready }: { ready: boolean }) {
     </fieldset>
     {active && workspace && <fieldset disabled={!ready || busy}>
       <legend>{active.name}</legend>
-      <Materials key={active.id} projectId={active.id} />
+      <Materials key={active.id} projectId={active.id} onSaveFailure={message=>setFailure({projectId:active.id,message})} />
       <p><small>{active.path} · Schema {active.schemaVersion}</small></p>
       <div className="actions">
         <button onClick={() => void run({ type: 'close', projectId: active.id })}>关闭项目</button>

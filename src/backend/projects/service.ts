@@ -141,6 +141,11 @@ export class ProjectService {
       return { ...info };
     } catch (error) { db.close(); throw error; }
   }
+  recordAssetFailure(id: string, path: string, message: string) {
+    const p = this.get(id);
+    p.failures.set(`published:${path}`, message);
+    p.info.saveError = message;
+  }
   context(id: string) { return this.get(id); }
   private get(id: string) {
     const project = this.opened.get(id); if (!project) throw new ProjectError('closed', 'Project is not open');
@@ -185,7 +190,7 @@ export class ProjectService {
         if (request.uncommitted) writeFileSync(join(destination, 'uncommitted.json'), JSON.stringify({ status: 'uncommitted', ...request.uncommitted }, null, 2), { flag: 'wx' });
         try { writeFileSync(join(destination, 'workspace.json'), JSON.stringify(this.get(request.projectId).workspace.state(), null, 2), { flag: 'wx' }); } catch (error) { missing.push(`Workspace unreadable: ${String(error)}`); }
         try { await consistentBackup(this.get(request.projectId).db, join(destination, 'project.sqlite')); } catch (error) { missing.push(`SQLite backup failed: ${String(error)}`); }
-        writeFileSync(join(destination, 'report.json'), JSON.stringify({ project: p.info, missing, assets: 'Asset files remain in the original project; this is a data rescue export, not a complete project backup.' }, null, 2));
+        writeFileSync(join(destination, 'report.json'), JSON.stringify({ project: p.info, missing, saveFailures: [...p.failures.values()], assets: 'Asset files remain in the original project; this is a data rescue export, not a complete project backup.' }, null, 2));
         return { exportPath: destination };
       }
       case 'rescueRaw': {

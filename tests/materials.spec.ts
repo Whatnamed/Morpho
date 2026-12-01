@@ -41,6 +41,7 @@ test('PM-03 real files, frozen versions, protocol decoding and PDF worker in Win
  const db=new DatabaseSync(join(project.path,'.morpho/project.sqlite'));
  try{
  expect(db.prepare('SELECT count(*) n FROM instances').get()!.n).toBe(0);
+ expect(db.prepare("SELECT count(*) n FROM project_files WHERE path LIKE '.morpho/%'").get()!.n).toBe(0);
  const image=assets[0],pdf=assets[1];
  const metadata=await request({type:'read',projectId,source:{kind:'asset',id:image.id},start:1,count:1});expect(metadata.metadata).toMatchObject({width:4000,height:6000});
  const decode=async(url:string)=>page.evaluate(async u=>{const img=new Image();img.crossOrigin='anonymous';img.src=u;await img.decode();return [img.naturalWidth,img.naturalHeight];},url);
@@ -51,7 +52,7 @@ test('PM-03 real files, frozen versions, protocol decoding and PDF worker in Win
  await expect(page.getByRole('img',{name:'资料原图',exact:true})).toBeVisible();
  await expect.poll(()=>page.getByRole('img',{name:'资料原图',exact:true}).evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBe(4000);
  await page.getByRole('img',{name:'资料缩略图',exact:true}).screenshot({path:info.outputPath('thumbnail.png')});
- const caches=await readdir(join(project.path,'.morpho/cache'));expect(caches).toHaveLength(2);const cache=join(project.path,'.morpho/cache',`${image.sha256}-thumb-1.png`),mtime=(await stat(cache)).mtimeMs;
+ const caches=await readdir(join(project.path,'.morpho/cache'));expect(caches).toHaveLength(1);const cache=join(project.path,'.morpho/cache',`${image.sha256}-thumb-1.png`),mtime=(await stat(cache)).mtimeMs;
  await decode(`morpho-asset://thumb/${projectId}/${image.id}`);expect((await stat(cache)).mtimeMs).toBe(mtime);await rm(cache);await decode(`morpho-asset://thumb/${projectId}/${image.id}`);
  const pages=await request({type:'read',projectId,source:{kind:'asset',id:pdf.id},start:2,count:1});expect(pages).toMatchObject({metadata:{pages:3},start:2,end:2,truncated:true});expect(pages.parts![0].text).toContain('Second distinct page');
  expect(await page.evaluate(async u=>(await fetch(u)).status,`morpho-asset://original/${randomUUID()}/${image.id}`)).toBe(403);
@@ -83,5 +84,52 @@ test('PM-03 real files, frozen versions, protocol decoding and PDF worker in Win
  await mkdir(info.outputDir,{recursive:true});await writeFile(info.outputPath('material-evidence.json'),JSON.stringify(evidence,null,2));
  await info.attach('material-evidence',{path:info.outputPath('material-evidence.json'),contentType:'application/json'});
  console.log('PM-03 material evidence',JSON.stringify(evidence));
+ }finally{await app.close();await rm(profile,{recursive:true,force:true});}
+});
+
+test('PM-03 review: real internal aliases, partial imports and persistent save rescue feedback',async({},info)=>{
+ test.skip(info.project.name==='dev','Uses an isolated built/packaged desktop');
+ const profile=await mkdtemp(join(tmpdir(),'morpho-review-')),packaged=info.project.name==='packaged';
+ const app=await electron.launch({...(packaged?{executablePath:join(process.cwd(),'dist/win-unpacked/Morpho.exe')}:{}),args:[...(packaged?[]:['.']),`--user-data-dir=${profile}`],env:{...process.env,MORPHO_DATA_DIRECTORY:join(profile,'catalog'),ELECTRON_RENDERER_URL:''}});
+ try{
+ const page=await app.firstWindow();await expect(page.getByRole('status')).toHaveAttribute('data-status','ready');
+ const select=async(paths:string[])=>app.evaluate(({dialog},filePaths)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths});},paths);
+ await select([profile]);await page.getByLabel('项目名称',{exact:true}).fill('Review');await page.getByRole('button',{name:'选择父目录并新建'}).click();
+ const listed=await page.evaluate(()=>window.morpho.project({type:'list'}));if(!listed.ok)throw Error(listed.error.message);const p=listed.value.opened![0],projectId=p.id;
+ await writeFile(join(p.path,'visible.md'),'# Ordinary before link');
+ const scan=await page.evaluate(id=>window.morpho.asset({type:'scan',projectId:id}),projectId);if(!scan.ok)throw Error(scan.error);const staleId=scan.value.files![0].id;
+ await page.getByRole('button',{name:'关闭项目',exact:true}).click();await expect(page.getByRole('button',{name:'关闭项目',exact:true})).toHaveCount(0);
+ const {rename}=await import('node:fs/promises');await rename(join(p.path,'.morpho'),join(p.path,'store'));await symlink(join(p.path,'store'),join(p.path,'.morpho'),'junction');
+ await rename(join(p.path,'store/project.sqlite'),join(p.path,'database.sqlite'));await symlink(join(p.path,'database.sqlite'),join(p.path,'store/project.sqlite'),'file');
+ await mkdir(join(p.path,'store/cache'),{recursive:true});await writeFile(join(p.path,'store/cache/private.md'),'# Internal secret');
+ await rm(join(p.path,'visible.md'));await symlink(join(p.path,'database.sqlite'),join(p.path,'visible.md'),'file');
+ await page.getByRole('button',{name:'Review',exact:true}).click();await expect(page.getByRole('button',{name:'关闭项目',exact:true})).toBeVisible();
+ const safe=await page.evaluate(id=>window.morpho.asset({type:'scan',projectId:id}),projectId);expect(safe).toMatchObject({ok:true});if(safe.ok)expect(safe.value.files!.filter(f=>f.status!=='missing')).toEqual([]);
+ expect(await page.evaluate(async u=>(await fetch(u)).status,`morpho-asset://file-original/${projectId}/${staleId}`)).toBe(403);
+ const db=new DatabaseSync(join(p.path,'database.sqlite'));
+ try{
+ // An already indexed ID from the reviewed schema must be checked again at read time.
+ const internalId=randomUUID();db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,NULL)').run(internalId,'store/cache/private.md','private.md','md',17,0,'available');
+ expect(await page.evaluate(async u=>(await fetch(u)).status,`morpho-asset://file-original/${projectId}/${internalId}`)).toBe(403);
+ const good=join(profile,'good.md'),bad=join(profile,'bad.jpg');await writeFile(good,'# Imported actual text');await writeFile(bad,'invalid image bytes');
+ await select([good,bad]);await page.getByRole('button',{name:'导入资料',exact:true}).click();
+ await expect(page.getByRole('list',{name:'导入结果'})).toContainText('导入成功：sources/good.md');await expect(page.getByRole('list',{name:'导入结果'})).toContainText('导入失败：');
+ await page.getByRole('button',{name:'刷新文件',exact:true}).click();await expect(page.getByRole('list',{name:'导入结果'})).toContainText('导入失败：');
+ const count=db.prepare('SELECT count(*) n FROM assets').get()!.n;
+ db.exec("CREATE TRIGGER fail_index BEFORE INSERT ON project_files BEGIN SELECT RAISE(FAIL,'real index save failure'); END");
+ await select([good]);await page.getByRole('button',{name:'导入资料',exact:true}).click();
+ await expect(page.getByTestId('save-failure')).toContainText('real index save failure');
+ await expect(page.getByRole('list',{name:'导入结果'})).toContainText('文件已发布到 sources/good (1).md');
+ expect(db.prepare('SELECT count(*) n FROM assets').get()!.n).toBe(count);expect(await readFile(join(p.path,'sources/good (1).md'),'utf8')).toBe('# Imported actual text');
+ db.exec('DROP TRIGGER fail_index');await page.getByRole('button',{name:'刷新文件',exact:true}).click();await expect(page.getByTestId('save-failure')).toBeVisible();
+ await select([profile]);await page.getByRole('button',{name:'抢救导出',exact:true}).click();await expect(page.getByTestId('project-message')).toContainText('已导出可抢救数据：');
+ const exportPath=(await page.getByTestId('project-message').textContent())!.replace('已导出可抢救数据：','');
+ expect(JSON.parse(await readFile(join(exportPath,'report.json'),'utf8')).saveFailures.join('\n')).toContain('sources/good (1).md');
+ // Unrelated scan failure must not affect a committed GUI import result.
+ const outside=join(profile,'outside');await mkdir(outside);await symlink(outside,join(p.path,'escape'),'junction');
+ await select([good]);await page.getByRole('button',{name:'导入资料',exact:true}).click();await expect(page.getByRole('list',{name:'导入结果'})).toContainText('导入成功：sources/good (2).md');
+ await expect(page.getByTestId('save-failure')).toContainText('real index save failure');expect(db.prepare('SELECT count(*) n FROM assets').get()!.n).toBe(Number(count)+1);
+ await page.screenshot({path:info.outputPath('review-import-feedback.png'),fullPage:true});
+ }finally{db.close();}
  }finally{await app.close();await rm(profile,{recursive:true,force:true});}
 });

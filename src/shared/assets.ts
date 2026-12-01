@@ -21,5 +21,5 @@ export type AssetRequest = z.infer<typeof AssetRequest>;
 export const Metadata = z.strictObject({ mime: z.string(), width: z.number().optional(), height: z.number().optional(), pages: z.number().optional() });
 export const AssetValue = z.strictObject({ files: z.array(ProjectFile).optional(), file: ProjectFile.optional(), asset: Asset.optional(), source: Source.optional(), metadata: Metadata.optional(), path: z.string().optional(), total: z.number().optional(), start: z.number().optional(), end: z.number().optional(), truncated: z.boolean().optional(), parts: z.array(z.strictObject({ position: z.number(), text: z.string(), noText: z.boolean().optional() })).optional() });
 export type AssetValue = z.infer<typeof AssetValue>;
-export const AssetResult = z.discriminatedUnion('ok', [z.strictObject({ ok: z.literal(true), value: AssetValue }), z.strictObject({ ok: z.literal(false), error: z.string() })]);
+export const AssetResult = z.discriminatedUnion('ok', [z.strictObject({ ok: z.literal(true), value: AssetValue }), z.strictObject({ ok: z.literal(false), error: z.string(), saveFailed: z.boolean().optional(), publishedPath: z.string().optional() })]);
 export type AssetResult = z.infer<typeof AssetResult>;
