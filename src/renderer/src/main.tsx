@@ -182,12 +182,12 @@ function App() {
 
   const rescueProject = useCallback(async (projectId: string) => {
     const commands = pending.filter(item => item.projectId === projectId).map(item => item.command);
-    const ui = sessionsRef.current[projectId];
-    const draft: Content = ui?.editing
-      ? { version: 1, title: ui.editing.title, text: ui.editing.text }
-      : { version: 1, title: ui?.unsavedChat?.draft.text ? '问 AI 草稿' : '', text: ui?.unsavedChat?.draft.text ?? '' };
     await chooseDirectory(async directory => {
-      await runHomeRequest({ type: 'rescue', projectId, directory, uncommitted: { commands, draft } });
+      const ui = sessionsRef.current[projectId];
+      const draft: Content = { version: 1, title: ui?.editing?.title ?? '', text: ui?.editing?.text ?? '' };
+      await runHomeRequest({ type: 'rescue', projectId, directory, uncommitted: {
+        commands, draft, chatDraft: ui?.unsavedChat ?? undefined
+      } });
     });
   }, [pending, chooseDirectory, runHomeRequest]);
 

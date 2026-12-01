@@ -617,13 +617,22 @@ test('PM-04 review fixes: fixed-revision read-only, close failure & per-project 
       await expect(page.getByTestId('project-workbench')).toContainText('ReviewA');
       await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveValue('Draft based on stale rowVersion');
 
-      // Rescue export captures ReviewA's retained uncommitted draft
+      // Export both unsaved drafts even when the chat draft cannot pass normal save validation.
+      const sessionId = await page.getByLabel('当前会话').inputValue();
+      const aiDraft = 'ReviewA retained AI draft ' + 'x'.repeat(64000);
+      await page.getByLabel('问 AI 输入', { exact: true }).fill(aiDraft);
+      await expect(page.getByRole('alert').filter({ hasText: '64000' })).toBeVisible();
       await selectDialog([profile]);
       await page.getByRole('button', { name: '抢救导出', exact: true }).click();
       await expect(page.getByTestId('project-message')).toContainText('已导出可抢救数据：');
       const rescueDir = (await page.getByTestId('project-message').textContent())!.replace('已导出可抢救数据：', '');
       const uncommitted = JSON.parse(await readFile(join(rescueDir, 'uncommitted.json'), 'utf8'));
       expect(uncommitted.draft.text).toBe('Draft based on stale rowVersion');
+      expect(uncommitted.chatDraft).toEqual({ sessionId, draft: {
+        text: aiDraft,
+        refs: [expect.objectContaining({ objectId: objId, instanceId: headInstId, kind: 'topic', revisionId: expect.any(String) })]
+      } });
+      await page.getByLabel('问 AI 输入', { exact: true }).fill('ReviewA retained AI draft');
 
       // Release SQLite reader transaction -> real close now succeeds and removes ReviewA from opened
       dbA.exec('COMMIT');

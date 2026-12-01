@@ -315,8 +315,25 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
       await button('撤销').click();await expect.poll(x).toBe(120);await button('重做').click();await expect.poll(x).toBe(310);
       await button('撤销').click();await button('撤销').click();await expect(node).toContainText('Workbench topic');await button('重做').click();await expect(node).toContainText('Edited by Agent');
     } finally {db.close();}
+    fixture.tool('create_topic',{title:'Committed before Stop',text:'keep this',x:450,y:120});
     fixture.setMode('hang');await input.fill('Stop this stream');await button('发送').click();await expect(page.getByTestId('chat-live')).toContainText('fixture');
+    const invalidDraft='Unsent while running ' + 'x'.repeat(64000);
+    await input.fill(invalidDraft);
+    await expect(page.getByRole('alert').filter({hasText:'64000'})).toBeVisible();
+    const stoppedRequestCount=fixture.requests.length, closed=fixture.closed;
     await button('停止').click();await expect(history).toContainText('已停止');
+    await expect.poll(()=>fixture.closed).toBe(closed+1);
+    await expect(input).toHaveValue(invalidDraft);
+    await expect(page.getByTestId('canvas-node').filter({hasText:'Committed before Stop'})).toBeVisible();
+    expect(fixture.requests).toHaveLength(stoppedRequestCount);
+    await input.fill('');
+    fixture.setMode('length');fixture.setUsage({input_tokens:12,output_tokens:1024,total_tokens:1036});
+    await input.fill('A short output limit test');await button('发送').click();
+    const truncated=history.locator('section').filter({hasText:'A short output limit test'});
+    await expect(truncated).toContainText('fixture cut off at');
+    await expect(truncated).toContainText('服务商用量 · 输入 12 / 输出 1024');
+    await expect(truncated).toContainText('失败 length · 已达到模型输出 Token 上限');
+    await expect(truncated).not.toContainText('已完成');
     await current.selectOption(second);await expect(input).toHaveValue('unsent independent draft');
     await button('关闭项目').click();await expect(page.getByTestId('home-view')).toBeVisible();await button('Agent Studio').click();
     await page.getByRole('button',{name:/^问 AI \(/}).click();await expect(current).toHaveValue(second);await expect(input).toHaveValue('unsent independent draft');

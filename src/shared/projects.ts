@@ -4,6 +4,17 @@ export const Id = z.uuid();
 const Version = z.number().int().positive();
 export const Content = z.strictObject({ version: z.literal(1), title: z.string().max(1000), text: z.string().max(1_000_000), url: z.url().optional() });
 export const ObjectKind = z.enum(['image', 'document', 'topic', 'link', 'deliverable']);
+export const ExplicitAiRef = z.strictObject({
+  key: z.string().max(200),
+  objectId: Id,
+  instanceId: Id.optional(),
+  kind: ObjectKind,
+  title: z.string().max(1000),
+  revisionId: Id,
+  isFixedRevision: z.boolean(),
+  assetId: Id.optional(),
+  fileId: Id.optional()
+});
 export const Asset = z.strictObject({ id: Id, path: z.string().min(1), ownership: z.enum(['user_file', 'morpho_output', 'snapshot', 'internal']), mime: z.string().min(1), bytes: z.number().int().nonnegative(), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
 export const AssetRef = z.strictObject({ assetId: Id, role: z.string().min(1).max(100) });
 export const FileRef = z.strictObject({ fileId: Id, role: z.string().min(1).max(100) });
@@ -92,7 +103,15 @@ export const WorkspaceCommand = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('undo'), token: Id.optional() }),
   z.strictObject({ type: z.literal('redo') })
 ]);
-export const Uncommitted = z.strictObject({ commands: z.array(WorkspaceCommand), draft: Content });
+export const Uncommitted = z.strictObject({
+  commands: z.array(WorkspaceCommand),
+  draft: Content,
+  chatDraft: z.strictObject({
+    sessionId: Id,
+    // Rescue also accepts drafts that exceeded normal draft-save limits.
+    draft: z.strictObject({ text: z.string(), refs: z.array(ExplicitAiRef) })
+  }).optional()
+});
 export const ProjectInfo = z.strictObject({ id: Id, name: z.string(), path: z.string(), schemaVersion: Version, saveError: z.string().nullable() });
 export const CatalogItem = z.strictObject({ id: Id, name: z.string(), path: z.string(), lastOpened: z.string(), availability: z.enum(['available', 'missing', 'unavailable']) });
 export const Change = z.strictObject({ projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id) });

@@ -215,7 +215,7 @@ export function AskAiPanel({
             >
               补充
             </button>
-            <button disabled={busy} onClick={() => void action({ ...id, type: 'stop', runId: run.id })}>
+            <button onClick={() => void action({ ...id, type: 'stop', runId: run.id })}>
               停止
             </button>
           </>

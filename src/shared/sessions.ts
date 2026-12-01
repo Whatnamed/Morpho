@@ -1,18 +1,8 @@
 import { z } from 'zod';
-import { Id, ObjectKind } from './projects';
+import { ExplicitAiRef, Id } from './projects';
 import { Thinking, UsageReport } from './model-config';
 
-export const ExplicitAiRef = z.strictObject({
-  key: z.string().max(200),
-  objectId: Id,
-  instanceId: Id.optional(),
-  kind: ObjectKind,
-  title: z.string().max(1000),
-  revisionId: Id,
-  isFixedRevision: z.boolean(),
-  assetId: Id.optional(),
-  fileId: Id.optional()
-});
+export { ExplicitAiRef };
 export type ExplicitAiRef = z.infer<typeof ExplicitAiRef>;
 export const ChatDraft = z.strictObject({ text: z.string().max(64000), refs: z.array(ExplicitAiRef).max(24) });
 export type ChatDraft = z.infer<typeof ChatDraft>;

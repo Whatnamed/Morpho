@@ -108,6 +108,15 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
     };
   }, [projectId, call, refresh, flush]);
   const action = async (request: SessionRequest) => {
+    if (request.type === 'stop') {
+      try {
+        await call(request);
+        if (selected.current === request.sessionId) await refresh(request.sessionId);
+      } catch (e) {
+        setError(String(e));
+      }
+      return;
+    }
     if (locked.current) return;
     locked.current = true;
     setBusy(true);
