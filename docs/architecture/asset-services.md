@@ -7,12 +7,13 @@ PM-03 的当前实现；待网页端复审。项目与领域命令见 [项目服
 - `AssetService(ProjectService)` 位于 `src/backend/assets/service.ts`，业务无 Electron 依赖，PDF 使用 Node worker_threads；Main 只负责系统选择和流式协议响应。
 - 生产 Schema 2 通过顺序迁移从 accepted PM-02 Schema 1 增加 `project_files` 和 `asset_metadata`。这是加表迁移，不改原对象、修订、引用或布局；沿用 PM-02 不可逆迁移的一致备份机制，本次可逆加表不产生无意义备份。
 - ProjectFile：稳定 `id`、POSIX `path`、`name/type/bytes/mtime/status/assetId`。目录扫描不创建内容对象、修订或摆放。按路径保留身份、缺失记录和已有绑定；资源查询用 `scan`，失败返回错误，不以空目录冒充成功。
-- Asset 沿用原合同 `{id,path,ownership,mime,bytes,sha256}`；尺寸、PDF 页数及登记时的文件状态在 `asset_metadata`，不可变资产和元数据在同一领域事务提交。
+- Asset 沿用原合同 `{id,path,ownership,mime,bytes,sha256}`；尺寸、PDF 页数及登记时的文件状态在 `asset_metadata`，不可变资产、元数据与本次公开文件索引/assetId 绑定在同一领域事务提交；snapshot 不登记普通 ProjectFile。
+- 普通目录扫描与每次按 ID 读取均排除实际数据库/sidecar、入口及内部存储（包括 `.morpho` 或数据库合法项目内重定向后的实际路径别名）；旧索引中的受保护 ID 也拒读。冻结引用保存项目相对临时路径，读取、释放及关闭清理重新执行项目边界检查，越界不读取/删除。
 - 普通目录扫描排除入口和内部文件；路径输入和 realpath 都核对项目边界。越界 symlink/junction 拒绝；不跟随目录链接递归，以免目录循环。合法根目录大小写别名仍由 ProjectService 处理。
 
 ## 正式调用入口
 
-`src/shared/assets.ts` 定义 Zod 合同与 TS 类型。`request(AssetRequest)` 返回 `{ok:true,value}` 或 `{ok:false,error:string}`；错误内容保留实际解析、缺失、变化、关闭及 I/O 原因。
+`src/shared/assets.ts` 定义 Zod 合同与 TS 类型。`request(AssetRequest)` 返回 `{ok:true,value}` 或 `{ok:false,error:string,saveFailed?,publishedPath?}`；错误内容保留实际解析、缺失、变化、关闭及 I/O 原因。
 
 `Source={kind:'file'|'asset'|'frozen',id:UUID}`；ID 始终在当前 projectId 下解析，不接受 Renderer 自由路径。
 
@@ -35,8 +36,8 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 1. 从实际文件句柄分块读取到同卷 `.morpho/tmp/<uuid>`，复制时计算 SHA-256；前后核对大小、mtime、ctime 和文件身份。
 2. 完成实际格式/尺寸校验，flush/close。
 3. NTFS hard link 原子发布完整文件到唯一可读名称；重名加编号，绝不覆盖。移除本次临时链接。
-4. 回查项目仍是同一打开实例；通过 Workspace 的 batch asset action 短事务提交资产及元数据，COMMIT 后通知。
-5. 更新普通文件索引与 assetId 绑定，返回真实身份。失败反馈错误；DB 失败允许已发布但未引用文件留存，不做后台 GC。
+4. 回查项目仍是同一打开实例；通过 Workspace 的 batch asset action 短事务提交资产、元数据及公开文件索引/assetId 绑定，保留已有文件身份；COMMIT 后通知并返回同一提交结果。内部 snapshot 不创建 ProjectFile。
+5. 发布不触发全项目扫描；独立补扫失败不改变已提交发布结果。DB 失败整笔回滚，返回 saveFailed 与实际 publishedPath，明确文件已发布但未登记；保留未引用文件，不做后台 GC。
 
 准备凭据只在后端内存传给共享领域命令，避免同一已准备文件重复全量哈希；Renderer 没有跳过核验的合同。其他既有 asset action 仍验证真实路径、大小和哈希，改为固定大小分块读取以免整文件驻留。
 
@@ -44,9 +45,10 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 
 ## 阅读与稳定输入（PM-06 / PM-07）
 
-- 普通文件直接按当前磁盘读取，不建立永久快照。
+- 普通文件直接按当前磁盘读取，不建立永久快照。有效 ProjectFile.assetId 绑定经真实路径及资产状态核验后可复用；未变化的 Morpho 产物经 file/asset 两种身份 freeze/persist 均直接返回该资产。外部改写后普通文件读取当前字节，固定资产拒绝错误版本。
 - 显式 freeze 从稳定句柄复制到 `.morpho/tmp`；冻结后原文件修改不改变本次内容。调用者在完成/取消后 release；正常关闭项目或退出清理已知冻结。崩溃遗留文件不自动清扫，重连也不复用旧冻结身份。
 - persist 将选定稳定输入发布为 `.morpho/snapshots/<assetId>/<原名>`；同内容且仍有效的 snapshot 复用。已丢失的旧字节报错，不伪造恢复。
+- 针对固定资产进行复制时，stableCopy 计算的实际 SHA-256 必须匹配预期资产版本，freeze 和 persist 都验证，不另行重复哈希。
 - 固定资产读取使用大小、mtime/ctime 检测；状态异常或旧 Schema 无状态时针对性流式核验 SHA-256，匹配后进程内复用核验状态；不在每次普通读取全量哈希。
 - 图片 metadata 给出有效方向下宽高；实际像素通过受限协议/后端 resolve 读取。read 不把文字描述当图像，不做模型编码。
 - PDF 原页文本与栅格化用 pdfjs-dist 6.5.438；`parts.position` 为真实页码，`noText:true` 明确无文字层。按范围返回原文，总文本预算 64,000 字符，返回 truncated；超出页数报错。PDF 解析、加密错误保留实际原因。扫描页用 @napi-rs/canvas 1.2.1 实际栅格化，1.5 倍页面尺寸，缓存可重建，无 OCR。
@@ -61,3 +63,5 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 - 缩略图和页图缓存绑定资产哈希或普通文件路径与真实状态；临时生成后原子发布，检查生成期间源未变化。并发生成不会暴露半个缓存文件；删除缓存可重建。
 - 资料请求不进入 ProjectService 的串行链，PDF 专用 worker 不占 SQLite 事务；Main 资料请求上限 300 秒，PDF worker 240 秒。超时不自动重放写入，调用者应查询实际状态。普通小请求维持原有 5 秒超时。
 - 当前真实 UI 仅为临时资料操作入口：打开/回焦扫描、显式刷新、导入、按范围读取、原图/缩略图/PDF 页、冻结和固化。完整资源面板、画布、正式阅读器、Agent、ImageService 仍归后续任务。
+
+发布登记失败会记录到 ProjectService 现有进程内 saveError/failures，独立成功操作不清除；rescue 的 report.json.saveFailures 保留全部失败说明和未引用已发布路径，文件仍在原项目。真实 UI 逐项保留本次打开期间各批导入成败，刷新不清除；保存失败复用已有持续告警及抢救导出入口。超时/断连显示结果未确认，不自动重放导入。

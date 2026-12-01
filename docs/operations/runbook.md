@@ -122,3 +122,14 @@ Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 �
 `tests/material-fixtures.ts` 生成真实编码文件：24MP JPEG、3 页 PDF（第 3 页为嵌入扫描图片）和分段 Markdown；不提交高清二进制。`tests/materials.spec.ts` 在发布 IPC 和真实工作台 session 验证；对话框选择和 SQLite 故障只在测试侧控制，没有生产故障 API。每次 E2E 附加 material-evidence JSON；CI 的 desktop-test-results 保留实际结果。迁移 SQL fixture 来自 accepted PM-02，不用新版 Schema 冒充旧项目。
 
 未验证 macOS/APFS、断电耐久或设计语义质量；扫描页提供真实像素，没有 OCR。完整资源面板、画布、Agent Runtime、ImageService 和正式阅读器按原计划留待对应任务。
+
+### PM-03 网页端复审定点修复
+
+复审起点 `7e09ddf` / Windows CI 46567406777 的主体证据保留；本轮只修复四项问题，仍待网页端复审。
+
+- 发布时将公开文件索引与 assetId 绑定纳入同一 Workspace 短事务，不再补扫全项目；真实索引 trigger 或 COMMIT 失败时资产/metadata/索引一起回滚，没有成功事件，已发布未引用文件留存并明确报告。snapshot 不登记普通文件。
+- 复用实际 DB/sidecar 与内部目录 realpath 检查，合法 `.morpho→store`、`project.sqlite→database.sqlite` 布局仍可打开；真实文件 ID（包括旧索引）不能读取保护数据。临时冻结读取、释放和关闭清理重新检查项目边界。
+- file 身份识别有效资产绑定；未改变的 Morpho 产物 freeze/persist 直接复用，普通文件外部变化后仍读当前内容，固定资产拒读错误版本；复制时比对 stableCopy 已计算的 SHA-256。
+- 真实导入 UI 逐项保留成功/失败结果和文件名，刷新不清掉失败。发布后 DB 失败进入原有持续保存告警与抢救出口；report.json.saveFailures 包含未登记的已发布路径。未知结果不自动重试。
+
+新增 6 项真实文件/SQLite/Windows 路径单测（共 45 项），覆盖无关越界目录不影响发布、索引写入回滚/通知/抢救、生成文件身份复用、固定资产校验后真实字节变化、合法内部别名与旧 ID、冻结读取/释放/关闭清理拒绝越界。新增 built/packaged Electron 操作用例，以真实对话框入口、实际 SQLite trigger、真实 junction/file symlink 验证部分成功、刷新后保留失败、持续告警、抢救导出及 file-original 协议拒读。既有 PDF/高清图片链路继续运行；单宿主 E2E 现为 6 项。

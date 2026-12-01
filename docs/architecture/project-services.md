@@ -58,7 +58,7 @@ workspace 返回真实对象、修订、资产与实例，revision 按 revisionI
 
 PM-03 完成临时文件、flush/close、格式检查及唯一最终路径发布后，调用同一 batch 的 asset/create/edit 提交资产与引用，不直接写 SQL。
 
-Asset 为 `{id,path,ownership,mime,bytes,sha256}`；ownership 为 `user_file/morpho_output/snapshot/internal`。服务在事务前验证实际文件、大小、SHA-256、路径及 realpath 不越界；对输入路径和解析后的实际路径均排除 `.morpho/tmp`、DB/sidecar，Windows 比较忽略大小写，内部链接别名不能绕过。DB 引用仍在同步短事务中提交，失败最多保留尚未引用的已发布文件，不删除共享文件。
+Asset 为 `{id,path,ownership,mime,bytes,sha256}`；ownership 为 `user_file/morpho_output/snapshot/internal`。服务在事务前验证实际文件、大小、SHA-256、路径及 realpath 不越界；对输入路径和解析后的实际路径均排除 `.morpho/tmp`、DB/sidecar，Windows 比较忽略大小写，内部链接别名不能绕过。DB 引用仍在同步短事务中提交，失败最多保留尚未引用的已发布文件，不删除共享文件。PM-03 发布准备凭据同时携带本次 ProjectFile，Workspace 在同一短事务写入资产、元数据及公开文件索引/绑定，COMMIT 后才通知；snapshot 不进入普通文件索引，不以全项目扫描作为发布收尾。
 
 修订 assets 为 `[{assetId,role}]`，inputs 为 `[{revisionId,purpose,intent}]`，intent 支持 `directed_edit/variation/derived_from/cropped_from/sourced_from`。引用须已存在或在 batch 前序 action 建立。普通 copy 共享不可变字节，副本编辑单独追加修订。
 
@@ -70,4 +70,4 @@ Renderer 使用 `window.morpho.project/chooseDirectory/onProjectChange`。Main �
 
 真实存储错误返回 storage，保留打开项目的 saveError。Renderer 在内存逐项保留未保存命令；无关成功操作不清除它们或保存告警。用户明确重试时发送原 command 和 `retry:true`，只有该命令成功才清除对应失败；`discardFailedCommand(projectId,command)` 是明确放弃该未保存操作，仅清除相应进程内失败状态，不撤回已提交数据。两端均无持久化队列或自动重放。断开/超时报告请求未确认，重连查询实际状态。
 
-rescue(projectId,directory,uncommitted?) 写入唯一新目录，包含可读 workspace.json、一致 SQLite 副本及 report.json；读取/备份失败列入 missing。可选 uncommitted 为 `{commands:WorkspaceCommand[],draft:Content}`，另写 uncommitted.json 并明确标记 `status:'uncommitted'`，不执行命令、不混入已提交事实。当前 UI 传入该项目全部未解决命令及编辑框草稿，即使内部路径拒绝访问，也可导出未提交数据并列出不可读内容。资产仍在原项目，此出口不是完整项目备份。rescueRaw(path,directory) 仅对未打开目录导出原始 DB/WAL/SHM 与说明，先核对全部源路径，越界则拒绝，保留原库。ZIP、恢复和独立项目复制由 PM-22 实施。
+rescue(projectId,directory,uncommitted?) 写入唯一新目录，包含可读 workspace.json、一致 SQLite 副本及 report.json；读取/备份失败列入 missing。可选 uncommitted 为 `{commands:WorkspaceCommand[],draft:Content}`，另写 uncommitted.json 并明确标记 `status:'uncommitted'`，不执行命令、不混入已提交事实。PM-03 的发布后登记失败也进入同一进程内 saveError/failures；report.json.saveFailures 列出各项失败及已发布未登记路径，无关成功命令不会清除这些失败。当前 UI 传入该项目全部未解决命令及编辑框草稿，即使内部路径拒绝访问，也可导出未提交数据并列出不可读内容。资产仍在原项目，此出口不是完整项目备份。rescueRaw(path,directory) 仅对未打开目录导出原始 DB/WAL/SHM 与说明，先核对全部源路径，越界则拒绝，保留原库。ZIP、恢复和独立项目复制由 PM-22 实施。

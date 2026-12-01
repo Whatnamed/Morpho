@@ -80,7 +80,7 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **完成标准**：WAL/FULL/外键、单 head 与布局/内容独立版本成立；并发冲突整笔回滚，Undo 不覆盖新工作；损坏库不覆盖、较新 Schema 拒写，目录搬迁/重复打开可辨认；保存失败有持续告警及可用数据抢救出口。
 
 ### PM-03｜资产管线与真实资料读取底座 — 待网页端复审
-- **实施/证据**：分支 `codex/pm-03-asset-pipeline`，实现 `625d54a`（[Windows CI](https://github.com/Whatnamed/Morpho/actions/runs/46567336544)），起点 main `f650963`（含 PM-02 accepted `8791b0f`）；[实际服务接口](../architecture/asset-services.md)、[Windows 验收记录](runbook.md#pm-03-资产与资料验证)。未合入 main。
+- **实施/证据**：分支 `codex/pm-03-asset-pipeline`，实现 `625d54a`（[Windows CI](https://github.com/Whatnamed/Morpho/actions/runs/46567336544)），起点 main `f650963`（含 PM-02 accepted `8791b0f`）；[实际服务接口](../architecture/asset-services.md)、[Windows 验收记录](runbook.md#pm-03-资产与资料验证)。未合入 main。网页端复审保留主体实现，本轮四项定点修复及新增回归见运行手册，状态仍为待复审。
 - **目标/范围**：普通目录扫描、外部导入到 `sources/`、相对路径、先文件后 DB、按需缩略图/原图协议；显式发送的临时冻结与必要永久快照；PDF 原页文本/扫描页栅格化、Markdown 实际段落读取及来源范围。
 - **主要依赖**：PM-01/02；为 Runtime、阅读器和图像服务提供同一读取/发布入口。
 - **完成标准**：真实图片/PDF 在打包宿主可读；路径穿越/junction 越界被拒；外部改写不改变冻结输入；读取大文件不阻塞 UI、不经 Base64 IPC 整体复制；磁盘满/权限失败不留下悬空 DB 引用。
