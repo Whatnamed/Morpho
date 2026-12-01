@@ -1,9 +1,24 @@
-import type { ProjectFile } from '../../shared/assets';
+import { Metadata, type ProjectFile } from '../../shared/assets';
 import { randomUUID, createHash } from 'node:crypto';
 import { openSync, readSync, closeSync, statSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { Asset, CanvasInstance, Revision, WorkspaceObject, WorkspaceCommand, type WorkspaceAction, type Change, type Workspace as WorkspaceState } from '../../shared/projects';
+import {
+  Asset,
+  CanvasAssetSummary,
+  CanvasFileSummary,
+  CanvasInstance,
+  CanvasNodeProjection,
+  CanvasProjection,
+  CanvasViewState,
+  Revision,
+  WorkspaceCommand,
+  WorkspaceContentSummary,
+  WorkspaceObject,
+  type Change,
+  type WorkspaceAction,
+  type Workspace as WorkspaceState
+} from '../../shared/projects';
 import { ProjectError, transaction } from '../storage/database';
 import { pathKey, projectDatabaseFiles, projectPath, materialPath } from '../storage/project-paths';
 
@@ -41,7 +56,8 @@ export class WorkspaceService {
     if (!row) throw new ProjectError('invalid', `Revision not found: ${id}`);
     return Revision.parse({ ...row, content: JSON.parse(String(row.content)),
       assets: this.db.prepare('SELECT asset_id AS assetId,role FROM revision_assets WHERE revision_id=?').all(id),
-      inputs: this.db.prepare('SELECT input_id AS revisionId,purpose,intent FROM revision_inputs WHERE revision_id=?').all(id) });
+      inputs: this.db.prepare('SELECT input_id AS revisionId,purpose,intent FROM revision_inputs WHERE revision_id=?').all(id),
+      files: this.db.prepare('SELECT file_id AS fileId,role FROM revision_files WHERE revision_id=?').all(id) });
   }
   state(): WorkspaceState {
     this.assertOpen();
@@ -49,6 +65,103 @@ export class WorkspaceService {
       revisions: this.db.prepare('SELECT id FROM revisions').all().map(row => this.revision(String(row.id))),
       assets: this.db.prepare('SELECT * FROM assets').all().map(row => Asset.parse(row)),
       instances: this.db.prepare('SELECT id FROM instances').all().map(row => this.instance(String(row.id))) };
+  }
+  private assetSummary(assetId: string): CanvasAssetSummary | null {
+    const row = this.db.prepare('SELECT * FROM assets WHERE id=?').get(assetId);
+    if (!row) return null;
+    const asset = Asset.parse(row);
+    const metaRow = this.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(assetId);
+    const meta = metaRow ? Metadata.parse(JSON.parse(String(metaRow.metadata))) : undefined;
+    return CanvasAssetSummary.parse({
+      id: asset.id,
+      path: asset.path,
+      ownership: asset.ownership,
+      mime: meta?.mime ?? asset.mime,
+      ...(meta?.width !== undefined ? { width: meta.width } : {}),
+      ...(meta?.height !== undefined ? { height: meta.height } : {}),
+      ...(meta?.pages !== undefined ? { pages: meta.pages } : {})
+    });
+  }
+  private fileSummary(fileId: string): CanvasFileSummary | null {
+    const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM project_files WHERE id=?').get(fileId);
+    return row ? CanvasFileSummary.parse(row) : null;
+  }
+  private fileSummaryByAsset(assetId: string): CanvasFileSummary | null {
+    const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM project_files WHERE assetId=? LIMIT 1').get(assetId);
+    return row ? CanvasFileSummary.parse(row) : null;
+  }
+  viewState(): CanvasViewState | null {
+    this.assertOpen();
+    const row = this.db.prepare("SELECT value FROM view_settings WHERE key='canvas'").get();
+    return row ? CanvasViewState.parse(JSON.parse(String(row.value))) : null;
+  }
+  saveViewState(raw: CanvasViewState): CanvasViewState {
+    this.assertOpen();
+    const state = CanvasViewState.parse(raw);
+    transaction(this.db, () => {
+      this.db.prepare("INSERT INTO view_settings VALUES ('canvas',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at")
+        .run(JSON.stringify(state), new Date().toISOString());
+    });
+    return state;
+  }
+  canvas(): CanvasProjection {
+    this.assertOpen();
+    const activeObjects = this.db.prepare('SELECT id FROM objects WHERE active=1').all().map(row => this.object(String(row.id)));
+    const objectMap = new Map(activeObjects.map(o => [o.id, o]));
+    const activeInstances = this.db.prepare('SELECT id FROM instances WHERE removed=0').all()
+      .map(row => this.instance(String(row.id)))
+      .filter(inst => objectMap.has(inst.objectId))
+      .sort((a, b) => a.geometry.order - b.geometry.order);
+    const placedCounts = new Map<string, number>();
+    for (const inst of activeInstances) placedCounts.set(inst.objectId, (placedCounts.get(inst.objectId) ?? 0) + 1);
+    const resolveMedia = (rev: Revision, isFixed: boolean) => {
+      const primaryAsset = rev.assets[0] ? this.assetSummary(rev.assets[0].assetId) : null;
+      let primaryFile = !isFixed && rev.files[0] ? this.fileSummary(rev.files[0].fileId) : null;
+      if (!primaryFile && !isFixed && primaryAsset && primaryAsset.ownership === 'user_file') {
+        primaryFile = this.fileSummaryByAsset(primaryAsset.id);
+      }
+      return { primaryAsset, primaryFile };
+    };
+    const nodes = activeInstances.map(inst => {
+      const obj = objectMap.get(inst.objectId)!;
+      const revId = inst.fixedRevisionId ?? obj.headRevisionId;
+      const rev = this.revision(revId);
+      const { primaryAsset, primaryFile } = resolveMedia(rev, inst.fixedRevisionId !== null);
+      return CanvasNodeProjection.parse({
+        instanceId: inst.id,
+        objectId: obj.id,
+        kind: obj.kind,
+        objectRowVersion: obj.rowVersion,
+        instanceRowVersion: inst.rowVersion,
+        headRevisionId: obj.headRevisionId,
+        revisionId: rev.id,
+        fixedRevisionId: inst.fixedRevisionId,
+        geometry: inst.geometry,
+        content: rev.content,
+        assets: rev.assets,
+        inputs: rev.inputs,
+        files: rev.files,
+        primaryAsset,
+        primaryFile
+      });
+    });
+    const contents = activeObjects.map(obj => {
+      const rev = this.revision(obj.headRevisionId);
+      const { primaryAsset, primaryFile } = resolveMedia(rev, false);
+      return WorkspaceContentSummary.parse({
+        objectId: obj.id,
+        kind: obj.kind,
+        headRevisionId: obj.headRevisionId,
+        rowVersion: obj.rowVersion,
+        title: rev.content.title,
+        text: rev.content.text,
+        ...(rev.content.url !== undefined ? { url: rev.content.url } : {}),
+        placedCount: placedCounts.get(obj.id) ?? 0,
+        primaryAsset,
+        primaryFile
+      });
+    });
+    return CanvasProjection.parse({ nodes, contents, viewState: this.viewState() });
   }
   private expect(entity: Entity, version: number) {
     if (entity.rowVersion !== version) throw new ProjectError('conflict', '已有新版', version, entity);
@@ -64,13 +177,15 @@ export class WorkspaceService {
     const info = statSync(real);
     if (!info.isFile() || info.size !== asset.bytes || hashPublished(real) !== asset.sha256) throw new ProjectError('invalid', 'Asset is not fully published or has changed');
   }
-  private addRevision(id: string, objectId: string, content: Revision['content'], assets: Revision['assets'], inputs: Revision['inputs']) {
+  private addRevision(id: string, objectId: string, content: Revision['content'], assets: Revision['assets'], inputs: Revision['inputs'], files: Revision['files']) {
     if (this.db.prepare('SELECT id FROM revisions WHERE id=?').get(id)) throw new ProjectError('invalid', 'Revision ID already exists');
     for (const ref of assets) if (!this.db.prepare('SELECT id FROM assets WHERE id=?').get(ref.assetId)) throw new ProjectError('invalid', 'Unknown asset');
+    for (const ref of files) if (!this.db.prepare('SELECT id FROM project_files WHERE id=?').get(ref.fileId)) throw new ProjectError('invalid', 'Unknown project file');
     for (const ref of inputs) this.revision(ref.revisionId);
     this.db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(id, objectId, JSON.stringify(content));
     for (const ref of assets) this.db.prepare('INSERT INTO revision_assets VALUES (?,?,?)').run(id, ref.assetId, ref.role);
     for (const ref of inputs) this.db.prepare('INSERT INTO revision_inputs VALUES (?,?,?,?)').run(id, ref.revisionId, ref.purpose, ref.intent);
+    for (const ref of files) this.db.prepare('INSERT INTO revision_files VALUES (?,?,?)').run(id, ref.fileId, ref.role);
   }
   private write(entity: Entity, table: Saved['table'], expected: number) {
     const result = table === 'objects'
@@ -89,10 +204,10 @@ export class WorkspaceService {
     if (action.type === 'create' || action.type === 'copy') {
       if (this.db.prepare('SELECT id FROM objects WHERE id=?').get(action.objectId)) throw new ProjectError('invalid', 'Object ID already exists');
       const source = action.type === 'copy' ? this.revision(action.sourceRevisionId) : undefined;
-      const draft = action.type === 'create' ? action : { ...action, kind: this.object(source!.objectId).kind, content: source!.content, assets: source!.assets, inputs: [{ revisionId: source!.id, purpose: 'source', intent: 'derived_from' as const }] };
-      const { kind, content, assets, inputs } = draft;
+      const draft = action.type === 'create' ? action : { ...action, kind: this.object(source!.objectId).kind, content: source!.content, assets: source!.assets, inputs: [{ revisionId: source!.id, purpose: 'source', intent: 'derived_from' as const }], files: source!.files };
+      const { kind, content, assets, inputs, files } = draft;
       if (kind === 'link' && !content.url) throw new ProjectError('invalid', 'Link requires URL');
-      this.addRevision(action.revisionId, action.objectId, content, assets, inputs);
+      this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? []);
       this.db.prepare('INSERT INTO objects VALUES (?,?,?,1,1)').run(action.objectId, kind, action.revisionId);
       const after = this.object(action.objectId);
       changes.push({ table: 'objects', before: { ...after, active: false }, after, expected: 1 }); return;
@@ -100,7 +215,7 @@ export class WorkspaceService {
     if (action.type === 'edit') {
       const before = this.object(action.objectId); this.expect(before, action.expectedRowVersion);
       if (!before.active || (before.kind === 'link' && !action.content.url)) throw new ProjectError('invalid', 'Object is inactive or link URL is missing');
-      this.addRevision(action.revisionId, before.id, action.content, action.assets, action.inputs);
+      this.addRevision(action.revisionId, before.id, action.content, action.assets, action.inputs, action.files ?? []);
       this.write({ ...before, headRevisionId: action.revisionId }, 'objects', action.expectedRowVersion);
       changes.push({ table: 'objects', before, after: this.object(before.id), expected: before.rowVersion + 1 }); return;
     }

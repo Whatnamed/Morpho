@@ -1,10 +1,14 @@
-import { AssetRequest } from '../shared/assets';
+import { AssetRequest, type AssetResult } from '../shared/assets';
 import { z } from 'zod';
-import { app, BrowserWindow, dialog, ipcMain, protocol, session, net } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, session, shell, net } from 'electron';
+import { statSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
-import { assetStatus, isTrustedFrame } from './security';
-import { channels, ConnectionState, EmptyRequest, RuntimeInfo } from '../shared/contracts';
+import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame } from './security';
+import { channels, ConnectionState, EmptyRequest, PasteResult, RuntimeInfo } from '../shared/contracts';
 import { Change, ProjectRequest } from '../shared/projects';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'morpho-asset', privileges: {
@@ -48,7 +52,7 @@ if (!app.requestSingleInstanceLock()) {
       responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [csp] }
     }));
     window = new BrowserWindow({
-      width: 900, height: 600, title: 'Morpho', backgroundColor: '#f7f7f5',
+      width: 1280, height: 800, minWidth: 900, minHeight: 600, title: 'Morpho', backgroundColor: '#f7f7f5',
       webPreferences: {
         session: workbench, preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
         sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false
@@ -86,9 +90,64 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle(channels.importFiles, async (event, input: unknown) => {
       trusted(event); const projectId = z.uuid().parse(input);
       const selected = await dialog.showOpenDialog(window!, { properties:['openFile','multiSelections'], filters:[{name:'资料',extensions:['png','jpg','jpeg','webp','tiff','gif','avif','pdf','md']}] });
-      const results = [];
+      const results: AssetResult[] = [];
       for (const path of selected.canceled ? [] : selected.filePaths) results.push(await backend.asset({type:'import',projectId,path}));
       return results;
+    });
+    const DroppedImport = z.strictObject({ projectId: z.uuid(), paths: z.array(z.string().min(1)).min(1).max(50) });
+    ipcMain.handle(channels.importDropped, async (event, input: unknown) => {
+      trusted(event);
+      const { projectId, paths } = DroppedImport.parse(input);
+      const results: AssetResult[] = [];
+      for (const filePath of paths) {
+        if (!isSupportedMaterialExtension(filePath)) {
+          results.push({ ok: false, error: `${basename(filePath)}: 不支持的文件类型` });
+          continue;
+        }
+        if (!statSync(filePath, { throwIfNoEntry: false })?.isFile()) {
+          results.push({ ok: false, error: `${basename(filePath)}: 不是有效文件` });
+          continue;
+        }
+        results.push(await backend.asset({ type: 'import', projectId, path: filePath }));
+      }
+      return results;
+    });
+    ipcMain.handle(channels.pasteClipboard, async (event, input: unknown) => {
+      trusted(event);
+      const projectId = z.uuid().parse(input);
+      const items = await clipboard.read();
+      const supportedImageMimes: Record<string, string> = {
+        'image/png': '.png',
+        'image/jpeg': '.jpg',
+        'image/webp': '.webp',
+        'image/gif': '.gif',
+        'image/tiff': '.tiff',
+        'image/avif': '.avif'
+      };
+      for (const item of items) {
+        const mime = item.types.find(type => type in supportedImageMimes);
+        if (mime) {
+          const blob = await item.getType(mime);
+          if (blob instanceof Blob && blob.size > 0) {
+            const tempDir = await mkdtemp(join(tmpdir(), 'morpho-paste-'));
+            const tempPath = join(tempDir, `pasted-image${supportedImageMimes[mime]}`);
+            try {
+              await writeFile(tempPath, Buffer.from(await blob.arrayBuffer()));
+              const result = await backend.asset({ type: 'import', projectId, path: tempPath });
+              return PasteResult.parse({ kind: 'image', result });
+            } finally {
+              await rm(tempDir, { recursive: true, force: true });
+            }
+          }
+        }
+      }
+      return PasteResult.parse(classifyClipboardText(await clipboard.readText()));
+    });
+    ipcMain.handle(channels.openExternal, async (event, input: unknown) => {
+      trusted(event);
+      const raw = z.url().parse(input);
+      if (!isSafeExternalUrl(raw)) throw new Error('Only http(s) URLs are allowed');
+      await shell.openExternal(new URL(raw).href);
     });
     ipcMain.handle(channels.project, async (event, input: unknown) => {
       trusted(event);

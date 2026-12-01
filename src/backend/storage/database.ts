@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 2;
+export const schemaVersion = 3;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -26,7 +26,17 @@ export const fileSchema = `
 CREATE TABLE project_files (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, type TEXT NOT NULL, bytes REAL NOT NULL, mtime REAL NOT NULL, status TEXT NOT NULL, assetId TEXT REFERENCES assets(id)) STRICT;
 CREATE TABLE asset_metadata (asset_id TEXT PRIMARY KEY REFERENCES assets(id), metadata TEXT NOT NULL, mtime REAL NOT NULL, ctime REAL NOT NULL) STRICT;
 `;
-export const projectMigrations: Migration[] = [{ version: 2, irreversible: false, sql: fileSchema }];
+export const workbenchSchema = `
+CREATE TABLE revision_files (revision_id TEXT NOT NULL REFERENCES revisions(id), file_id TEXT NOT NULL REFERENCES project_files(id), role TEXT NOT NULL, PRIMARY KEY(revision_id,file_id,role)) STRICT;
+CREATE TRIGGER immutable_rev_files_update BEFORE UPDATE ON revision_files BEGIN SELECT RAISE(ABORT,'Immutable file reference'); END;
+CREATE TRIGGER immutable_rev_files_delete BEFORE DELETE ON revision_files BEGIN SELECT RAISE(ABORT,'Immutable file reference'); END;
+CREATE TRIGGER immutable_rev_files_insert BEFORE INSERT ON revision_files WHEN EXISTS(SELECT 1 FROM objects WHERE head_revision_id=NEW.revision_id) BEGIN SELECT RAISE(ABORT,'Published revision'); END;
+CREATE TABLE view_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL CHECK(json_valid(value)), updated_at TEXT NOT NULL) STRICT;
+`;
+export const projectMigrations: Migration[] = [
+  { version: 2, irreversible: false, sql: fileSchema },
+  { version: 3, irreversible: false, sql: workbenchSchema }
+];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
   const pending = migrations.filter(m => m.version > version);

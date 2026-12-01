@@ -31,13 +31,25 @@ export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('failure'), id: z.string(), error: z.string() }),
   z.strictObject({ type: z.literal('closed'), id: z.string() })
 ]);
+export const PasteResult = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('empty') }),
+  z.strictObject({ kind: z.literal('image'), result: AssetResult }),
+  z.strictObject({ kind: z.literal('url'), url: z.url(), title: z.string() }),
+  z.strictObject({ kind: z.literal('text'), text: z.string() })
+]);
+export type PasteResult = z.infer<typeof PasteResult>;
 export const channels = {
-  asset: 'asset:request', importFiles: 'asset:import-files', state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
+  asset: 'asset:request', importFiles: 'asset:import-files', importDropped: 'asset:import-dropped',
+  pasteClipboard: 'asset:paste-clipboard', openExternal: 'shell:open-external',
+  state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
   project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory'
 } as const;
 export interface DesktopApi {
   asset(request: AssetRequest): Promise<AssetResult>;
   importFiles(projectId: string): Promise<AssetResult[]>;
+  importDroppedFiles(projectId: string, files: File[]): Promise<AssetResult[]>;
+  pasteClipboard(projectId: string): Promise<PasteResult>;
+  openExternal(url: string): Promise<void>;
   getState(): Promise<ConnectionState>;
   getRuntime(): Promise<RuntimeInfo>;
   reconnect(): Promise<ConnectionState>;

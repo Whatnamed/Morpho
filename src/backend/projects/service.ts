@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { z } from 'zod';
 import { ProjectRequest, ProjectResult, type ProjectInfo, type CatalogItem, type Change, type ProjectValue } from '../../shared/projects';
-import { applicationId, check, consistentBackup, initialSchema, fileSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
+import { applicationId, check, consistentBackup, initialSchema, fileSchema, workbenchSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath } from '../storage/project-paths';
 
@@ -92,7 +92,7 @@ export class ProjectService {
     try {
       db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
       transaction(db, () => {
-        db.exec(initialSchema + fileSchema);
+        db.exec(initialSchema + fileSchema + workbenchSchema);
         db.prepare('INSERT INTO project VALUES (?,?)').run(randomUUID(), name);
         db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=${schemaVersion}`);
       });
@@ -175,6 +175,8 @@ export class ProjectService {
       }
       case 'close': this.close(request.projectId); return this.list();
       case 'workspace': { const p = this.get(request.projectId); return { project: { ...p.info }, workspace: p.workspace.state() }; }
+      case 'canvas': { const p = this.get(request.projectId); return { project: { ...p.info }, canvas: p.workspace.canvas() }; }
+      case 'saveViewState': { const p = this.get(request.projectId); return { project: { ...p.info }, viewState: p.workspace.saveViewState(request.viewState) }; }
       case 'revision': return { revision: this.get(request.projectId).workspace.revision(request.revisionId) };
       case 'command': {
         const p = this.get(request.projectId), result = p.workspace.execute(request.command);

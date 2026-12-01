@@ -26,6 +26,7 @@
     "@earendil-works/pi-agent-core": "1.6.1",
     "@earendil-works/pi-ai": "1.6.1",
     "@napi-rs/canvas": "1.2.1",
+    "@xyflow/react": "13.0.3",
     "pdfjs-dist": "6.5.438",
     "react": "19.2.7",
     "react-dom": "19.2.7",

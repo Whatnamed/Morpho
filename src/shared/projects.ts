@@ -6,15 +6,77 @@ export const Content = z.strictObject({ version: z.literal(1), title: z.string()
 export const ObjectKind = z.enum(['image', 'document', 'topic', 'link', 'deliverable']);
 export const Asset = z.strictObject({ id: Id, path: z.string().min(1), ownership: z.enum(['user_file', 'morpho_output', 'snapshot', 'internal']), mime: z.string().min(1), bytes: z.number().int().nonnegative(), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
 export const AssetRef = z.strictObject({ assetId: Id, role: z.string().min(1).max(100) });
+export const FileRef = z.strictObject({ fileId: Id, role: z.string().min(1).max(100) });
 export const SourceRef = z.strictObject({ revisionId: Id, purpose: z.string().min(1).max(100), intent: z.enum(['directed_edit', 'variation', 'derived_from', 'cropped_from', 'sourced_from']) });
-export const Revision = z.strictObject({ id: Id, objectId: Id, content: Content, assets: z.array(AssetRef), inputs: z.array(SourceRef) });
+export const Revision = z.strictObject({ id: Id, objectId: Id, content: Content, assets: z.array(AssetRef), inputs: z.array(SourceRef), files: z.array(FileRef).default([]) });
 export const WorkspaceObject = z.strictObject({ id: Id, kind: ObjectKind, headRevisionId: Id, rowVersion: Version, active: z.boolean() });
 export const Geometry = z.strictObject({ x: z.number().finite(), y: z.number().finite(), width: z.number().positive().finite(), height: z.number().positive().finite(), order: z.number().int() });
 export const CanvasInstance = z.strictObject({ id: Id, objectId: Id, fixedRevisionId: Id.nullable(), geometry: Geometry, rowVersion: Version, removed: z.boolean() });
 export const Workspace = z.strictObject({ objects: z.array(WorkspaceObject), revisions: z.array(Revision), assets: z.array(Asset), instances: z.array(CanvasInstance) });
+export const Viewport = z.strictObject({ x: z.number().finite(), y: z.number().finite(), zoom: z.number().positive().finite() });
+export const WorkLocation = z.strictObject({ view: z.literal('canvas'), viewport: Viewport, focusInstanceId: Id.nullable().default(null) });
+export const CanvasViewState = z.strictObject({
+  version: z.literal(1),
+  viewport: Viewport,
+  workLocation: WorkLocation,
+  tool: z.enum(['select', 'hand']).default('select'),
+  resourcesOpen: z.boolean().default(false)
+});
+export const CanvasAssetSummary = z.strictObject({
+  id: Id,
+  path: z.string(),
+  ownership: z.enum(['user_file', 'morpho_output', 'snapshot', 'internal']),
+  mime: z.string(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  pages: z.number().optional()
+});
+export const CanvasFileSummary = z.strictObject({
+  id: Id,
+  path: z.string(),
+  name: z.string(),
+  type: z.string(),
+  status: z.enum(['available', 'changed', 'missing']),
+  assetId: Id.nullable()
+});
+export const CanvasNodeProjection = z.strictObject({
+  instanceId: Id,
+  objectId: Id,
+  kind: ObjectKind,
+  objectRowVersion: Version,
+  instanceRowVersion: Version,
+  headRevisionId: Id,
+  revisionId: Id,
+  fixedRevisionId: Id.nullable(),
+  geometry: Geometry,
+  content: Content,
+  assets: z.array(AssetRef),
+  inputs: z.array(SourceRef),
+  files: z.array(FileRef),
+  primaryAsset: CanvasAssetSummary.nullable(),
+  primaryFile: CanvasFileSummary.nullable()
+});
+export const WorkspaceContentSummary = z.strictObject({
+  objectId: Id,
+  kind: ObjectKind,
+  headRevisionId: Id,
+  rowVersion: Version,
+  title: z.string(),
+  text: z.string(),
+  url: z.url().optional(),
+  placedCount: z.number().int().nonnegative(),
+  primaryAsset: CanvasAssetSummary.nullable(),
+  primaryFile: CanvasFileSummary.nullable()
+});
+export const CanvasProjection = z.strictObject({
+  nodes: z.array(CanvasNodeProjection),
+  contents: z.array(WorkspaceContentSummary),
+  viewState: CanvasViewState.nullable()
+});
 const Refs = {
   assets: z.array(AssetRef).max(100).refine(refs => new Set(refs.map(ref => `${ref.assetId}:${ref.role}`)).size === refs.length, 'Duplicate asset reference').default([]),
-  inputs: z.array(SourceRef).max(100).refine(refs => new Set(refs.map(ref => `${ref.revisionId}:${ref.purpose}`)).size === refs.length, 'Duplicate source reference').default([])
+  inputs: z.array(SourceRef).max(100).refine(refs => new Set(refs.map(ref => `${ref.revisionId}:${ref.purpose}`)).size === refs.length, 'Duplicate source reference').default([]),
+  files: z.array(FileRef).max(100).refine(refs => new Set(refs.map(ref => `${ref.fileId}:${ref.role}`)).size === refs.length, 'Duplicate file reference').optional()
 };
 export const WorkspaceAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs }),
@@ -42,6 +104,8 @@ export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('relocate'), path: z.string().min(1), projectId: Id }),
   z.strictObject({ type: z.literal('close'), projectId: Id }),
   z.strictObject({ type: z.literal('workspace'), projectId: Id }),
+  z.strictObject({ type: z.literal('canvas'), projectId: Id }),
+  z.strictObject({ type: z.literal('saveViewState'), projectId: Id, viewState: CanvasViewState }),
   z.strictObject({ type: z.literal('revision'), projectId: Id, revisionId: Id }),
   z.strictObject({ type: z.literal('command'), projectId: Id, command: WorkspaceCommand, retry: z.boolean().optional() }),
   z.strictObject({ type: z.literal('discardFailedCommand'), projectId: Id, command: WorkspaceCommand }),
@@ -50,7 +114,8 @@ export const ProjectRequest = z.discriminatedUnion('type', [
 ]);
 export const ProjectValue = z.strictObject({
   project: ProjectInfo.optional(), opened: z.array(ProjectInfo).optional(), catalog: z.array(CatalogItem).optional(),
-  workspace: Workspace.optional(), revision: Revision.optional(), change: Change.optional(), undoToken: Id.optional(), exportPath: z.string().optional()
+  workspace: Workspace.optional(), canvas: CanvasProjection.optional(), viewState: CanvasViewState.nullable().optional(),
+  revision: Revision.optional(), change: Change.optional(), undoToken: Id.optional(), exportPath: z.string().optional()
 });
 export const ProjectResult = z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), value: ProjectValue }),
@@ -58,10 +123,20 @@ export const ProjectResult = z.discriminatedUnion('ok', [
 ]);
 export type Content = z.infer<typeof Content>;
 export type Asset = z.infer<typeof Asset>;
+export type FileRef = z.infer<typeof FileRef>;
 export type Revision = z.infer<typeof Revision>;
 export type WorkspaceObject = z.infer<typeof WorkspaceObject>;
+export type Geometry = z.infer<typeof Geometry>;
 export type CanvasInstance = z.infer<typeof CanvasInstance>;
 export type Workspace = z.infer<typeof Workspace>;
+export type Viewport = z.infer<typeof Viewport>;
+export type WorkLocation = z.infer<typeof WorkLocation>;
+export type CanvasViewState = z.infer<typeof CanvasViewState>;
+export type CanvasAssetSummary = z.infer<typeof CanvasAssetSummary>;
+export type CanvasFileSummary = z.infer<typeof CanvasFileSummary>;
+export type CanvasNodeProjection = z.infer<typeof CanvasNodeProjection>;
+export type WorkspaceContentSummary = z.infer<typeof WorkspaceContentSummary>;
+export type CanvasProjection = z.infer<typeof CanvasProjection>;
 export type WorkspaceAction = z.infer<typeof WorkspaceAction>;
 export type WorkspaceCommand = z.infer<typeof WorkspaceCommand>;
 export type ProjectInfo = z.infer<typeof ProjectInfo>;
