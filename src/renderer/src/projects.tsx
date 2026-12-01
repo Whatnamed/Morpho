@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ProjectInfo, CatalogItem, ProjectRequest, ProjectValue, Workspace } from '../../shared/projects';
 
 const geometry = { x: 0, y: 0, width: 300, height: 180, order: 0 };
+type FailedCommand = { request: Extract<ProjectRequest, { type: 'command' }>; message: string };
 export function Projects({ ready }: { ready: boolean }) {
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [opened, setOpened] = useState<ProjectInfo[]>([]);
@@ -13,13 +14,16 @@ export function Projects({ ready }: { ready: boolean }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ projectId: string; message: string }>();
-  const [retry, setRetry] = useState<ProjectRequest>();
+  const [pending, setPending] = useState<FailedCommand[]>([]);
   const [rawPath, setRawPath] = useState<string>();
   async function call(request: ProjectRequest): Promise<ProjectValue | undefined> {
     const result = await window.morpho.project(request);
     if (!result.ok) {
       setMessage(`${result.error.code}: ${result.error.message}`);
-      if (result.error.code === 'storage' && 'projectId' in request) { setFailure({ projectId: request.projectId, message: result.error.message }); setRetry(request); }
+      if (result.error.code === 'storage' && 'projectId' in request) {
+        if (request.type === 'command') setPending(items => [...items.filter(item => item.request.projectId !== request.projectId || JSON.stringify(item.request.command) !== JSON.stringify(request.command)), { request, message: result.error.message }]);
+        else setFailure({ projectId: request.projectId, message: result.error.message });
+      }
       return;
     }
     return result.value;
@@ -45,9 +49,9 @@ export function Projects({ ready }: { ready: boolean }) {
       const value = await call(request);
       if (!value) return;
       if (value.exportPath) setMessage(`已导出可抢救数据：${value.exportPath}`);
-      if (request.type === 'command') { setFailure(undefined); setRetry(undefined); }
+      if ((request.type === 'command' && request.retry) || request.type === 'discardFailedCommand') setPending(items => items.filter(item => item.request.projectId !== request.projectId || JSON.stringify(item.request.command) !== JSON.stringify(request.command)));
       if (request.type === 'close') { setActive(undefined); setWorkspace(undefined); }
-      await refresh(value.project?.id ?? (request.type === 'command' ? request.projectId : undefined));
+      await refresh(value.project?.id ?? (request.type === 'command' || request.type === 'discardFailedCommand' ? request.projectId : undefined));
     } catch (error) { setMessage(`请求未确认，请重新查询项目状态：${String(error)}`); }
     finally { setBusy(false); }
   }
@@ -55,12 +59,16 @@ export function Projects({ ready }: { ready: boolean }) {
     try { const path = await window.morpho.chooseDirectory(); if (path) await action(path); }
     catch (error) { setMessage(String(error)); }
   }
-  const alert = active?.saveError || (active?.id === failure?.projectId ? failure?.message : undefined);
+  const unresolved = pending.filter(item => item.request.projectId === active?.id);
+  const alert = unresolved[0]?.message || active?.saveError || (active?.id === failure?.projectId ? failure?.message : undefined);
   return <section aria-label="项目存储">
     <h2>项目</h2>
     {alert && <div role="alert" data-testid="save-failure">保存失败：{alert}
-      {retry && <button disabled={!ready || busy} onClick={() => void run(retry)}>重试保存</button>}
-      {active && <button disabled={!ready || busy} onClick={() => void directory(async directory => run({ type: 'rescue', projectId: active.id, directory }))}>抢救导出</button>}
+      {unresolved.map((item, index) => <div key={index}>未保存操作 {index + 1}
+        <button disabled={!ready || busy} onClick={() => void run({ ...item.request, retry: true })}>重试保存</button>
+        <button disabled={!ready || busy} onClick={() => void run({ type: 'discardFailedCommand', projectId: item.request.projectId, command: item.request.command })}>放弃此未保存操作</button>
+      </div>)}
+      {active && <button disabled={!ready || busy} onClick={() => void directory(async directory => run({ type: 'rescue', projectId: active.id, directory, uncommitted: { commands: unresolved.map(item => item.request.command), draft: { version: 1, title, text } } }))}>抢救导出</button>}
     </div>}
     {message && <p aria-live="polite" data-testid="project-message">{message}</p>}
     <fieldset disabled={!ready || busy}>
@@ -74,7 +82,7 @@ export function Projects({ ready }: { ready: boolean }) {
         {rawPath && <button onClick={() => void directory(async directory => run({ type: 'rescueRaw', path: rawPath, directory }))}>导出所选目录原始数据库</button>}
       </div>
       <ul>{catalog.map(item => <li key={item.id}>
-        <button onClick={() => void run({ type: 'open', path: item.path })}>{item.name}</button> · {item.availability} · <small>{item.path}</small>
+        <button onClick={() => void run({ type: 'open', path: item.path, expectedId: item.id })}>{item.name}</button> · {item.availability} · <small>{item.path}</small>
         <button onClick={() => void directory(async path => run({ type: 'relocate', projectId: item.id, path }))}>重新定位</button>
       </li>)}</ul>
       {opened.length > 0 && <label>已打开项目 <select value={active?.id ?? ''} onChange={event => void refresh(event.target.value)}>

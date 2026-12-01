@@ -1,6 +1,7 @@
 import { test, expect, _electron as electron, chromium, type ElectronApplication, type Page } from '@playwright/test';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, mkdir, rename, symlink, readdir } from 'node:fs/promises';
+import { randomUUID, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
@@ -22,32 +23,52 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
   const project = list.value.opened![0];
   const file = join(project.path, '.morpho', 'project.sqlite');
   const db = new DatabaseSync(file);
-  expect(db.prepare('SELECT id FROM project').get()!.id).toBe(project.id);
-  const events = await page.evaluateHandle(() => {
-    const changes: string[] = []; const stop = window.morpho.onProjectChange(change => changes.push(change.projectId));
-    return { changes, stop };
-  });
-  await page.getByLabel('卡片标题', { exact: true }).fill('Real SQLite card');
-  await page.getByLabel('卡片正文', { exact: true }).fill('Committed in utilityProcess');
-  await page.getByRole('button', { name: '创建主题卡及摆放' }).click();
-  await expect(page.getByTestId('workspace-object')).toHaveCount(1);
-  expect(db.prepare('SELECT count(*) AS n FROM objects').get()!.n).toBe(1);
-  expect(await events.evaluate(value => value.changes)).toEqual([project.id]);
-  db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON objects BEGIN SELECT RAISE(FAIL,'real SQLite fixture failure'); END");
-  await page.getByRole('button', { name: '创建主题卡及摆放' }).click();
-  await expect(page.getByTestId('save-failure')).toContainText('real SQLite fixture failure');
-  await page.getByRole('button', { name: '刷新目录', exact: true }).click();
-  await expect(page.getByTestId('save-failure')).toBeVisible();
-  expect(db.prepare('SELECT count(*) AS n FROM revisions').get()!.n).toBe(1);
-  expect(await events.evaluate(value => value.changes)).toHaveLength(1);
-  await page.getByRole('button', { name: '抢救导出', exact: true }).click();
-  await expect(page.getByTestId('project-message')).toContainText('已导出可抢救数据');
-  db.exec('DROP TRIGGER fail_save');
-  await page.getByRole('button', { name: '重试保存', exact: true }).click();
-  await expect(page.getByTestId('workspace-object')).toHaveCount(2);
-  await expect(page.getByTestId('save-failure')).toHaveCount(0);
-  await events.evaluate(value => value.stop());
-  db.close();
+  try {
+    expect(db.prepare('SELECT id FROM project').get()!.id).toBe(project.id);
+    const events = await page.evaluateHandle(() => {
+      const changes: string[] = []; const stop = window.morpho.onProjectChange(change => changes.push(change.projectId));
+      return { changes, stop };
+    });
+    await page.getByLabel('卡片标题', { exact: true }).fill('Real SQLite card');
+    await page.getByLabel(/^卡片正文/).fill('Committed in utilityProcess');
+    await page.getByRole('button', { name: '创建主题卡及摆放' }).click();
+    await expect(page.getByTestId('workspace-object')).toHaveCount(1);
+    expect(db.prepare('SELECT count(*) AS n FROM objects').get()!.n).toBe(1);
+    expect(await events.evaluate(value => value.changes)).toEqual([project.id]);
+    db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON objects BEGIN SELECT RAISE(FAIL,'real SQLite fixture failure'); END");
+    await page.getByLabel('卡片标题', { exact: true }).fill('First unsaved');
+    await page.getByLabel(/^卡片正文/).fill('unsaved first content');
+    await page.getByRole('button', { name: '创建主题卡及摆放' }).click();
+    await expect(page.getByTestId('save-failure')).toContainText('real SQLite fixture failure');
+    await page.getByLabel('卡片标题', { exact: true }).fill('Second unsaved');
+    await page.getByLabel(/^卡片正文/).fill('unsaved second content');
+    await page.getByRole('button', { name: '创建主题卡及摆放' }).click();
+    await expect(page.getByRole('button', { name: '重试保存', exact: true })).toHaveCount(2);
+    db.exec('DROP TRIGGER fail_save');
+    await page.getByRole('button', { name: '右移 20', exact: true }).click();
+    await page.getByRole('button', { name: '刷新目录', exact: true }).click();
+    await expect(page.getByTestId('save-failure')).toBeVisible();
+    expect(db.prepare('SELECT count(*) AS n FROM revisions').get()!.n).toBe(1);
+    expect(await events.evaluate(value => value.changes)).toHaveLength(2);
+    await page.getByLabel(/^卡片正文/).fill('draft typed after both failures');
+    await page.getByRole('button', { name: '抢救导出', exact: true }).click();
+    await expect(page.getByTestId('project-message')).toContainText('已导出可抢救数据');
+    const destination = (await page.getByTestId('project-message').textContent())!.replace('已导出可抢救数据：', '');
+    const rescued = JSON.parse(await readFile(join(destination, 'uncommitted.json'), 'utf8'));
+    expect(rescued.status).toBe('uncommitted');
+    expect(rescued.commands.map((command: { actions: { content: { text: string } }[] }) => command.actions[0].content.text)).toEqual(['unsaved first content', 'unsaved second content']);
+    expect(rescued.draft.text).toBe('draft typed after both failures');
+    const committed = JSON.parse(await readFile(join(destination, 'workspace.json'), 'utf8'));
+    expect(committed.revisions).toHaveLength(1); expect(committed.revisions[0].content.text).toBe('Committed in utilityProcess');
+    await page.getByRole('button', { name: '放弃此未保存操作', exact: true }).nth(1).click();
+    await expect(page.getByRole('button', { name: '重试保存', exact: true })).toHaveCount(1);
+    await page.getByRole('button', { name: '重试保存', exact: true }).click();
+    await expect(page.getByTestId('workspace-object')).toHaveCount(2);
+    await expect(page.getByTestId('workspace-object').filter({ hasText: 'First unsaved' })).toContainText('unsaved first content');
+    await expect(page.getByLabel(/^卡片正文/)).toHaveValue('draft typed after both failures');
+    await expect(page.getByTestId('save-failure')).toHaveCount(0);
+    await events.evaluate(value => value.stop());
+    } finally { db.close(); }
   await page.getByRole('button', { name: '关闭项目', exact: true }).click();
   const denied = await page.evaluate(id => window.morpho.project({ type: 'workspace', projectId: id }), project.id);
   expect(denied).toMatchObject({ ok: false, error: { code: 'closed' } });
@@ -207,6 +228,62 @@ test('project storage, persistent failure feedback, rescue and restart in the re
     pid = (await page.evaluate(() => window.morpho.getRuntime())).pid;
     await app.close();
     await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }).toBe(false);
+  } finally { await app.close(); await rm(profile, { recursive: true, force: true }); }
+});
+
+test('registered identity and internal path boundaries in the real desktop host', async ({}, testInfo) => {
+  test.skip(testInfo.project.name === 'dev', 'Path and identity regression uses built and packaged Windows hosts');
+  const profile = await mkdtemp(join(tmpdir(), 'morpho-path-e2e-'));
+  const packaged = testInfo.project.name === 'packaged';
+  const app = await electron.launch({
+    ...(packaged ? { executablePath: resolve('dist/win-unpacked/Morpho.exe') } : {}),
+    args: [...(packaged ? [] : ['.']), `--user-data-dir=${profile}`],
+    env: { ...process.env, MORPHO_DATA_DIRECTORY: join(profile, 'catalog'), ELECTRON_RENDERER_URL: '' }
+  });
+  try {
+    const page = await app.firstWindow();
+    await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
+    async function select(path: string) { await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, path); }
+    await select(profile);
+    for (const name of ['Original', 'Replacement']) {
+      await page.getByLabel('项目名称', { exact: true }).fill(name);
+      await page.getByRole('button', { name: '选择父目录并新建', exact: true }).click();
+      await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: '关闭项目', exact: true }).click();
+      await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
+    }
+    const original = join(profile, 'Original'), moved = join(profile, 'Moved');
+    await rename(original, moved); await rename(join(profile, 'Replacement'), original);
+    await page.getByRole('button', { name: 'Original', exact: true }).click();
+    await expect(page.getByTestId('project-message')).toContainText('identity:');
+    await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
+    await select(original); await page.getByRole('button', { name: '打开项目目录', exact: true }).click();
+    await expect(page.getByRole('group', { name: 'Replacement', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '关闭项目', exact: true }).click();
+    await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
+
+    const malicious = join(profile, 'redirected'); await mkdir(malicious);
+    await symlink(join(moved, '.morpho'), join(malicious, '.morpho'), 'junction');
+    const outside = await readFile(join(moved, '.morpho', 'project.sqlite'));
+    await select(malicious); await page.getByRole('button', { name: '打开项目目录', exact: true }).click();
+    await expect(page.getByTestId('project-message')).toContainText('invalid:');
+    await select(profile); await page.getByRole('button', { name: '导出所选目录原始数据库', exact: true }).click();
+    await expect(page.getByTestId('project-message')).toContainText('invalid:');
+    expect((await readdir(profile)).filter(name => name.startsWith('morpho-raw-rescue-'))).toHaveLength(0);
+    expect(await readFile(join(moved, '.morpho', 'project.sqlite'))).toEqual(outside);
+
+    await select(moved); await page.getByRole('button', { name: '打开项目目录', exact: true }).click();
+    await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toBeVisible();
+    const list = await page.evaluate(() => window.morpho.project({ type: 'list' }));
+    if (!list.ok) throw new Error(list.error.message);
+    const project = list.value.opened![0];
+    await mkdir(join(moved, '.morpho', 'tmp')); await writeFile(join(moved, '.morpho', 'tmp', 'input.bin'), 'temporary');
+    await symlink(join(moved, '.morpho'), join(moved, 'alias'), 'junction');
+    for (const path of ['.MORPHO/TMP/input.bin', 'alias/tmp/input.bin', '.MORPHO/PROJECT.SQLITE', 'alias/project.sqlite']) {
+      const bytes = await readFile(join(moved, path));
+      const asset = { id: randomUUID(), path, ownership: 'internal' as const, mime: 'application/octet-stream', bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+      expect(await page.evaluate(({ projectId, asset }) => window.morpho.project({ type: 'command', projectId, command: { type: 'batch', actions: [{ type: 'asset', asset }] } }), { projectId: project.id, asset })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+    }
   } finally { await app.close(); await rm(profile, { recursive: true, force: true }); }
 });
 
