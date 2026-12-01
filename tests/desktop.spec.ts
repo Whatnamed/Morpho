@@ -29,28 +29,41 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
       const changes: string[] = []; const stop = window.morpho.onProjectChange(change => changes.push(change.projectId));
       return { changes, stop };
     });
-    await page.getByLabel('卡片标题', { exact: true }).fill('Real SQLite card');
-    await page.getByLabel(/^卡片正文/).fill('Committed in utilityProcess');
-    await page.getByRole('button', { name: '创建主题卡及摆放' }).click();
-    await expect(page.getByTestId('workspace-object')).toHaveCount(1);
+    await page.getByRole('button', { name: '新建主题卡', exact: true }).click();
+    await expect(page.getByTestId('canvas-node')).toHaveCount(1);
+    await page.getByLabel('主题卡标题', { exact: true }).fill('Real SQLite card');
+    await page.getByLabel('主题卡正文', { exact: true }).fill('Committed in utilityProcess');
+    await page.getByRole('button', { name: '保存修改', exact: true }).click();
+    await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveCount(0);
+    await expect(page.getByTestId('canvas-node')).toContainText('Committed in utilityProcess');
     expect(db.prepare('SELECT count(*) AS n FROM objects').get()!.n).toBe(1);
-    expect(await events.evaluate(value => value.changes)).toEqual([project.id]);
-    db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON objects BEGIN SELECT RAISE(FAIL,'real SQLite fixture failure'); END");
-    await page.getByLabel('卡片标题', { exact: true }).fill('First unsaved');
-    await page.getByLabel(/^卡片正文/).fill('unsaved first content');
-    await page.getByRole('button', { name: '创建主题卡及摆放' }).click();
+    const committedRevisions = Number(db.prepare('SELECT count(*) AS n FROM revisions').get()!.n);
+    expect(committedRevisions).toBe(2);
+    expect(await events.evaluate(value => value.changes)).toEqual([project.id, project.id]);
+    // Re-open inline editor and trigger real SQLite write failures on revisions.
+    await page.getByTestId('canvas-node').first().dblclick();
+    await expect(page.getByLabel('主题卡正文', { exact: true })).toBeVisible();
+    db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON revisions BEGIN SELECT RAISE(FAIL,'real SQLite fixture failure'); END");
+    await page.getByLabel('主题卡标题', { exact: true }).fill('First unsaved');
+    await page.getByLabel('主题卡正文', { exact: true }).fill('unsaved first content');
+    await page.getByRole('button', { name: '保存修改', exact: true }).click();
     await expect(page.getByTestId('save-failure')).toContainText('real SQLite fixture failure');
-    await page.getByLabel('卡片标题', { exact: true }).fill('Second unsaved');
-    await page.getByLabel(/^卡片正文/).fill('unsaved second content');
-    await page.getByRole('button', { name: '创建主题卡及摆放' }).click();
+    await page.getByLabel('主题卡标题', { exact: true }).fill('Second unsaved');
+    await page.getByLabel('主题卡正文', { exact: true }).fill('unsaved second content');
+    await page.getByRole('button', { name: '保存修改', exact: true }).click();
     await expect(page.getByRole('button', { name: '重试保存', exact: true })).toHaveCount(2);
     db.exec('DROP TRIGGER fail_save');
-    await page.getByRole('button', { name: '右移 20', exact: true }).click();
-    await page.getByRole('button', { name: '刷新目录', exact: true }).click();
+    // Unrelated successful layout commit must NOT clear unresolved save failures.
+    const inst = db.prepare('SELECT id, row_version, geometry FROM instances WHERE removed=0').get() as { id: string; row_version: number; geometry: string };
+    const geom = JSON.parse(inst.geometry);
+    const moved = await page.evaluate(({ projectId, instanceId, rowVersion, geometry }) => window.morpho.project({
+      type: 'command', projectId, command: { type: 'batch', actions: [{ type: 'layout', instanceId, expectedRowVersion: rowVersion, geometry: { ...geometry, x: geometry.x + 20 } }] }
+    }), { projectId: project.id, instanceId: inst.id, rowVersion: inst.row_version, geometry: geom });
+    expect(moved.ok).toBe(true);
     await expect(page.getByTestId('save-failure')).toBeVisible();
-    expect(db.prepare('SELECT count(*) AS n FROM revisions').get()!.n).toBe(1);
-    expect(await events.evaluate(value => value.changes)).toHaveLength(2);
-    await page.getByLabel(/^卡片正文/).fill('draft typed after both failures');
+    expect(Number(db.prepare('SELECT count(*) AS n FROM revisions').get()!.n)).toBe(committedRevisions);
+    expect(await events.evaluate(value => value.changes)).toHaveLength(3);
+    await page.getByLabel('主题卡正文', { exact: true }).fill('draft typed after both failures');
     await page.getByRole('button', { name: '抢救导出', exact: true }).click();
     await expect(page.getByTestId('project-message')).toContainText('已导出可抢救数据');
     const destination = (await page.getByTestId('project-message').textContent())!.replace('已导出可抢救数据：', '');
@@ -59,21 +72,25 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
     expect(rescued.commands.map((command: { actions: { content: { text: string } }[] }) => command.actions[0].content.text)).toEqual(['unsaved first content', 'unsaved second content']);
     expect(rescued.draft.text).toBe('draft typed after both failures');
     const committed = JSON.parse(await readFile(join(destination, 'workspace.json'), 'utf8'));
-    expect(committed.revisions).toHaveLength(1); expect(committed.revisions[0].content.text).toBe('Committed in utilityProcess');
+    expect(committed.revisions).toHaveLength(committedRevisions);
+    const committedHead = committed.revisions.find((r: { id: string }) => r.id === committed.objects[0].headRevisionId);
+    expect(committedHead.content.text).toBe('Committed in utilityProcess');
     await page.getByRole('button', { name: '放弃此未保存操作', exact: true }).nth(1).click();
     await expect(page.getByRole('button', { name: '重试保存', exact: true })).toHaveCount(1);
     await page.getByRole('button', { name: '重试保存', exact: true }).click();
-    await expect(page.getByTestId('workspace-object')).toHaveCount(2);
-    await expect(page.getByTestId('workspace-object').filter({ hasText: 'First unsaved' })).toContainText('unsaved first content');
-    await expect(page.getByLabel(/^卡片正文/)).toHaveValue('draft typed after both failures');
     await expect(page.getByTestId('save-failure')).toHaveCount(0);
+    await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveValue('draft typed after both failures');
+    await page.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(page.getByTestId('canvas-node')).toContainText('unsaved first content');
     await events.evaluate(value => value.stop());
-    } finally { db.close(); }
+  } finally { db.close(); }
   await page.getByRole('button', { name: '关闭项目', exact: true }).click();
+  await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
   const denied = await page.evaluate(id => window.morpho.project({ type: 'workspace', projectId: id }), project.id);
   expect(denied).toMatchObject({ ok: false, error: { code: 'closed' } });
   await page.getByRole('button', { name: 'Persisted', exact: true }).click();
-  await expect(page.getByTestId('workspace-object')).toHaveCount(2);
+  await expect(page.getByTestId('canvas-node')).toHaveCount(1);
+  await expect(page.getByTestId('canvas-node')).toContainText('unsaved first content');
   // Kill/reconnect does not replay unknown writes; the catalog survives the real host restart.
   const pid = (await page.evaluate(() => window.morpho.getRuntime())).pid;
   process.kill(pid);
@@ -82,7 +99,8 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
   await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
   await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Persisted', exact: true }).click();
-  await expect(page.getByTestId('workspace-object')).toHaveCount(2);
+  await expect(page.getByTestId('canvas-node')).toHaveCount(1);
+  await expect(page.getByTestId('canvas-node')).toContainText('unsaved first content');
   // Leave it open: normal application shutdown must checkpoint and close this database.
 }
 
@@ -134,7 +152,7 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
     await page.evaluate(() => Promise.all([window.morpho.reconnect(), window.morpho.reconnect()]));
     expect((await page.evaluate(() => window.morpho.getRuntime())).pid).toBe(next.pid);
 
-    expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({ node: 'undefined', process: 'undefined', ipc: 'undefined', keys: ['asset', 'chooseDirectory', 'getRuntime', 'getState', 'importFiles', 'onProjectChange', 'onState', 'project', 'reconnect'] });
+    expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({ node: 'undefined', process: 'undefined', ipc: 'undefined', keys: ['asset', 'chooseDirectory', 'getRuntime', 'getState', 'importDroppedFiles', 'importFiles', 'onProjectChange', 'onState', 'openExternal', 'pasteClipboard', 'project', 'reconnect'] });
     const privateFile = join(profile, 'private-fixture.txt');
     await writeFile(privateFile, 'must-not-be-readable-from-renderer');
     await expect(page.evaluate(url => fetch(url).then(response => response.status), pathToFileURL(privateFile).href)).rejects.toThrow();
@@ -220,11 +238,12 @@ test('project storage, persistent failure feedback, rescue and restart in the re
     await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }).toBe(false);
     const db = new DatabaseSync(join(profile, 'Persisted', '.morpho', 'project.sqlite'));
     expect(db.prepare('PRAGMA quick_check').get()!.quick_check).toBe('ok');
-    expect(db.prepare('SELECT count(*) AS n FROM objects').get()!.n).toBe(2); db.close();
+    expect(db.prepare('SELECT count(*) AS n FROM objects').get()!.n).toBe(1); db.close();
     app = await launch(); page = await app.firstWindow();
     await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
     await page.getByRole('button', { name: 'Persisted', exact: true }).click();
-    await expect(page.getByTestId('workspace-object')).toHaveCount(2);
+    await expect(page.getByTestId('canvas-node')).toHaveCount(1);
+    await expect(page.getByTestId('canvas-node')).toContainText('unsaved first content');
     pid = (await page.evaluate(() => window.morpho.getRuntime())).pid;
     await app.close();
     await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }).toBe(false);
@@ -258,7 +277,7 @@ test('registered identity and internal path boundaries in the real desktop host'
     await expect(page.getByTestId('project-message')).toContainText('identity:');
     await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
     await select(original); await page.getByRole('button', { name: '打开项目目录', exact: true }).click();
-    await expect(page.getByRole('group', { name: 'Replacement', exact: true })).toBeVisible();
+    await expect(page.getByTestId('project-workbench')).toContainText('Replacement');
     await page.getByRole('button', { name: '关闭项目', exact: true }).click();
     await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
 

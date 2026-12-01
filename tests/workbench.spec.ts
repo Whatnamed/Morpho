@@ -1,0 +1,474 @@
+import { test, expect, _electron as electron } from '@playwright/test';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import sharp from 'sharp';
+import { materialFixtures } from './material-fixtures';
+
+function launchElectron(profile: string, packaged: boolean) {
+  return electron.launch({
+    ...(packaged ? { executablePath: resolve('dist/win-unpacked/Morpho.exe') } : {}),
+    args: [...(packaged ? [] : ['.']), `--user-data-dir=${profile}`],
+    env: { ...process.env, MORPHO_DATA_DIRECTORY: join(profile, 'catalog'), ELECTRON_RENDERER_URL: '' }
+  });
+}
+
+test('PM-04 I0 workbench loop: projects, nodes, imports, drag/resize, edit/remove, undo/redo, Ask AI and viewport restart', async ({}, testInfo) => {
+  test.skip(testInfo.project.name === 'dev', 'Full I0 workbench suite runs in built and packaged Windows hosts');
+  test.setTimeout(180_000);
+  const profile = await mkdtemp(join(tmpdir(), 'morpho-workbench-'));
+  const packaged = testInfo.project.name === 'packaged';
+  let app = await launchElectron(profile, packaged);
+  try {
+    let page = await app.firstWindow();
+    await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
+    const selectDialog = async (paths: string[]) => {
+      await app.evaluate(({ dialog }, filePaths) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths });
+      }, paths);
+    };
+
+    // V01: Create Project A + initialize existing ordinary material folder as Project B
+    await selectDialog([profile]);
+    await page.getByLabel('项目名称', { exact: true }).fill('StudioA');
+    await page.getByRole('button', { name: '选择父目录并新建', exact: true }).click();
+    await expect(page.getByTestId('project-workbench')).toContainText('StudioA');
+
+    const folderB = join(profile, 'FolderB');
+    await mkdir(folderB, { recursive: true });
+    const smallPng = await sharp({ create: { width: 480, height: 240, channels: 3, background: '#265442' } }).png().toBuffer();
+    await writeFile(join(folderB, 'existing-sketch.png'), smallPng);
+    await writeFile(join(folderB, 'brief.md'), '# FolderB Brief\n\nExisting ordinary material');
+
+    await page.getByRole('button', { name: '主页', exact: true }).first().click();
+    await selectDialog([folderB]);
+    await page.getByLabel('项目名称', { exact: true }).fill('StudioB');
+    await page.getByRole('button', { name: '选择素材目录并原地初始化', exact: true }).click();
+    await expect(page.getByTestId('project-workbench')).toContainText('StudioB');
+
+    // Place ordinary ProjectFile in StudioB without forcing permanent snapshot/asset copy
+    await page.getByRole('button', { name: /^资料/ }).click();
+    await expect(page.getByTestId('project-files-list')).toContainText('existing-sketch.png');
+    await page.locator('[data-testid="project-files-list"] li').filter({ hasText: 'existing-sketch.png' }).getByRole('button', { name: '放上画布', exact: true }).click();
+    await expect(page.getByTestId('canvas-node')).toHaveCount(1);
+    const listBoth = await page.evaluate(() => window.morpho.project({ type: 'list' }));
+    if (!listBoth.ok) throw new Error(listBoth.error.message);
+    const projectA = listBoth.value.opened!.find(p => p.name === 'StudioA')!;
+    const projectB = listBoth.value.opened!.find(p => p.name === 'StudioB')!;
+
+    // Verify ordinary file placement created ZERO forced asset copy in StudioB
+    const dbB = new DatabaseSync(join(projectB.path, '.morpho', 'project.sqlite'));
+    try {
+      expect(dbB.prepare('SELECT count(*) AS n FROM assets').get()!.n).toBe(0);
+      expect(dbB.prepare('SELECT count(*) AS n FROM revision_files').get()!.n).toBe(1);
+    } finally { dbB.close(); }
+
+    // Set a distinct viewport on StudioB via pan/zoom so we verify A vs B isolation in V09
+    await page.getByRole('button', { name: '抓手 (H)', exact: true }).click();
+    const canvasB = page.getByTestId('canvas-host');
+    const boxB = (await canvasB.boundingBox())!;
+    await page.mouse.move(boxB.x + boxB.width / 2, boxB.y + boxB.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(boxB.x + boxB.width / 2 + 120, boxB.y + boxB.height / 2 + 70, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+
+    // Switch to StudioA
+    await page.getByRole('navigation', { name: '应用导航' }).getByRole('button', { name: 'StudioA', exact: true }).click();
+    await expect(page.getByTestId('project-workbench')).toContainText('StudioA');
+
+    // V03: Real file import (JPEG + 3-page PDF + Markdown) + partial failure + placement failure boundary
+    const fixture = await materialFixtures();
+    const extImg = join(profile, 'concept.png');
+    const extPdf = join(profile, 'spec.pdf');
+    const extMd = join(profile, 'notes.md');
+    const extBad = join(profile, 'corrupt.jpg');
+    await writeFile(extImg, smallPng);
+    await writeFile(extPdf, fixture.pdf);
+    await writeFile(extMd, fixture.markdown);
+    await writeFile(extBad, 'not-a-valid-jpeg');
+
+    await selectDialog([extImg, extPdf, extBad]);
+    await page.getByTestId('canvas-toolbar').getByRole('button', { name: '导入', exact: true }).click();
+    await expect(page.getByTestId('canvas-node')).toHaveCount(2);
+    // Original external files remain untouched
+    expect(await readFile(extImg)).toEqual(smallPng);
+    expect(await readFile(extPdf)).toEqual(fixture.pdf);
+
+    // Open Resources drawer to verify partial import failure reported alongside successes
+    await page.getByRole('button', { name: /^资料/ }).click();
+    await expect(page.getByRole('list', { name: '导入结果' })).toContainText('导入成功：sources/concept.png');
+    await expect(page.getByRole('list', { name: '导入结果' })).toContainText('导入成功：sources/spec.pdf');
+    await expect(page.getByRole('list', { name: '导入结果' })).toContainText('导入失败：');
+
+    // Placement failure after asset publish: published file remains in Resources and can be placed without re-copying
+    const dbA = new DatabaseSync(join(projectA.path, '.morpho', 'project.sqlite'));
+    try {
+      dbA.exec("CREATE TRIGGER fail_place_obj BEFORE INSERT ON objects BEGIN SELECT RAISE(FAIL,'placement blocked after publish'); END");
+      await selectDialog([extMd]);
+      await page.getByTestId('canvas-toolbar').getByRole('button', { name: '导入', exact: true }).click();
+      await expect(page.getByTestId('save-failure')).toContainText('placement blocked after publish');
+      await expect(page.getByTestId('canvas-node')).toHaveCount(2);
+      expect(await readFile(join(projectA.path, 'sources', 'notes.md'))).toEqual(fixture.markdown);
+      const assetCountAfterPublish = Number(dbA.prepare('SELECT count(*) AS n FROM assets').get()!.n);
+      dbA.exec('DROP TRIGGER fail_place_obj');
+      // Discard the failed placement command, then place the already-published file from Resources without re-copying
+      await page.getByRole('button', { name: '放弃此未保存操作', exact: true }).click();
+      await expect(page.getByTestId('save-failure')).toHaveCount(0);
+      await page.locator('[data-testid="project-files-list"] li').filter({ hasText: 'sources/notes.md' }).getByRole('button', { name: '放上画布', exact: true }).click();
+      await expect(page.getByTestId('canvas-node')).toHaveCount(3);
+      expect(Number(dbA.prepare('SELECT count(*) AS n FROM assets').get()!.n)).toBe(assetCountAfterPublish);
+
+      // Verify PDF document card shows real page count and basic PM-03 reader opens
+      const pdfNode = page.locator('[data-testid="canvas-node"][data-node-kind="document"]').filter({ hasText: 'spec.pdf' });
+      await expect(pdfNode).toContainText('3 页');
+      await pdfNode.getByRole('button', { name: '查看文档', exact: true }).click();
+      await expect(page.getByTestId('basic-reader')).toContainText('First real page');
+      await page.getByRole('button', { name: '关闭查看', exact: true }).click();
+      await page.getByTestId('resources-panel').getByRole('button', { name: '收起', exact: true }).click();
+
+      // V07: Create Topic card via T tool click on canvas, edit text, verify immutable revision & rowVersion separation
+      await page.getByRole('button', { name: '主题卡 (T)', exact: true }).click();
+      const canvasA = page.getByTestId('canvas-host');
+      const boxA = (await canvasA.boundingBox())!;
+      await page.mouse.click(boxA.x + 140, boxA.y + 120);
+      await expect(page.getByLabel('主题卡标题', { exact: true })).toBeVisible();
+      await page.getByLabel('主题卡标题', { exact: true }).fill('Design Direction');
+      await page.getByLabel('主题卡正文', { exact: true }).fill('Compact desktop form factor');
+      // V08 focus guard: Ctrl+A and Delete inside textarea must NOT affect canvas nodes!
+      await page.getByLabel('主题卡正文', { exact: true }).focus();
+      await page.keyboard.press('Control+a');
+      await page.keyboard.type('Edited inside input safely');
+      await expect(page.getByTestId('canvas-node')).toHaveCount(4);
+      await page.getByRole('button', { name: '保存修改', exact: true }).click();
+      await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveCount(0);
+      const topicNode = page.locator('[data-testid="canvas-node"][data-node-kind="topic"]');
+      await expect(topicNode).toContainText('Edited inside input safely');
+      const topicObjId = (await topicNode.getAttribute('data-object-id'))!;
+      const topicInstId = (await topicNode.getAttribute('data-instance-id'))!;
+      const headTopicNode = page.locator(`[data-testid="canvas-node"][data-instance-id="${topicInstId}"]`);
+      // V02: React Flow node.id == instanceId, NOT objectId
+      expect(topicInstId).not.toBe(topicObjId);
+      const rfNodeAttr = await page.locator(`.react-flow__node[data-id="${topicInstId}"]`).count();
+      expect(rfNodeAttr).toBe(1);
+      expect(Number(dbA.prepare('SELECT row_version FROM objects WHERE id=?').get(topicObjId)!.row_version)).toBe(2);
+
+      // V02 & V10: Create a fixed historical placement via domain command (also proves cross-caller live React Flow sync!)
+      const firstTopicRev = String(dbA.prepare('SELECT id FROM revisions WHERE object_id=? ORDER BY rowid ASC LIMIT 1').get(topicObjId)!.id);
+      const fixedInstId = randomUUID();
+      const fixedRes = await page.evaluate(({ projectId, instanceId, objectId, fixedRevisionId }) => window.morpho.project({
+        type: 'command', projectId, command: { type: 'batch', actions: [{ type: 'place', instanceId, objectId, fixedRevisionId, geometry: { x: 40, y: 360, width: 240, height: 120, order: 10 } }] }
+      }), { projectId: projectA.id, instanceId: fixedInstId, objectId: topicObjId, fixedRevisionId: firstTopicRev });
+      expect(fixedRes.ok).toBe(true);
+      await expect(page.locator(`[data-testid="canvas-node"][data-instance-id="${fixedInstId}"]`)).toContainText('固定版本');
+      await expect(page.locator(`[data-testid="canvas-node"][data-instance-id="${fixedInstId}"]`)).toHaveAttribute('data-revision-id', firstTopicRev);
+
+      // V06: Real single-node drag + multi-node drag (zero per-frame commits) + proportional image resize
+      const changeCounter = await page.evaluateHandle(() => {
+        let count = 0;
+        const stop = window.morpho.onProjectChange(() => { count += 1; });
+        return { get: () => count, stop };
+      });
+      const imgNode = page.locator('[data-testid="canvas-node"][data-node-kind="image"]');
+      const imgInstId = (await imgNode.getAttribute('data-instance-id'))!;
+      const imgObjId = (await imgNode.getAttribute('data-object-id'))!;
+      const imgBeforeGeom = JSON.parse(String(dbA.prepare('SELECT geometry FROM instances WHERE id=?').get(imgInstId)!.geometry));
+      const imgBeforeObjVer = Number(dbA.prepare('SELECT row_version FROM objects WHERE id=?').get(imgObjId)!.row_version);
+      const imgBeforeBytes = await readFile(join(projectA.path, 'sources', 'concept.png'));
+
+      const imgBox = (await imgNode.boundingBox())!;
+      await page.mouse.move(imgBox.x + 24, imgBox.y + 24);
+      await page.mouse.down();
+      await page.mouse.move(imgBox.x + 24 + 80, imgBox.y + 24 + 50, { steps: 10 });
+      // During drag: zero DB commits!
+      expect(await changeCounter.evaluate(c => c.get())).toBe(0);
+      await page.mouse.up();
+      await expect.poll(() => changeCounter.evaluate(c => c.get())).toBe(1);
+      const imgAfterDragGeom = JSON.parse(String(dbA.prepare('SELECT geometry FROM instances WHERE id=?').get(imgInstId)!.geometry));
+      expect(imgAfterDragGeom.x).not.toBe(imgBeforeGeom.x);
+      expect(Number(dbA.prepare('SELECT row_version FROM objects WHERE id=?').get(imgObjId)!.row_version)).toBe(imgBeforeObjVer);
+
+      // Proportional corner resize on selected image node
+      const bottomRightHandle = page.locator(`.react-flow__node[data-id="${imgInstId}"] .react-flow__resize-control.bottom.right`);
+      await expect(bottomRightHandle).toBeVisible();
+      const handleBox = (await bottomRightHandle.boundingBox())!;
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(handleBox.x + handleBox.width / 2 + 60, handleBox.y + handleBox.height / 2 + 45, { steps: 8 });
+      await page.mouse.up();
+      await expect.poll(() => changeCounter.evaluate(c => c.get())).toBe(2);
+      const imgResizedGeom = JSON.parse(String(dbA.prepare('SELECT geometry FROM instances WHERE id=?').get(imgInstId)!.geometry));
+      expect(imgResizedGeom.width).toBeGreaterThan(imgAfterDragGeom.width);
+      // Aspect ratio ~2:1 (480x240) preserved within rounding tolerance
+      const ratioBefore = imgAfterDragGeom.width / imgAfterDragGeom.height;
+      const ratioAfter = imgResizedGeom.width / imgResizedGeom.height;
+      expect(Math.abs(ratioAfter - ratioBefore)).toBeLessThan(0.15);
+      expect(await readFile(join(projectA.path, 'sources', 'concept.png'))).toEqual(imgBeforeBytes);
+      expect(Number(dbA.prepare('SELECT row_version FROM objects WHERE id=?').get(imgObjId)!.row_version)).toBe(imgBeforeObjVer);
+
+      // Multi-select drag (Ctrl+A -> drag -> 1 atomic commit -> 1 Ctrl+Z undo)
+      await page.keyboard.press('Control+a');
+      await expect(page.getByTestId('selection-bar')).toContainText('已选 5 项');
+      const topicBox = (await headTopicNode.boundingBox())!;
+      const topicBeforeMulti = JSON.parse(String(dbA.prepare('SELECT geometry FROM instances WHERE id=?').get(topicInstId)!.geometry));
+      await page.mouse.move(topicBox.x + topicBox.width / 2, topicBox.y + topicBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(topicBox.x + topicBox.width / 2 + 40, topicBox.y + topicBox.height / 2 + 30, { steps: 6 });
+      await page.mouse.up();
+      await expect.poll(() => changeCounter.evaluate(c => c.get())).toBe(3);
+      const topicAfterMulti = JSON.parse(String(dbA.prepare('SELECT geometry FROM instances WHERE id=?').get(topicInstId)!.geometry));
+      expect(topicAfterMulti.x).not.toBe(topicBeforeMulti.x);
+
+      // V08: Pan viewport, then Undo -> viewport does NOT enter undo stack; single Ctrl+Z reverts the entire multi-drag!
+      await page.getByRole('button', { name: '抓手 (H)', exact: true }).click();
+      await page.mouse.move(boxA.x + 60, boxA.y + 60);
+      await page.mouse.down();
+      await page.mouse.move(boxA.x + 150, boxA.y + 110, { steps: 5 });
+      await page.mouse.up();
+      await page.getByRole('button', { name: '选择 (V)', exact: true }).click();
+      await page.keyboard.press('Control+z');
+      await expect.poll(() => JSON.parse(String(dbA.prepare('SELECT geometry FROM instances WHERE id=?').get(topicInstId)!.geometry)).x).toBe(topicBeforeMulti.x);
+      await page.keyboard.press('Control+Shift+z');
+      await expect.poll(() => JSON.parse(String(dbA.prepare('SELECT geometry FROM instances WHERE id=?').get(topicInstId)!.geometry)).x).toBe(topicAfterMulti.x);
+      await changeCounter.evaluate(c => c.stop());
+
+      // V10: Explicit Ask AI — clicking nodes never auto-injects; explicit Ask AI preserves fixed revision & draft
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('selection-bar')).toHaveCount(0);
+      await page.getByRole('button', { name: /^问 AI \(/ }).click();
+      await expect(page.getByTestId('ai-refs-empty')).toBeVisible();
+      await page.locator(`[data-testid="canvas-node"][data-instance-id="${fixedInstId}"]`).click();
+      await expect(page.getByTestId('ai-refs-empty')).toBeVisible();
+      await page.getByTestId('selection-bar').getByRole('button', { name: '问 AI', exact: true }).click();
+      await expect(page.getByTestId('ai-ref-item')).toHaveCount(1);
+      await expect(page.getByTestId('ai-ref-item')).toContainText('固定版本');
+      await expect(page.getByTestId('ai-ref-item')).toHaveAttribute('data-revision-id', firstTopicRev);
+      await page.getByLabel('问 AI 输入', { exact: true }).fill('Compare this historical version');
+      // Changing selection does NOT replace already brought-in ref
+      await headTopicNode.click();
+      await expect(page.getByTestId('ai-ref-item')).toHaveCount(1);
+      await expect(page.getByTestId('ai-ref-item')).toHaveAttribute('data-revision-id', firstTopicRev);
+      await expect(page.getByLabel('问 AI 输入', { exact: true })).toHaveValue('Compare this historical version');
+      await expect(page.getByTestId('ai-not-connected')).toBeVisible();
+      await expect(page.getByRole('button', { name: '发送（未接入模型）', exact: true })).toBeDisabled();
+      // Remove ref
+      await page.getByTestId('ai-ref-item').getByRole('button', { name: /^移除/ }).click();
+      await expect(page.getByTestId('ai-refs-empty')).toBeVisible();
+      await page.getByTestId('ask-ai-panel').getByRole('button', { name: '收起', exact: true }).click();
+
+      // V07: Delete removes placement only; object & asset stay; re-place from Resources reuses same objectId
+      await headTopicNode.click();
+      await page.keyboard.press('Delete');
+      await expect(page.locator(`[data-testid="canvas-node"][data-instance-id="${topicInstId}"]`)).toHaveCount(0);
+      expect(Number(dbA.prepare('SELECT active FROM objects WHERE id=?').get(topicObjId)!.active)).toBe(1);
+      // Remove fixed placement too so topicObj has 0 placed instances, then re-place reusing exact same objectId
+      await page.locator(`[data-testid="canvas-node"][data-instance-id="${fixedInstId}"]`).click();
+      await page.keyboard.press('Delete');
+      await expect(page.locator(`[data-testid="canvas-node"][data-instance-id="${fixedInstId}"]`)).toHaveCount(0);
+      await page.getByRole('button', { name: /^资料/ }).click();
+      await page.getByRole('tab', { name: /^内容/ }).click();
+      await page.locator(`[data-testid="workspace-object"][data-object-id="${topicObjId}"]`).getByRole('button', { name: '重新放上画布', exact: true }).click();
+      await expect(page.locator(`[data-testid="canvas-node"][data-object-id="${topicObjId}"]`)).toHaveCount(1);
+      await page.getByTestId('resources-panel').getByRole('button', { name: '收起', exact: true }).click();
+
+      // V02: Missing material state after deleting file on disk + scan
+      await rm(join(projectA.path, 'sources', 'notes.md'));
+      await page.getByRole('button', { name: /^资料/ }).click();
+      await page.getByRole('tab', { name: /^文件/ }).click();
+      await page.getByRole('button', { name: '刷新文件', exact: true }).click();
+      await expect(page.locator('[data-testid="canvas-node"][data-node-kind="document"]').filter({ hasText: 'notes.md' })).toContainText('缺失');
+      await page.getByTestId('resources-panel').getByRole('button', { name: '收起', exact: true }).click();
+
+      // V09: Save distinct viewport on StudioA (via 100% + pan), verify rowVersions untouched, close & restart entire app
+      await page.getByRole('button', { name: '100%', exact: true }).click();
+      await page.getByRole('button', { name: '抓手 (H)', exact: true }).click();
+      await page.mouse.move(boxA.x + 200, boxA.y + 200);
+      await page.mouse.down();
+      await page.mouse.move(boxA.x + 310, boxA.y + 290, { steps: 5 });
+      await page.mouse.up();
+      await page.waitForTimeout(300);
+      const savedViewA = JSON.parse(String(dbA.prepare("SELECT value FROM view_settings WHERE key='canvas'").get()!.value));
+      expect(savedViewA.viewport.x).not.toBe(40);
+      const versionsBeforeClose = dbA.prepare('SELECT id, row_version FROM objects ORDER BY id').all();
+
+      await page.getByRole('button', { name: '关闭项目', exact: true }).click();
+      expect(dbA.prepare('SELECT id, row_version FROM objects ORDER BY id').all()).toEqual(versionsBeforeClose);
+    } finally { dbA.close(); }
+
+    // Close entire Electron app and relaunch
+    await app.close();
+    app = await launchElectron(profile, packaged);
+    page = await app.firstWindow();
+    await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
+
+    // Reopen StudioA & StudioB and verify content + distinct viewports restored without cross-contamination
+    await page.getByRole('button', { name: 'StudioA', exact: true }).click();
+    await expect(page.getByTestId('canvas-node')).toHaveCount(4);
+    const canvasAState = await page.evaluate(id => window.morpho.project({ type: 'canvas', projectId: id }), projectA.id);
+    if (!canvasAState.ok) throw new Error(canvasAState.error.message);
+    const vpA = canvasAState.value.canvas!.viewState!.viewport;
+    await expect.poll(async () => page.locator('.react-flow__viewport').evaluate(el => getComputedStyle(el).transform)).toContain(String(Math.round(vpA.x)));
+
+    await page.getByRole('button', { name: '主页', exact: true }).first().click();
+    await page.getByRole('button', { name: 'StudioB', exact: true }).click();
+    await expect(page.getByTestId('canvas-node')).toHaveCount(1);
+    const canvasBState = await page.evaluate(id => window.morpho.project({ type: 'canvas', projectId: id }), projectB.id);
+    if (!canvasBState.ok) throw new Error(canvasBState.error.message);
+    const vpB = canvasBState.value.canvas!.viewState!.viewport;
+    expect(vpB.x).not.toBe(vpA.x);
+    await page.screenshot({ path: testInfo.outputPath('workbench-i0.png') });
+  } finally {
+    await app.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+test('PM-04 external drop, smart clipboard paste and 24MP high-res image canvas in real Windows host', async ({}, testInfo) => {
+  test.skip(testInfo.project.name === 'dev', 'Drop/paste/24MP canvas verification runs in built and packaged Windows hosts');
+  test.setTimeout(180_000);
+  const profile = await mkdtemp(join(tmpdir(), 'morpho-drop-paste-'));
+  const packaged = testInfo.project.name === 'packaged';
+  const app = await launchElectron(profile, packaged);
+  try {
+    const page = await app.firstWindow();
+    await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
+    await app.evaluate(({ dialog }, dir) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
+    }, profile);
+    await page.getByLabel('项目名称', { exact: true }).fill('DropPaste');
+    await page.getByRole('button', { name: '选择父目录并新建', exact: true }).click();
+    await expect(page.getByTestId('project-workbench')).toContainText('DropPaste');
+    const list = await page.evaluate(() => window.morpho.project({ type: 'list' }));
+    if (!list.ok) throw new Error(list.error.message);
+    const project = list.value.opened![0];
+
+    // V04: Unauthorized drop & unsafe external link must be rejected
+    await expect(page.evaluate(id => window.morpho.importDroppedFiles(id, ['C:/Windows/win.ini'] as unknown as File[]), project.id)).rejects.toThrow(/real File|Unauthorized/);
+    await expect(page.evaluate(id => window.morpho.importDroppedFiles(id, [new File(['secret'], 'secret.md')]), project.id)).rejects.toThrow(/Unauthorized/);
+    await expect(page.evaluate(() => window.morpho.openExternal('file:///C:/Windows/win.ini'))).rejects.toThrow(/http/);
+
+    // Pan & zoom to a non-default viewport before real external 3-image drop
+    const canvas = page.getByTestId('canvas-host');
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, -240);
+    await page.getByRole('button', { name: '抓手 (H)', exact: true }).click();
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 100, box.y + box.height / 2 + 60, { steps: 5 });
+    await page.mouse.up();
+    await page.getByRole('button', { name: '选择 (V)', exact: true }).click();
+    await expect(page.getByTestId('zoom-readout')).not.toHaveText('100%');
+
+    // Prepare 3 real external JPEG images + dispatch genuine browser-level drag/drop via CDP
+    const dropFiles: string[] = [];
+    for (const [idx, color] of (['#265442', '#7a3e2e', '#324b7a'] as const).entries()) {
+      const p = join(profile, `drop-${idx + 1}.jpg`);
+      await writeFile(p, await sharp({ create: { width: 640, height: 480, channels: 3, background: color } }).jpeg().toBuffer());
+      dropFiles.push(p);
+    }
+    const cdp = await page.context().newCDPSession(page);
+    const dropX = Math.round(box.x + box.width * 0.6);
+    const dropY = Math.round(box.y + box.height * 0.5);
+    const dragData = { items: [], files: dropFiles, dragOperationsMask: 1 };
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', x: dropX, y: dropY, data: dragData });
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', x: dropX, y: dropY, data: dragData });
+    await cdp.send('Input.dispatchDragEvent', { type: 'drop', x: dropX, y: dropY, data: dragData });
+    await expect(page.locator('[data-testid="canvas-node"][data-node-kind="image"]')).toHaveCount(3, { timeout: 20_000 });
+
+    // Verify compact grid non-overlapping placement at non-default viewport
+    const afterDrop = await page.evaluate(id => window.morpho.project({ type: 'canvas', projectId: id }), project.id);
+    if (!afterDrop.ok) throw new Error(afterDrop.error.message);
+    const droppedNodes = afterDrop.value.canvas!.nodes;
+    expect(droppedNodes).toHaveLength(3);
+    for (let i = 0; i < droppedNodes.length; i++) {
+      for (let j = i + 1; j < droppedNodes.length; j++) {
+        const a = droppedNodes[i].geometry, b = droppedNodes[j].geometry;
+        const separated = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+        expect(separated).toBe(true);
+      }
+    }
+
+    // V05: Smart clipboard paste — image, URL, plain text, and input focus protection
+    const clipPng = await sharp({ create: { width: 320, height: 200, channels: 3, background: '#c48a2c' } }).png().toBuffer();
+    await app.evaluate(async ({ clipboard, ClipboardItem }, bytes) => {
+      await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(bytes)], { type: 'image/png' }) })]);
+    }, Array.from(clipPng));
+    await page.locator('.react-flow__pane').click({ position: { x: 40, y: 40 } });
+    await page.keyboard.press('Control+v');
+    await expect(page.locator('[data-testid="canvas-node"][data-node-kind="image"]')).toHaveCount(4);
+
+    await app.evaluate(async ({ clipboard }) => { await clipboard.writeText('https://example.com/morpho-design'); });
+    await page.keyboard.press('Control+v');
+    await expect(page.locator('[data-testid="canvas-node"][data-node-kind="link"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="canvas-node"][data-node-kind="link"]')).toContainText('example.com');
+
+    await app.evaluate(async ({ clipboard }) => { await clipboard.writeText('Brief Summary\nPasted body paragraph'); });
+    await page.keyboard.press('Control+v');
+    await expect(page.locator('[data-testid="canvas-node"][data-node-kind="topic"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="canvas-node"][data-node-kind="topic"]')).toContainText('Pasted body paragraph');
+
+    // Paste inside Ask AI textarea must paste text into textarea and NOT create another canvas node
+    await page.getByRole('button', { name: /^问 AI \(/ }).click();
+    const aiInput = page.getByLabel('问 AI 输入', { exact: true });
+    await aiInput.focus();
+    await page.keyboard.press('Control+v');
+    await expect(aiInput).toContainText('Pasted body paragraph');
+    await expect(page.locator('[data-testid="canvas-node"][data-node-kind="topic"]')).toHaveCount(1);
+    await page.getByTestId('ask-ai-panel').getByRole('button', { name: '收起', exact: true }).click();
+
+    // V12: Real 24MP JPEG (6000x4000, EXIF orientation=6 -> effective 4000x6000) on canvas
+    const fixture = await materialFixtures();
+    const hiresPath = join(profile, 'hires-24mp.jpg');
+    await writeFile(hiresPath, fixture.image);
+    await app.evaluate(({ dialog }, p) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [p] });
+    }, hiresPath);
+    await page.getByTestId('canvas-toolbar').getByRole('button', { name: '导入', exact: true }).click();
+    await expect(page.locator('[data-testid="canvas-node"][data-node-kind="image"]')).toHaveCount(5, { timeout: 30_000 });
+    const hiresNode = page.locator('[data-testid="canvas-node"][data-node-kind="image"]').filter({ hasText: 'hires-24mp.jpg' });
+    await expect(hiresNode).toBeVisible();
+    const hiresImg = hiresNode.locator('img');
+    await expect.poll(() => hiresImg.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth)).toBe(341);
+    expect(await hiresImg.evaluate(el => (el as HTMLImageElement).naturalHeight)).toBe(512);
+    // Verify EVERY canvas image uses thumb protocol (never original or Base64)
+    const imgSrcs = await page.locator('[data-testid="canvas-node"] img').evaluateAll(els => els.map(el => (el as HTMLImageElement).src));
+    expect(imgSrcs.length).toBeGreaterThanOrEqual(5);
+    for (const src of imgSrcs) {
+      expect(src).toMatch(/^morpho-asset:\/\/(file-)?thumb\//);
+      expect(src).not.toContain('data:image');
+      expect(src).not.toContain('original');
+    }
+    // Verify portrait initial geometry (height > width) matching orientation=6
+    const afterHires = await page.evaluate(id => window.morpho.project({ type: 'canvas', projectId: id }), project.id);
+    if (!afterHires.ok) throw new Error(afterHires.error.message);
+    const hiresProj = afterHires.value.canvas!.nodes.find(n => n.content.title === 'hires-24mp.jpg')!;
+    expect(hiresProj.geometry.height).toBeGreaterThan(hiresProj.geometry.width);
+
+    // Verify no Base64 image data stored in SQLite
+    const db = new DatabaseSync(join(project.path, '.morpho', 'project.sqlite'));
+    try {
+      const base64Count = db.prepare("SELECT count(*) AS n FROM revisions WHERE content LIKE '%data:image%'").get()!.n;
+      expect(base64Count).toBe(0);
+    } finally { db.close(); }
+
+    const evidence = {
+      host: testInfo.project.name,
+      totalCanvasImages: imgSrcs.length,
+      hiresDimensions: [6000, 4000],
+      hiresEffectiveOrientation: [4000, 6000],
+      hiresBytes: fixture.image.length,
+      hiresThumbDecoded: [341, 512],
+      hiresInitialGeometry: hiresProj.geometry
+    };
+    await mkdir(testInfo.outputDir, { recursive: true });
+    await writeFile(testInfo.outputPath('workbench-evidence.json'), JSON.stringify(evidence, null, 2));
+    await testInfo.attach('workbench-evidence', { path: testInfo.outputPath('workbench-evidence.json'), contentType: 'application/json' });
+    await page.screenshot({ path: testInfo.outputPath('workbench-drop-paste-24mp.png') });
+    console.log('PM-04 workbench evidence', JSON.stringify(evidence));
+  } finally {
+    await app.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});

@@ -342,3 +342,38 @@ it.runIf(process.platform === 'win32')('an open project rejects internal junctio
   expect((await state()).objects).toHaveLength(0);
   await batch([create()]);
 });
+it('PM-04: persists revision_files, compact canvas projection and isolated view_settings without touching versions or undo', async () => {
+  const db = new DatabaseSync(file());
+  const fileId = randomUUID();
+  db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,NULL)').run(fileId, 'notes.md', 'notes.md', 'md', 12, 100, 'available');
+  db.close();
+  const objId = randomUUID(), rev1 = randomUUID(), rev2 = randomUUID(), instHead = randomUUID(), instFixed = randomUUID(), copyId = randomUUID(), copyRev = randomUUID();
+  await batch([
+    { type: 'create', objectId: objId, revisionId: rev1, kind: 'document', content: content('v1 text'), assets: [], inputs: [], files: [{ fileId, role: 'source' }] },
+    { type: 'place', instanceId: instHead, objectId: objId, geometry },
+    { type: 'place', instanceId: instFixed, objectId: objId, fixedRevisionId: rev1, geometry: { ...geometry, x: 300, order: 1 } }
+  ]);
+  await batch([{ type: 'edit', objectId: objId, revisionId: rev2, expectedRowVersion: 1, content: content('v2 text'), assets: [], inputs: [], files: [{ fileId, role: 'source' }] }]);
+  await batch([{ type: 'copy', sourceRevisionId: rev2, objectId: copyId, revisionId: copyRev }]);
+  const projected = (await ok({ type: 'canvas', projectId: id })).canvas!;
+  expect(projected.nodes).toHaveLength(2);
+  expect(projected.nodes.find(n => n.instanceId === instHead)).toMatchObject({ revisionId: rev2, content: { text: 'v2 text' }, primaryFile: { id: fileId, status: 'available' } });
+  expect(projected.nodes.find(n => n.instanceId === instFixed)).toMatchObject({ revisionId: rev1, fixedRevisionId: rev1, content: { text: 'v1 text' }, primaryFile: null });
+  expect(projected.contents.find(c => c.objectId === copyId)).toMatchObject({ placedCount: 0, primaryFile: { id: fileId } });
+  expect(await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [{ type: 'create', objectId: randomUUID(), revisionId: randomUUID(), kind: 'document', content: content('bad'), assets: [], inputs: [], files: [{ fileId: randomUUID(), role: 'source' }] }] } })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+
+  const beforeState = await state();
+  const viewStateA = { version: 1 as const, viewport: { x: -125.5, y: 88.25, zoom: 1.4 }, workLocation: { view: 'canvas' as const, viewport: { x: -125.5, y: 88.25, zoom: 1.4 }, focusInstanceId: instHead }, tool: 'hand' as const, resourcesOpen: true };
+  await ok({ type: 'saveViewState', projectId: id, viewState: viewStateA });
+  // Saving viewState does not mutate object/instance rowVersion or undo stack.
+  expect(await state()).toEqual(beforeState);
+  const projectB = (await ok({ type: 'create', parent: root, name: 'ProjectB' })).project!;
+  const viewStateB = { version: 1 as const, viewport: { x: 420, y: -90, zoom: 0.75 }, workLocation: { view: 'canvas' as const, viewport: { x: 420, y: -90, zoom: 0.75 }, focusInstanceId: null }, tool: 'select' as const, resourcesOpen: false };
+  await ok({ type: 'saveViewState', projectId: projectB.id, viewState: viewStateB });
+  await ok({ type: 'close', projectId: id });
+  await ok({ type: 'close', projectId: projectB.id });
+  await ok({ type: 'open', path: projectPath });
+  await ok({ type: 'open', path: projectB.path });
+  expect((await ok({ type: 'canvas', projectId: id })).canvas!.viewState).toEqual(viewStateA);
+  expect((await ok({ type: 'canvas', projectId: projectB.id })).canvas!.viewState).toEqual(viewStateB);
+});

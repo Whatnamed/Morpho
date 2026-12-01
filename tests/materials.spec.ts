@@ -16,6 +16,8 @@ test('PM-03 real files, frozen versions, protocol decoding and PDF worker in Win
  const select=async(path:string)=>app.evaluate(({dialog},p)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[p]});},path);
  await select(profile);await page.getByLabel('项目名称',{exact:true}).fill('Materials');await page.getByRole('button',{name:'选择父目录并新建'}).click();
  const list=await page.evaluate(()=>window.morpho.project({type:'list'}));if(!list.ok)throw Error(list.error.message);const project=list.value.opened![0],projectId=project.id;
+ await page.getByRole('button',{name:/^资料/}).click();
+ await page.getByRole('button',{name:/^问 AI/}).click();
  const request=async(r:AssetRequest):Promise<AssetValue>=>{const result=await page.evaluate(r=>window.morpho.asset(r),r);if(!result.ok)throw Error(result.error);return result.value;};
  const fixture=await materialFixtures();await mkdir(join(project.path,'existing'));await writeFile(join(project.path,'existing','brief.md'),fixture.markdown);
  let files=(await request({type:'scan',projectId})).files!;expect(files).toHaveLength(1);const file=files[0];
@@ -32,7 +34,7 @@ test('PM-03 real files, frozen versions, protocol decoding and PDF worker in Win
  for(const [name,bytes] of [['design.jpg',fixture.image],['pages.pdf',fixture.pdf],['notes.md',fixture.markdown]] as const){
    const outside=join(profile,name);await writeFile(outside,bytes);await select(outside);
    const importing=page.evaluate(id=>window.morpho.importFiles(id),projectId);
-   await page.getByLabel('卡片标题',{exact:true}).fill('UI remains interactive during file preparation');
+   await page.getByLabel('问 AI 输入',{exact:true}).fill('UI remains interactive during file preparation');
    expect((await page.evaluate(()=>window.morpho.getRuntime())).pid).toBeGreaterThan(0);
    const result=await importing;expect(result[0].ok,JSON.stringify(result)).toBe(true);if(!result[0].ok)throw Error(result[0].error);assets.push(result[0].value.asset!);
    expect(await readFile(outside)).toEqual(bytes);
@@ -104,6 +106,7 @@ test('PM-03 review: real internal aliases, partial imports and persistent save r
  await mkdir(join(p.path,'store/cache'),{recursive:true});await writeFile(join(p.path,'store/cache/private.md'),'# Internal secret');
  await rm(join(p.path,'visible.md'));await symlink(join(p.path,'database.sqlite'),join(p.path,'visible.md'),'file');
  await page.getByRole('button',{name:'Review',exact:true}).click();await expect(page.getByRole('button',{name:'关闭项目',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/^资料/}).click();
  const safe=await page.evaluate(id=>window.morpho.asset({type:'scan',projectId:id}),projectId);expect(safe).toMatchObject({ok:true});if(safe.ok)expect(safe.value.files!.filter(f=>f.status!=='missing')).toEqual([]);
  expect(await page.evaluate(async u=>(await fetch(u)).status,`morpho-asset://file-original/${projectId}/${staleId}`)).toBe(403);
  const db=new DatabaseSync(join(p.path,'database.sqlite'));
