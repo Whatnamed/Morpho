@@ -1,0 +1,724 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type TranscriptContext,
+  type ToolCall
+} from '@earendil-works/pi-ai';
+import type { StreamFn } from '@earendil-works/pi-agent-core';
+import sharp from 'sharp';
+import { canary, httpProxy, responseFixture } from '../../../tests/model-fixtures';
+import { type ExplicitAiRef, type SessionEvent, type SessionRequest } from '../../shared/sessions';
+import { type ModelProfile } from '../../shared/model-config';
+import { applicationId, workbenchSchema } from '../storage/database';
+import { ProjectService } from '../projects/service';
+import { AssetService } from '../assets/service';
+import { ModelService } from '../models/service';
+import { ModelConfigService } from '../config/model-config';
+import { AgentRuntime } from './runtime';
+import { entries, checkpoint, append } from './store';
+import { workspaceTools } from './tools';
+
+let root: string,
+  projects: ProjectService,
+  assets: AssetService,
+  projectId: string,
+  sessionId: string,
+  service: ModelService,
+  config: ModelConfigService;
+let profile: Extract<ModelProfile, { kind: 'reasoning' }>,
+  fixture: Awaited<ReturnType<typeof responseFixture>>,
+  runtime: AgentRuntime;
+let events: SessionEvent[], key: string | undefined;
+const p = () => projects.context(projectId);
+const create = { title: 'Fixture topic', text: 'First version', x: 40, y: 60 };
+const geometry = { x: 80, y: 70, width: 260, height: 150, order: 1 };
+async function req(request: SessionRequest) {
+  const result = await runtime.request(request);
+  if (result.kind === 'sessionError') throw Error(result.code + ' ' + result.message);
+  return result;
+}
+async function session() {
+  const r = await req({ type: 'create', projectId });
+  if (r.kind !== 'sessions') throw Error();
+  return r.selected;
+}
+async function send(text = 'Create one topic', refs: ExplicitAiRef[] = [], id = sessionId) {
+  const r = await req({ type: 'send', projectId, sessionId: id, draft: { text, refs } });
+  if (r.kind !== 'accepted') throw Error();
+  return r.runId;
+}
+async function view(id = sessionId) {
+  const r = await req({ type: 'get', projectId, sessionId: id });
+  if (r.kind !== 'session') throw Error();
+  return r.view;
+}
+async function settled(id = sessionId) {
+  await expect.poll(async () => (await view(id)).live, { timeout: 8000, interval: 15 }).toBeNull();
+  return (await view(id)).runs.at(-1)!;
+}
+function message(content: AssistantMessage['content']): AssistantMessage {
+  return {
+    role: 'assistant',
+    api: 'openai-responses',
+    provider: 'test',
+    model: 'fixture',
+    timestamp: Date.now(),
+    content,
+    stopReason: content.some((p) => p.type === 'toolCall') ? 'toolUse' : 'stop',
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+    }
+  };
+}
+function call(name: string, args: ToolCall['arguments']): ToolCall {
+  return { type: 'toolCall', id: randomUUID(), name, arguments: args };
+}
+function scripted(
+  next: (context: TranscriptContext) => Promise<AssistantMessage['content']> | AssistantMessage['content']
+): StreamFn {
+  return async (_model, ctx) => {
+    const output = createAssistantMessageEventStream(),
+      m = message(await next(ctx));
+    output.push({ type: 'start', partial: { ...m, content: [] } });
+    output.push({ type: 'done', reason: m.stopReason as 'stop' | 'toolUse', message: m });
+    return output;
+  };
+}
+const reply = [{ type: 'text' as const, text: 'script complete' }];
+function wire(options: ConstructorParameters<typeof AgentRuntime>[4] = {}) {
+  runtime = new AgentRuntime(projects, assets, service, (e) => events.push(e), options);
+}
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'morpho-runtime-'));
+  fixture = await responseFixture();
+  projects = new ProjectService(join(root, 'config'));
+  assets = new AssetService(projects);
+  const opened = await projects.request({ type: 'create', parent: root, name: 'Studio' });
+  if (!opened.ok) throw Error(opened.error.message);
+  projectId = opened.value.project!.id;
+  config = new ModelConfigService(projects.dataDirectory);
+  const provider = config.change({
+    type: 'provider',
+    provider: { protocol: 'openai-responses', baseUrl: fixture.baseUrl, name: 'Fixture' }
+  }).providers[0];
+  profile = {
+    id: randomUUID(),
+    providerId: provider.id,
+    modelId: 'fixture',
+    kind: 'reasoning',
+    contextWindow: 32000,
+    maxOutputTokens: 1024,
+    supportsReasoning: true,
+    supportsVision: true,
+    supportsToolResultImages: false,
+    promptCacheMode: 'implicit',
+    thinkingLevels: ['low']
+  };
+  config.change({ type: 'model', model: profile });
+  config.change({ type: 'defaults', defaults: { ...config.read().defaults, chat: profile.id } });
+  config.change({ type: 'network', network: { mode: 'direct' } });
+  key = canary;
+  events = [];
+  service = new ModelService(
+    config,
+    async (input) =>
+      input.type === 'credential'
+        ? { kind: 'credential', status: key ? 'saved' : 'missing', key }
+        : { kind: 'proxy', route: 'DIRECT' },
+    () => {}
+  );
+  wire();
+  sessionId = await session();
+});
+afterEach(async () => {
+  await runtime.close(projectId);
+  await projects.shutdown();
+  await fixture.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+it('routes native Pi calls through the configured proxy, streams before EOF, pairs real results and rejects truncated calls', async () => {
+  const proxy = await httpProxy();
+  try {
+    config.change({ type: 'network', network: { mode: 'http', address: proxy.address } });
+    fixture.tool('create_topic', create);
+    fixture.setMode('gate');
+    const id = await send();
+    await expect.poll(() => events.find((e) => e.type === 'text')?.value).toBe('fixture ');
+    expect((await view()).live?.reasoning).toContain('fixture reasoning');
+    expect((await view()).runs[0].status).toBe('running');
+    expect(p().workspace.canvas().nodes).toHaveLength(1);
+    expect(fixture.requests[1].body?.input).toContainEqual(
+      expect.objectContaining({
+        type: 'function_call_output',
+        call_id: 'call_1',
+        output: expect.stringContaining('instances')
+      })
+    );
+    expect(JSON.stringify(fixture.requests[1].body)).not.toContain('undoToken');
+    fixture.release();
+    expect(await settled()).toMatchObject({ id, status: 'completed' });
+    const history = entries(p().db, sessionId);
+    expect(history.map((e) => e.message.role)).toEqual(['user', 'assistant', 'toolResult', 'assistant']);
+    expect(history.at(-1)?.usage).toMatchObject({ input: 12, output: 5, reasoning: 0 });
+    expect(proxy.targets.length).toBeGreaterThanOrEqual(2);
+    fixture.tool('create_topic', create, true);
+    await send('truncated');
+    expect(await settled()).toMatchObject({ status: 'failed', reason: expect.stringContaining('protocol') });
+    expect(p().workspace.canvas().nodes).toHaveLength(1);
+    fixture.setMode('echo');
+    await send('echo');
+    await settled();
+    expect(
+      JSON.stringify(await view()) + JSON.stringify(events) + JSON.stringify(entries(p().db, sessionId))
+    ).not.toContain(canary);
+  } finally {
+    await proxy.close();
+  }
+});
+
+it.each(['approval', 'cancel', 'storage', 'assistant-save'] as const)(
+  'halts a sequential mixed batch at %s, preserving committed commands and explicit unexecuted results',
+  async (mode) => {
+    let requests = 0;
+    const trigger = (role: string) =>
+      p().db.exec(
+        "CREATE TRIGGER fail_save BEFORE INSERT ON session_entries WHEN json_extract(NEW.payload,'$.message.role')='" +
+          role +
+          "' BEGIN SELECT RAISE(FAIL,'fixture write failure'); END"
+      );
+    if (mode === 'assistant-save') trigger('assistant');
+    wire({
+      streamFn: scripted(() => {
+        requests++;
+        return [
+          call('create_topic', create),
+          call(mode === 'approval' ? 'approval' : 'boundary', {}),
+          call('create_topic', create)
+        ];
+      }),
+      tools: (host) => [
+        ...workspaceTools(host),
+        {
+          name: 'approval',
+          tier: 2,
+          label: 'fixture',
+          description: 'fixture',
+          parameters: { type: 'object' },
+          async execute() {
+            throw Error('must be blocked');
+          }
+        },
+        {
+          name: 'boundary',
+          label: 'fixture',
+          description: 'fixture',
+          parameters: { type: 'object' },
+          async execute() {
+            if (mode === 'cancel') {
+              const id = (await view()).live!.runId;
+              await req({ type: 'stop', projectId, sessionId, runId: id });
+            }
+            if (mode === 'storage') trigger('toolResult');
+            return { content: [{ type: 'text', text: 'boundary reached' }], details: {} };
+          }
+        }
+      ]
+    });
+    await send();
+    const last = await settled();
+    expect(requests).toBe(1);
+    const count = () => p().workspace.canvas().nodes.length;
+    expect(count()).toBe(mode === 'assistant-save' ? 0 : 1);
+    if (mode === 'storage' || mode === 'assistant-save') {
+      expect((await view()).saveError).toBeTruthy();
+      expect(last.status).toBe('failed');
+      expect((await runtime.close(projectId)).ok).toBe(false);
+      const rescue = await projects.request({ type: 'rescue', projectId, directory: root });
+      if (!rescue.ok) throw Error();
+      const data = await readFile(join(rescue.value.exportPath!, 'sessions.json'), 'utf8');
+      expect(data).toContain(sessionId);
+      expect(data).toContain('toolResult');
+      p().db.exec('DROP TRIGGER fail_save');
+      await req({ type: 'retrySave', projectId, sessionId });
+      expect((await view()).runs.at(-1)?.status).toBe('failed');
+      expect(count()).toBe(mode === 'assistant-save' ? 0 : 1);
+    } else expect(last.status).toBe(mode === 'approval' ? 'awaiting_approval' : 'stopped');
+    const results = entries(p().db, sessionId).filter((e) => e.message.role === 'toolResult');
+    expect(results).toHaveLength(3);
+    expect(results.at(-1)?.message).toMatchObject({ isError: true });
+    expect(requests).toBe(1);
+  }
+);
+
+it('admits one send per session, steers at a native step boundary and stops the matching stream only', async () => {
+  fixture.setMode('gate');
+  const second = await session();
+  const both = await Promise.allSettled([send('one'), send('duplicate')]);
+  const accepted = both.find((r) => r.status === 'fulfilled');
+  expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  const other = await send('other', [], second);
+  await expect.poll(() => events.filter((e) => e.type === 'text').length).toBe(2);
+  await req({ type: 'steer', projectId, sessionId, runId: accepted!.value, text: 'follow-up only one' });
+  await req({ type: 'stop', projectId, sessionId: second, runId: other });
+  expect(await settled(second)).toMatchObject({ status: 'stopped' });
+  fixture.setMode('normal');
+  fixture.release();
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(fixture.requests).toHaveLength(3);
+  expect(JSON.stringify(fixture.requests.at(-1)?.body)).toContain('follow-up only one');
+  expect(JSON.stringify(await view(second))).not.toContain('follow-up only one');
+  await send('new run', [], second);
+  expect(await settled(second)).toMatchObject({ status: 'completed' });
+  expect(await runtime.request({ type: 'stop', projectId, sessionId: second, runId: other })).toMatchObject({
+    kind: 'sessionError',
+    code: 'inactive'
+  });
+});
+
+it('keeps concurrent stale object writes atomic, preserves revision sources and separates placement versions', async () => {
+  const ws = p().workspace,
+    objectId = randomUUID(),
+    revisionId = randomUUID(),
+    instanceId = randomUUID(),
+    source = randomUUID(),
+    sourceRev = randomUUID();
+  ws.execute({
+    type: 'batch',
+    actions: [
+      {
+        type: 'create',
+        objectId: source,
+        revisionId: sourceRev,
+        kind: 'topic',
+        content: { version: 1, title: 'Source', text: 'kept' },
+        assets: [],
+        inputs: []
+      },
+      {
+        type: 'create',
+        objectId,
+        revisionId,
+        kind: 'topic',
+        content: { version: 1, title: 'Topic', text: 'before' },
+        assets: [],
+        inputs: [{ revisionId: sourceRev, purpose: 'source', intent: 'sourced_from' }]
+      },
+      { type: 'place', objectId, instanceId, geometry }
+    ]
+  });
+  const second = await session(),
+    arrived = new Set<string>();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  wire({
+    streamFn: scripted(async (ctx) => {
+      const results = ctx.messages.filter((m) => m.role === 'toolResult');
+      const who = ctx.messages.some((m) => m.role === 'user' && m.content === 'writer A') ? 'A' : 'B';
+      if (!results.length) return [call('read_object', { objectId, instanceId })];
+      if (results.length === 1) {
+        arrived.add(who);
+        if (arrived.size === 2) release();
+        await gate;
+        const edit = call('edit_topic', { objectId, revisionId, expectedRowVersion: 1, title: who, text: 'new' });
+        return who === 'A'
+          ? [
+              edit,
+              call('layout_canvas', {
+                items: [{ instanceId, expectedRowVersion: 1, geometry: { ...geometry, x: 300 } }]
+              })
+            ]
+          : [edit];
+      }
+      return reply;
+    })
+  });
+  await Promise.all([send('writer A'), send('writer B', [], second)]);
+  await Promise.all([settled(), settled(second)]);
+  expect(ws.object(objectId).rowVersion).toBe(2);
+  expect(ws.instance(instanceId)).toMatchObject({ rowVersion: 2, geometry: { x: 300 } });
+  expect(ws.revision(ws.object(objectId).headRevisionId).inputs[0].revisionId).toBe(sourceRev);
+  const all = [...entries(p().db, sessionId), ...entries(p().db, second)];
+  expect(all.filter((e) => e.message.role === 'toolResult' && e.message.isError)).toHaveLength(1);
+  expect(JSON.stringify(all)).toContain('已有新版');
+  const fixedId = randomUUID();
+  ws.execute({
+    type: 'batch',
+    actions: [{ type: 'place', objectId, instanceId: fixedId, fixedRevisionId: revisionId, geometry }]
+  });
+  let step = 0;
+  wire({
+    streamFn: scripted(() =>
+      step++ === 0
+        ? [call('edit_topic', { objectId, revisionId, expectedRowVersion: 2, title: 'bad', text: 'bad' })]
+        : reply
+    )
+  });
+  await send('edit fixed', [
+    {
+      key: 'fixed',
+      objectId,
+      instanceId: fixedId,
+      revisionId,
+      kind: 'topic',
+      isFixedRevision: true,
+      title: 'untrusted'
+    }
+  ]);
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(ws.object(objectId).rowVersion).toBe(2);
+  expect(JSON.stringify(await view())).toContain('固定历史只读');
+});
+
+it('freezes explicit bytes and revision before admission, observes changing workspace facts and replays real bounded material', async () => {
+  const ws = p().workspace,
+    file = join(p().info.path, 'notes.md'),
+    image = join(p().info.path, 'sample.png');
+  await writeFile(file, 'First actual paragraph\n\nSecond actual paragraph');
+  await sharp({ create: { width: 18, height: 12, channels: 3, background: '#2871bd' } })
+    .png()
+    .toFile(image);
+  const docs = await assets.scan(projectId);
+  const refs: ExplicitAiRef[] = [];
+  for (const f of docs) {
+    const revisionId = randomUUID(),
+      objectId = randomUUID(),
+      kind = f.type === 'md' ? 'document' : 'image';
+    ws.execute({
+      type: 'batch',
+      actions: [
+        {
+          type: 'create',
+          objectId,
+          revisionId,
+          kind,
+          content: { version: 1, title: f.name, text: 'initial caption' },
+          files: [{ fileId: f.id, role: 'original' }],
+          assets: [],
+          inputs: []
+        }
+      ]
+    });
+    refs.push({
+      objectId,
+      revisionId,
+      kind,
+      title: 'spoofed title',
+      isFixedRevision: false,
+      key: objectId,
+      fileId: f.id
+    });
+  }
+  const requests: TranscriptContext[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  wire({
+    streamFn: scripted(async (ctx) => {
+      requests.push(ctx);
+      if (requests.length === 1) {
+        await gate;
+        const id = entries(p().db, sessionId)[0].inputs!.find((i) => i.kind === 'document')!.assetId!;
+        return [call('read_material', { assetId: id, start: 2, count: 1 })];
+      }
+      return reply;
+    })
+  });
+  await send('inspect', refs);
+  await expect.poll(() => requests.length).toBe(1);
+  await writeFile(file, 'EXTERNAL REPLACEMENT');
+  const doc = refs.find((r) => r.kind === 'document')!;
+  const nextRev = randomUUID();
+  ws.execute({
+    type: 'batch',
+    actions: [
+      {
+        type: 'edit',
+        objectId: doc.objectId,
+        revisionId: nextRev,
+        expectedRowVersion: 1,
+        content: { version: 1, title: 'new title', text: 'new head' },
+        assets: [],
+        inputs: []
+      }
+    ]
+  });
+  release();
+  await settled();
+  const second = JSON.stringify(requests[1]);
+  expect(second).toContain('Second actual paragraph');
+  expect(second).not.toContain('EXTERNAL REPLACEMENT');
+  expect(second).not.toContain('spoofed title');
+  expect(JSON.stringify(requests[0])).not.toContain(nextRev);
+  expect(second).toContain(nextRev);
+  expect(second).toContain(doc.revisionId);
+  const pixels = requests[0].messages.flatMap((m) =>
+    m.role === 'user' && Array.isArray(m.content) ? m.content.filter((c) => c.type === 'image') : []
+  );
+  expect(await sharp(Buffer.from(pixels[0].data, 'base64')).metadata()).toMatchObject({ width: 18, height: 12 });
+  expect(JSON.stringify(entries(p().db, sessionId))).not.toContain(pixels[0].data);
+  expect(JSON.stringify(entries(p().db, sessionId))).not.toContain(p().info.path);
+  const img = refs.find((r) => r.kind === 'image')!;
+  const draft = { text: 'keep', refs: [img] };
+  await req({ type: 'draft', projectId, sessionId, draft });
+  config.change({ type: 'model', model: { ...profile, supportsVision: false } });
+  await expect(send('keep', [img])).rejects.toThrow('vision-required');
+  expect((await view()).session.draft).toEqual(draft);
+  config.change({ type: 'model', model: { ...profile, contextWindow: 1025 } });
+  await expect(send('keep', [img])).rejects.toThrow('context');
+  key = undefined;
+  await expect(send('keep', [img])).rejects.toThrow('credential');
+  expect(requests).toHaveLength(2);
+  config.change({ type: 'defaults', defaults: { ...config.read().defaults, chat: null } });
+  await expect(send('keep', [img])).rejects.toThrow('model-unavailable');
+});
+
+it('appends checkpoints only after a complete auxiliary summary; preserves raw turns and uses the checkpoint after reopen and automatic compaction', async () => {
+  const aux = { ...profile, id: randomUUID(), modelId: 'summary-fixture', contextWindow: 64000 };
+  config.change({ type: 'model', model: aux });
+  config.change({ type: 'defaults', defaults: { ...config.read().defaults, auxiliary: aux.id } });
+  fixture.tool('create_topic', create);
+  await send('first focus');
+  await settled();
+  await send('recent focus');
+  await settled();
+  const original = entries(p().db, sessionId);
+  await req({ type: 'compact', projectId, sessionId });
+  expect(fixture.requests.at(-1)?.body?.model).toBe(aux.modelId);
+  expect(checkpoint(p().db, sessionId)?.through).toBe(4);
+  expect(entries(p().db, sessionId)).toEqual(original);
+  const path = p().info.path;
+  expect((await runtime.close(projectId)).ok).toBe(true);
+  await projects.request({ type: 'open', path });
+  await send('continue');
+  await settled();
+  const input = JSON.stringify(fixture.requests.at(-1)?.body?.input);
+  expect(input).toContain('前段会话摘要');
+  expect(input).toContain('fixture completed');
+  expect(input).toContain('recent focus');
+  expect(input).not.toContain('first focus');
+  fixture.setMode('broken');
+  await expect(req({ type: 'compact', projectId, sessionId })).rejects.toThrow();
+  expect(checkpoint(p().db, sessionId)?.through).toBe(4);
+  fixture.setMode('normal');
+  await send('long-one' + 'x'.repeat(6000));
+  await settled();
+  await send('long-two' + 'y'.repeat(6000));
+  await settled();
+  config.change({ type: 'model', model: { ...profile, contextWindow: 9100 } });
+  const before = fixture.requests.length;
+  await send('auto');
+  await settled();
+  expect(fixture.requests.slice(before).map((r) => r.body?.model)).toEqual([aux.modelId, profile.modelId]);
+  expect(checkpoint(p().db, sessionId)!.through).toBeGreaterThan(4);
+});
+
+it('migrates a populated schema 3 fixture and recovers a real unpaired call without replay on reopen', async () => {
+  const old = join(root, 'schema3'),
+    dbPath = join(old, '.morpho/project.sqlite');
+  await mkdir(join(old, '.morpho'), { recursive: true });
+  const db = new DatabaseSync(dbPath),
+    id = randomUUID(),
+    obj = randomUUID(),
+    rev = randomUUID(),
+    inst = randomUUID(),
+    asset = randomUUID();
+  db.exec(await readFile('tests/fixtures/pm03-schema2.sql', 'utf8'));
+  db.exec(workbenchSchema);
+  db.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=3');
+  db.prepare('INSERT INTO project VALUES(?,?)').run(id, 'Archived');
+  db.prepare('INSERT INTO assets VALUES(?,?,?,?,?,?)').run(
+    asset,
+    'sources/old.md',
+    'user_file',
+    'text/markdown',
+    12,
+    '0'.repeat(64)
+  );
+  db.exec('BEGIN');
+  db.prepare('INSERT INTO revisions VALUES(?,?,?)').run(
+    rev,
+    obj,
+    JSON.stringify({ version: 1, title: 'old', text: 'preserved' })
+  );
+  db.prepare('INSERT INTO revision_assets VALUES(?,?,?)').run(rev, asset, 'original');
+  db.prepare('INSERT INTO objects VALUES(?,?,?,1,1)').run(obj, 'topic', rev);
+  db.prepare('INSERT INTO instances VALUES(?,?,?,?,1,0)').run(inst, obj, rev, JSON.stringify(geometry));
+  db.prepare('INSERT INTO view_settings VALUES(?,?,?)').run(
+    'canvas',
+    JSON.stringify({ viewport: { x: 25, y: 10, zoom: 1 } }),
+    'old'
+  );
+  db.exec('COMMIT');
+  db.close();
+  const opened = await projects.request({ type: 'open', path: old });
+  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 4 } } });
+  const migrated = projects.context(id);
+  expect(migrated.workspace.revision(rev)).toMatchObject({
+    assets: [{ assetId: asset }],
+    content: { text: 'preserved' }
+  });
+  expect(migrated.workspace.instance(inst).geometry).toEqual(geometry);
+  expect(migrated.db.prepare('SELECT value FROM view_settings').get()?.value).toContain('"x":25');
+  const runId = randomUUID();
+  p().db.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,0,'running')").run(runId, sessionId);
+  expect(() =>
+    p().db.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,0,'running')").run(randomUUID(), sessionId)
+  ).toThrow();
+  append(p().db, sessionId, runId, { message: message([call('create_topic', create)]) });
+  expect(() => append(p().db, randomUUID(), runId, { message: message(reply) })).toThrow();
+  const path = p().info.path;
+  await projects.request({ type: 'close', projectId });
+  await projects.request({ type: 'open', path });
+  expect((await view()).runs[0].status).toBe('interrupted');
+  expect((await view()).entries.at(-1)).toMatchObject({
+    role: 'toolResult',
+    isError: true,
+    text: expect.stringContaining('核对')
+  });
+  expect(p().workspace.canvas().nodes).toHaveLength(0);
+  expect(fixture.requests).toHaveLength(0);
+  await send('continue');
+  await settled();
+  expect(JSON.stringify(fixture.requests[0].body)).toContain('核对');
+  expect(p().workspace.canvas().nodes).toHaveLength(0);
+});
+
+it('drains an active run on project close, retains the workbench on checkpoint failure and preserves the independent draft', async () => {
+  const path = p().info.path;
+  fixture.setMode('hang');
+  await send('running');
+  const other = await session(),
+    draft = { text: 'independent draft', refs: [] };
+  await req({ type: 'draft', projectId, sessionId: other, draft });
+  await expect.poll(() => events.some((e) => e.type === 'text')).toBe(true);
+  const reader = new DatabaseSync(join(path, '.morpho/project.sqlite'), { readOnly: true });
+  try {
+    reader.exec('BEGIN');
+    reader.prepare('SELECT * FROM runs').all();
+    expect(await runtime.close(projectId)).toMatchObject({ ok: false, error: { code: 'storage' } });
+    expect((await view()).runs[0].status).toBe('stopped');
+    expect((await view(other)).session.draft).toEqual(draft);
+  } finally {
+    reader.close();
+  }
+  expect((await runtime.close(projectId)).ok).toBe(true);
+  await projects.request({ type: 'open', path });
+  expect(await req({ type: 'list', projectId })).toMatchObject({ selected: other });
+  expect((await view(other)).session.draft).toEqual(draft);
+  expect(fixture.requests).toHaveLength(1);
+});
+
+it('replays a scanned PDF page from its stable attachment and applies PM-05 tool-image compatibility on the wire', async () => {
+  const { materialFixtures } = await import('../../../tests/material-fixtures');
+  const { pdf } = await materialFixtures(),
+    file = join(p().info.path, 'pages.pdf');
+  await writeFile(file, pdf);
+  const [doc] = await assets.scan(projectId),
+    objectId = randomUUID(),
+    revisionId = randomUUID();
+  p().workspace.execute({
+    type: 'batch',
+    actions: [
+      {
+        type: 'create',
+        objectId,
+        revisionId,
+        kind: 'document',
+        content: { version: 1, title: 'Pages', text: '' },
+        assets: [],
+        inputs: [],
+        files: [{ fileId: doc.id, role: 'original' }]
+      }
+    ]
+  });
+  const ref: ExplicitAiRef = {
+    key: 'doc',
+    objectId,
+    revisionId,
+    kind: 'document',
+    title: 'Pages',
+    isFixedRevision: false,
+    fileId: doc.id
+  };
+  // A first accepted attachment publishes its content-addressed snapshot; subsequent sends reuse the same version.
+  await send('attach', [ref]);
+  await settled();
+  const assetId = entries(p().db, sessionId)[0].inputs![0].assetId!;
+  fixture.tool('read_material', { assetId, start: 2, count: 1 });
+  fixture.tool('read_material', { assetId, start: 3, count: 1, pixel: true });
+  await send('observe text and scanned page', [ref]);
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const results = entries(p().db, sessionId).filter((e) => e.message.role === 'toolResult');
+  expect(JSON.stringify(results[0])).toContain('Second distinct page');
+  expect(results[1].pixels).toEqual([{ assetId, variant: 'page', page: 3 }]);
+  const wire = fixture.requests.at(-1)!.body!.input,
+    observation = wire.find((m) => Array.isArray(m.content) && m.content.some((part) => part.image_url))!;
+  expect(observation.role).toBe('user');
+  const image = observation.content!.find((part) => part.image_url)!.image_url!;
+  const pixel = await sharp(Buffer.from(image.split(',')[1], 'base64'))
+    .resize(1, 1)
+    .raw()
+    .toBuffer();
+  expect(pixel[0]).toBeGreaterThan(pixel[1] * 2);
+  expect(JSON.stringify(results)).not.toContain(image.split(',')[1]);
+  await writeFile(file, 'replaced');
+  await send('review prior read');
+  await settled();
+  expect(JSON.stringify(fixture.requests.at(-1)!.body!.input)).toContain(image);
+}, 30000);
+
+it('pins each in-flight profile, resolves later requests again, and enforces timeout and step budgets', async () => {
+  fixture.setMode('gate');
+  await send('switch');
+  await expect.poll(() => events.some((e) => e.type === 'text')).toBe(true);
+  const other = { ...profile, id: randomUUID(), modelId: 'next-model' };
+  config.change({ type: 'model', model: other });
+  const runId = (await view()).live!.runId;
+  await req({ type: 'settings', projectId, sessionId, modelId: other.id, thinking: 'low' });
+  await req({ type: 'steer', projectId, sessionId, runId, text: 'use the selected profile' });
+  fixture.setMode('normal');
+  fixture.release();
+  await settled();
+  expect(fixture.requests.map((r) => r.body?.model)).toEqual([profile.modelId, other.modelId]);
+  expect(fixture.requests[1].body?.reasoning?.effort).toBe('low');
+  wire({ maxSteps: 1 });
+  fixture.tool('create_topic', create);
+  await send('budget');
+  expect(await settled()).toMatchObject({ status: 'failed', reason: expect.stringContaining('budget') });
+  expect(p().workspace.canvas().nodes.length).toBe(1);
+  expect(fixture.requests.length).toBe(3);
+  wire({ timeoutMs: 180 });
+  fixture.setMode('hang');
+  await send('timeout');
+  expect(await settled()).toMatchObject({ status: 'failed', reason: expect.stringContaining('timeout') });
+});
+
+it('retains a failed draft during quit preparation, then saves it locally without another model request', async () => {
+  const db = p().db,
+    draft = { text: 'local draft', refs: [] };
+  db.exec("CREATE TRIGGER fail_draft BEFORE UPDATE OF draft ON sessions BEGIN SELECT RAISE(FAIL,'fixture'); END");
+  expect(await runtime.request({ type: 'draft', projectId, sessionId, draft })).toMatchObject({
+    kind: 'sessionError',
+    code: 'storage'
+  });
+  expect(await runtime.prepareShutdown()).toMatchObject({ ok: false, error: { code: 'storage' } });
+  db.exec('DROP TRIGGER fail_draft');
+  await req({ type: 'retrySave', projectId, sessionId });
+  expect((await view()).session.draft).toEqual(draft);
+  expect(fixture.requests).toHaveLength(0);
+});

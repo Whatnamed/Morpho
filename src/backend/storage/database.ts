@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 3;
+export const schemaVersion = 4;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -33,9 +33,36 @@ CREATE TRIGGER immutable_rev_files_delete BEFORE DELETE ON revision_files BEGIN 
 CREATE TRIGGER immutable_rev_files_insert BEFORE INSERT ON revision_files WHEN EXISTS(SELECT 1 FROM objects WHERE head_revision_id=NEW.revision_id) BEGIN SELECT RAISE(ABORT,'Published revision'); END;
 CREATE TABLE view_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL CHECK(json_valid(value)), updated_at TEXT NOT NULL) STRICT;
 `;
+export const sessionSchema = `
+CREATE TABLE sessions (
+ id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES project(id), name TEXT NOT NULL,
+ selected INTEGER NOT NULL CHECK(selected IN (0,1)), updated INTEGER NOT NULL,
+ draft TEXT NOT NULL DEFAULT '{"text":"","refs":[]}' CHECK(json_valid(draft)), modelId TEXT, thinking TEXT
+) STRICT;
+CREATE UNIQUE INDEX selected_session ON sessions(projectId) WHERE selected=1;
+CREATE TABLE runs (
+ id TEXT PRIMARY KEY, sessionId TEXT NOT NULL REFERENCES sessions(id), started INTEGER NOT NULL, ended INTEGER,
+ status TEXT NOT NULL CHECK(status IN ('running','completed','failed','stopped','interrupted','awaiting_approval')), reason TEXT,
+ UNIQUE(sessionId,id)
+) STRICT;
+CREATE UNIQUE INDEX active_run ON runs(sessionId) WHERE status='running';
+CREATE TABLE session_entries (
+ sessionId TEXT NOT NULL, seq INTEGER NOT NULL, runId TEXT NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)),
+ PRIMARY KEY(sessionId,seq), FOREIGN KEY(sessionId,runId) REFERENCES runs(sessionId,id)
+) STRICT;
+CREATE TRIGGER immutable_entries_update BEFORE UPDATE ON session_entries BEGIN SELECT RAISE(ABORT,'Immutable session history'); END;
+CREATE TRIGGER immutable_entries_delete BEFORE DELETE ON session_entries BEGIN SELECT RAISE(ABORT,'Immutable session history'); END;
+CREATE TABLE compaction_checkpoints (
+ sessionId TEXT NOT NULL, through INTEGER NOT NULL, summary TEXT NOT NULL, modelId TEXT NOT NULL,
+ PRIMARY KEY(sessionId,through), FOREIGN KEY(sessionId,through) REFERENCES session_entries(sessionId,seq)
+) STRICT;
+CREATE TRIGGER immutable_checkpoint_update BEFORE UPDATE ON compaction_checkpoints BEGIN SELECT RAISE(ABORT,'Immutable checkpoint'); END;
+CREATE TRIGGER immutable_checkpoint_delete BEFORE DELETE ON compaction_checkpoints BEGIN SELECT RAISE(ABORT,'Immutable checkpoint'); END;
+`;
 export const projectMigrations: Migration[] = [
   { version: 2, irreversible: false, sql: fileSchema },
-  { version: 3, irreversible: false, sql: workbenchSchema }
+  { version: 3, irreversible: false, sql: workbenchSchema },
+  { version: 4, irreversible: false, sql: sessionSchema }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

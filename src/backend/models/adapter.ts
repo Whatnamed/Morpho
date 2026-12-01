@@ -1,4 +1,4 @@
-import { getSupportedThinkingLevels, normalizeContext, type AssistantMessage, type Context, type Model, type OpenAIResponsesOptions } from '@earendil-works/pi-ai';
+import { createAssistantMessageEventStream, type AssistantMessageEvent, getSupportedThinkingLevels, normalizeContext, type AssistantMessage, type Context, type Model, type OpenAIResponsesOptions } from '@earendil-works/pi-ai';
 import { stream } from '@earendil-works/pi-ai/api/openai-responses';
 import { OPENAI_MODELS } from '@earendil-works/pi-ai/providers/openai.models';
 import { z } from 'zod';
@@ -9,6 +9,18 @@ import type { OutboundNetwork } from '../network/outbound';
 export type ReasoningProfile = Extract<ModelProfile, { kind: 'reasoning' }>;
 export type ModelConnection = { provider: Provider; profile: ReasoningProfile; network: NetworkProfile; key: string };
 type StreamDelta = (type: 'text' | 'reasoning', delta: string) => void;
+// A credential can straddle provider chunks. Hold only its possible prefix.
+export function redactDeltas(key: string, emit: StreamDelta) {
+  const tails = {text:'',reasoning:''};
+  return (type: 'text'|'reasoning', chunk:string, flush=false) => {
+    let value=(tails[type]+chunk).replaceAll(key,'[已遮盖]');
+    let suffix=flush ? 0 : Math.min(key.length-1,value.length);
+    while(suffix && !key.startsWith(value.slice(-suffix))) suffix--;
+    tails[type]=suffix ? value.slice(-suffix) : '';
+    if(suffix) value=value.slice(0,-suffix);
+    if(value) emit(type,value);
+  };
+}
 const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 export function responsePreset(providerId: string, modelId: string): ReasoningProfile | null {
@@ -89,17 +101,80 @@ async function readProviderErrorCode(response: Response) {
   finally { void reader.cancel().catch(() => undefined); }
 }
 
+type AdapterOptions = {
+  signal: AbortSignal; thinking?: z.infer<typeof Thinking>; maxTokens?: number; onDelta?: StreamDelta; sessionId?: string; onEvent?: (event: AssistantMessageEvent) => void
+};
+
 export interface ModelCompletion {
   message: AssistantMessage;
   usage: UsageReport | null;
 }
 
+function piModel({ profile, provider }: ModelConnection): Model<'openai-responses'> {
+    return {
+      id: profile.modelId, name: profile.name ?? profile.modelId, api: 'openai-responses',
+      provider: 'morpho-responses-' + provider.credentialRef,
+      baseUrl: provider.baseUrl, reasoning: profile.supportsReasoning, thinkingLevelMap: { off: null },
+      input: profile.supportsVision ? ['text', 'image'] : ['text'],
+      cost: zeroCost, contextWindow: profile.contextWindow, maxTokens: profile.maxOutputTokens
+    };
+}
+
+const reasoningItem = z.object({
+  type:z.literal('reasoning'),id:z.string().optional(),encrypted_content:z.string().nullish(),
+  summary:z.array(z.object({type:z.literal('summary_text'),text:z.string()})).optional(),
+  content:z.array(z.object({type:z.literal('reasoning_text'),text:z.string()})).optional(),
+  status:z.enum(['in_progress','completed','incomplete']).optional()
+});
+export function transcriptAssistant(m: AssistantMessage,key: string): AssistantMessage {
+  const {role,api,provider,model,timestamp,stopReason,usage,responseId,thinkingLevel} = m;
+  const clean=(value:string)=>value.replaceAll(key,'[已遮盖]');
+  const content=m.content.map(part=>{
+    if (part.type==='text') return {type:part.type,text:clean(part.text),textSignature:part.textSignature && clean(part.textSignature)};
+    if (part.type==='thinking') {
+      let signature:string|undefined;
+      if (part.thinkingSignature && !part.thinkingSignature.includes(key)) {
+        try {const parsed=reasoningItem.safeParse(JSON.parse(part.thinkingSignature));if(parsed.success) signature=JSON.stringify(parsed.data);}
+        catch { /* Invalid signatures cannot be replayed as Responses items. */ }
+      }
+      return {type:part.type,thinking:clean(part.thinking),thinkingSignature:signature,redacted:part.redacted};
+    }
+    return {type:part.type,id:part.id,name:part.name,arguments:part.arguments,argumentsError:part.argumentsError,thoughtSignature:part.thoughtSignature,namespace:part.namespace};
+  });
+  return {role,api,provider,model,timestamp,stopReason,usage,responseId:responseId && clean(responseId),thinkingLevel,content};
+}
+
 export class ModelAdapter {
   constructor(private readonly outbound: OutboundNetwork) {}
 
-  async run(connection: ModelConnection, context: Context, options: {
-    signal: AbortSignal; thinking?: z.infer<typeof Thinking>; maxTokens?: number; onDelta?: StreamDelta; sessionId?: string
-  }): Promise<ModelCompletion> {
+  model(connection: ModelConnection) { return piModel(connection); }
+
+  stream(connection: ModelConnection, context: Context, options: AdapterOptions,
+    onUsage: (usage: UsageReport | null) => void, onError: (error: ModelError) => void) {
+    const events = createAssistantMessageEventStream();
+    let partial: AssistantMessage | undefined;
+    void this.run(connection, context, { ...options, onEvent: event => {
+      if ('partial' in event) { partial = event.partial; events.push(event); }
+    } }).then(({ message, usage }) => {
+      if (message.content.some(p=>p.type==='toolCall' && JSON.stringify([p.id,p.name,p.arguments,p.argumentsError,p.thoughtSignature,p.namespace]).includes(connection.key))) {
+        throw new ModelError('protocol','工具请求含敏感信息，已停止。');
+      }
+      onUsage(usage);
+      events.push({ type:'done', reason:message.stopReason as 'stop'|'length'|'toolUse', message:transcriptAssistant(message,connection.key) });
+    }).catch(error => {
+      const failure = error instanceof ModelError ? error : new ModelError('network', '模型流中断。');
+      const aborted = options.signal.aborted;
+      onError(failure);
+      const model = piModel(connection);
+      const msg: AssistantMessage = { role: 'assistant', timestamp: Date.now(), api: model.api, model: model.id, provider: model.provider,
+        usage: { ...zeroCost, totalTokens: 0, cost: { ...zeroCost, total: 0 } },
+        content: partial?.content.filter(part => part.type !== 'toolCall') ?? [], stopReason: aborted ? 'aborted' : 'error', errorMessage: failure.message };
+      events.push({ type: 'error', reason: msg.stopReason as 'error' | 'aborted', error: msg });
+    });
+    return events;
+  }
+
+  async run(connection: ModelConnection, context: Context, options: AdapterOptions): Promise<ModelCompletion> {
     const { profile, provider, key, network } = connection;
     const projected = convertToLlm(profile, context);
     if (options.thinking && !profile.thinkingLevels.includes(options.thinking)) {
@@ -107,13 +182,7 @@ export class ModelAdapter {
     }
     if (!key || provider.protocol !== 'openai-responses') throw new ModelError('invalid-provider', '缺少凭证或服务商协议不支持 Responses。');
     options.signal.throwIfAborted();
-    const model: Model<'openai-responses'> = {
-      id: profile.modelId, name: profile.name ?? profile.modelId, api: 'openai-responses',
-      provider: 'morpho-responses-' + provider.credentialRef,
-      baseUrl: provider.baseUrl, reasoning: profile.supportsReasoning, thinkingLevelMap: { off: null },
-      input: profile.supportsVision ? ['text', 'image'] : ['text'],
-      cost: zeroCost, contextWindow: profile.contextWindow, maxTokens: profile.maxOutputTokens
-    };
+    const model = piModel(connection);
     return this.outbound.withRoute(network, options.signal, async fetch => {
       let transportError: ModelError | undefined;
       let status: number | undefined;
@@ -156,14 +225,15 @@ export class ModelAdapter {
       };
       const output = stream(model, normalizeContext(projected), apiOptions);
       for await (const event of output) {
+        options.onEvent?.(event);
         if (event.type === 'text_delta') options.onDelta?.('text', event.delta);
         if (event.type === 'thinking_delta') options.onDelta?.('reasoning', event.delta);
       }
       options.signal.throwIfAborted();
       const message = await output.result();
       if (transportError) throw transportError;
-      if (message.stopReason === 'error' || message.stopReason === 'aborted' ||
-          (terminal !== 'response.completed' && terminal !== 'response.incomplete')) {
+      if (!['stop','length','toolUse'].includes(message.stopReason) ||
+          (terminal !== 'response.completed' && !(terminal === 'response.incomplete' && message.stopReason === 'length'))) {
         // Pi's raw error can contain echoed headers, inputs or credentials.
         if (status === 200 && /terminated|socket hang up|premature close|ECONNRESET/i.test(message.errorMessage ?? '')) {
           throw new ModelError('network', '连接在 Responses 流结束前中断。');

@@ -30,6 +30,7 @@ export async function responseFixture() {
     input_tokens: 12, output_tokens: 5, total_tokens: 17,
     input_tokens_details: { cached_tokens: 3 }, output_tokens_details: { reasoning_tokens: 0 }
   };
+  const calls: { name:string; args:Record<string,unknown>; truncate?:boolean }[]=[];
   let closed = 0;
   const emit = (reply: ServerResponse, type: string, fields: object) =>
     reply.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');
@@ -60,12 +61,15 @@ export async function responseFixture() {
     reply.on('close', () => { if (!reply.writableEnded) closed++; });
     reply.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     emit(reply, 'response.created', { response: { id: 'resp_fixture' } });
-    if (behavior === 'tool') {
-      const call = { type: 'function_call', id: 'fc_fixture', call_id: 'call_fixture', name: 'read_sample', arguments: '' };
-      emit(reply, 'response.output_item.added', { output_index: 0, item: call });
-      emit(reply, 'response.function_call_arguments.delta', { output_index: 0, delta: '{"ok":true}' });
-      emit(reply, 'response.output_item.done', { output_index: 0, item: { ...call, arguments: '{"ok":true}' } });
-      emit(reply, 'response.completed', { response: { status: 'completed', usage, output: [] } });
+    const planned = calls.shift();
+    if (behavior === 'tool' || planned) {
+      const serial = requests.length;
+      const call = { type:'function_call', id:planned?'fc_'+serial:'fc_fixture', call_id:planned?'call_'+serial:'call_fixture', name:planned?.name??'read_sample',arguments:'' };
+      const args = JSON.stringify(planned?.args??{ok:true});
+      emit(reply,'response.output_item.added',{output_index:0,item:call});
+      emit(reply,'response.function_call_arguments.delta',{output_index:0,delta:args});
+      emit(reply,'response.output_item.done',{output_index:0,item:{...call,arguments:args}});
+      if (!planned?.truncate) emit(reply,'response.completed',{response:{status:'completed',usage,output:[]}});
       reply.end();
       return;
     }
@@ -95,6 +99,7 @@ export async function responseFixture() {
   const address = await listen(server);
   return {
     address, baseUrl: 'http://' + address + '/v1', requests,
+    tool(name:string,args:Record<string,unknown>,truncate=false) { calls.push({name,args,truncate}); },
     setMode(value: typeof mode) { mode = value; }, setUsage(value: typeof usage) { usage = value; },
     release() { for (const finish of releases.splice(0)) finish(); }, get closed() { return closed; },
     async close() { this.release(); await shutdown(server); }

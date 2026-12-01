@@ -1,3 +1,4 @@
+import { recover } from '../agent/store';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, fsyncSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -5,11 +6,11 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { z } from 'zod';
 import { ProjectRequest, ProjectResult, type ProjectInfo, type CatalogItem, type Change, type ProjectValue } from '../../shared/projects';
-import { applicationId, check, consistentBackup, initialSchema, fileSchema, workbenchSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
+import { applicationId, check, consistentBackup, initialSchema, fileSchema, workbenchSchema, sessionSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath } from '../storage/project-paths';
 
-type OpenProject = { info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; failures: Map<string, string> };
+type OpenProject = { info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; failures: Map<string, string> };
 const Catalog = z.array(z.strictObject({ id: z.uuid(), name: z.string(), path: z.string(), lastOpened: z.string() }));
 const Entry = z.strictObject({ format: z.literal('morpho-project'), version: z.literal(1) });
 function safeName(name: string) {
@@ -92,7 +93,7 @@ export class ProjectService {
     try {
       db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
       transaction(db, () => {
-        db.exec(initialSchema + fileSchema + workbenchSchema);
+        db.exec(initialSchema + fileSchema + workbenchSchema + sessionSchema);
         db.prepare('INSERT INTO project VALUES (?,?)').run(randomUUID(), name);
         db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=${schemaVersion}`);
       });
@@ -132,12 +133,13 @@ export class ProjectService {
       if (this.opened.has(id)) throw new ProjectError('identity', 'Same projectId is already open in another directory');
       await migrate(db, projectMigrations, projectPath(root, `.morpho/pre-upgrade-${randomUUID()}.sqlite`));
       if (Number(db.prepare('PRAGMA user_version').get()!.user_version) !== schemaVersion) throw new ProjectError('corrupt', 'No supported migration to current schema');
+      recover(db);
       const info: ProjectInfo = { id, name, path: root, schemaVersion, saveError: null };
       this.entry(root, name);
       this.register(info);
       const workspace = new WorkspaceService(db, id, root);
       const unsubscribe = workspace.subscribe(change => { for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error(error); } } });
-      this.opened.set(id, { info, file, db, workspace, unsubscribe, failures: new Map() });
+      this.opened.set(id, { info, file, db, workspace, unsubscribe, sessionRescue: new Map(), failures: new Map() });
       return { ...info };
     } catch (error) { db.close(); throw error; }
   }
@@ -189,6 +191,7 @@ export class ProjectService {
         if (!p) throw new ProjectError('closed', 'Project is not open');
         const destination = join(realpathSync(request.directory), `morpho-rescue-${randomUUID()}`); mkdirSync(destination);
         const missing: string[] = [];
+        if (p.sessionRescue.size) writeFileSync(join(destination, 'sessions.json'), JSON.stringify({ projectId: p.info.id, sessions: Object.fromEntries(p.sessionRescue) }, null, 2));
         if (request.uncommitted) writeFileSync(join(destination, 'uncommitted.json'), JSON.stringify({ status: 'uncommitted', ...request.uncommitted }, null, 2), { flag: 'wx' });
         try { writeFileSync(join(destination, 'workspace.json'), JSON.stringify(this.get(request.projectId).workspace.state(), null, 2), { flag: 'wx' }); } catch (error) { missing.push(`Workspace unreadable: ${String(error)}`); }
         try { await consistentBackup(this.get(request.projectId).db, join(destination, 'project.sqlite')); } catch (error) { missing.push(`SQLite backup failed: ${String(error)}`); }

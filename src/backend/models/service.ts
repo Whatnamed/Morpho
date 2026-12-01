@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { type DiagnosticInput, type DiagnosticEvent, type HostCapability, type HostCapabilityResult, type ModelRequest, type ModelResult, type Provider } from '../../shared/model-config';
 import { ModelConfigService, ModelError } from '../config/model-config';
 import { OutboundNetwork } from '../network/outbound';
-import { ModelAdapter, requestFailure, responsePreset } from './adapter';
+import { ModelAdapter, redactDeltas, requestFailure, responsePreset } from './adapter';
 
 function publicError(error: unknown) {
   if (error instanceof ModelError) return error;
@@ -37,7 +37,7 @@ async function diagnosticContext(input: DiagnosticInput): Promise<Context> {
 
 export class ModelService {
   private readonly outbound: OutboundNetwork;
-  private readonly adapter: ModelAdapter;
+  readonly adapter: ModelAdapter;
   private readonly runs = new Map<string, AbortController>();
 
   constructor(private readonly config: ModelConfigService, private readonly host: Capability,
@@ -59,6 +59,15 @@ export class ModelService {
       throw new ModelError('credential', message);
     }
     return result.key;
+  }
+
+  async connection(modelId: string | null, auxiliary = false) {
+    const config = this.config.read();
+    const id = (auxiliary && config.defaults.auxiliary) || modelId || config.defaults.chat;
+    const profile = config.models.find(model => model.id === id);
+    const provider = config.providers.find(provider => provider.id === profile?.providerId);
+    if (profile?.kind !== 'reasoning' || provider?.protocol !== 'openai-responses') throw new ModelError('model-unavailable', '请在模型设置中选择可用的对话模型。');
+    return { profile, provider, network: config.network, key: await this.key(provider) };
   }
 
   async request(request: ModelRequest): Promise<ModelResult> {
@@ -122,31 +131,24 @@ export class ModelService {
       if (input.sample !== 'text' && !profile.supportsVision) throw new ModelError('vision-required', '此模型不能接收图片。请切换到支持视觉的模型，输入已保留。');
       const key = await this.key(provider);
       const context = await diagnosticContext(input);
-      const buffers = { text: '', reasoning: '' };
-      const emitted = { text: false, reasoning: false };
-      const delta = (type: 'text' | 'reasoning', chunk: string, flush = false) => {
-        let text = (buffers[type] + chunk).replaceAll(key, '[已遮盖]');
-        let suffix = flush ? 0 : Math.min(key.length - 1, text.length);
-        while (suffix && !key.startsWith(text.slice(-suffix))) suffix--;
-        buffers[type] = suffix ? text.slice(-suffix) : '';
-        if (suffix) text = text.slice(0, -suffix);
-        if (text) {
-          partial = true;
-          emitted[type] = true;
-          this.emit({ type, requestId, delta: text });
-        }
+      const received = { text:false, reasoning:false };
+      const filter = redactDeltas(key,(type,delta)=>{
+        partial=true;this.emit({type,requestId,delta});
+      });
+      const delta = (type:'text'|'reasoning',chunk:string) => {
+        received[type]=true;filter(type,chunk);
       };
       const { message, usage } = await this.adapter.run({ provider, profile, network: config.network, key }, context, {
         signal, thinking: input.thinking, maxTokens: 256, onDelta: delta
       });
-      if (!emitted.text && !buffers.text) {
-        delta('text', message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join(''), true);
+      if (!received.text) {
+        delta('text', message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join(''));
       }
-      if (!emitted.reasoning && !buffers.reasoning) {
-        delta('reasoning', message.content.flatMap(part => part.type === 'thinking' ? [part.thinking] : []).join(''), true);
+      if (!received.reasoning) {
+        delta('reasoning', message.content.flatMap(part => part.type === 'thinking' ? [part.thinking] : []).join(''));
       }
-      delta('text', '', true);
-      delta('reasoning', '', true);
+      filter('text', '', true);
+      filter('reasoning', '', true);
       const finish = message.stopReason;
       if (finish !== 'stop' && finish !== 'length' && finish !== 'toolUse') throw requestFailure();
       this.emit({ type: 'done', requestId, finish, usage });

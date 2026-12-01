@@ -12,7 +12,7 @@ import { Asset } from '../../shared/projects';
 import { AssetRequest, AssetResult, ProjectFile, type Source, type AssetValue, Metadata } from '../../shared/assets';
 
 sharp.cache({files:0});
-const workerPath = fileURLToPath(new URL('./reader-worker.js', import.meta.url));
+const workerPath = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './reader-worker.ts' : './reader-worker.js', import.meta.url));
 export async function hashFile(path: string) {
   const hash = createHash('sha256'); for await (const chunk of createReadStream(path)) hash.update(chunk); return hash.digest('hex');
 }
