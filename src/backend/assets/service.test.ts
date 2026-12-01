@@ -137,17 +137,22 @@ it('keeps canvas redo stack intact after pure asset publication or snapshot pers
  expect(ws.value.workspace!.assets.some(a=>a.id===pub.asset.id)).toBe(true);
 });
 it('does not let an earlier overlapping scan mark a newly published file as missing',async()=>{
- await mkdir(join(path,'sources'),{recursive:true});
- const slowDir=join(path,'z-many');await mkdir(slowDir,{recursive:true});
- await Promise.all(Array.from({length:120},(_,i)=>writeFile(join(slowDir,`f-${i}.md`),`# File ${i}`)));
  const input=join(root,'concurrent.md');await writeFile(input,'# Published during scan');
- const scanning=assets.scan(id);
- const published=await assets.publish(id,input,'concurrent.md','sources');
- const files=await scanning;
- const entry=files.find(f=>f.path===published.file!.path);
- expect(entry).toMatchObject({path:'sources/concurrent.md',status:'available',assetId:published.asset.id});
+ const originalWalk=Reflect.get(assets,'walkFiles').bind(assets) as (r:string,p:string[])=>Promise<{path:string;bytes:number;mtime:number}[]>;
+ let published:Awaited<ReturnType<AssetService['publish']>>|undefined;
+ Reflect.set(assets,'walkFiles',async(r:string,p:string[])=>{
+  const found=await originalWalk(r,p);
+  Reflect.set(assets,'walkFiles',originalWalk);
+  // Deterministically publish a real file after walk completes and before scan reconciles project_files.
+  published=await assets.publish(id,input,'concurrent.md','sources');
+  return found;
+ });
+ const files=await assets.scan(id);
+ expect(published?.file).toBeDefined();
+ const entry=files.find(f=>f.path===published!.file!.path);
+ expect(entry).toMatchObject({path:'sources/concurrent.md',status:'available',assetId:published!.asset.id});
  // A subsequent scan after deleting the file on disk still accurately marks it missing.
- await rm(join(path,published.file!.path));
+ await rm(join(path,published!.file!.path));
  const afterDelete=await assets.scan(id);
  expect(afterDelete.find(f=>f.path==='sources/concurrent.md')?.status).toBe('missing');
 });

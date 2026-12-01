@@ -74,10 +74,7 @@ export class AssetService {
     try { const request = AssetRequest.parse(raw), context = this.projects.context(request.projectId); const value = await this.dispatch(request); if (request.type !== 'import' && request.type !== 'persist' && this.projects.context(request.projectId) !== context) throw new Error('Project closed during operation'); return AssetResult.parse({ok:true,value}); }
     catch (error) { return { ok: false, error: `${raw?.type === 'import' && typeof raw.path === 'string' ? `${basename(raw.path)}: ` : ''}${error instanceof Error ? error.message : String(error)}`, ...(error instanceof AssetSaveError ? {saveFailed:true,publishedPath:error.publishedPath} : {}) }; }
   }
-  async scan(projectId: string) {
-    const context = this.projects.context(projectId), root = context.info.path;
-    const startGen = this.publishGeneration.get(projectId) ?? 0;
-    const protectedPaths = internalMaterialPaths(root);
+  private async walkFiles(root: string, protectedPaths: string[]) {
     const found: { path: string; bytes: number; mtime: number }[] = [];
     const walk = async (dir: string) => {
       for (const entry of await readdir(projectPath(root, dir), { withFileTypes: true })) {
@@ -91,6 +88,13 @@ export class AssetService {
       }
     };
     await walk('');
+    return found;
+  }
+  async scan(projectId: string) {
+    const context = this.projects.context(projectId), root = context.info.path;
+    const startGen = this.publishGeneration.get(projectId) ?? 0;
+    const protectedPaths = internalMaterialPaths(root);
+    const found = await this.walkFiles(root, protectedPaths);
     if (this.projects.context(projectId) !== context) throw new Error('Project closed during scan');
     transaction(context.db, () => {
       const published = this.publishedAt.get(projectId);
