@@ -1,0 +1,224 @@
+import { useEffect, useState } from 'react';
+import type { MemoryState } from '../../shared/memory';
+
+export type UnsavedMemoryDraft = { expectedVersion: number; content: string };
+
+export function MemoryPanel({
+  projectId,
+  memory,
+  unsavedDraft,
+  onReload,
+  onUnsavedChange,
+  onSaveFailure,
+  onMemorySaved,
+  onClose
+}: {
+  projectId: string;
+  memory: MemoryState | null;
+  unsavedDraft: UnsavedMemoryDraft | null;
+  onReload: () => Promise<void>;
+  onUnsavedChange: (draft: UnsavedMemoryDraft | null) => void;
+  onSaveFailure: (message: string) => void;
+  onMemorySaved: (info: { version: number; summary: string; undoToken?: string }) => void;
+  onClose: () => void;
+}) {
+  const [editing, setEditing] = useState(Boolean(unsavedDraft));
+  const [draft, setDraft] = useState(unsavedDraft?.content ?? memory?.content ?? '');
+  const [expectedVersion, setExpectedVersion] = useState(unsavedDraft?.expectedVersion ?? memory?.version ?? 0);
+  const [conflictCurrent, setConflictCurrent] = useState<MemoryState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState('');
+
+  useEffect(() => {
+    if (!editing && memory) {
+      setDraft(memory.content);
+      setExpectedVersion(memory.version);
+      setConflictCurrent(null);
+    }
+  }, [editing, memory]);
+
+  const startEdit = () => {
+    const baseContent = memory?.content ?? '';
+    const baseVersion = memory?.version ?? 0;
+    setDraft(baseContent);
+    setExpectedVersion(baseVersion);
+    setConflictCurrent(null);
+    setFeedback('');
+    setEditing(true);
+  };
+
+  const handleDraftChange = (next: string) => {
+    setDraft(next);
+    if (next !== (memory?.content ?? '')) {
+      onUnsavedChange({ expectedVersion, content: next });
+    } else {
+      onUnsavedChange(null);
+    }
+  };
+
+  const save = async (versionOverride?: number) => {
+    setBusy(true);
+    setFeedback('');
+    const targetVersion = versionOverride ?? expectedVersion;
+    try {
+      const res = await window.morpho.memory({
+        type: 'save',
+        projectId,
+        expectedVersion: targetVersion,
+        content: draft
+      });
+      if (!res.ok) {
+        if (res.error.code === 'conflict' && res.error.current) {
+          setConflictCurrent(res.error.current);
+          setFeedback('项目记忆已有新版，当前草稿已保留。请对比新版后决定。');
+          onUnsavedChange({ expectedVersion: targetVersion, content: draft });
+          return;
+        }
+        if (res.error.code === 'storage') {
+          onSaveFailure(res.error.message);
+          onUnsavedChange({ expectedVersion: targetVersion, content: draft });
+        }
+        setFeedback(res.error.message);
+        return;
+      }
+      setConflictCurrent(null);
+      setEditing(false);
+      onUnsavedChange(null);
+      if (res.value.unchanged) {
+        setFeedback('内容无变化，未创建新修订。');
+      } else if (res.value.state) {
+        onMemorySaved({
+          version: res.value.state.version,
+          summary: '已保存项目记忆',
+          undoToken: res.value.undoToken
+        });
+      }
+      await onReload();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFeedback(msg);
+      onUnsavedChange({ expectedVersion: targetVersion, content: draft });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const exportMd = async () => {
+    setBusy(true);
+    setFeedback('');
+    try {
+      const res = await window.morpho.exportMemoryMarkdown(projectId);
+      if (!res) return;
+      if (!res.ok) {
+        setFeedback(res.error.message);
+        return;
+      }
+      setFeedback(`已导出 Markdown：${res.value.exportPath}`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="m-memory-panel" aria-label="项目记忆" data-testid="memory-panel">
+      <div className="m-panel-header">
+        <strong>项目记忆 · v{memory?.version ?? 0}</strong>
+        <div className="actions">
+          {!editing && (
+            <button type="button" className="m-btn-sm" disabled={busy} onClick={startEdit}>
+              编辑记忆
+            </button>
+          )}
+          <button type="button" className="m-btn-sm" disabled={busy} onClick={() => void exportMd()}>
+            导出 Markdown
+          </button>
+          <button type="button" className="m-btn-sm" onClick={onClose}>
+            关闭记忆
+          </button>
+        </div>
+      </div>
+
+      {feedback && <p role="status">{feedback}</p>}
+
+      {editing ? (
+        <div className="m-memory-editor">
+          <textarea
+            aria-label="项目记忆正文"
+            rows={8}
+            disabled={busy}
+            value={draft}
+            onChange={(e) => handleDraftChange(e.target.value)}
+          />
+          <div className="actions">
+            <button type="button" className="m-btn-sm m-btn-primary" disabled={busy} onClick={() => void save()}>
+              保存记忆
+            </button>
+            <button
+              type="button"
+              className="m-btn-sm"
+              disabled={busy}
+              onClick={() => {
+                setEditing(false);
+                setConflictCurrent(null);
+                setDraft(memory?.content ?? '');
+                onUnsavedChange(null);
+              }}
+            >
+              取消编辑
+            </button>
+          </div>
+          {conflictCurrent && (
+            <div className="m-memory-conflict" role="alert" data-testid="memory-conflict">
+              <strong>当前权威版本（v{conflictCurrent.version}）</strong>
+              <pre>{conflictCurrent.content || '（空）'}</pre>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="m-btn-sm"
+                  disabled={busy}
+                  onClick={() => void save(conflictCurrent.version)}
+                >
+                  以当前草稿覆盖新版并保存
+                </button>
+                <button
+                  type="button"
+                  className="m-btn-sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setDraft(conflictCurrent.content);
+                    setExpectedVersion(conflictCurrent.version);
+                    setConflictCurrent(null);
+                    setEditing(false);
+                    onUnsavedChange(null);
+                    void onReload();
+                  }}
+                >
+                  采用新版并放弃草稿
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="m-memory-reader">
+          {memory?.content ? (
+            <pre data-testid="memory-content">{memory.content}</pre>
+          ) : (
+            <p className="m-muted" data-testid="memory-empty">
+              当前项目记忆为空。明确拍板或显式记入后将在此持续维护。
+            </p>
+          )}
+          {memory?.lastChange && (
+            <small className="m-muted" data-testid="memory-last-source">
+              最近更新：v{memory.lastChange.version} · {memory.lastChange.summary}（来源：{memory.lastChange.sourceKind}
+              {memory.lastChange.sourceSeq ? ` · 消息 #${memory.lastChange.sourceSeq}` : ''}
+              {memory.lastChange.sourceExcerpt ? ` · “${memory.lastChange.sourceExcerpt.slice(0, 60)}”` : ''}）
+            </small>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

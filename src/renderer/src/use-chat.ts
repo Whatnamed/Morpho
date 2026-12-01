@@ -4,12 +4,15 @@ import type { ChatDraft, SessionRequest, SessionResult, SessionView } from '../.
 const empty: ChatDraft = { text: '', refs: [] };
 type Items = Extract<SessionResult, { kind: 'sessions' }>['items'];
 type LocalDraft = { sessionId: string; draft: ChatDraft };
+export type MemoryReceipt = { version: number; summary: string; undoToken?: string };
+
 export function useChat(projectId: string, recovered: LocalDraft | null, remember: (local: LocalDraft | null) => void) {
   const [items, setItems] = useState<Items>([]),
     [view, setView] = useState<SessionView | null>(null);
   const [draft, setDraft] = useState<ChatDraft>(recovered?.draft ?? empty),
     [error, setError] = useState(''),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [memoryReceipt, setMemoryReceipt] = useState<MemoryReceipt | null>(null);
   const selected = useRef(''),
     dirty = useRef<LocalDraft | null>(recovered);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
@@ -79,9 +82,28 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
         setView((v) => (v ? { ...v, saveError: e.value || null } : v));
         return;
       }
+      if (e.type === 'memory') {
+        setMemoryReceipt({ version: e.versionNumber, summary: e.value, undoToken: e.undoToken });
+        if (e.sessionId === selected.current) void refresh(e.sessionId).catch(() => undefined);
+        return;
+      }
       if (e.sessionId !== selected.current) return;
       if (e.type === 'changed') void refresh(e.sessionId).catch((err) => setError(String(err)));
-      else
+      else if (e.type === 'reading') {
+        setView((prev) =>
+          prev?.live?.runId === e.runId && prev.live.version < e.version
+            ? {
+                ...prev,
+                live: {
+                  ...prev.live,
+                  version: e.version,
+                  readingObjectIds: e.objectIds.length ? e.objectIds : undefined,
+                  readingLabel: e.value || undefined
+                }
+              }
+            : prev
+        );
+      } else
         setView((prev) =>
           prev?.live?.runId === e.runId && prev.live.version < e.version
             ? {
@@ -146,6 +168,18 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
       setBusy(false);
     }
   };
-  return { items, view, draft, busy, error, change, flush, action, projectId };
+  return {
+    items,
+    view,
+    draft,
+    busy,
+    error,
+    memoryReceipt,
+    setMemoryReceipt,
+    change,
+    flush,
+    action,
+    projectId
+  };
 }
 export type Chat = ReturnType<typeof useChat>;

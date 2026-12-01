@@ -1,0 +1,120 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { ProjectInstructions } from '../../shared/preferences';
+import type { SkillCatalog } from '../../shared/skills';
+import { SkillsPanel } from './skills-panel';
+
+export function ProjectSettingsPanel({
+  open,
+  projectId,
+  ready,
+  onCatalogChange,
+  onSaveFailure,
+  onClose
+}: {
+  open: boolean;
+  projectId: string;
+  ready: boolean;
+  onCatalogChange: (catalog: SkillCatalog) => void;
+  onSaveFailure: (message: string) => void;
+  onClose: () => void;
+}) {
+  const [info, setInfo] = useState<ProjectInstructions | null>(null);
+  const [overview, setOverview] = useState('');
+  const [instructions, setInstructions] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+
+  const load = useCallback(async () => {
+    const res = await window.morpho.preferences({ type: 'getProject', projectId });
+    if (res.ok && res.value.project) {
+      setInfo(res.value.project);
+      setOverview(res.value.project.overview);
+      setInstructions(res.value.project.instructions);
+    } else if (!res.ok) {
+      setStatus(res.error.message);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!open || !ready) return;
+    void load();
+  }, [open, ready, load]);
+
+  if (!open) return null;
+
+  const save = async () => {
+    setBusy(true);
+    setStatus('');
+    try {
+      const res = await window.morpho.preferences({
+        type: 'setProjectInstructions',
+        projectId,
+        expectedRowVersion: info?.rowVersion ?? 1,
+        overview,
+        instructions
+      });
+      if (!res.ok) {
+        if (res.error.code === 'storage') onSaveFailure(res.error.message);
+        if (res.error.code === 'conflict' && res.error.current) {
+          setInfo(res.error.current);
+          setStatus('项目指令已有新版，请核对后再保存。');
+          return;
+        }
+        setStatus(res.error.message);
+        return;
+      }
+      if (res.value.project) {
+        setInfo(res.value.project);
+        setOverview(res.value.project.overview);
+        setInstructions(res.value.project.instructions);
+      }
+      setStatus('已保存项目指令。');
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <aside className="m-side-panel m-project-settings-panel" aria-label="项目设置" data-testid="project-settings-panel">
+      <div className="m-panel-header">
+        <strong>项目设置</strong>
+        <button type="button" onClick={onClose}>
+          收起
+        </button>
+      </div>
+      <div className="m-panel-section">
+        <label>
+          项目概况
+          <textarea
+            aria-label="项目概况"
+            rows={2}
+            maxLength={8000}
+            disabled={!ready || busy}
+            value={overview}
+            onChange={(e) => setOverview(e.target.value)}
+          />
+        </label>
+        <label>
+          项目指令（优先于全局自定义指令）
+          <textarea
+            aria-label="项目指令"
+            rows={4}
+            maxLength={16000}
+            disabled={!ready || busy}
+            value={instructions}
+            onChange={(e) => setInstructions(e.target.value)}
+          />
+        </label>
+        {status && <p role="status" data-testid="project-instructions-status">{status}</p>}
+        <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy} onClick={() => void save()}>
+          保存项目指令
+        </button>
+      </div>
+      <div className="m-panel-section">
+        <SkillsPanel projectId={projectId} ready={ready} onCatalogChange={onCatalogChange} />
+      </div>
+    </aside>
+  );
+}

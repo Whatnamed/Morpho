@@ -49,6 +49,7 @@ interface CanvasViewProps {
   projection: CanvasProjection;
   disabled: boolean;
   mediaNonce: number;
+  readingObjectIds?: string[];
   resourcesOpen: boolean;
   tool: CanvasTool;
   onToolChange: (tool: CanvasTool) => void;
@@ -75,7 +76,8 @@ function toFlowNodes(
   projection: CanvasProjection,
   editing: EditingTopic | null,
   mediaNonce: number,
-  selectedIds: Set<string>
+  selectedIds: Set<string>,
+  readingIds: Set<string> = new Set()
 ): MorphoFlowNode[] {
   return projection.nodes.map(item => ({
     id: item.instanceId,
@@ -92,6 +94,7 @@ function toFlowNodes(
       projection: item,
       editing: editing?.instanceId === item.instanceId && item.fixedRevisionId === null,
       saving: Boolean(editing?.instanceId === item.instanceId && editing.saving),
+      reading: readingIds.has(item.objectId),
       draft: editing?.instanceId === item.instanceId ? { title: editing.title, text: editing.text } : undefined,
       mediaNonce
     }
@@ -100,7 +103,7 @@ function toFlowNodes(
 
 export function CanvasView(props: CanvasViewProps) {
   const {
-    projectId, projection, disabled, mediaNonce, resourcesOpen, tool, onToolChange,
+    projectId, projection, disabled, mediaNonce, readingObjectIds, resourcesOpen, tool, onToolChange,
     editing, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit,
     onCommand, onImportFiles, onDropExternalFiles, onDropResourceFile, onDropResourceObject,
     onPasteClipboard, onAskAi, onOpenDocument, onOpenExternal, onSaveViewState, registerViewportBridge
@@ -110,7 +113,8 @@ export function CanvasView(props: CanvasViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const initialViewport = useMemo(() => projection.viewState?.viewport ?? DEFAULT_VIEWPORT, [projectId]);
   const [zoomPercent, setZoomPercent] = useState(() => Math.round(initialViewport.zoom * 100));
-  const [nodes, setNodes] = useState<MorphoFlowNode[]>(() => toFlowNodes(projectId, projection, editing, mediaNonce, new Set()));
+  const readingKey = (readingObjectIds ?? []).join(',');
+  const [nodes, setNodes] = useState<MorphoFlowNode[]>(() => toFlowNodes(projectId, projection, editing, mediaNonce, new Set(), new Set(readingObjectIds ?? [])));
   const [dragActive, setDragActive] = useState(false);
 
   const projectionRef = useRef(projection);
@@ -133,7 +137,7 @@ export function CanvasView(props: CanvasViewProps) {
       const selected = new Set(prev.filter(n => n.selected).map(n => n.id));
       selectedIdsRef.current = selected;
       const liveMap = new Map(prev.map(n => [n.id, n]));
-      return toFlowNodes(projectId, projection, editing, mediaNonce, selected).map(next => {
+      return toFlowNodes(projectId, projection, editing, mediaNonce, selected, new Set(readingKey ? readingKey.split(',') : [])).map(next => {
         if (dragBaselinesRef.current.has(next.id) || resizeBaselinesRef.current.has(next.id)) {
           const live = liveMap.get(next.id);
           if (live) return { ...next, position: live.position, width: live.width, height: live.height, style: live.style };
@@ -141,7 +145,7 @@ export function CanvasView(props: CanvasViewProps) {
         return next;
       });
     });
-  }, [projectId, projection, editing, mediaNonce]);
+  }, [projectId, projection, editing, mediaNonce, readingKey]);
 
   const buildViewState = useCallback((vp: RfViewport): CanvasViewState => {
     const selected = [...selectedIdsRef.current];

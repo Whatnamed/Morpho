@@ -1,5 +1,8 @@
 import { SessionRequest, SessionResult, SessionEvent } from './sessions';
 import { AssetRequest, AssetResult } from './assets';
+import { PreferencesRequest, PreferencesResult } from './preferences';
+import { MemoryChangeEvent, MemoryRequest, MemoryResult } from './memory';
+import { SkillRequest, SkillResult } from './skills';
 import { z } from 'zod';
 import { Change, ProjectRequest, ProjectResult } from './projects';
 import { type CredentialRequest, DiagnosticEvent, HostCapability, HostCapabilityResult, ModelRequest, ModelResult } from './model-config';
@@ -21,20 +24,31 @@ export const RuntimeInfo = z.strictObject({
 });
 export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
 export const EmptyRequest = z.strictObject({});
-export const HostRequest = z.union([z.strictObject({
-  type: z.literal('request'), id: z.string().min(1),
-  method: z.enum(['runtime', 'shutdown','prepareShutdown']), input: EmptyRequest
-}), z.strictObject({ type: z.literal('request'), id: z.string().min(1), method: z.literal('project'), input: ProjectRequest }),
-z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('asset'), input: AssetRequest }),
-z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('model'), input: ModelRequest }),
-z.strictObject({ type:z.literal('request'), id:z.string(), method:z.literal('session'), input:SessionRequest }),
-z.strictObject({ type: z.literal('capability-result'), id: z.uuid(), value: HostCapabilityResult })]);
+export const HostRequest = z.union([
+  z.strictObject({
+    type: z.literal('request'), id: z.string().min(1),
+    method: z.enum(['runtime', 'shutdown', 'prepareShutdown']), input: EmptyRequest
+  }),
+  z.strictObject({ type: z.literal('request'), id: z.string().min(1), method: z.literal('project'), input: ProjectRequest }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('asset'), input: AssetRequest }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('model'), input: ModelRequest }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('session'), input: SessionRequest }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('preferences'), input: PreferencesRequest }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('memory'), input: MemoryRequest }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('skills'), input: SkillRequest }),
+  z.strictObject({ type: z.literal('capability-result'), id: z.uuid(), value: HostCapabilityResult })
+]);
 export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ready') }),
   z.strictObject({ type: z.literal('fatal'), error: z.string() }),
-  z.strictObject({ type: z.literal('result'), id: z.string(), value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult, SessionResult]) }),
+  z.strictObject({
+    type: z.literal('result'),
+    id: z.string(),
+    value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult, SessionResult, PreferencesResult, MemoryResult, SkillResult])
+  }),
   z.strictObject({ type: z.literal('capability'), id: z.uuid(), input: HostCapability }),
-  z.strictObject({ type:z.literal('sessionEvent'), value:SessionEvent }),
+  z.strictObject({ type: z.literal('sessionEvent'), value: SessionEvent }),
+  z.strictObject({ type: z.literal('memoryEvent'), value: MemoryChangeEvent }),
   z.strictObject({ type: z.literal('diagnostic'), value: DiagnosticEvent }),
   z.strictObject({ type: z.literal('change'), value: Change }),
   z.strictObject({ type: z.literal('failure'), id: z.string(), error: z.string() }),
@@ -52,14 +66,23 @@ export const channels = {
   pasteClipboard: 'asset:paste-clipboard', openExternal: 'shell:open-external',
   state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
   project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory',
-  flush:'app:flush', flushed:'app:flushed',
-  session:'session:request', sessionEvent:'session:event',
-  model: 'model:request', credential: 'model:credential', diagnostic: 'model:diagnostic'
+  flush: 'app:flush', flushed: 'app:flushed',
+  session: 'session:request', sessionEvent: 'session:event',
+  model: 'model:request', credential: 'model:credential', diagnostic: 'model:diagnostic',
+  preferences: 'preferences:request',
+  memory: 'memory:request', memoryChanged: 'memory:changed', exportMemoryMarkdown: 'memory:export-markdown',
+  skills: 'skills:request', mountSkillDir: 'skills:mount-directory'
 } as const;
 export interface DesktopApi {
-  onFlush(listener:()=>Promise<void>):()=>void;
-  session(request:SessionRequest):Promise<SessionResult>;
-  onSession(listener:(event:SessionEvent)=>void):()=>void;
+  onFlush(listener: () => Promise<void>): () => void;
+  session(request: SessionRequest): Promise<SessionResult>;
+  onSession(listener: (event: SessionEvent) => void): () => void;
+  preferences(request: PreferencesRequest): Promise<PreferencesResult>;
+  memory(request: MemoryRequest): Promise<MemoryResult>;
+  exportMemoryMarkdown(projectId: string): Promise<MemoryResult | null>;
+  onMemoryChange(listener: (event: MemoryChangeEvent) => void): () => void;
+  skills(request: SkillRequest): Promise<SkillResult>;
+  mountSkillDirectory(projectId?: string): Promise<SkillResult | null>;
   asset(request: AssetRequest): Promise<AssetResult>;
   importFiles(projectId: string): Promise<AssetResult[]>;
   importDroppedFiles(projectId: string, files: File[]): Promise<AssetResult[]>;

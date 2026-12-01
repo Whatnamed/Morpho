@@ -186,7 +186,10 @@ function App() {
       const ui = sessionsRef.current[projectId];
       const draft: Content = { version: 1, title: ui?.editing?.title ?? '', text: ui?.editing?.text ?? '' };
       await runHomeRequest({ type: 'rescue', projectId, directory, uncommitted: {
-        commands, draft, chatDraft: ui?.unsavedChat ?? undefined
+        commands,
+        draft,
+        chatDraft: ui?.unsavedChat ?? undefined,
+        memoryDraft: ui?.unsavedMemory ?? undefined
       } });
     });
   }, [pending, chooseDirectory, runHomeRequest]);

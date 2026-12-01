@@ -13,7 +13,10 @@ import type {
 import { useChat } from './use-chat';
 import type { ChatDraft } from '../../shared/sessions';
 import type { ModelSettings } from '../../shared/model-config';
+import type { SkillCatalog } from '../../shared/skills';
 import { AskAiPanel } from './ask-ai';
+import type { UnsavedMemoryDraft } from './memory-panel';
+import { ProjectSettingsPanel } from './project-settings-panel';
 import { CanvasView, type CanvasTool, type EditingTopic } from './canvas/CanvasView';
 import {
   DEFAULT_DOC_SIZE,
@@ -31,8 +34,10 @@ export type FailedCommand = { projectId: string; command: WorkspaceCommand; mess
 
 export interface ProjectUiState {
   editing: EditingTopic | null;
-  unsavedChat: { sessionId:string; draft:ChatDraft } | null;
+  unsavedChat: { sessionId: string; draft: ChatDraft } | null;
+  unsavedMemory: UnsavedMemoryDraft | null;
   aiOpen: boolean;
+  settingsOpen: boolean;
   resourcesOpen: boolean;
   resourcesTouched: boolean;
   tool: CanvasTool;
@@ -43,7 +48,9 @@ export function defaultProjectUiState(): ProjectUiState {
   return {
     editing: null,
     unsavedChat: null,
+    unsavedMemory: null,
     aiOpen: false,
+    settingsOpen: false,
     resourcesOpen: false,
     resourcesTouched: false,
     tool: 'select',
@@ -77,10 +84,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     onExecuteCommand, onDiscardFailed, onRescue, onSaveFailure, onCloseProject, onGoHome, onMessage, registerBeforeLeave
   } = props;
 
-  const { editing, aiOpen, resourcesOpen, resourcesTouched, tool, imports } = uiState;
+  const { editing, aiOpen, settingsOpen, resourcesOpen, resourcesTouched, tool, imports, unsavedMemory } = uiState;
 
   const [projection, setProjection] = useState<CanvasProjection | null>(null);
   const [files, setFiles] = useState<ProjectFile[]>([]);
+  const [skillCatalog, setSkillCatalog] = useState<SkillCatalog | null>(null);
   const [fileBusy, setFileBusy] = useState(false);
   const [fileError, setFileError] = useState('');
   const [readerSource, setReaderSource] = useState<Source | null>(null);
@@ -155,7 +163,15 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if (!ready) return;
     void loadCanvas(true);
     void scanFiles(false);
-    const onFocus = () => { void scanFiles(true); };
+    void window.morpho.skills({ type: 'list', projectId: project.id }).then(res => {
+      if (res.ok && activeProjectIdRef.current === project.id) setSkillCatalog(res.value);
+    }).catch(() => undefined);
+    const onFocus = () => {
+      void scanFiles(true);
+      void window.morpho.skills({ type: 'refresh', projectId: project.id }).then(res => {
+        if (res.ok && activeProjectIdRef.current === project.id) setSkillCatalog(res.value);
+      }).catch(() => undefined);
+    };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [project.id, ready, loadCanvas, scanFiles]);
@@ -535,6 +551,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   const hasUnsavedWork = Boolean(
     (editing && (editing.title !== editing.originalTitle || editing.text !== editing.originalText)) ||
+    unsavedMemory !== null ||
     unresolved.length > 0
   );
 
@@ -569,6 +586,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             onClick={() => updateUi(prev => ({ ...prev, resourcesOpen: !prev.resourcesOpen, resourcesTouched: true }))}
           >
             资料 ({files.length})
+          </button>
+          <button
+            type="button"
+            className={settingsOpen ? 'is-active' : ''}
+            aria-pressed={settingsOpen}
+            onClick={() => updateUi(prev => ({ ...prev, settingsOpen: !prev.settingsOpen }))}
+          >
+            项目设置
           </button>
           <button
             type="button"
@@ -640,6 +665,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 projection={projection}
                 disabled={!ready || busy}
                 mediaNonce={mediaNonce}
+                readingObjectIds={chat.view?.live?.readingObjectIds}
                 resourcesOpen={resourcesOpen}
                 tool={tool}
                 onToolChange={nextTool => updateUi(prev => ({ ...prev, tool: nextTool }))}
@@ -672,10 +698,23 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           )}
         </div>
 
+        <ProjectSettingsPanel
+          open={settingsOpen}
+          projectId={project.id}
+          ready={ready}
+          onCatalogChange={setSkillCatalog}
+          onSaveFailure={msg => onSaveFailure(project.id, msg)}
+          onClose={() => updateUi(prev => ({ ...prev, settingsOpen: false }))}
+        />
+
         <AskAiPanel
           open={aiOpen}
           chat={chat}
           settings={props.modelSettings}
+          skillCatalog={skillCatalog}
+          unsavedMemory={unsavedMemory}
+          onUnsavedMemoryChange={next => updateUi(prev => ({ ...prev, unsavedMemory: next }))}
+          onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onSettings={props.onModelSettings}
           onLocate={id=>viewportBridgeRef.current?.locate(id)}
           onClose={() => updateUi(prev => ({ ...prev, aiOpen: false }))}

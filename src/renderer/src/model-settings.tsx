@@ -3,6 +3,7 @@ import {
   Defaults, DiagnosticInput, ModelProfile, NetworkProfile, ProviderInput, Thinking,
   type ModelRequest, type ModelResult, type ModelSettings as Settings, type Provider, type UsageReport
 } from '../../shared/model-config';
+import { SkillsPanel } from './skills-panel';
 
 type Request = (input: ModelRequest) => Promise<ModelResult | undefined>;
 
@@ -190,6 +191,36 @@ function NetworkForm({ network, request }: { network: NetworkProfile; request: R
   </form></section>;
 }
 
+function GlobalInstructionsForm({ ready }: { ready: boolean }) {
+  const [text, setText] = useState('');
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    void window.morpho.preferences({ type: 'getGlobal' }).then(res => {
+      if (!active) return;
+      if (res.ok) setText(res.value.globalInstructions ?? '');
+      else setStatus(res.error.message);
+    }).catch(() => { if (active) setStatus('无法读取全局自定义指令。'); });
+    return () => { active = false; };
+  }, [ready]);
+  return <section><h3>全局自定义指令</h3>
+    <p className="m-muted">适用于所有项目的个人偏好，可被项目指令覆盖；不写入项目备份或项目记忆。</p>
+    <form onSubmit={submit(() => {
+      setBusy(true); setStatus('');
+      void window.morpho.preferences({ type: 'setGlobalInstructions', instructions: text }).then(res => {
+        if (res.ok) { setText(res.value.globalInstructions ?? ''); setStatus('已保存全局自定义指令。'); }
+        else setStatus(res.error.message);
+      }).catch(() => setStatus('全局自定义指令保存失败。')).finally(() => setBusy(false));
+    })}>
+      <Field title="全局自定义指令"><textarea aria-label="全局自定义指令" rows={3} maxLength={16000} disabled={!ready || busy} value={text} onChange={e => setText(e.target.value)} /></Field>
+      {status && <p role="status" data-testid="global-instructions-status">{status}</p>}
+      <button type="submit" disabled={!ready || busy}>保存全局指令</button>
+    </form>
+  </section>;
+}
+
 function formatUsage(usage: UsageReport | null) {
   if (!usage) return '用量未知';
   const fields = { input: '输入', output: '输出', total: '合计', cacheRead: '缓存读取', cacheWrite: '缓存写入', reasoning: '思考' } as const;
@@ -374,6 +405,8 @@ export function ModelSettings({ value, ready, onUpdate, onClose }: {
         <legend>全局配置</legend>
         <DefaultRoles key={JSON.stringify([config.models, config.defaults])} config={config} request={request} />
         <NetworkForm key={JSON.stringify(config.network)} network={config.network} request={request} />
+        <GlobalInstructionsForm ready={ready} />
+        <SkillsPanel ready={ready} />
       </fieldset>
       <Diagnostics config={config} request={request} ready={ready} />
     </>}

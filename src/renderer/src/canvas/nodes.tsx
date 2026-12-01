@@ -8,6 +8,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   projection: CanvasNodeProjection;
   editing: boolean;
   saving: boolean;
+  reading?: boolean;
   draft?: { title: string; text: string };
   mediaNonce: number;
 }
@@ -35,7 +36,7 @@ function useNodeActions(): CanvasNodeActions {
 
 const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFlowNode>) {
   const actions = useNodeActions();
-  const { projectId, projection, mediaNonce } = data;
+  const { projectId, projection, mediaNonce, reading } = data;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const missingFile = projection.fixedRevisionId === null && projection.primaryFile?.status === 'missing';
   const thumbUrl = missingFile ? null : resolveNodeMediaUrl(projectId, projection, 'thumb');
@@ -50,12 +51,13 @@ const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFl
 
   return (
     <div
-      className={`m-node m-node-image${selected ? ' is-selected' : ''}${displayError ? ' is-error' : ''}`}
+      className={`m-node m-node-image${selected ? ' is-selected' : ''}${displayError ? ' is-error' : ''}${reading ? ' is-ai-reading' : ''}`}
       data-testid="canvas-node"
       data-node-kind="image"
       data-instance-id={projection.instanceId}
       data-object-id={projection.objectId}
       data-revision-id={projection.revisionId}
+      data-ai-reading={reading ? 'true' : undefined}
     >
       <NodeResizer
         isVisible={Boolean(selected)}
@@ -89,7 +91,7 @@ const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFl
 
 const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<MorphoFlowNode>) {
   const actions = useNodeActions();
-  const { projectId, projection, mediaNonce } = data;
+  const { projectId, projection, mediaNonce, reading } = data;
   const [previewFailed, setPreviewFailed] = useState(false);
   const [detectedPages, setDetectedPages] = useState<number | undefined>(projection.primaryAsset?.pages);
   const mime = projection.primaryAsset?.mime ?? (projection.primaryFile?.type === 'pdf' ? 'application/pdf' : 'text/markdown');
@@ -119,12 +121,13 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
 
   return (
     <div
-      className={`m-node m-node-document${selected ? ' is-selected' : ''}${missingFile ? ' is-error' : ''}`}
+      className={`m-node m-node-document${selected ? ' is-selected' : ''}${missingFile ? ' is-error' : ''}${reading ? ' is-ai-reading' : ''}`}
       data-testid="canvas-node"
       data-node-kind="document"
       data-instance-id={projection.instanceId}
       data-object-id={projection.objectId}
       data-revision-id={projection.revisionId}
+      data-ai-reading={reading ? 'true' : undefined}
       onDoubleClick={(e) => { e.stopPropagation(); actions.onOpenDocument(projection); }}
     >
       <NodeResizer
@@ -166,19 +169,20 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
 
 const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFlowNode>) {
   const actions = useNodeActions();
-  const { projection, editing, saving, draft } = data;
+  const { projection, editing, saving, draft, reading } = data;
   const isFixed = projection.fixedRevisionId !== null;
   const title = editing ? (draft?.title ?? projection.content.title) : projection.content.title;
   const text = editing ? (draft?.text ?? projection.content.text) : projection.content.text;
 
   return (
     <div
-      className={`m-node m-node-topic${selected ? ' is-selected' : ''}${editing ? ' is-editing' : ''}`}
+      className={`m-node m-node-topic${selected ? ' is-selected' : ''}${editing ? ' is-editing' : ''}${reading ? ' is-ai-reading' : ''}`}
       data-testid="canvas-node"
       data-node-kind="topic"
       data-instance-id={projection.instanceId}
       data-object-id={projection.objectId}
       data-revision-id={projection.revisionId}
+      data-ai-reading={reading ? 'true' : undefined}
       onDoubleClick={(e) => {
         if (editing || isFixed) return;
         e.stopPropagation();
@@ -247,19 +251,20 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
 
 const LinkNode = memo(function LinkNode({ data, selected }: NodeProps<MorphoFlowNode>) {
   const actions = useNodeActions();
-  const { projection } = data;
+  const { projection, reading } = data;
   const url = projection.content.url ?? '';
   let host = '';
   try { host = url ? new URL(url).hostname : ''; } catch { host = ''; }
 
   return (
     <div
-      className={`m-node m-node-link${selected ? ' is-selected' : ''}`}
+      className={`m-node m-node-link${selected ? ' is-selected' : ''}${reading ? ' is-ai-reading' : ''}`}
       data-testid="canvas-node"
       data-node-kind="link"
       data-instance-id={projection.instanceId}
       data-object-id={projection.objectId}
       data-revision-id={projection.revisionId}
+      data-ai-reading={reading ? 'true' : undefined}
       onDoubleClick={(e) => {
         e.stopPropagation();
         if (url) actions.onOpenExternal(url);

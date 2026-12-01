@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { SessionRequest, type SessionEvent } from '../shared/sessions';
 import { AssetRequest, type AssetResult } from '../shared/assets';
+import { PreferencesRequest } from '../shared/preferences';
+import { MemoryRequest, type MemoryChangeEvent } from '../shared/memory';
+import { SkillRequest } from '../shared/skills';
 import { z } from 'zod';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, net } from 'electron';
 import { statSync } from 'node:fs';
@@ -259,8 +262,47 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle(channels.session,(event,input:unknown) => {
       trusted(event); return backend.session(SessionRequest.parse(input));
     });
+    ipcMain.handle(channels.preferences, (event, input: unknown) => {
+      trusted(event); return backend.preferences(PreferencesRequest.parse(input));
+    });
+    ipcMain.handle(channels.memory, (event, input: unknown) => {
+      trusted(event);
+      const request = MemoryRequest.parse(input);
+      if (request.type === 'exportMarkdown') throw new Error('Host-only file export capability');
+      return backend.memory(request);
+    });
+    ipcMain.handle(channels.exportMemoryMarkdown, async (event, input: unknown) => {
+      trusted(event);
+      const projectId = z.uuid().parse(input);
+      const selected = await dialog.showSaveDialog(window!, {
+        defaultPath: 'project-memory.md',
+        filters: [{ name: 'Markdown', extensions: ['md'] }]
+      });
+      if (selected.canceled || !selected.filePath) return null;
+      return backend.memory({ type: 'exportMarkdown', projectId, destination: selected.filePath });
+    });
+    ipcMain.handle(channels.skills, (event, input: unknown) => {
+      trusted(event);
+      const request = SkillRequest.parse(input);
+      if (request.type === 'mount' && !directories.has(request.path)) {
+        throw new Error('Directory has not been selected or authorized');
+      }
+      return backend.skills(request);
+    });
+    ipcMain.handle(channels.mountSkillDir, async (event, input: unknown) => {
+      trusted(event);
+      const projectId = z.uuid().optional().parse(input);
+      const selected = await dialog.showOpenDialog(window!, { properties: ['openDirectory'] });
+      const directory = selected.canceled ? null : selected.filePaths[0] ?? null;
+      if (!directory) return null;
+      directories.add(directory);
+      return backend.skills({ type: 'mount', path: directory, ...(projectId ? { projectId } : {}) });
+    });
     backend.on('sessionEvent',(event:SessionEvent) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.sessionEvent,event);
+    });
+    backend.on('memoryEvent', (event: MemoryChangeEvent) => {
+      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.memoryChanged, event);
     });
     backend.on('project-change', (change: Change) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.projectChanged, change);
