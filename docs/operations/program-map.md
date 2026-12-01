@@ -99,7 +99,7 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **完成标准**：真实端点流式请求、看图/工具结果带图、reasoning/usage 按能力准确处理；无视觉能力不丢图；安全存储不可用仅当次用密钥，打包程序不泄露凭证；未配置模型仍能用本地工作台且保留输入。
 
 ### PM-06｜Pi Runtime、Session 与执行控制 — 待网页端复审
-- **实现与验证**：每项目 Schema 4、Pi 原生执行和工作台已接入，详见[当前 Runtime 服务](../architecture/runtime-services.md)与[离线验收入口](runbook.md#pm-06-runtime-与-session-验证)。
+- **实现与验证**：每项目 Schema 4、Pi 原生执行和工作台已接入。基于 `c80fd8c` 网页端复审，已修复历史视觉输入、输出截断终态、停止与草稿保存解耦、Renderer 未落盘草稿抢救，待网页端复审修复结果。详见[当前 Runtime 服务](../architecture/runtime-services.md)与[离线验收入口](runbook.md#pm-06-runtime-与-session-验证)。
 - **目标/范围**：纯 Node Runtime、最小 System Prompt/三段 Context 接口、工具双通道与 Tier 0/1/2、独立多 Session 和单 Session 串行、有限运行预算与错误分类、stream/steer/stop、消息持久化、Compaction 和轻量中断恢复；基础聊天 UI 与画布写工具。
 - **主要依赖**：PM-02/03/05；PM-07 扩展 Context/Memory/Skill，PM-08 接付费挂起，均不用第二套 Loop。
 - **完成标准**：工具顺序执行；`beforeToolCall` 阻断停止/付费等待/保存失败后的同批副作用，`finishTurn` 结束 Run；重开不重放未知本地写；压缩保留原历史与 call/result 配对；双会话不串历史、共享写冲突不覆盖。

@@ -202,19 +202,19 @@ Windows 本地通过 `npm ci`、lint、typecheck、63 项 Vitest、dev E2E、生
 
 ## PM-06 Runtime 与 Session 验证
 
-本轮基于 main 的 `ca7f583`。Runtime 与工作台功能实现固定在[实现提交 93c17a6](https://github.com/Whatnamed/Morpho/commit/93c17a6053adc763ebe1521c6aa23c756c7814d4)。本地 Windows 已通过单测 77 项、dev 1 项、built 11 项、packaged 11 项。CI 串行运行各 Vitest 文件，避免并发建库、迁移和 PDF worker 争用资源；会话并发测试仍在同一内核内并行发送。最终提交的 Windows 结果可在[任务分支 Quality 记录](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-06-agent-runtime-sessions)查看。
+实现基于 main 的 `ca7f583`。网页端复审核对了 [c80fd8c](https://github.com/Whatnamed/Morpho/commit/c80fd8c4d2a013afc58458409eb7fe773ce8e697) 及其 [Windows Quality CI](https://github.com/Whatnamed/Morpho/actions/runs/46617746344)。复审定点修复覆盖切换到纯文本模型、输出上限终止、草稿校验失败时停止，以及同时抢救两类未落盘草稿。CI 串行运行各 Vitest 文件，避免并发建库、迁移和 PDF worker 争用资源。会话并发测试仍在同一内核内并行发送。修复后的结果见[任务分支 Quality 记录](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-06-agent-runtime-sessions)。
 
 打开项目，在「问 AI」选择或新建会话。模型和凭证配置沿用 PM-05 设置。输入消息或从画布、资源显式带入对象后发送。运行中可以输入补充或停止，切换会话、返回主页、收起面板均可让任务在后台继续。重新进入可恢复选定会话、草稿、历史和运行状态。工具创建的主题卡可定位，在画布使用「撤销」「重做」。会话支持手动压缩和按阈值压缩。
 
-发生本地保存失败时可用「重试本地保存」补齐会话记录，或通过项目「抢救导出」保存当前可读数据。若显示 interrupted，先核对画布及历史中已提交或状态未知的操作。
+发生本地保存失败时可用「重试本地保存」补齐会话记录，或通过项目「抢救导出」保存当前可读数据。`uncommitted.json` 中的 `draft` 和 `chatDraft` 分别保留仍可取得的主题卡编辑及 AI 草稿，后者含 Session ID、文本和显式引用。若显示 interrupted，先核对画布及历史中已提交或状态未知的操作。
 
 | 验收 | 可复现证据 |
 | --- | --- |
 | V01、V08、V09 | `src/backend/agent/runtime.test.ts` 在真实 SQLite 中迁移 Schema 3、恢复未配对 call、保持关库失败现场、注入写失败，检查抢救导出和本地重试。 |
-| V02、V05、V06、V12 | 真实 Pi、pi-ai、本地 Responses SSE 与代理，覆盖有无有效终止、原生 Steer、Stop、usage、混合工具批次、模型切换与预算。PM-05 的 TLS、HTTP/SOCKS5/直连和诊断测试继续运行。 |
-| V03、V04、V10 | 同核并发会话、旧对象版本冲突、独立布局版本、原来源保留、固定修订、可变文件冻结、PDF 文本/页图、Markdown 段落、图像和历史回放。 |
+| V02、V05、V06、V12 | 真实 Pi、pi-ai、本地 Responses SSE 与代理，覆盖无终止及有效 `incomplete`、原生 Steer、Stop、usage、混合工具批次、模型切换与预算。PM-05 的 TLS、HTTP/SOCKS5/直连和诊断测试继续运行。 |
+| V03、V04、V10 | 同核并发会话、旧对象版本冲突、独立布局版本、原来源保留、固定修订、可变文件冻结、PDF 文本/页图、Markdown 段落、图像和历史回放。切换到纯文本模型后验证正常续聊和本轮显式带图拦截。 |
 | V07 | 辅助模型手动和自动摘要、失败保留旧检查点、重开后的实际请求和完整原始轨迹。 |
-| V03、V11 | `tests/model-access.spec.ts` 的 PM-06 场景在 built / packaged 工作台内通过本地 fixture 创建、编辑和移动主题卡，验证画布、SQLite、撤销重做、流式输出、后台会话、草稿及重开。 |
+| V03、V05、V09、V11 | `tests/model-access.spec.ts` 的 PM-06 场景在 built / packaged 工作台内通过本地 fixture 创建、编辑和移动主题卡，验证画布、SQLite、撤销重做、流式输出、草稿校验失败时停止、截断终态、后台会话及重开。`tests/workbench.spec.ts` 验证同次导出包含主题卡编辑和带显式引用的未落盘 AI 草稿。 |
 | V13 | Windows 顺序运行 `npm ci`、lint、typecheck、test、test:e2e:dev、build、test:e2e、package、test:e2e:package，提交前执行 `git diff --check`。 |
 
 上表使用合成凭证与回环服务。PM-05 V08 的实际服务商和实机代理继续暂缓。I1 还依赖 PM-07～09。
