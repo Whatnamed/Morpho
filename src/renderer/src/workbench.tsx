@@ -10,7 +10,7 @@ import type {
   WorkspaceCommand,
   WorkspaceContentSummary
 } from '../../shared/projects';
-import { AskAiPanel } from './ask-ai';
+import { AskAiPanel, type ChatModelStatus } from './ask-ai';
 import { CanvasView, type CanvasTool, type EditingTopic } from './canvas/CanvasView';
 import {
   DEFAULT_DOC_SIZE,
@@ -66,6 +66,8 @@ interface ProjectWorkbenchProps {
   onGoHome: () => Promise<void>;
   onMessage: (message: string) => void;
   registerBeforeLeave: (fn: () => Promise<void>) => void;
+  chatModel?: ChatModelStatus;
+  onModelSettings: () => void;
 }
 
 export function ProjectWorkbench(props: ProjectWorkbenchProps) {
@@ -669,6 +671,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
         <AskAiPanel
           open={aiOpen}
+          model={props.chatModel}
+          onSettings={props.onModelSettings}
           refs={aiRefs}
           draft={aiDraft}
           onDraftChange={value => updateUi(prev => ({ ...prev, aiDraft: value }))}

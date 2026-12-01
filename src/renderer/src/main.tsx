@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ConnectionState, RuntimeInfo } from '../../shared/contracts';
+import type { ModelSettings as Settings } from '../../shared/model-config';
 import type { CatalogItem, Content, ProjectInfo, ProjectRequest, ProjectValue, WorkspaceCommand } from '../../shared/projects';
 import { HomeView } from './home';
+import { ModelSettings } from './model-settings';
 import { ProjectWorkbench, defaultProjectUiState, type FailedCommand, type ProjectUiState } from './workbench';
 import './style.css';
 
@@ -11,6 +13,8 @@ function App() {
   const [runtime, setRuntime] = useState<RuntimeInfo>();
   const [hostError, setHostError] = useState('');
   const [diagOpen, setDiagOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [modelSettings, setModelSettings] = useState<Settings | null>(null);
 
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [opened, setOpened] = useState<ProjectInfo[]>([]);
@@ -39,6 +43,14 @@ function App() {
     window.morpho.getRuntime()
       .then((info) => { if (active) { setRuntime(info); setHostError(''); } })
       .catch((error: Error) => { if (active) setHostError(error.message); });
+    return () => { active = false; };
+  }, [ready]);
+
+  useEffect(() => {
+    let active = true;
+    if (ready) void window.morpho.model({ type: 'get' }).then(result => {
+      if (active) setModelSettings(result.kind === 'settings' ? result.settings : null);
+    }).catch(() => { if (active) setModelSettings(null); });
     return () => { active = false; };
   }, [ready]);
 
@@ -196,6 +208,10 @@ function App() {
   }, []);
 
   const activeProject = opened.find(item => item.id === activeId);
+  const chatModel = modelSettings?.config.models.find(model => model.id === modelSettings.config.defaults.chat);
+  const chatStatus = chatModel && modelSettings ? {
+    name: chatModel.name ?? chatModel.modelId, credential: modelSettings.credentials[chatModel.providerId]
+  } : undefined;
 
   return (
     <div className="m-app-shell">
@@ -230,6 +246,7 @@ function App() {
             重新连接
           </button>
           <button type="button" className="m-btn-sm" aria-expanded={diagOpen} onClick={() => setDiagOpen(v => !v)}>系统</button>
+          <button type="button" className="m-btn-sm" onClick={() => setSettingsOpen(true)}>模型设置</button>
         </div>
       </nav>
 
@@ -265,6 +282,8 @@ function App() {
             onGoHome={handleGoHome}
             onMessage={setMessage}
             registerBeforeLeave={registerBeforeLeave}
+            chatModel={ready ? chatStatus : undefined}
+            onModelSettings={() => setSettingsOpen(true)}
           />
         ) : (
           <HomeView
@@ -281,6 +300,7 @@ function App() {
           />
         )}
       </main>
+      {settingsOpen && <ModelSettings value={modelSettings} ready={ready} onUpdate={setModelSettings} onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }

@@ -1,4 +1,7 @@
 import type { ExplicitAiRef } from './canvas/placement';
+import type { CredentialStatus } from '../../shared/model-config';
+
+export type ChatModelStatus = { name: string; credential?: CredentialStatus };
 
 interface AskAiPanelProps {
   open: boolean;
@@ -7,6 +10,8 @@ interface AskAiPanelProps {
   onDraftChange: (value: string) => void;
   onRemoveRef: (key: string) => void;
   onClose: () => void;
+  model?: ChatModelStatus;
+  onSettings: () => void;
 }
 
 const kindLabel: Record<ExplicitAiRef['kind'], string> = {
@@ -17,8 +22,9 @@ const kindLabel: Record<ExplicitAiRef['kind'], string> = {
   deliverable: '交付物'
 };
 
-export function AskAiPanel({ open, refs, draft, onDraftChange, onRemoveRef, onClose }: AskAiPanelProps) {
+export function AskAiPanel({ open, refs, draft, onDraftChange, onRemoveRef, onClose, model, onSettings }: AskAiPanelProps) {
   if (!open) return null;
+  const available = model?.credential === 'saved' || model?.credential === 'temporary';
   return (
     <aside className="m-side-panel m-ai-panel" aria-label="问 AI" data-testid="ask-ai-panel">
       <div className="m-panel-header">
@@ -60,9 +66,11 @@ export function AskAiPanel({ open, refs, draft, onDraftChange, onRemoveRef, onCl
       </div>
       <div className="m-ai-footer">
         <p className="m-muted" role="note" data-testid="ai-not-connected">
-          模型配置与 Agent Runtime 尚未接入（PM-05/06），当前不执行发送；你的草稿和显式引用已保留。
+          {model ? model.name + (available ? ' 已配置。' : ' 的凭证不可用。') : '尚未设置默认对话模型。'}
+          {' '}Agent Runtime 尚未接入，草稿和显式引用会保留。
         </p>
-        <button type="button" disabled>发送（未接入模型）</button>
+        <button type="button" onClick={onSettings}>配置模型</button>
+        <button type="button" disabled>{available ? '发送（Runtime 未接入）' : '发送（未接入模型）'}</button>
       </div>
     </aside>
   );

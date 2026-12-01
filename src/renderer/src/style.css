@@ -37,6 +37,18 @@ textarea { display: block; width: 100%; resize: vertical; }
 
 .m-shell-main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 
+.m-model-settings { width: min(760px, 90vw); max-height: 88vh; border: 1px solid #c5c9c0; border-radius: 10px; background: #f7f7f5; color: inherit; padding: 18px 24px; }
+.m-model-settings::backdrop { background: #16241e66; }
+.m-model-settings header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.m-model-settings h2, .m-model-settings h3 { margin: 0 0 10px; }
+.m-model-settings section, .m-model-settings fieldset, .m-model-settings form { margin: 12px 0; }
+.m-model-settings fieldset { border: 1px solid #d1d4cc; border-radius: 6px; padding: 12px; }
+.m-model-settings legend { font-weight: 600; }
+.m-model-settings li { margin-bottom: 6px; }
+.m-model-settings pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.m-model-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; align-items: start; }
+.m-model-fields fieldset { grid-column: 1 / -1; }
+
 /* Home */
 .m-home { max-width: 920px; width: 100%; margin: 0 auto; padding: 24px; overflow-y: auto; }
 .m-home-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
