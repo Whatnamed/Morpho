@@ -173,9 +173,9 @@ Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 �
 
 ## PM-05 模型接入验证
 
-PM-05 实现已通过网页端代码复审及离线验收（V01～V07、V09）。固定实现基线为 [`39cb286c817ad7f4ba3441a3ae4a23c897c8a218`](https://github.com/Whatnamed/Morpho/commit/39cb286c817ad7f4ba3441a3ae4a23c897c8a218)，对应的 [Windows Quality CI 46597512029](https://github.com/Whatnamed/Morpho/actions/runs/46597512029) 已核实成功。文档收尾复用该证据。
+PM-05 离线实现（V01～V07、V09）已通过网页端代码复审，固定实现基线为 [`39cb286c817ad7f4ba3441a3ae4a23c897c8a218`](https://github.com/Whatnamed/Morpho/commit/39cb286c817ad7f4ba3441a3ae4a23c897c8a218)，对应的 [Windows Quality CI 46597512029](https://github.com/Whatnamed/Morpho/actions/runs/46597512029) 已核实成功。
 
-负责人确认暂缓 V08 真实端点验证，后续开发可按任务授权继续。完整验收待负责人确认实际服务商及调用授权后补测 V08。
+2026-12-01 经负责人授权，已在 Windows 实机使用打包应用与真实 `ModelAdapter` 补测 V08（AiJWS `gpt-6-sol` 6 次授权推理请求、实机系统代理核对、GrsAI 配置核对）并完成 1 项内置诊断图样尺寸定点修复与回归，当前等待网页端复审。
 
 配置、凭证和出站传输的接口及边界见[当前模型接入服务](../architecture/model-access.md)。首页和工作台的「模型设置」共用同一全局配置。问 AI 面板显示对话模型状态并保留草稿和引用，当前发送和恢复行为见下方 PM-06。
 
@@ -191,14 +191,35 @@ Windows 本地通过 `npm ci`、lint、typecheck、63 项 Vitest、dev E2E、生
 | V07 | 新增用例覆盖在真实工作台打开设置、保存配置、回到草稿和显式引用，以及在损坏配置下重开工作台。原 I0 项目、资料、画布和撤销回归仍随内置测试执行。 |
 | V09 | 使用本文开头的工程命令。built 与 packaged 可用 `-- --grep 'PM-05 settings'` 分别复现 PM-05 宿主用例。 |
 
-### V08 真实服务商验证入口
+### V08 真实服务商验证入口与实测记录
 
-状态为暂缓。由负责人确认实际服务商、Base URL、Model ID 和调用授权后，按此流程补测。
+操作流程：
 
 1. 启动 Windows 打包应用，从「模型设置」录入本次确认的 Responses Base URL（填写 API 根，如 `https://provider.example/v1`）、实际 Model ID 和能力。通过独立凭证窗口录入本次授权的 Key，或选「仅当次使用」。可通过已支持的 `/models` 获取 ID。
-2. 在「连接测试与请求诊断」选择模型。经明确授权后，按允许的次数分别运行「文本」「用户图片」「工具结果图片」。内置图样为蓝色 32 × 32 PNG。图片样本可用提示「用一句话描述收到的图片主色」。若需要区分原生和兼容投影，在模型档案切换「原生支持工具结果带图」，按已授权次数复测。仅选择实际端点声明支持的思考档位。
+2. 在「连接测试与请求诊断」选择模型。经明确授权后，按允许的次数分别运行「文本」「用户图片」「工具结果图片」。内置图样为蓝色 256 × 256 PNG（V08 实测定点修复自 32 × 32 调整）。图片样本可用提示「用一句话描述收到的图片主色」。若需要区分原生和兼容投影，在模型档案切换「原生支持工具结果带图」，按已授权次数复测。仅选择实际端点声明支持的思考档位。
 3. 记录实际 Base URL、Model ID、请求数、完成/失败、输出、reasoning、服务商报告的 usage 及实用代理路线。用量缺失标未知。Windows 系统代理实机核对时选择「跟随系统」，根据本机既有代理配置与已有连接记录确认出站路径及绕过效果。测试输入、检查记录与报告均不附 Key 或 Authorization。
 4. GrsAI 在同一界面建立图像档案，核对比例、分辨率与其他能力的来源。本阶段只检查配置及用户提供的非付费连接信息。图像请求由 PM-08 接入后验证。
+
+#### 2026-12-01 V08 实机验证证据（待网页端复审）
+
+- **环境与入口**：Windows 11 x64（10.0.26300），打包应用 `dist/win-unpacked/Morpho.exe`（Electron 45.5.0 / Node 24.22.3 / pi-ai 1.6.1）及同源真实 `ModelAdapter` / `OutboundNetwork` / `Credentials`。
+- **安全凭证与持久化**：在 AiJWS（`https://api.aijws.com/v1`，`openai-responses`）通过独立「Morpho 安全凭证」窗口（无 `window.morpho` 桥接，`<input type="password">`）加密保存原有 API Key；全盘核查 `~/.morpho` 无明文 Key；关闭并重启打包应用后保持 `凭证 · 已加密保存`。
+- **模型列表核对（免费 GET `/v1/models`）**：经打包应用「获取模型列表」返回 8 个 ID（`codex-auto-review`、`gpt-5.6-luna`、`gpt-5.6-sol`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6.1-sol`、`gpt-6.2-astra`、`gpt-6.2-sol`），精确匹配 `gpt-6-sol`。
+- **Windows 系统代理与实际出站路径**：本机系统代理启用 `127.0.0.1:7988`（`ProxyOverride` 含 `*zhihu.com;...;localhost;127.*;...;<local>`，无 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量）。Morpho「跟随系统」模式下，实机 Electron `session.fromPartition('morpho-model-network').resolveProxy` 将 `https://api.aijws.com/v1/models`、`https://api.aijws.com/v1/responses`、`https://grsai.dakka.com.cn`、`https://grsaiapi.com` 均解析为 `PROXY 127.0.0.1:7988`，将 `http://127.0.0.1:8080/v1/models`、`http://localhost:8080/v1/models` 及 `ProxyOverride` 命中的 `https://www.zhihu.com/` 解析为 `DIRECT`。真实诊断请求在途期间均观测到打包应用后端子进程与 `127.0.0.1:7988` 建立活动 TCP 连接（`Established`）。
+- **AiJWS 实测推理记录（共 6 / 6 次授权请求，`https://api.aijws.com/v1/responses`，Model ID `gpt-6-sol`，`thinking=low`，代理 `PROXY 127.0.0.1:7988`）**：
+
+| # | 路径与样本 | 结果与流式观测 | 服务商 Usage（输入/输出/合计/缓存读/写/思考） | 关键结论 |
+| --- | --- | --- | --- | --- |
+| 1 | 打包 UI · 文本 | `stop`，14 个文本增量，输出「已收到你的文本诊断请求。我会按要求进行分析。」 | `25 / 18 / 43 / 0 / 0 / 0` | 文本流式、真实 usage 与系统代理出站通过 |
+| 2 | 打包 UI · 用户图片（修复前内置 `32×32` 蓝图） | `stop`，20 个文本增量，输出偏离蓝色（「浅灰色为主…紫色边框」） | `18 / 25 / 43 / 0 / 0 / 0` | 发现兼容问题：`32×32` 单 patch 纯色样本过小导致识别不稳定 |
+| 3 | 打包 UI · 工具结果图片（原生，修复前 `32×32` 蓝图） | `stop`，9 个文本增量，输出「图片以蓝色为主色调。」 | `79 / 13 / 92 / 0 / 0 / 0` | 原生 `function_call_output` 图片被接受 |
+| 4 | Electron 真实 `ModelAdapter` · 用户图片（`256×256` 红底白字 `739`） | `stop`，21 个文本增量，准确回答「主色是红色；中央数字是 739；739 加 11 等于 750。」 | `129 / 25 / 154 / 0 / 0 / 0`（`attribution` 图像 78 token） | 证实用户图片送达正常，问题确为内置 `32×32` 样本过小 |
+| 5 | Electron 真实 `ModelAdapter` · 原生工具结果图片（`256×256` 绿底白字 `482`） | `stop`，134 个文本增量，准确识别绿色、`482` 及质因数分解 `2×241` | `225 / 139 / 364 / 0 / 0 / 0`（`function_call_output` 图像 78 token） | 确证 `gpt-6-sol` 原生支持工具结果带图，档案保留 `supportsToolResultImages=true`，无需降级兼容投影 |
+| 6 | 重打包 UI · 用户图片（修复后内置 `256×256` 蓝图 + 约束排列题） | `stop`，89 个文本增量，准确识别「图片的主色是浅蓝色」并答对唯一顺序「丁、甲、乙、丙」 | `157 / 98 / 255 / 0 / 0 / 0` | 定点修复后，打包 UI 内置蓝图样本一次准确通过 |
+
+- **Reasoning 说明**：请求体与服务端 `response.created`/`response.completed` 确认 `ModelAdapter` 已按 `low` 档位发送 `reasoning: { effort: 'low', summary: 'auto' }` 与 `include: ['reasoning.encrypted_content']`，服务端回显 `reasoning: { effort: 'low', summary: 'detailed', context: 'all_turns', mode: 'standard' }`。在 `gpt-6-sol` `low` 档位下 6 次实测均返回 `reasoning_tokens: 0`、无 `reasoning` 输出项，`ModelAdapter` 如实报告 `思考 0` 不伪造摘要；`reasoning` 流式增量与摘要解析已在离线单测/E2E 验证。达到 6 次授权上限后未继续测 `medium`/`high` 档位。
+- **定点修复与回归**：将 `src/backend/models/service.ts` 内置诊断蓝色 PNG 从 `32×32` 调整为 `256×256`（约 1.4 KB），同步更新 `src/backend/models/model-access.test.ts` 像素尺寸断言；已通过 `lint`、`typecheck`、全量 Vitest、重新打包及 built/packaged `PM-05 settings` E2E 回归。
+- **GrsAI 配置核对（零生图请求）**：在同一「模型设置」界面核对现有非密钥配置（来源本机 `.env.local` 与历史 `grsImageModels.ts`）：`https://grsai.dakka.com.cn`（历史备用域名记录 `https://grsaiapi.com`），默认图像模型 `gpt-image-2`（`edits=true`、`比例=1:1, 4:3, 3:4, 16:9, 9:16`、`分辨率=1K`，默认 `1:1 / 1K`，`maxReferences / mask / outpaint` 保持未知）。未录入 GrsAI Key，未提交生图请求。
 
 ## PM-06 Runtime 与 Session 验证
 
@@ -219,4 +240,4 @@ PM-06 已通过网页端最终复审（accepted）及 V01–V13 离线验收。�
 | V03、V05、V09、V11 | `tests/model-access.spec.ts` 的 PM-06 场景在 built / packaged 工作台内通过本地 fixture 创建、编辑和移动主题卡，验证画布、SQLite、撤销重做、流式输出、草稿校验失败时停止、截断终态、后台会话及重开。`tests/workbench.spec.ts` 验证同次导出包含主题卡编辑和带显式引用的未落盘 AI 草稿。 |
 | V13 | Windows Quality CI 通过 `npm ci`、lint、typecheck、78 项 Vitest、dev E2E 1 项、生产构建、built E2E 11 项、Windows 打包及 packaged E2E 11 项。提交前执行 `git diff --check`。 |
 
-上表使用合成凭证与回环服务。PM-05 V08 的实际服务商和实机代理继续暂缓。I1 还依赖 PM-07～09。
+上表使用合成凭证与回环服务。PM-05 V08 已于 2026-12-01 补测并提交待网页端复审（见上方 V08 实测记录）。I1 还依赖 PM-07～09。

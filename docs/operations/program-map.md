@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-01 · 总体工程规划已确认。PM-01～PM-04 已 accepted，**I0 本地使用里程碑已达成**。PM-05 已通过网页端代码复审及离线验收，V08 待补测。PM-06 已 accepted。PM-07～30 按任务授权开展。
+> 2026-12-01 · 总体工程规划已确认。PM-01～PM-04 已 accepted，**I0 本地使用里程碑已达成**。PM-05 离线验收已通过，V08 实测与内置诊断图样定点修复已完成，等待网页端复审。PM-06 已 accepted。PM-07～30 按任务授权开展。
 > 检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)；两个本地 `main` 均干净且与远端一致。
 
 ## 使用与维护
@@ -92,8 +92,8 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **完成标准**：用户通过真实窗口创建、导入、编辑、关闭重开；位置不改变对象事实，撤销不混入视口；代表性高清图加载与拖动可用，保存失败可见；不靠一次性 Demo 或内存假数据交付。
 
 ### PM-05｜模型接入、凭证与基础配置
-- **当前状态**：实现已通过网页端代码复审及离线验收（V01～V07、V09）。完整验收待 V08。负责人确认暂缓真实端点验证，后续开发可按任务授权继续。V08 待负责人确认实际服务商及调用授权后补测。
-- **验收证据**：固定实现基线 [`39cb286c817ad7f4ba3441a3ae4a23c897c8a218`](https://github.com/Whatnamed/Morpho/commit/39cb286c817ad7f4ba3441a3ae4a23c897c8a218)，[Windows Quality CI 46597512029](https://github.com/Whatnamed/Morpho/actions/runs/46597512029) 已通过。[模型接入服务](../architecture/model-access.md) · [Windows 验证与补测入口](runbook.md#pm-05-模型接入验证)
+- **当前状态**：离线验收（V01～V07、V09）已通过网页端代码复审；2026-12-01 已完成 V08 真实端点实测（AiJWS `gpt-6-sol` 6 次授权请求、实机 Windows 系统代理与 GrsAI 配置核对）及内置诊断蓝色图样 `32×32 → 256×256` 定点修复与回归，等待网页端复审。
+- **验收证据**：离线基线 [`39cb286c817ad7f4ba3441a3ae4a23c897c8a218`](https://github.com/Whatnamed/Morpho/commit/39cb286c817ad7f4ba3441a3ae4a23c897c8a218) / [Windows Quality CI 46597512029](https://github.com/Whatnamed/Morpho/actions/runs/46597512029)；V08 实测记录见[运行手册](runbook.md#pm-05-模型接入验证)。[模型接入服务](../architecture/model-access.md)
 - **目标/范围**：全局配置服务、服务商/模型基本管理、BYOK/safeStorage、ModelProfile、会话/图像默认角色、pi-ai Responses 接入；系统/手动 HTTP/SOCKS5/直连偏好作用于实际模型、图像与搜索出站。
 - **主要依赖**：PM-01；先接负责人实际使用的推理与图像组合，PM-16 补齐管理体验。
 - **完成标准**：真实端点流式请求、看图/工具结果带图、reasoning/usage 按能力准确处理；无视觉能力不丢图；安全存储不可用仅当次用密钥，打包程序不泄露凭证；未配置模型仍能用本地工作台且保留输入。
@@ -272,6 +272,6 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**首批进度** · PM-01～PM-04 已 accepted，I0 本地使用里程碑已达成。PM-05 已通过网页端代码复审及离线验收，V08 待补测。PM-06 已 accepted。PM-07～09 仍待授权，I1 尚未达成。PM-23 的首个真实设计任务随功能推进。
+**首批进度** · PM-01～PM-04 已 accepted，I0 本地使用里程碑已达成。PM-05 离线验收已通过，V08 实测与定点修复已完成待网页端复审。PM-06 已 accepted。PM-07～09 仍待授权，I1 尚未达成。PM-23 的首个真实设计任务随功能推进。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。
