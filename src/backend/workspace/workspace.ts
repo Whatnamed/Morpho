@@ -1,9 +1,10 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { isAbsolute, relative, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Asset, CanvasInstance, Revision, WorkspaceObject, WorkspaceCommand, type WorkspaceAction, type Change, type Workspace as WorkspaceState } from '../../shared/projects';
 import { ProjectError, transaction } from '../storage/database';
+import { pathKey, projectDatabaseFiles, projectPath } from '../storage/project-paths';
 
 type Entity = WorkspaceObject | CanvasInstance;
 type Saved = { table: 'objects' | 'instances'; before: Entity; after: Entity; expected: number };
@@ -49,11 +50,12 @@ export class WorkspaceService {
   }
   private validateAsset(asset: Asset) {
     const path = asset.path;
-    if (path.includes('\\') || path.includes(':') || isAbsolute(path) || path.split('/').some(part => !part || part === '.' || part === '..') || path.startsWith('.morpho/tmp/') || path.startsWith('.morpho/project.sqlite')) throw new ProjectError('invalid', 'Invalid published asset path');
-    if (!statSync(resolve(this.root, path), { throwIfNoEntry: false })) throw new ProjectError('invalid', 'Published asset file is missing');
-    const real = realpathSync(resolve(this.root, path));
-    const rel = relative(this.root, real);
-    if (rel.startsWith('..') || isAbsolute(rel)) throw new ProjectError('invalid', 'Asset escapes project');
+    if (path.includes('\\') || path.includes(':') || isAbsolute(path) || path.split('/').some(part => !part || part === '.' || part === '..')) throw new ProjectError('invalid', 'Invalid published asset path');
+    const real = projectPath(this.root, path);
+    const reserved = (path: string) => { const p = pathKey(path); return p === '.morpho/tmp' || p.startsWith('.morpho/tmp/') || p.startsWith('.morpho/project.sqlite'); };
+    const databaseFiles = projectDatabaseFiles(this.root).map(pathKey), tmp = pathKey(projectPath(this.root, '.morpho/tmp')), actual = pathKey(real);
+    if (reserved(path) || reserved(relative(this.root, real).split(sep).join('/')) || databaseFiles.includes(actual) || actual === tmp || actual.startsWith(tmp + sep)) throw new ProjectError('invalid', 'Invalid published asset path');
+    if (!statSync(real, { throwIfNoEntry: false })) throw new ProjectError('invalid', 'Published asset file is missing');
     const info = statSync(real);
     if (!info.isFile() || info.size !== asset.bytes || createHash('sha256').update(readFileSync(real)).digest('hex') !== asset.sha256) throw new ProjectError('invalid', 'Asset is not fully published or has changed');
   }
@@ -127,17 +129,15 @@ export class WorkspaceService {
       } else {
         for (const change of history!.changes) this.expect(this.get(change.table, change.after.id), change.expected);
         for (const change of history!.changes) {
-          const target = command.type === 'undo' ? change.before : change.after;
-          if (change.table === 'objects' && !(target as WorkspaceObject).active) {
-            const placements = this.db.prepare('SELECT id FROM instances WHERE object_id=? AND removed=0').all(target.id);
-            if (placements.some(row => !history!.changes.some(c => c.table === 'instances' && c.after.id === row.id && (command.type === 'undo' ? c.before as CanvasInstance : c.after as CanvasInstance).removed))) throw new ProjectError('conflict', 'Object has a later active placement', change.expected, this.object(target.id));
-          }
-        }
-        for (const change of history!.changes) {
           const before = this.get(change.table, change.after.id);
           this.write(command.type === 'undo' ? change.before : change.after, change.table, change.expected);
           changes.push({ table: change.table, before, after: this.get(change.table, before.id), expected: before.rowVersion + 1 });
         }
+      }
+      for (const change of changes) {
+        const current = this.get(change.table, change.after.id);
+        const object = change.table === 'objects' ? current as WorkspaceObject : this.object((current as CanvasInstance).objectId);
+        if (!object.active && this.db.prepare('SELECT id FROM instances WHERE object_id=? AND removed=0 LIMIT 1').get(object.id)) throw new ProjectError('conflict', 'Active placement requires an active object', change.before.rowVersion, current);
       }
     }); } catch (error) {
       if (error instanceof ProjectError && error.code === 'conflict') {

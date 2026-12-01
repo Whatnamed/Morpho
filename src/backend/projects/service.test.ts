@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, cpSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, cpSync, existsSync, readdirSync, symlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectService } from './service';
@@ -178,13 +178,14 @@ it('V09: later placement blocks undo of object creation; grouped layout undo/red
 it('V11: actual SQLite write failure preserves committed data, exposes persistent error and rescues readable content', async () => {
   await batch([create()]); const before = await state(), events: Change[] = []; service.subscribe(change => events.push(change));
   const db = new DatabaseSync(file()); db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON objects BEGIN SELECT RAISE(FAIL,'fixture storage write failed'); END");
-  const result = await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [create()] } });
+  const failedCommand = { type: 'batch' as const, actions: [create()] };
+  const result = await service.request({ type: 'command', projectId: id, command: failedCommand });
   expect(result).toMatchObject({ ok: false, error: { code: 'storage' } }); expect(events).toHaveLength(0); expect(await state()).toEqual(before);
   expect((await ok({ type: 'workspace', projectId: id })).project!.saveError).toContain('fixture storage write failed');
   const rescued = await ok({ type: 'rescue', projectId: id, directory: root });
   expect(JSON.parse(readFileSync(join(rescued.exportPath!, 'workspace.json'), 'utf8'))).toEqual(before);
   const backup = new DatabaseSync(join(rescued.exportPath!, 'project.sqlite')); expect(backup.prepare('SELECT count(*) AS n FROM objects').get()!.n).toBe(1); backup.close();
-  db.exec('DROP TRIGGER fail_save'); db.close(); await batch([create()]); expect((await ok({ type: 'workspace', projectId: id })).project!.saveError).toBeNull();
+  db.exec('DROP TRIGGER fail_save'); db.close(); await ok({ type: 'command', projectId: id, command: failedCommand, retry: true }); expect((await ok({ type: 'workspace', projectId: id })).project!.saveError).toBeNull();
 });
 it('V11: catalog replacement failures are reported without registering successful project opens', async () => {
   await ok({ type: 'close', projectId: id });
@@ -215,4 +216,129 @@ it('project backups contain actual identity and are independently readable', asy
   await consistentBackup(reader, destination); reader.close();
   const copy = new DatabaseSync(destination); expect(copy.prepare('SELECT id FROM project').get()!.id).toBe(id); expect(copy.prepare('PRAGMA application_id').get()!.application_id).toBe(applicationId); copy.close();
   expect(readdirSync(join(projectPath, '.morpho'))).toContain('project.sqlite');
+});
+it('rejects restoring a placement of an inactive object without changing versions or undo history', async () => {
+  const a = create() as Extract<WorkspaceAction, { type: 'create' }>, instanceId = randomUUID();
+  const creation = await batch([a]);
+  await batch([{ type: 'place', instanceId, objectId: a.objectId, geometry }]);
+  const unrelated = create() as Extract<WorkspaceAction, { type: 'create' }>, unrelatedInstance = randomUUID();
+  await batch([unrelated, { type: 'place', instanceId: unrelatedInstance, objectId: unrelated.objectId, geometry }]);
+  const removal = await batch([{ type: 'layout', instanceId: unrelatedInstance, expectedRowVersion: 1, geometry: { ...geometry, x: 20 } }, { type: 'remove', instanceId, expectedRowVersion: 1 }]);
+  await ok({ type: 'command', projectId: id, command: { type: 'undo', token: creation.undoToken } });
+  const before = await state();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(await service.request({ type: 'command', projectId: id, command: { type: 'undo', token: removal.undoToken } })).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await state()).toEqual(before);
+  }
+  await ok({ type: 'command', projectId: id, command: { type: 'redo' } });
+  await ok({ type: 'command', projectId: id, command: { type: 'undo', token: removal.undoToken } });
+  expect((await state()).instances[0]).toMatchObject({ removed: false, rowVersion: 3 });
+  const b = create() as Extract<WorkspaceAction, { type: 'create' }>, second = randomUUID();
+  await batch([b, { type: 'place', instanceId: second, objectId: b.objectId, geometry }]);
+  await ok({ type: 'command', projectId: id, command: { type: 'undo' } });
+  await ok({ type: 'command', projectId: id, command: { type: 'redo' } });
+  expect((await state()).objects.find(o => o.id === b.objectId)!.active).toBe(true);
+  expect((await state()).instances.find(i => i.id === second)!.removed).toBe(false);
+});
+it.runIf(process.platform === 'win32')('Windows junctions cannot expose external database files through open or raw rescue', async () => {
+  await ok({ type: 'close', projectId: id });
+  const outside = join(root, 'outside'); renameSync(join(projectPath, '.morpho'), outside);
+  symlinkSync(outside, join(projectPath, '.morpho'), 'junction');
+  const original = readFileSync(join(outside, 'project.sqlite'));
+  expect(await service.request({ type: 'open', path: projectPath })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  expect(await service.request({ type: 'rescueRaw', path: projectPath, directory: root })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  expect(readFileSync(join(outside, 'project.sqlite'))).toEqual(original);
+});
+it.runIf(process.platform === 'win32')('Windows assets reject case aliases and junction aliases of temp files and databases', async () => {
+  mkdirSync(join(projectPath, '.morpho', 'tmp')); writeFileSync(join(projectPath, '.morpho', 'tmp', 'draft.bin'), 'draft');
+  symlinkSync(join(projectPath, '.morpho'), join(projectPath, 'alias'), 'junction');
+  for (const path of ['.MORPHO/TMP/draft.bin', 'alias/tmp/draft.bin', '.MORPHO/PROJECT.SQLITE', 'alias/project.sqlite']) {
+    const bytes = readFileSync(join(projectPath, path));
+    expect(await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [{ type: 'asset', asset: { id: randomUUID(), path, ownership: 'internal', mime: 'application/octet-stream', bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } }] } })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  }
+  expect((await state()).assets).toHaveLength(0);
+  const journal = join(projectPath, 'journal.bin'); writeFileSync(journal, 'journal');
+  symlinkSync(journal, file() + '-journal', 'file');
+  try {
+    expect(await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [{ type: 'asset', asset: { id: randomUUID(), path: 'journal.bin', ownership: 'internal', mime: 'application/octet-stream', bytes: 7, sha256: createHash('sha256').update('journal').digest('hex') } }] } })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  } finally { rmSync(file() + '-journal'); }
+  const bytes = Buffer.from('published'); writeFileSync(join(projectPath, 'generated', 'valid.bin'), bytes);
+  symlinkSync(join(projectPath, 'generated'), join(projectPath, 'output-alias'), 'junction');
+  await batch([{ type: 'asset', asset: { id: randomUUID(), path: 'output-alias/valid.bin', ownership: 'morpho_output', mime: 'application/octet-stream', bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } }]);
+  expect((await state()).assets).toHaveLength(1);
+});
+it('catalog opens check the expected identity after another project replaces the directory', async () => {
+  await ok({ type: 'close', projectId: id });
+  const other = (await ok({ type: 'create', parent: root, name: 'Other' })).project!;
+  await ok({ type: 'close', projectId: other.id });
+  renameSync(projectPath, join(root, 'moved-original')); renameSync(other.path, projectPath);
+  expect(await service.request({ type: 'open', path: projectPath, expectedId: id })).toMatchObject({ ok: false, error: { code: 'identity' } });
+  expect((await ok({ type: 'list' })).opened).toHaveLength(0);
+  expect((await ok({ type: 'open', path: projectPath })).project!.id).toBe(other.id);
+});
+it('rescues distinct uncommitted edits and keeps failures until each exact retry or explicit discard', async () => {
+  const a = create() as Extract<WorkspaceAction, { type: 'create' }>;
+  await batch([a]);
+  const db = new DatabaseSync(file()); db.exec("CREATE TRIGGER fail_edit BEFORE INSERT ON revisions BEGIN SELECT RAISE(FAIL,'failed edit'); END");
+  const commands = ['unsaved first', 'unsaved second'].map(text => ({ type: 'batch' as const, actions: [{ type: 'edit' as const, objectId: a.objectId, revisionId: randomUUID(), expectedRowVersion: 1, content: content(text), assets: [], inputs: [] }] }));
+  for (const command of commands) expect(await service.request({ type: 'command', projectId: id, command })).toMatchObject({ ok: false, error: { code: 'storage' } });
+  db.exec('DROP TRIGGER fail_edit'); db.close();
+  await batch([{ type: 'place', objectId: a.objectId, instanceId: randomUUID(), geometry }]);
+  expect((await ok({ type: 'workspace', projectId: id })).project!.saveError).toBe('failed edit');
+  const uncommitted = { commands, draft: content('still typing after failure') };
+  const rescued = await ok({ type: 'rescue', projectId: id, directory: root, uncommitted });
+  expect(JSON.parse(readFileSync(join(rescued.exportPath!, 'uncommitted.json'), 'utf8'))).toEqual({ status: 'uncommitted', ...uncommitted });
+  expect(JSON.parse(readFileSync(join(rescued.exportPath!, 'workspace.json'), 'utf8')).revisions[0].content.text).toBe('first');
+  await ok({ type: 'discardFailedCommand', projectId: id, command: commands[1] });
+  expect((await ok({ type: 'workspace', projectId: id })).project!.saveError).toBe('failed edit');
+  await ok({ type: 'command', projectId: id, command: commands[0], retry: true });
+  expect((await ok({ type: 'workspace', projectId: id })).project!.saveError).toBeNull();
+});
+it.runIf(process.platform === 'win32')('Windows file symlinks cannot redirect the database or its SQLite sidecars', async () => {
+  await ok({ type: 'close', projectId: id });
+  const outside = join(root, 'outside.sqlite'); cpSync(file(), outside);
+  const bytes = readFileSync(outside);
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    if (!suffix) renameSync(file(), file() + '.original');
+    symlinkSync(outside, file() + suffix, 'file');
+    try {
+      expect(await service.request({ type: 'open', path: projectPath })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+      expect(await service.request({ type: 'rescueRaw', path: projectPath, directory: root })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+      expect(readFileSync(outside)).toEqual(bytes);
+    } finally { rmSync(file() + suffix); if (!suffix) renameSync(file() + '.original', file()); }
+  }
+  const entry = join(projectPath, 'Project.morpho'); renameSync(entry, entry + '.original'); symlinkSync(outside, entry, 'file');
+  try {
+    expect(await service.request({ type: 'open', path: projectPath })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+    expect(readFileSync(outside)).toEqual(bytes);
+  } finally { rmSync(entry); renameSync(entry + '.original', entry); }
+  const actual = join(projectPath, 'database.sqlite'); renameSync(file(), actual); symlinkSync(actual, file(), 'file');
+  await ok({ type: 'open', path: projectPath }); await ok({ type: 'close', projectId: id });
+  const rescued = await ok({ type: 'rescueRaw', path: projectPath, directory: root });
+  const copy = new DatabaseSync(join(rescued.exportPath!, 'project.sqlite'), { readOnly: true });
+  try { expect(copy.prepare('SELECT id FROM project').get()!.id).toBe(id); } finally { copy.close(); }
+  symlinkSync(outside, actual + '-wal', 'file');
+  try {
+    expect(await service.request({ type: 'open', path: projectPath })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+    expect(await service.request({ type: 'rescueRaw', path: projectPath, directory: root })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+    expect(readFileSync(outside)).toEqual(bytes);
+  } finally { rmSync(actual + '-wal'); rmSync(file()); renameSync(actual, file()); }
+});
+it.runIf(process.platform === 'win32')('an open project rejects internal junction retargeting and remains usable after restoring the path', async () => {
+  await ok({ type: 'close', projectId: id });
+  const internal = join(projectPath, '.morpho'), store = join(projectPath, 'store'), outside = join(root, 'outside');
+  renameSync(internal, store); mkdirSync(outside); cpSync(join(store, 'project.sqlite'), join(outside, 'project.sqlite'));
+  const bytes = readFileSync(join(outside, 'project.sqlite'));
+  symlinkSync(store, internal, 'junction'); await ok({ type: 'open', path: projectPath });
+  rmdirSync(internal); symlinkSync(outside, internal, 'junction');
+  try {
+    expect(await service.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [create()] } })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+    const uncommitted = { commands: [], draft: content('recoverable draft') };
+    const rescued = await ok({ type: 'rescue', projectId: id, directory: root, uncommitted });
+    expect(JSON.parse(readFileSync(join(rescued.exportPath!, 'uncommitted.json'), 'utf8'))).toEqual({ status: 'uncommitted', ...uncommitted });
+    expect(JSON.parse(readFileSync(join(rescued.exportPath!, 'report.json'), 'utf8')).missing).toHaveLength(2);
+    expect(readFileSync(join(outside, 'project.sqlite'))).toEqual(bytes);
+  } finally { rmdirSync(internal); symlinkSync(store, internal, 'junction'); }
+  expect((await state()).objects).toHaveLength(0);
+  await batch([create()]);
 });

@@ -30,20 +30,22 @@ export const WorkspaceCommand = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('undo'), token: Id.optional() }),
   z.strictObject({ type: z.literal('redo') })
 ]);
+export const Uncommitted = z.strictObject({ commands: z.array(WorkspaceCommand), draft: Content });
 export const ProjectInfo = z.strictObject({ id: Id, name: z.string(), path: z.string(), schemaVersion: Version, saveError: z.string().nullable() });
 export const CatalogItem = z.strictObject({ id: Id, name: z.string(), path: z.string(), lastOpened: z.string(), availability: z.enum(['available', 'missing', 'unavailable']) });
 export const Change = z.strictObject({ projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id) });
 export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('list') }),
   z.strictObject({ type: z.literal('create'), parent: z.string().min(1), name: z.string().min(1).max(200) }),
-  z.strictObject({ type: z.literal('open'), path: z.string().min(1) }),
+  z.strictObject({ type: z.literal('open'), path: z.string().min(1), expectedId: Id.optional() }),
   z.strictObject({ type: z.literal('initialize'), path: z.string().min(1), name: z.string().min(1).max(200) }),
   z.strictObject({ type: z.literal('relocate'), path: z.string().min(1), projectId: Id }),
   z.strictObject({ type: z.literal('close'), projectId: Id }),
   z.strictObject({ type: z.literal('workspace'), projectId: Id }),
   z.strictObject({ type: z.literal('revision'), projectId: Id, revisionId: Id }),
-  z.strictObject({ type: z.literal('command'), projectId: Id, command: WorkspaceCommand }),
-  z.strictObject({ type: z.literal('rescue'), projectId: Id, directory: z.string().min(1) }),
+  z.strictObject({ type: z.literal('command'), projectId: Id, command: WorkspaceCommand, retry: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('discardFailedCommand'), projectId: Id, command: WorkspaceCommand }),
+  z.strictObject({ type: z.literal('rescue'), projectId: Id, directory: z.string().min(1), uncommitted: Uncommitted.optional() }),
   z.strictObject({ type: z.literal('rescueRaw'), path: z.string().min(1), directory: z.string().min(1) })
 ]);
 export const ProjectValue = z.strictObject({
