@@ -114,3 +114,68 @@ it.runIf(process.platform==='win32')('checks temporary paths again for frozen re
  await projects.request({type:'close',projectId:id});await assets.releaseProject(id);expect(await readFile(join(outside,source.id),'utf8')).toBe('outside protected');
  await rm(tmp);await rename(kept,tmp);await assets.releaseProject(id);expect(await readFile(join(tmp,source.id)).catch(()=>null)).toBeNull();
 });
+it('keeps canvas redo stack intact after pure asset publication or snapshot persist',async()=>{
+ const objId=randomUUID(),rev1=randomUUID(),rev2=randomUUID(),instId=randomUUID();
+ const geom={x:0,y:0,width:240,height:140,order:0};
+ expect(await projects.request({type:'command',projectId:id,command:{type:'batch',actions:[
+  {type:'create',objectId:objId,revisionId:rev1,kind:'topic',content:{version:1,title:'Card',text:'v1'},assets:[],inputs:[]},
+  {type:'place',instanceId:instId,objectId:objId,geometry:geom}
+ ]}})).toMatchObject({ok:true});
+ expect(await projects.request({type:'command',projectId:id,command:{type:'batch',actions:[
+  {type:'edit',objectId:objId,revisionId:rev2,expectedRowVersion:1,content:{version:1,title:'Card',text:'v2'},assets:[],inputs:[]}
+ ]}})).toMatchObject({ok:true});
+ expect(await projects.request({type:'command',projectId:id,command:{type:'undo'}})).toMatchObject({ok:true});
+ const input=join(root,'pure-asset.md');await writeFile(input,'# Independent asset');
+ const pub=await assets.publish(id,input,'pure-asset.md','sources');
+ const snap=await assets.request({type:'persist',projectId:id,source:{kind:'file',id:pub.file!.id},reason:'history'});
+ expect(snap).toMatchObject({ok:true});
+ // Redo of the undone canvas edit must still work after pure asset/snapshot registrations.
+ expect(await projects.request({type:'command',projectId:id,command:{type:'redo'}})).toMatchObject({ok:true});
+ const ws=await projects.request({type:'workspace',projectId:id});
+ if(!ws.ok)throw Error(ws.error.message);
+ expect(ws.value.workspace!.objects.find(o=>o.id===objId)!.headRevisionId).toBe(rev2);
+ expect(ws.value.workspace!.assets.some(a=>a.id===pub.asset.id)).toBe(true);
+});
+it('does not let an earlier overlapping scan mark a newly published file as missing',async()=>{
+ await mkdir(join(path,'sources'),{recursive:true});
+ const slowDir=join(path,'z-many');await mkdir(slowDir,{recursive:true});
+ await Promise.all(Array.from({length:120},(_,i)=>writeFile(join(slowDir,`f-${i}.md`),`# File ${i}`)));
+ const input=join(root,'concurrent.md');await writeFile(input,'# Published during scan');
+ const scanning=assets.scan(id);
+ const published=await assets.publish(id,input,'concurrent.md','sources');
+ const files=await scanning;
+ const entry=files.find(f=>f.path===published.file!.path);
+ expect(entry).toMatchObject({path:'sources/concurrent.md',status:'available',assetId:published.asset.id});
+ // A subsequent scan after deleting the file on disk still accurately marks it missing.
+ await rm(join(path,published.file!.path));
+ const afterDelete=await assets.scan(id);
+ expect(afterDelete.find(f=>f.path==='sources/concurrent.md')?.status).toBe('missing');
+});
+it.runIf(process.platform==='win32')('protects thumbnail cache resolution against internal file symlinks and directory junctions while preserving valid caches',async()=>{
+ const sharp=(await import('sharp')).default;
+ const png=await sharp({create:{width:120,height:80,channels:3,background:'#265442'}}).png().toBuffer();
+ const input=join(root,'thumb-src.png');await writeFile(input,png);
+ const published=await assets.publish(id,input,'thumb-src.png','sources');
+ const source={kind:'asset' as const,id:published.asset.id};
+ const first=await assets.request({type:'resolve',projectId:id,source,variant:'thumb',page:1});
+ expect(first).toMatchObject({ok:true});
+ if(!first.ok||!first.value.path)throw Error('Expected thumb path');
+ const cacheFile=first.value.path;
+ // Replace cache file with a Windows file symlink to project.sqlite -> must be rejected.
+ await rm(cacheFile);
+ await symlink(join(path,'.morpho/project.sqlite'),cacheFile,'file');
+ expect(await assets.request({type:'resolve',projectId:id,source,variant:'thumb',page:1})).toMatchObject({ok:false});
+ await rm(cacheFile);
+ // Redirect .morpho/cache via junction to .morpho root -> must be rejected.
+ await rm(join(path,'.morpho/cache'),{recursive:true,force:true});
+ await symlink(join(path,'.morpho'),join(path,'.morpho/cache'),'junction');
+ expect(await assets.request({type:'resolve',projectId:id,source,variant:'thumb',page:1})).toMatchObject({ok:false});
+ // Redirect .morpho/cache via junction to sources -> must be rejected.
+ await rm(join(path,'.morpho/cache'));
+ await symlink(join(path,'sources'),join(path,'.morpho/cache'),'junction');
+ expect(await assets.request({type:'resolve',projectId:id,source,variant:'thumb',page:1})).toMatchObject({ok:false});
+ // Remove malicious junction -> normal cache rebuild works again.
+ await rm(join(path,'.morpho/cache'));
+ const rebuilt=await assets.request({type:'resolve',projectId:id,source,variant:'thumb',page:1});
+ expect(rebuilt).toMatchObject({ok:true});
+});

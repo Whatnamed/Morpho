@@ -37,8 +37,11 @@ export interface EditingTopic {
   instanceId: string;
   objectId: string;
   expectedRowVersion: number;
+  originalTitle: string;
+  originalText: string;
   title: string;
   text: string;
+  saving: boolean;
 }
 
 interface CanvasViewProps {
@@ -87,7 +90,8 @@ function toFlowNodes(
     data: {
       projectId,
       projection: item,
-      editing: editing?.instanceId === item.instanceId,
+      editing: editing?.instanceId === item.instanceId && item.fixedRevisionId === null,
+      saving: Boolean(editing?.instanceId === item.instanceId && editing.saving),
       draft: editing?.instanceId === item.instanceId ? { title: editing.title, text: editing.text } : undefined,
       mediaNonce
     }
@@ -352,7 +356,7 @@ export function CanvasView(props: CanvasViewProps) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (disabled) return;
       if (isEditableTarget(event.target)) {
-        if (event.key === 'Escape' && editingRef.current) {
+        if (event.key === 'Escape' && editingRef.current && !editingRef.current.saving) {
           event.preventDefault();
           onCancelEdit(editingRef.current.instanceId);
         }
@@ -388,7 +392,7 @@ export function CanvasView(props: CanvasViewProps) {
         }
       } else if (event.key === 'Escape') {
         if (editingRef.current) {
-          onCancelEdit(editingRef.current.instanceId);
+          if (!editingRef.current.saving) onCancelEdit(editingRef.current.instanceId);
         } else if (toolRef.current !== 'select') {
           onToolChange('select');
         } else if (selectedIdsRef.current.size > 0) {
@@ -484,7 +488,7 @@ export function CanvasView(props: CanvasViewProps) {
           >
             问 AI
           </button>
-          {selectedProjections.length === 1 && selectedProjections[0].kind === 'topic' && (
+          {selectedProjections.length === 1 && selectedProjections[0].kind === 'topic' && selectedProjections[0].fixedRevisionId === null && (
             <button type="button" className="m-btn-sm" onClick={() => onStartEdit(selectedProjections[0])}>编辑</button>
           )}
           {selectedProjections.length === 1 && selectedProjections[0].kind === 'document' && (

@@ -6,7 +6,7 @@ import { basename, extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { ProjectService } from '../projects/service';
-import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath } from '../storage/project-paths';
+import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath } from '../storage/project-paths';
 import { transaction } from '../storage/database';
 import { Asset } from '../../shared/projects';
 import { AssetRequest, AssetResult, ProjectFile, type Source, type AssetValue, Metadata } from '../../shared/assets';
@@ -61,9 +61,13 @@ class AssetSaveError extends Error { constructor(message: string, readonly publi
 export class AssetService {
   private verified = new Map<string,{mtime:number;ctime:number}>();
   private frozen = new Map<string, { projectId: string; root: string; path: string; name: string }>();
+  private publishGeneration = new Map<string, number>();
+  private publishedAt = new Map<string, Map<string, number>>();
   constructor(private projects: ProjectService) {}
   async releaseProject(projectId: string) {
     for(const key of this.verified.keys()) if(key.startsWith(projectId+':')) this.verified.delete(key);
+    this.publishGeneration.delete(projectId);
+    this.publishedAt.delete(projectId);
     for (const [id,f] of this.frozen) if(f.projectId === projectId) { try { await unlink(temporaryPath(f.root, f.path)); this.frozen.delete(id); } catch(error) { if((error as NodeJS.ErrnoException).code === 'ENOENT') this.frozen.delete(id); else console.error('Frozen input cleanup failed', error); } }
   }
   async request(raw: AssetRequest): Promise<AssetResult> {
@@ -72,6 +76,7 @@ export class AssetService {
   }
   async scan(projectId: string) {
     const context = this.projects.context(projectId), root = context.info.path;
+    const startGen = this.publishGeneration.get(projectId) ?? 0;
     const protectedPaths = internalMaterialPaths(root);
     const found: { path: string; bytes: number; mtime: number }[] = [];
     const walk = async (dir: string) => {
@@ -88,9 +93,13 @@ export class AssetService {
     await walk('');
     if (this.projects.context(projectId) !== context) throw new Error('Project closed during scan');
     transaction(context.db, () => {
+      const published = this.publishedAt.get(projectId);
+      const preserved = new Set<string>();
+      if (published) for (const [pubPath, gen] of published) if (gen > startGen) preserved.add(pubPath);
       const previous = new Map(context.db.prepare('SELECT * FROM project_files').all().map(f=>[String(f.path),f]));
-      context.db.exec("UPDATE project_files SET status='missing'");
+      for (const [prevPath] of previous) if (!preserved.has(prevPath)) context.db.prepare("UPDATE project_files SET status='missing' WHERE path=?").run(prevPath);
       for (const f of found) {
+        if (preserved.has(f.path)) continue;
         const prior = previous.get(f.path);
         const status = prior && (prior.bytes !== f.bytes || prior.mtime !== f.mtime || prior.status === 'changed') ? 'changed' : 'available';
         context.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT(path) DO UPDATE SET bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status').run(prior?.id ?? randomUUID(), f.path, basename(f.path), extname(f.path).slice(1).toLowerCase(), f.bytes, f.mtime, status);
@@ -158,6 +167,13 @@ export class AssetService {
         this.projects.recordAssetFailure(projectId, path, message);
         throw new AssetSaveError(message, path);
       }
+      if (file) {
+        const gen = (this.publishGeneration.get(projectId) ?? 0) + 1;
+        this.publishGeneration.set(projectId, gen);
+        let paths = this.publishedAt.get(projectId);
+        if (!paths) { paths = new Map(); this.publishedAt.set(projectId, paths); }
+        paths.set(file.path, gen);
+      }
       return {asset,metadata:meta,...(file ? {file} : {})};
     } finally { await unlink(temp).catch(() => {}); }
   }
@@ -197,10 +213,11 @@ export class AssetService {
     }
     const before = await stat(s.path);
     const version = s.asset?.sha256 ?? createHash('sha256').update(`${s.path}:${before.size}:${before.mtimeMs}:${before.ctimeMs}`).digest('hex');
-    const directory = projectPath(root, '.morpho/cache'); await mkdir(directory,{recursive:true});
-    const path = projectPath(root, `.morpho/cache/${version}-${r.variant}-${r.page}.png`);
+    const directory = cacheDirectory(root); await mkdir(directory,{recursive:true});
+    const cacheName = `${version}-${r.variant}-${r.page}.png`;
+    const path = cachePath(root, cacheName);
     try { await stat(path); return { path,metadata:meta }; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    const temporary = projectPath(root,`.morpho/cache/${randomUUID()}.tmp`);
+    const temporary = cachePath(root, `${randomUUID()}.tmp`);
     try {
     if (r.variant === 'thumb' && meta.mime.startsWith('image/')) await sharp(s.path).rotate().resize({width:512,height:512,fit:'inside',withoutEnlargement:true}).png().toFile(temporary);
     else {
@@ -210,8 +227,9 @@ export class AssetService {
     if (this.projects.context(r.projectId) !== p) throw new Error('Project closed during read');
     const after = await stat(s.path);
     if(before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new Error('Source changed while rendering');
-    try { await link(temporary,path); } catch(error) { if((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    return {path,metadata:meta};
+    const target = cachePath(root, cacheName);
+    try { await link(temporary,target); } catch(error) { if((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    return {path:cachePath(root, cacheName),metadata:meta};
     } finally { await unlink(temporary).catch(()=>{}); }
   }
 }

@@ -5,7 +5,6 @@ import type {
   CanvasNodeProjection,
   CanvasProjection,
   CanvasViewState,
-  Content,
   ProjectInfo,
   WorkspaceAction,
   WorkspaceCommand,
@@ -27,17 +26,43 @@ import { ResourcesPanel } from './resources';
 
 export type FailedCommand = { projectId: string; command: WorkspaceCommand; message: string };
 
+export interface ProjectUiState {
+  editing: EditingTopic | null;
+  aiRefs: ExplicitAiRef[];
+  aiDraft: string;
+  aiOpen: boolean;
+  resourcesOpen: boolean;
+  resourcesTouched: boolean;
+  tool: CanvasTool;
+  imports: AssetResult[];
+}
+
+export function defaultProjectUiState(): ProjectUiState {
+  return {
+    editing: null,
+    aiRefs: [],
+    aiDraft: '',
+    aiOpen: false,
+    resourcesOpen: false,
+    resourcesTouched: false,
+    tool: 'select',
+    imports: []
+  };
+}
+
 interface ProjectWorkbenchProps {
   project: ProjectInfo;
   ready: boolean;
   busy: boolean;
+  uiState: ProjectUiState;
+  onUpdateUiState: (projectId: string, updater: (prev: ProjectUiState) => ProjectUiState) => void;
   unresolved: FailedCommand[];
   extraFailure?: string;
   onExecuteCommand: (projectId: string, command: WorkspaceCommand, retry?: boolean) => Promise<boolean>;
   onDiscardFailed: (projectId: string, command: WorkspaceCommand) => Promise<void>;
-  onRescue: (projectId: string, draft: Content) => Promise<void>;
+  onRescue: (projectId: string) => Promise<void>;
   onSaveFailure: (projectId: string, message: string) => void;
-  onCloseProject: (projectId: string) => Promise<void>;
+  onCloseProject: (projectId: string) => Promise<boolean>;
   onGoHome: () => Promise<void>;
   onMessage: (message: string) => void;
   registerBeforeLeave: (fn: () => Promise<void>) => void;
@@ -45,34 +70,36 @@ interface ProjectWorkbenchProps {
 
 export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const {
-    project, ready, busy, unresolved, extraFailure,
+    project, ready, busy, uiState, onUpdateUiState, unresolved, extraFailure,
     onExecuteCommand, onDiscardFailed, onRescue, onSaveFailure, onCloseProject, onGoHome, onMessage, registerBeforeLeave
   } = props;
 
+  const { editing, aiRefs, aiDraft, aiOpen, resourcesOpen, resourcesTouched, tool, imports } = uiState;
+
   const [projection, setProjection] = useState<CanvasProjection | null>(null);
   const [files, setFiles] = useState<ProjectFile[]>([]);
-  const [imports, setImports] = useState<AssetResult[]>([]);
   const [fileBusy, setFileBusy] = useState(false);
   const [fileError, setFileError] = useState('');
-  const [resourcesOpen, setResourcesOpen] = useState(false);
-  const [aiOpen, setAiOpen] = useState(false);
-  const [aiRefs, setAiRefs] = useState<ExplicitAiRef[]>([]);
-  const [aiDraft, setAiDraft] = useState('');
-  const [tool, setTool] = useState<CanvasTool>('select');
-  const [editing, setEditing] = useState<EditingTopic | null>(null);
   const [readerSource, setReaderSource] = useState<Source | null>(null);
   const [mediaNonce, setMediaNonce] = useState(0);
+  const [confirmClose, setConfirmClose] = useState(false);
 
   const requestSeqRef = useRef(0);
+  const scanSeqRef = useRef(0);
   const initializedRef = useRef<string | null>(null);
-  const userToggledUiRef = useRef(false);
+  const resourcesTouchedRef = useRef(resourcesTouched);
+  resourcesTouchedRef.current = resourcesTouched;
   const activeProjectIdRef = useRef(project.id);
   activeProjectIdRef.current = project.id;
   const projectionRef = useRef<CanvasProjection | null>(null);
   projectionRef.current = projection;
-  const editingRef = useRef<EditingTopic | null>(null);
+  const editingRef = useRef<EditingTopic | null>(editing);
   editingRef.current = editing;
   const viewportBridgeRef = useRef<{ flush: () => Promise<void>; center: () => { x: number; y: number } } | null>(null);
+
+  const updateUi = useCallback((updater: (prev: ProjectUiState) => ProjectUiState) => {
+    onUpdateUiState(project.id, updater);
+  }, [project.id, onUpdateUiState]);
 
   const loadCanvas = useCallback(async (isInitial = false) => {
     const seq = ++requestSeqRef.current;
@@ -87,21 +114,22 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       setProjection(res.value.canvas);
       if (isInitial && initializedRef.current !== targetId) {
         initializedRef.current = targetId;
-        if (res.value.canvas.viewState && !userToggledUiRef.current) {
-          setTool(res.value.canvas.viewState.tool);
-          setResourcesOpen(res.value.canvas.viewState.resourcesOpen);
+        const saved = res.value.canvas.viewState;
+        if (saved && !resourcesTouchedRef.current) {
+          updateUi(prev => (prev.resourcesTouched ? prev : { ...prev, tool: saved.tool, resourcesOpen: saved.resourcesOpen }));
         }
       }
     }
-  }, [project.id, onMessage]);
+  }, [project.id, onMessage, updateUi]);
 
   const scanFiles = useCallback(async (bumpMedia = false) => {
+    const seq = ++scanSeqRef.current;
     const targetId = project.id;
     setFileBusy(true);
     setFileError('');
     try {
       const res = await window.morpho.asset({ type: 'scan', projectId: targetId });
-      if (activeProjectIdRef.current !== targetId) return;
+      if (seq !== scanSeqRef.current || activeProjectIdRef.current !== targetId) return;
       if (!res.ok) {
         if (res.saveFailed) onSaveFailure(targetId, res.error);
         setFileError(res.error);
@@ -111,9 +139,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if (bumpMedia) setMediaNonce(v => v + 1);
       await loadCanvas(false);
     } catch (err) {
-      if (activeProjectIdRef.current === targetId) setFileError(String(err));
+      if (seq === scanSeqRef.current && activeProjectIdRef.current === targetId) setFileError(String(err));
     } finally {
-      if (activeProjectIdRef.current === targetId) setFileBusy(false);
+      if (seq === scanSeqRef.current && activeProjectIdRef.current === targetId) setFileBusy(false);
     }
   }, [project.id, onSaveFailure, loadCanvas]);
 
@@ -218,7 +246,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     try {
       const results = await window.morpho.importFiles(project.id);
       if (results.length === 0) return;
-      setImports(prior => [...prior, ...results]);
+      updateUi(prev => ({ ...prev, imports: [...prev.imports, ...results] }));
       for (const r of results) {
         if (!r.ok && r.saveFailed) onSaveFailure(project.id, r.error);
       }
@@ -230,14 +258,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } finally {
       setFileBusy(false);
     }
-  }, [project.id, onSaveFailure, placeImportedResults, scanFiles]);
+  }, [project.id, updateUi, onSaveFailure, placeImportedResults, scanFiles]);
 
   const handleDropExternalFiles = useCallback(async (droppedFiles: File[], anchor: { x: number; y: number }) => {
     setFileBusy(true);
     setFileError('');
     try {
       const results = await window.morpho.importDroppedFiles(project.id, droppedFiles);
-      setImports(prior => [...prior, ...results]);
+      updateUi(prev => ({ ...prev, imports: [...prev.imports, ...results] }));
       for (const r of results) {
         if (!r.ok && r.saveFailed) onSaveFailure(project.id, r.error);
       }
@@ -254,7 +282,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } finally {
       setFileBusy(false);
     }
-  }, [project.id, onSaveFailure, onMessage, placeImportedResults, scanFiles]);
+  }, [project.id, updateUi, onSaveFailure, onMessage, placeImportedResults, scanFiles]);
 
   const handlePlaceFile = useCallback(async (file: ProjectFile, anchor?: { x: number; y: number }) => {
     if (file.status === 'missing') {
@@ -361,7 +389,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       const pasted = await window.morpho.pasteClipboard(project.id);
       if (pasted.kind === 'empty') return;
       if (pasted.kind === 'image') {
-        setImports(prior => [...prior, pasted.result]);
+        updateUi(prev => ({ ...prev, imports: [...prev.imports, pasted.result] }));
         if (!pasted.result.ok) {
           if (pasted.result.saveFailed) onSaveFailure(project.id, pasted.result.error);
           onMessage(`粘贴图片失败：${pasted.result.error}`);
@@ -400,35 +428,58 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } catch (err) {
       onMessage(`粘贴失败：${String(err)}`);
     }
-  }, [project.id, onSaveFailure, onMessage, placeImportedResults, scanFiles, runCommand]);
+  }, [project.id, updateUi, onSaveFailure, onMessage, placeImportedResults, scanFiles, runCommand]);
 
   const handleStartEdit = useCallback((node: CanvasNodeProjection) => {
-    setEditing({
+    // Fixed historical placements are read-only in PM-04; never allow ordinary head edits on them.
+    if (node.kind !== 'topic' || node.fixedRevisionId !== null) {
+      if (node.fixedRevisionId !== null) onMessage('固定历史版本主题卡只读，不能直接编辑原对象当前版本');
+      return;
+    }
+    if (editingRef.current?.saving) return;
+    const next: EditingTopic = {
       instanceId: node.instanceId,
       objectId: node.objectId,
       expectedRowVersion: node.objectRowVersion,
+      originalTitle: node.content.title,
+      originalText: node.content.text,
       title: node.content.title,
-      text: node.content.text
-    });
-  }, []);
+      text: node.content.text,
+      saving: false
+    };
+    editingRef.current = next;
+    updateUi(prev => ({ ...prev, editing: next }));
+  }, [onMessage, updateUi]);
 
   const handleChangeDraft = useCallback((instanceId: string, draft: { title: string; text: string }) => {
-    setEditing(prev => (prev && prev.instanceId === instanceId ? { ...prev, title: draft.title, text: draft.text } : prev));
-  }, []);
+    if (editingRef.current?.saving) return;
+    updateUi(prev => {
+      if (!prev.editing || prev.editing.instanceId !== instanceId || prev.editing.saving) return prev;
+      const next = { ...prev.editing, title: draft.title, text: draft.text };
+      editingRef.current = next;
+      return { ...prev, editing: next };
+    });
+  }, [updateUi]);
 
   const handleCommitEdit = useCallback(async (node: CanvasNodeProjection) => {
+    if (node.kind !== 'topic' || node.fixedRevisionId !== null) return;
     const current = editingRef.current;
-    if (!current || current.instanceId !== node.instanceId) return;
-    if (current.title === node.content.title && current.text === node.content.text) {
-      setEditing(null);
+    if (!current || current.instanceId !== node.instanceId || current.saving) return;
+    if (current.title === current.originalTitle && current.text === current.originalText) {
+      editingRef.current = null;
+      updateUi(prev => ({ ...prev, editing: null }));
       return;
     }
+    const locked: EditingTopic = { ...current, saving: true };
+    editingRef.current = locked;
+    updateUi(prev => (prev.editing?.instanceId === node.instanceId ? { ...prev, editing: { ...prev.editing, saving: true } } : prev));
     const ok = await runCommand({
       type: 'batch',
       actions: [{
         type: 'edit',
         objectId: node.objectId,
         revisionId: crypto.randomUUID(),
+        // Always use the baseline captured when editing started, never overwrite with newer projection rowVersion.
         expectedRowVersion: current.expectedRowVersion,
         content: { ...node.content, title: current.title, text: current.text },
         assets: node.assets,
@@ -436,24 +487,32 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         files: node.files
       }]
     });
-    if (ok) setEditing(null);
-  }, [runCommand]);
+    if (ok) {
+      editingRef.current = null;
+      updateUi(prev => (prev.editing?.instanceId === node.instanceId ? { ...prev, editing: null } : prev));
+    } else {
+      const unlocked: EditingTopic = { ...locked, saving: false };
+      editingRef.current = unlocked;
+      updateUi(prev => (prev.editing?.instanceId === node.instanceId ? { ...prev, editing: { ...prev.editing, saving: false } } : prev));
+    }
+  }, [runCommand, updateUi]);
 
   const handleCancelEdit = useCallback((instanceId: string) => {
-    setEditing(prev => (prev?.instanceId === instanceId ? null : prev));
-  }, []);
+    if (editingRef.current?.saving) return;
+    editingRef.current = null;
+    updateUi(prev => (prev.editing?.instanceId === instanceId && !prev.editing.saving ? { ...prev, editing: null } : prev));
+  }, [updateUi]);
 
   const handleAskAi = useCallback((incoming: ExplicitAiRef[]) => {
-    setAiRefs(prev => {
-      const existingKeys = new Set(prev.map(r => r.key));
+    updateUi(prev => {
+      const existingKeys = new Set(prev.aiRefs.map(r => r.key));
       const added = incoming.filter(r => !existingKeys.has(r.key));
-      return [...prev, ...added];
+      return { ...prev, aiRefs: [...prev.aiRefs, ...added], aiOpen: true };
     });
-    setAiOpen(true);
-  }, []);
+  }, [updateUi]);
 
   const handleOpenDocument = useCallback((node: CanvasNodeProjection) => {
-    setResourcesOpen(true);
+    updateUi(prev => ({ ...prev, resourcesOpen: true, resourcesTouched: true }));
     if (node.fixedRevisionId !== null && node.primaryAsset) {
       setReaderSource({ kind: 'asset', id: node.primaryAsset.id });
     } else if (node.primaryFile) {
@@ -463,16 +522,32 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } else {
       onMessage('该文档对象缺少可读取的文件或资产引用');
     }
-  }, [onMessage]);
+  }, [onMessage, updateUi]);
 
   const handleOpenExternal = useCallback((url: string) => {
     void window.morpho.openExternal(url).catch(err => onMessage(`打开链接失败：${String(err)}`));
   }, [onMessage]);
 
+  const hasUnsavedWork = Boolean(
+    (editing && (editing.title !== editing.originalTitle || editing.text !== editing.originalText)) ||
+    unresolved.length > 0
+  );
+
+  const performClose = useCallback(async () => {
+    setConfirmClose(false);
+    await flushBeforeLeave();
+    await onCloseProject(project.id);
+  }, [flushBeforeLeave, onCloseProject, project.id]);
+
+  const handleCloseClick = useCallback(() => {
+    if (hasUnsavedWork && !confirmClose) {
+      setConfirmClose(true);
+      return;
+    }
+    void performClose();
+  }, [hasUnsavedWork, confirmClose, performClose]);
+
   const alertMessage = unresolved[0]?.message || project.saveError || extraFailure;
-  const rescueDraft: Content = editing
-    ? { version: 1, title: editing.title, text: editing.text }
-    : { version: 1, title: aiDraft ? '问 AI 草稿' : '', text: aiDraft };
 
   return (
     <section className="m-workbench" aria-label={`项目工作台：${project.name}`} data-testid="project-workbench" data-project-id={project.id}>
@@ -486,7 +561,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             type="button"
             className={resourcesOpen ? 'is-active' : ''}
             aria-pressed={resourcesOpen}
-            onClick={() => { userToggledUiRef.current = true; setResourcesOpen(v => !v); }}
+            onClick={() => updateUi(prev => ({ ...prev, resourcesOpen: !prev.resourcesOpen, resourcesTouched: true }))}
           >
             资料 ({files.length})
           </button>
@@ -494,14 +569,24 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             type="button"
             className={aiOpen ? 'is-active' : ''}
             aria-pressed={aiOpen}
-            onClick={() => setAiOpen(v => !v)}
+            onClick={() => updateUi(prev => ({ ...prev, aiOpen: !prev.aiOpen }))}
           >
             问 AI ({aiRefs.length})
           </button>
           <button type="button" disabled={busy} onClick={() => void flushBeforeLeave().then(onGoHome)}>主页</button>
-          <button type="button" disabled={!ready || busy} onClick={() => void flushBeforeLeave().then(() => onCloseProject(project.id))}>关闭项目</button>
+          <button type="button" disabled={!ready || busy} onClick={handleCloseClick}>关闭项目</button>
         </div>
       </header>
+
+      {confirmClose && (
+        <div className="m-close-confirm" role="alert" data-testid="unsaved-close-confirm">
+          <span>当前项目有未保存的编辑或失败命令，关闭项目不会自动保存未提交内容。</span>
+          <div className="actions">
+            <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy} onClick={() => void performClose()}>确认仍关闭</button>
+            <button type="button" className="m-btn-sm" onClick={() => setConfirmClose(false)}>取消关闭</button>
+          </div>
+        </div>
+      )}
 
       {alertMessage && (
         <div className="m-save-alert" role="alert" data-testid="save-failure">
@@ -516,7 +601,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onDiscardFailed(project.id, item.command)}>放弃此未保存操作</button>
               </span>
             ))}
-            <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onRescue(project.id, rescueDraft)}>抢救导出</button>
+            <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onRescue(project.id)}>抢救导出</button>
           </div>
         </div>
       )}
@@ -539,7 +624,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onAskAi={handleAskAi}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onClearReader={() => setReaderSource(null)}
-          onClose={() => setResourcesOpen(false)}
+          onClose={() => updateUi(prev => ({ ...prev, resourcesOpen: false, resourcesTouched: true }))}
         />
 
         <div className="m-canvas-area">
@@ -552,7 +637,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 mediaNonce={mediaNonce}
                 resourcesOpen={resourcesOpen}
                 tool={tool}
-                onToolChange={setTool}
+                onToolChange={nextTool => updateUi(prev => ({ ...prev, tool: nextTool }))}
                 editing={editing}
                 onStartEdit={handleStartEdit}
                 onChangeDraft={handleChangeDraft}
@@ -586,9 +671,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           open={aiOpen}
           refs={aiRefs}
           draft={aiDraft}
-          onDraftChange={setAiDraft}
-          onRemoveRef={key => setAiRefs(prev => prev.filter(r => r.key !== key))}
-          onClose={() => setAiOpen(false)}
+          onDraftChange={value => updateUi(prev => ({ ...prev, aiDraft: value }))}
+          onRemoveRef={key => updateUi(prev => ({ ...prev, aiRefs: prev.aiRefs.filter(r => r.key !== key) }))}
+          onClose={() => updateUi(prev => ({ ...prev, aiOpen: false }))}
         />
       </div>
     </section>

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { ConnectionState, RuntimeInfo } from '../../shared/contracts';
 import type { CatalogItem, Content, ProjectInfo, ProjectRequest, ProjectValue, WorkspaceCommand } from '../../shared/projects';
 import { HomeView } from './home';
-import { ProjectWorkbench, type FailedCommand } from './workbench';
+import { ProjectWorkbench, defaultProjectUiState, type FailedCommand, type ProjectUiState } from './workbench';
 import './style.css';
 
 function App() {
@@ -19,9 +19,12 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<FailedCommand[]>([]);
   const [extraFailures, setExtraFailures] = useState<Record<string, string>>({});
+  const [sessions, setSessions] = useState<Record<string, ProjectUiState>>({});
   const [rawPath, setRawPath] = useState<string>();
 
   const beforeLeaveRef = useRef<(() => Promise<void>) | null>(null);
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
   const ready = state.status === 'ready';
 
   useEffect(() => {
@@ -65,32 +68,55 @@ function App() {
       setCatalog(list.catalog ?? []);
       setOpened(list.opened ?? []);
     }
+    return list;
   }, [callProject]);
 
   useEffect(() => {
+    // Keep per-project in-memory drafts/pending commands so rescue data is preserved across disconnects/reopens.
     setActiveId(null);
     setOpened([]);
     if (ready) void refreshList().catch(err => setMessage(String(err)));
   }, [ready, refreshList]);
 
-  const runHomeRequest = useCallback(async (request: ProjectRequest) => {
+  const updateProjectSession = useCallback((projectId: string, updater: (prev: ProjectUiState) => ProjectUiState) => {
+    setSessions(prev => ({ ...prev, [projectId]: updater(prev[projectId] ?? defaultProjectUiState()) }));
+  }, []);
+
+  const runHomeRequest = useCallback(async (request: ProjectRequest): Promise<boolean> => {
     setBusy(true);
     setMessage('');
     try {
       const value = await callProject(request);
-      if (!value) return;
+      if (!value) return false;
       if (value.exportPath) setMessage(`已导出可抢救数据：${value.exportPath}`);
-      if (request.type === 'close' && activeId === request.projectId) setActiveId(null);
-      await refreshList();
-      if (value.project && (request.type === 'create' || request.type === 'open' || request.type === 'initialize' || request.type === 'relocate')) {
+      const list = await refreshList();
+      if (request.type === 'close') {
+        const stillOpen = list?.opened?.some(p => p.id === request.projectId) ?? false;
+        if (!stillOpen) {
+          setPending(items => items.filter(item => item.projectId !== request.projectId));
+          setSessions(prev => {
+            const next = { ...prev };
+            delete next[request.projectId];
+            return next;
+          });
+          setExtraFailures(prev => {
+            const next = { ...prev };
+            delete next[request.projectId];
+            return next;
+          });
+          setActiveId(curr => (curr === request.projectId ? (list?.opened?.[0]?.id ?? null) : curr));
+        }
+      } else if (value.project && (request.type === 'create' || request.type === 'open' || request.type === 'initialize' || request.type === 'relocate')) {
         setActiveId(value.project.id);
       }
+      return true;
     } catch (error) {
       setMessage(`请求未确认，请重新查询项目状态：${String(error)}`);
+      return false;
     } finally {
       setBusy(false);
     }
-  }, [callProject, refreshList, activeId]);
+  }, [callProject, refreshList]);
 
   const executeCommand = useCallback(async (projectId: string, command: WorkspaceCommand, retry = false): Promise<boolean> => {
     setBusy(true);
@@ -138,8 +164,12 @@ function App() {
     }
   }, []);
 
-  const rescueProject = useCallback(async (projectId: string, draft: Content) => {
+  const rescueProject = useCallback(async (projectId: string) => {
     const commands = pending.filter(item => item.projectId === projectId).map(item => item.command);
+    const ui = sessionsRef.current[projectId];
+    const draft: Content = ui?.editing
+      ? { version: 1, title: ui.editing.title, text: ui.editing.text }
+      : { version: 1, title: ui?.aiDraft ? '问 AI 草稿' : '', text: ui?.aiDraft ?? '' };
     await chooseDirectory(async directory => {
       await runHomeRequest({ type: 'rescue', projectId, directory, uncommitted: { commands, draft } });
     });
@@ -151,14 +181,9 @@ function App() {
     setActiveId(nextId);
   }, [activeId]);
 
-  const closeProject = useCallback(async (projectId: string) => {
-    await runHomeRequest({ type: 'close', projectId });
-    setOpened(prev => {
-      const remaining = prev.filter(p => p.id !== projectId);
-      if (activeId === projectId) setActiveId(remaining[0]?.id ?? null);
-      return remaining;
-    });
-  }, [runHomeRequest, activeId]);
+  const closeProject = useCallback(async (projectId: string): Promise<boolean> => {
+    return runHomeRequest({ type: 'close', projectId });
+  }, [runHomeRequest]);
 
   const handleSaveFailure = useCallback((projectId: string, msg: string) => {
     setExtraFailures(prev => ({ ...prev, [projectId]: msg }));
@@ -228,6 +253,8 @@ function App() {
             project={activeProject}
             ready={ready}
             busy={busy}
+            uiState={sessions[activeProject.id] ?? defaultProjectUiState()}
+            onUpdateUiState={updateProjectSession}
             unresolved={pending.filter(item => item.projectId === activeProject.id)}
             extraFailure={extraFailures[activeProject.id]}
             onExecuteCommand={executeCommand}
@@ -247,9 +274,9 @@ function App() {
             opened={opened}
             rawPath={rawPath}
             onRawPath={setRawPath}
-            onRun={runHomeRequest}
+            onRun={async req => { await runHomeRequest(req); }}
             onOpenActive={id => void switchProject(id)}
-            onRefresh={refreshList}
+            onRefresh={async () => { await refreshList(); }}
             onChooseDirectory={chooseDirectory}
           />
         )}

@@ -7,6 +7,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   projectId: string;
   projection: CanvasNodeProjection;
   editing: boolean;
+  saving: boolean;
   draft?: { title: string; text: string };
   mediaNonce: number;
 }
@@ -165,7 +166,8 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
 
 const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFlowNode>) {
   const actions = useNodeActions();
-  const { projection, editing, draft } = data;
+  const { projection, editing, saving, draft } = data;
+  const isFixed = projection.fixedRevisionId !== null;
   const title = editing ? (draft?.title ?? projection.content.title) : projection.content.title;
   const text = editing ? (draft?.text ?? projection.content.text) : projection.content.text;
 
@@ -178,7 +180,7 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
       data-object-id={projection.objectId}
       data-revision-id={projection.revisionId}
       onDoubleClick={(e) => {
-        if (editing) return;
+        if (editing || isFixed) return;
         e.stopPropagation();
         actions.onStartEdit(projection);
       }}
@@ -190,8 +192,15 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
         onResizeStart={() => actions.onResizeStart(projection)}
         onResizeEnd={(_event, params) => actions.onResizeEnd(projection, params)}
       />
-      {editing ? (
+      {editing && !isFixed ? (
         <div className="m-topic-editor nodrag nopan nowheel" onKeyDown={(e) => {
+          if (saving) {
+            if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+            return;
+          }
           if (e.key === 'Escape') {
             e.stopPropagation();
             actions.onCancelEdit(projection.instanceId);
@@ -204,17 +213,21 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
           <input
             aria-label="主题卡标题"
             value={title}
+            disabled={saving}
             autoFocus
             onChange={(e) => actions.onChangeDraft(projection.instanceId, { title: e.target.value, text })}
           />
           <textarea
             aria-label="主题卡正文"
             value={text}
+            disabled={saving}
             onChange={(e) => actions.onChangeDraft(projection.instanceId, { title, text: e.target.value })}
           />
           <div className="m-topic-editor-actions">
-            <button type="button" className="m-btn-sm m-btn-primary" onClick={() => actions.onCommitEdit(projection)}>保存修改</button>
-            <button type="button" className="m-btn-sm" onClick={() => actions.onCancelEdit(projection.instanceId)}>取消</button>
+            <button type="button" className="m-btn-sm m-btn-primary" disabled={saving} onClick={() => actions.onCommitEdit(projection)}>
+              {saving ? '保存中…' : '保存修改'}
+            </button>
+            <button type="button" className="m-btn-sm" disabled={saving} onClick={() => actions.onCancelEdit(projection.instanceId)}>取消</button>
           </div>
         </div>
       ) : (
@@ -222,10 +235,10 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
           <div className="m-node-header">
             <span className="m-badge">主题卡</span>
             <span className="m-meta">v{projection.objectRowVersion}</span>
-            {projection.fixedRevisionId && <span className="m-badge">固定版本</span>}
+            {isFixed && <span className="m-badge">固定版本</span>}
           </div>
           <div className="m-topic-title">{projection.content.title || '未命名主题卡'}</div>
-          <div className="m-topic-body">{projection.content.text || <span className="m-muted">双击编辑正文</span>}</div>
+          <div className="m-topic-body">{projection.content.text || <span className="m-muted">{isFixed ? '固定历史版本（只读）' : '双击编辑正文'}</span>}</div>
         </>
       )}
     </div>

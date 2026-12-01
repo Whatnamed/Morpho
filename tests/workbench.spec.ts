@@ -472,3 +472,171 @@ test('PM-04 external drop, smart clipboard paste and 24MP high-res image canvas 
     await rm(profile, { recursive: true, force: true });
   }
 });
+
+test('PM-04 review fixes: fixed-revision read-only, close failure & per-project draft retention, edit OCC lock, redo & cache protocol guard', async ({}, testInfo) => {
+  test.skip(testInfo.project.name === 'dev', 'Review regression runs in built and packaged Windows hosts');
+  test.setTimeout(180_000);
+  const profile = await mkdtemp(join(tmpdir(), 'morpho-pm04-review-'));
+  const packaged = testInfo.project.name === 'packaged';
+  const app = await launchElectron(profile, packaged);
+  try {
+    const page = await app.firstWindow();
+    await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
+    const selectDialog = async (paths: string[]) => {
+      await app.evaluate(({ dialog }, filePaths) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths });
+      }, paths);
+    };
+
+    // Create Project A and Project B
+    await selectDialog([profile]);
+    await page.getByLabel('项目名称', { exact: true }).fill('ReviewA');
+    await page.getByRole('button', { name: '选择父目录并新建', exact: true }).click();
+    await expect(page.getByTestId('project-workbench')).toContainText('ReviewA');
+    await page.getByRole('button', { name: '主页', exact: true }).first().click();
+    await page.getByLabel('项目名称', { exact: true }).fill('ReviewB');
+    await page.getByRole('button', { name: '选择父目录并新建', exact: true }).click();
+    await expect(page.getByTestId('project-workbench')).toContainText('ReviewB');
+
+    const listed = await page.evaluate(() => window.morpho.project({ type: 'list' }));
+    if (!listed.ok) throw new Error(listed.error.message);
+    const projectA = listed.value.opened!.find(p => p.name === 'ReviewA')!;
+
+    // Switch back to ReviewA
+    await page.getByRole('navigation', { name: '应用导航' }).getByRole('button', { name: 'ReviewA', exact: true }).click();
+    await expect(page.getByTestId('project-workbench')).toContainText('ReviewA');
+
+    // 1. Fixed historical topic card must be strictly read-only while normal head placement remains editable
+    await page.getByRole('button', { name: '新建主题卡', exact: true }).click();
+    await page.getByLabel('主题卡标题', { exact: true }).fill('Topic Head');
+    await page.getByLabel('主题卡正文', { exact: true }).fill('Current v2 body');
+    await page.getByRole('button', { name: '保存修改', exact: true }).click();
+    await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveCount(0);
+
+    const dbA = new DatabaseSync(join(projectA.path, '.morpho', 'project.sqlite'));
+    try {
+      const headNode = page.locator('[data-testid="canvas-node"][data-node-kind="topic"]').first();
+      const objId = (await headNode.getAttribute('data-object-id'))!;
+      const headInstId = (await headNode.getAttribute('data-instance-id'))!;
+      const firstRev = String(dbA.prepare('SELECT id FROM revisions WHERE object_id=? ORDER BY rowid ASC LIMIT 1').get(objId)!.id);
+      const fixedInstId = randomUUID();
+      const placed = await page.evaluate(({ projectId, instanceId, objectId, fixedRevisionId }) => window.morpho.project({
+        type: 'command', projectId, command: { type: 'batch', actions: [{ type: 'place', instanceId, objectId, fixedRevisionId, geometry: { x: 40, y: 40, width: 240, height: 120, order: 5 } }] }
+      }), { projectId: projectA.id, instanceId: fixedInstId, objectId: objId, fixedRevisionId: firstRev });
+      expect(placed.ok).toBe(true);
+
+      const fixedNode = page.locator(`[data-testid="canvas-node"][data-instance-id="${fixedInstId}"]`);
+      await expect(fixedNode).toContainText('固定版本');
+      // Selecting fixed placement must NOT expose an Edit button, and double-clicking must NOT enter edit mode
+      await fixedNode.click();
+      await expect(page.getByTestId('selection-bar')).toBeVisible();
+      await expect(page.getByTestId('selection-bar').getByRole('button', { name: '编辑', exact: true })).toHaveCount(0);
+      await fixedNode.dblclick();
+      await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveCount(0);
+      const beforeObj = dbA.prepare('SELECT head_revision_id, row_version FROM objects WHERE id=?').get(objId)!;
+      expect(Number(beforeObj.row_version)).toBe(2);
+
+      // Normal head placement remains editable; rapid double-submit commits exactly once (saving lock prevents duplicate edits)
+      const headLocator = page.locator(`[data-testid="canvas-node"][data-instance-id="${headInstId}"]`);
+      await headLocator.dblclick();
+      await expect(page.getByLabel('主题卡正文', { exact: true })).toBeVisible();
+      await page.getByLabel('主题卡正文', { exact: true }).fill('Edited v3 body');
+      const saveBtn = page.getByRole('button', { name: '保存修改', exact: true });
+      await saveBtn.evaluate(btn => { (btn as HTMLButtonElement).click(); (btn as HTMLButtonElement).click(); });
+      await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveCount(0);
+      expect(Number(dbA.prepare('SELECT row_version FROM objects WHERE id=?').get(objId)!.row_version)).toBe(3);
+
+      // 4.1 Pure asset registration after Undo must NOT clear Redo
+      await page.keyboard.press('Control+z');
+      await expect(headLocator).toContainText('Current v2 body');
+      const samplePng = await sharp({ create: { width: 160, height: 120, channels: 3, background: '#265442' } }).png().toBuffer();
+      const pngPath = join(profile, 'pure-asset.png');
+      await writeFile(pngPath, samplePng);
+      await selectDialog([pngPath]);
+      const imported = await page.evaluate(id => window.morpho.importFiles(id), projectA.id);
+      expect(imported[0].ok).toBe(true);
+      if (!imported[0].ok) throw new Error(imported[0].error);
+      const assetId = imported[0].value.asset!.id;
+      const assetSha = imported[0].value.asset!.sha256;
+      await page.keyboard.press('Control+Shift+z');
+      await expect(headLocator).toContainText('Edited v3 body');
+
+      // 4.3 Cache symlink to project.sqlite must be blocked over morpho-asset:// thumb protocol
+      expect(await page.evaluate(async u => (await fetch(u)).status, `morpho-asset://thumb/${projectA.id}/${assetId}`)).toBe(200);
+      const cacheFile = join(projectA.path, '.morpho', 'cache', `${assetSha}-thumb-1.png`);
+      await rm(cacheFile);
+      const { symlink } = await import('node:fs/promises');
+      await symlink(join(projectA.path, '.morpho', 'project.sqlite'), cacheFile, 'file');
+      expect(await page.evaluate(async u => (await fetch(u)).status, `morpho-asset://thumb/${projectA.id}/${assetId}`)).toBe(403);
+      await rm(cacheFile);
+      expect(await page.evaluate(async u => (await fetch(u)).status, `morpho-asset://thumb/${projectA.id}/${assetId}`)).toBe(200);
+
+      // 3. Edit commit OCC baseline preservation: concurrent external edit must trigger conflict and keep draft
+      await headLocator.dblclick();
+      await page.getByLabel('主题卡正文', { exact: true }).fill('Draft based on stale rowVersion');
+      const currentVer = Number(dbA.prepare('SELECT row_version FROM objects WHERE id=?').get(objId)!.row_version);
+      const concurrent = await page.evaluate(({ projectId, objectId, rowVersion }) => window.morpho.project({
+        type: 'command', projectId, command: { type: 'batch', actions: [{ type: 'edit', objectId, revisionId: crypto.randomUUID(), expectedRowVersion: rowVersion, content: { version: 1, title: 'Topic Head', text: 'Concurrent external v+1' }, assets: [], inputs: [] }] }
+      }), { projectId: projectA.id, objectId: objId, rowVersion: currentVer });
+      expect(concurrent.ok).toBe(true);
+      // Saving user draft must fail with OCC conflict (NOT silently overwrite using newer projection version!)
+      await page.getByRole('button', { name: '保存修改', exact: true }).click();
+      await expect(page.getByTestId('project-message')).toContainText('conflict:');
+      await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveValue('Draft based on stale rowVersion');
+
+      // 2. Per-project draft & Ask AI retention across switching + real close failure preserves open project & rescue draft
+      await page.getByTestId('selection-bar').getByRole('button', { name: '问 AI', exact: true }).click();
+      await expect(page.getByTestId('ai-ref-item')).toHaveCount(1);
+      await page.getByLabel('问 AI 输入', { exact: true }).fill('ReviewA retained AI draft');
+
+      // Switch to ReviewB -> ReviewB must NOT see ReviewA's drafts or refs
+      await page.getByRole('navigation', { name: '应用导航' }).getByRole('button', { name: 'ReviewB', exact: true }).click();
+      await expect(page.getByTestId('project-workbench')).toContainText('ReviewB');
+      await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveCount(0);
+      await page.getByRole('button', { name: /^问 AI \(/ }).click();
+      await expect(page.getByTestId('ai-refs-empty')).toBeVisible();
+      await expect(page.getByLabel('问 AI 输入', { exact: true })).toHaveValue('');
+
+      // Switch back to Home, then back to ReviewA -> ReviewA drafts & refs intact!
+      await page.getByRole('button', { name: '主页', exact: true }).first().click();
+      await page.getByRole('navigation', { name: '应用导航' }).getByRole('button', { name: 'ReviewA', exact: true }).click();
+      await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveValue('Draft based on stale rowVersion');
+      await expect(page.getByLabel('问 AI 输入', { exact: true })).toHaveValue('ReviewA retained AI draft');
+      await expect(page.getByTestId('ai-ref-item')).toHaveCount(1);
+
+      // Clicking close with unsaved edit shows explicit confirmation (does not claim saved)
+      await page.getByRole('button', { name: '关闭项目', exact: true }).click();
+      await expect(page.getByTestId('unsaved-close-confirm')).toBeVisible();
+
+      // Hold a real SQLite read transaction on ReviewA so PRAGMA wal_checkpoint(TRUNCATE) returns busy
+      dbA.exec('BEGIN');
+      dbA.prepare('SELECT count(*) FROM objects').get();
+      await page.getByRole('button', { name: '确认仍关闭', exact: true }).click();
+      // Close MUST fail, keep ReviewA open & active, and preserve its unsaved draft for rescue!
+      await expect(page.getByTestId('save-failure')).toContainText('checkpoint is busy');
+      await expect(page.getByTestId('project-workbench')).toContainText('ReviewA');
+      await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveValue('Draft based on stale rowVersion');
+
+      // Rescue export captures ReviewA's retained uncommitted draft
+      await selectDialog([profile]);
+      await page.getByRole('button', { name: '抢救导出', exact: true }).click();
+      await expect(page.getByTestId('project-message')).toContainText('已导出可抢救数据：');
+      const rescueDir = (await page.getByTestId('project-message').textContent())!.replace('已导出可抢救数据：', '');
+      const uncommitted = JSON.parse(await readFile(join(rescueDir, 'uncommitted.json'), 'utf8'));
+      expect(uncommitted.draft.text).toBe('Draft based on stale rowVersion');
+
+      // Release SQLite reader transaction -> real close now succeeds and removes ReviewA from opened
+      dbA.exec('COMMIT');
+      await page.getByRole('button', { name: '关闭项目', exact: true }).click();
+      await expect(page.getByTestId('unsaved-close-confirm')).toBeVisible();
+      await page.getByRole('button', { name: '确认仍关闭', exact: true }).click();
+      await expect(page.getByTestId('project-workbench')).toContainText('ReviewB');
+      const afterClose = await page.evaluate(() => window.morpho.project({ type: 'list' }));
+      if (!afterClose.ok) throw new Error(afterClose.error.message);
+      expect(afterClose.value.opened!.map(p => p.name)).toEqual(['ReviewB']);
+    } finally { dbA.close(); }
+  } finally {
+    await app.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});

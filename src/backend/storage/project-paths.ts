@@ -44,3 +44,33 @@ export function temporaryPath(root: string, path: string) {
   if (!within(actual, projectPath(root, '.morpho/tmp'))) throw new ProjectError('invalid', 'Frozen input escaped temporary directory');
   return actual;
 }
+export function cacheDirectory(root: string) {
+  const morphoRoot = projectPath(root, '.morpho');
+  const cacheDir = projectPath(root, '.morpho/cache');
+  const protectedList = protectedFiles(root);
+  if (!within(cacheDir, morphoRoot) || pathKey(cacheDir) === pathKey(morphoRoot) || protectedList.includes(pathKey(cacheDir)) || protectedList.some(p => within(p, cacheDir))) {
+    throw new ProjectError('invalid', 'Cache directory points to a protected or non-cache location');
+  }
+  for (const reserved of ['tmp', 'snapshots', 'internal']) {
+    if (within(cacheDir, projectPath(root, `.morpho/${reserved}`))) {
+      throw new ProjectError('invalid', 'Cache directory overlaps a protected internal directory');
+    }
+  }
+  return cacheDir;
+}
+export function cachePath(root: string, name: string) {
+  if (!/^[a-f0-9-]+(?:-(?:thumb|page)-[1-9][0-9]*\.png|\.tmp)$/.test(name)) {
+    throw new ProjectError('invalid', 'Invalid cache file name');
+  }
+  const dir = cacheDirectory(root);
+  const candidate = resolve(dir, name);
+  const existing = lstatSync(candidate, { throwIfNoEntry: false });
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    throw new ProjectError('invalid', 'Cache entry must be a regular file');
+  }
+  const actual = projectPath(root, `.morpho/cache/${name}`);
+  if (!within(actual, dir) || pathKey(actual) === pathKey(dir) || protectedFiles(root).includes(pathKey(actual))) {
+    throw new ProjectError('invalid', 'Cache path escaped cache directory');
+  }
+  return actual;
+}

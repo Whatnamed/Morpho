@@ -288,8 +288,12 @@ export class WorkspaceService {
         const key = `${item.table}:${item.after.id}`, prior = merged.get(key);
         merged.set(key, prior ? { ...item, before: prior.before } : item);
       }
-      if (merged.size) { token = randomUUID(); this.undo.push({ token, changes: [...merged.values()] }); }
-      this.undo = this.undo.slice(-100); this.redo = [];
+      if (merged.size) {
+        token = randomUUID();
+        this.undo.push({ token, changes: [...merged.values()] });
+        this.undo = this.undo.slice(-100);
+        this.redo = [];
+      }
     } else {
       const source = command.type === 'undo' ? this.undo : this.redo;
       source.splice(source.indexOf(history!), 1);
