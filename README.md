@@ -13,7 +13,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-`dev` 打开真实 Electron 窗口，提供最小主页与 React Flow 项目工作台：新建/打开/原地初始化项目、导入/拖放/智能粘贴图片/PDF/Markdown/链接/主题卡、移动与等比缩放、双击编辑、移出画布、共享撤销重做、视口恢复与基础显式问 AI 入口，见[运行手册](docs/operations/runbook.md#pm-04-工作台与主画布验证)。
+`dev` 打开真实 Electron 窗口，提供最小主页与 React Flow 项目工作台：新建/打开/原地初始化项目、导入/拖放/智能粘贴图片/PDF/Markdown/链接/主题卡、移动与等比缩放、双击编辑、移出画布、共享撤销重做、视口恢复与显式问 AI。会话可流式回复、读资料及写入画布，见[运行手册](docs/operations/runbook.md#pm-06-runtime-与-session-验证)。
 
 ```powershell
 npm.cmd run lint

@@ -177,7 +177,7 @@ PM-05 实现已通过网页端代码复审及离线验收（V01～V07、V09）�
 
 负责人确认暂缓 V08 真实端点验证，后续开发可按任务授权继续。完整验收待负责人确认实际服务商及调用授权后补测 V08。
 
-配置、凭证和出站传输的接口及边界见[当前模型接入服务](../architecture/model-access.md)。首页和工作台的「模型设置」共用同一全局配置。问 AI 面板显示对话模型状态并保留草稿和引用，发送随 PM-06 接入。
+配置、凭证和出站传输的接口及边界见[当前模型接入服务](../architecture/model-access.md)。首页和工作台的「模型设置」共用同一全局配置。问 AI 面板显示对话模型状态并保留草稿和引用，当前发送和恢复行为见下方 PM-06。
 
 ### 本地离线复现
 
@@ -199,3 +199,22 @@ Windows 本地通过 `npm ci`、lint、typecheck、63 项 Vitest、dev E2E、生
 2. 在「连接测试与请求诊断」选择模型。经明确授权后，按允许的次数分别运行「文本」「用户图片」「工具结果图片」。内置图样为蓝色 32 × 32 PNG。图片样本可用提示「用一句话描述收到的图片主色」。若需要区分原生和兼容投影，在模型档案切换「原生支持工具结果带图」，按已授权次数复测。仅选择实际端点声明支持的思考档位。
 3. 记录实际 Base URL、Model ID、请求数、完成/失败、输出、reasoning、服务商报告的 usage 及实用代理路线。用量缺失标未知。Windows 系统代理实机核对时选择「跟随系统」，根据本机既有代理配置与已有连接记录确认出站路径及绕过效果。测试输入、检查记录与报告均不附 Key 或 Authorization。
 4. GrsAI 在同一界面建立图像档案，核对比例、分辨率与其他能力的来源。本阶段只检查配置及用户提供的非付费连接信息。图像请求由 PM-08 接入后验证。
+
+## PM-06 Runtime 与 Session 验证
+
+本轮基于 main 的 `ca7f583`。Runtime、工作台和对应测试固定在[实现提交 93c17a6](https://github.com/Whatnamed/Morpho/commit/93c17a6053adc763ebe1521c6aa23c756c7814d4)。单测共 77 项，dev 入口 1 项，built 与 packaged 各 11 项。最终提交的 Windows 结果可在[任务分支 Quality 记录](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-06-agent-runtime-sessions)查看。
+
+打开项目，在「问 AI」选择或新建会话。模型和凭证配置沿用 PM-05 设置。输入消息或从画布、资源显式带入对象后发送。运行中可以输入补充或停止，切换会话、返回主页、收起面板均可让任务在后台继续。重新进入可恢复选定会话、草稿、历史和运行状态。工具创建的主题卡可定位，在画布使用「撤销」「重做」。会话支持手动压缩和按阈值压缩。
+
+发生本地保存失败时可用「重试本地保存」补齐会话记录，或通过项目「抢救导出」保存当前可读数据。若显示 interrupted，先核对画布及历史中已提交或状态未知的操作。
+
+| 验收 | 可复现证据 |
+| --- | --- |
+| V01、V08、V09 | `src/backend/agent/runtime.test.ts` 在真实 SQLite 中迁移 Schema 3、恢复未配对 call、保持关库失败现场、注入写失败，检查抢救导出和本地重试。 |
+| V02、V05、V06、V12 | 真实 Pi、pi-ai、本地 Responses SSE 与代理，覆盖有无有效终止、原生 Steer、Stop、usage、混合工具批次、模型切换与预算。PM-05 的 TLS、HTTP/SOCKS5/直连和诊断测试继续运行。 |
+| V03、V04、V10 | 同核并发会话、旧对象版本冲突、独立布局版本、原来源保留、固定修订、可变文件冻结、PDF 文本/页图、Markdown 段落、图像和历史回放。 |
+| V07 | 辅助模型手动和自动摘要、失败保留旧检查点、重开后的实际请求和完整原始轨迹。 |
+| V03、V11 | `tests/model-access.spec.ts` 的 PM-06 场景在 built / packaged 工作台内通过本地 fixture 创建、编辑和移动主题卡，验证画布、SQLite、撤销重做、流式输出、后台会话、草稿及重开。 |
+| V13 | Windows 顺序运行 `npm ci`、lint、typecheck、test、test:e2e:dev、build、test:e2e、package、test:e2e:package，提交前执行 `git diff --check`。 |
+
+上表使用合成凭证与回环服务。PM-05 V08 的实际服务商和实机代理继续暂缓。I1 还依赖 PM-07～09。

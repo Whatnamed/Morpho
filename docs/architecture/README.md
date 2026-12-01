@@ -25,6 +25,7 @@ flowchart TB
 | [当前项目服务](project-services.md) | PM-02 的真实 Schema、领域命令、IPC 与 PM-03/04 接口 |
 | [资产与真实资料](asset-services.md) | PM-03 文件索引、发布、冻结、范围读取与受限协议 |
 | [Agent Runtime](agent-runtime.md) | Pi、模型、工具、Context、Skills、Session、压缩与 Agent Lab |
+| [当前 Runtime 服务](runtime-services.md) | PM-06 的真实会话、执行、工具、压缩与恢复边界 |
 | [当前模型接入服务](model-access.md) | PM-05 的全局配置、凭证、Responses adapter 与出站代理 |
 | [ImageService](image-service.md) | 视觉计划、适配器、付费授权、任务生命周期和恢复 |
 

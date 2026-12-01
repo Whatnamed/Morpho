@@ -106,6 +106,8 @@ flowchart LR
 
 ### 多独立 Session 与 Compaction
 
+PM-06 的 Schema 4、宿主恢复及实际接口见[当前 Runtime 服务](runtime-services.md)。
+
 - **SQLite 追加存储**：沿用统一 Runtime 决定（不引入 `pi-coding-agent` JSONL 存储），消息与工具历史直接追加在项目 SQLite 中，使记忆来源、样品盘与图像任务和会话消息处于同一事务与引用完整性范围内（JSONL 仅作为按需调试导出格式）。
 - **落盘粒度与历史保真**：用户消息与冻结 `TurnInputSnapshot` 在接受发送时落盘；assistant 输出、tool call 与 tool result 在语义事件边界写入（**不逐 token 写库**）。**工具实际返回给模型的有界文本内容（含按页读取的原文片段及范围/截断说明）应正常保存在 `session_entries` 中**；图片及需要指向原件的内容使用**稳定资产引用**（不重复存 Base64，必要时按[项目存储](project-storage.md)复用或固化稳定资产）。后续回看或续跑读取已保存的历史结果，**不得因源文件后来被修改而靠重读原路径静默改变历史工具结果**；此处仅如实持久化会话内容，**不增加阅读证据审计系统**。每 Session 独立的未发送草稿与「回到工作位置」视口低频保存。
 - **Compaction 与崩溃恢复**：压缩仅追加 `compaction_checkpoints`（覆盖完整消息范围且不切断 tool call/result 对），原消息完整保留，且绝不自动写入 Project Memory。异常崩溃重启时将未完成 Run 标为 `interrupted`，为未配对 tool call 补齐「已中断、继续前需核对当前 Workspace 实际状态」的结果，**不自动重放普通本地工具**。若用户删除已被 Memory 或产物引用的来源会话，保留最小来源存根不级联破坏依据。
