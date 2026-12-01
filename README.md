@@ -2,7 +2,7 @@
 
 Morpho 面向产品与工业设计前期、概念设计和视觉迭代，以 Design Agent、工作画布及本地资料支持研究、方案比较和交付。
 
-当前根工程为 **Electron 桌面工程**。PM-01 已通过网页端复审（accepted）：真实 Main / 沙盒 Preload / React Renderer / utilityProcess 后端及 Windows 打包、窄 IPC、状态与重连。项目、画布、模型接入等按 [Program Map](docs/operations/program-map.md) 后续任务实施；正式视觉另定。
+当前根工程为 **Electron 桌面工程**。PM-01 已通过网页端复审（accepted）：真实 Main / 沙盒 Preload / React Renderer / utilityProcess 后端及 Windows 打包、窄 IPC、状态与重连。PM-02 项目存储与共享领域命令也已 accepted；画布、模型接入等按 [Program Map](docs/operations/program-map.md) 后续任务实施；正式视觉另定。
 
 ## 开发与验证
 
@@ -13,7 +13,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-`dev` 打开真实 Electron 窗口。当前界面显示真实后端连接及运行版本，可在断连后重新连接。PM-02 已实现项目目录、SQLite 与共享领域命令，待网页端复审；临时项目入口可新建、打开、原地初始化、编辑主题卡、撤销及关闭重开，见[运行手册](docs/operations/runbook.md#pm-02-项目操作与验证)。
+`dev` 打开真实 Electron 窗口。当前界面显示真实后端连接及运行版本，可在断连后重新连接。PM-02 项目目录、SQLite 与共享领域命令已通过网页端最终复审（accepted）；临时项目入口可新建、打开、原地初始化、编辑主题卡、撤销及关闭重开，见[运行手册](docs/operations/runbook.md#pm-02-项目操作与验证)。
 
 ```powershell
 npm.cmd run lint

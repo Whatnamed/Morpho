@@ -1,6 +1,6 @@
 # 当前项目与 Workspace 接口
 
-PM-02 实现说明（待网页端复审），供 PM-03/04 接入。领域语义见 [Workspace](workspace-data.md)，文件所有权见 [项目存储](project-storage.md)。
+PM-02 已通过网页端最终复审（accepted），验收基线 [`8791b0f6b3b5f699d86681058059e8ce992782f6`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6)，[Windows Quality CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668) 成功。本文供 PM-03/04 接入。领域语义见 [Workspace](workspace-data.md)，文件所有权见 [项目存储](project-storage.md)。
 
 ## 项目服务与连接
 

@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-01 · 总体工程规划已确认。PM-01 已 accepted；PM-02 已实现、待网页端复审；PM-03～30 仍待实施，具体工作按任务授权开展。
+> 2026-12-01 · 总体工程规划已确认。PM-01、PM-02 已 accepted；PM-03～30 仍待实施，具体工作按任务授权开展。
 > 检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)；两个本地 `main` 均干净且与远端一致。
 
 ## 使用与维护
@@ -73,8 +73,8 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **主要依赖**：无已实现功能前置；实际切换工程及合入 `main` 前须完成上述旧 Web 部署去留确认。契约只覆盖本批消费者，PM-02/03 随业务补齐项目及路径授权。
 - **完成标准**：Windows 开发与打包程序均能启动后端、请求/订阅/重连并正常退出；验证目标宿主 Node/Pi 导入、SQLite/FTS5/backup 可用，Renderer 无 Node/任意文件权限，错误不假报成功。
 
-### PM-02｜项目存储与共享领域命令 — 待网页端复审
-- **实现/证据**：Codex，分支 `codex/pm-02-project-storage`，基于实际 main `6bbc0d05c51241432d2fbed5e1e9f54517fdb465`；[真实验证及 V01–V13](runbook.md#pm-02-项目操作与验证)、[PM-03/04 接口](../architecture/project-services.md)。未合入 main，未标 accepted。
+### PM-02｜项目存储与共享领域命令 — accepted
+- **验收/证据**：负责人确认已通过网页端最终复审（accepted），固定验收基线为 [`8791b0f6b3b5f699d86681058059e8ce992782f6`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6)，[Windows Quality CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668) 成功；[真实验证及 V01–V13](runbook.md#pm-02-项目操作与验证)、[PM-03/04 接口](../architecture/project-services.md)。收尾仅同步文档并 fast-forward 合入 main，复用已验收实现的有效验证，不启动后续任务。
 - **目标/范围**：创建/打开/重开普通目录、`.morpho` 项目身份、目录索引、每项目单写连接；对象/修订/资产引用/布局的最小记录，实体 OCC、短事务、提交通知、有界进程内撤销；Schema 顺序迁移和升级前一致备份原语。
 - **主要依赖**：PM-01；只建已有用例需要的记录，后续模块拥有各自增量迁移。
 - **完成标准**：WAL/FULL/外键、单 head 与布局/内容独立版本成立；并发冲突整笔回滚，Undo 不覆盖新工作；损坏库不覆盖、较新 Schema 拒写，目录搬迁/重复打开可辨认；保存失败有持续告警及可用数据抢救出口。
@@ -266,6 +266,6 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**首批推荐：**PM-01 已 accepted，PM-02 与 PM-05 可按后续授权并行；PM-02 的最小命令可调用后接 PM-03/04，完成 I0。第二批尽早接 PM-06/07/08，PM-09 随 Runtime 同步进入，形成 I1；立即启动 PM-23 的首个真实设计任务，功能线继续扩展 V1。本任务不启动后续实施。
+**首批推荐：**PM-01、PM-02 已 accepted，PM-03/04 与 PM-05 可按后续授权开展，形成 I0。第二批尽早接 PM-06/07/08，PM-09 随 Runtime 同步进入，形成 I1；立即启动 PM-23 的首个真实设计任务，功能线继续扩展 V1。本任务不启动后续实施。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。

@@ -1,6 +1,6 @@
 # Workspace 领域数据与状态
 
-PM-02 已实现对象、不可变修订、资产/来源引用、摆放、OCC 与有界撤销（待网页端复审），见[当前项目服务](project-services.md)；其余记录族随所属任务增量实施。
+PM-02 对象、不可变修订、资产/来源引用、摆放、OCC 与有界撤销已通过网页端最终复审（accepted），见[当前项目服务](project-services.md)；其余记录族随所属任务增量实施。
 
 > 已确认的桌面端目标架构，PM-02 实施部分见上方说明。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)；探针结论仅适用于原验证环境。
 

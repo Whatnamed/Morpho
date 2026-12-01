@@ -28,7 +28,7 @@ npm.cmd run dev
 - `window.morpho` 提供 `getState/getRuntime/reconnect/onState` 和 PM-02 的 `project/chooseDirectory/onProjectChange`；不暴露原始 Electron、通用文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe，目录须经系统选择或真实项目索引授权。
 - 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、5 秒超时，启动握手上限 15 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。异常会在 Main 日志中明确报告。
-- 默认单窗口、单后端；重复启动恢复/聚焦已有窗口。`morpho-asset://thumb|original/<projectId>/<assetId>` 在实际工作台 session 注册，目前没有项目授权，合法 ID 请求一律 403，非法结构 400。项目与真实资产授权由 PM-02/03 接入。
+- 默认单窗口、单后端；重复启动恢复/聚焦已有窗口。`morpho-asset://thumb|original/<projectId>/<assetId>` 在实际工作台 session 注册，目前没有项目授权，合法 ID 请求一律 403，非法结构 400。项目目录授权已由 PM-02 接入，真实资产读取授权由 PM-03 实施。
 - `--compatibility-probe` 是显式离线诊断参数：在真实 utilityProcess 中导入 Pi、创建临时 SQLite 文件库、验证后删除；报告位于 `getRuntime().probe`，日常启动没有该字段。例：`npm.cmd run dev -- -- --compatibility-probe`，或 `.\dist\win-unpacked\Morpho.exe --compatibility-probe`。零 Provider 请求。
 - 测试只使用隔离 profile、临时数据库；故障控制、临时 test preload 和 Main 调试注入均留在测试侧，不进入发布 IPC。
 
@@ -64,7 +64,7 @@ Playwright 截图输出到忽略的 `test-results/`，每次执行覆盖前次�
 
 ## PM-02 项目操作与验证
 
-状态：已实现，待网页端复审；基于 main `6bbc0d05c51241432d2fbed5e1e9f54517fdb465`，任务分支 `codex/pm-02-project-storage`，不自行合入 main。实际接口见[当前项目服务](../architecture/project-services.md)。
+状态：已通过网页端最终复审（accepted），固定验收基线 [`8791b0f6b3b5f699d86681058059e8ce992782f6`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6)，[Windows Quality CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668) 成功。实施基于 main `6bbc0d05c51241432d2fbed5e1e9f54517fdb465`；本次收尾仅更新文档并 fast-forward 合入 main，不修改验收实现、不启动后续任务。实际接口见[当前项目服务](../architecture/project-services.md)。
 
 当前真实入口：填写项目名 →「选择父目录并新建」；有效项目用「打开项目目录」；普通素材目录需明确点击「选择素材目录并原地初始化」。目录索引显示 available/missing/unavailable，从索引打开核对预期 projectId，原路径被其他项目替换时明确拒绝；直接选择目录仍可打开该目录的实际项目。缺失记录可重新定位并核对身份。可切换已打开项目、关闭、从索引重开。
 
@@ -72,7 +72,7 @@ Playwright 截图输出到忽略的 `test-results/`，每次执行覆盖前次�
 
 真实保存失败逐项保留未保存命令并持续告警，无关操作成功不清除。可明确「重试保存」或「放弃此未保存操作」；仅对应操作成功重试或明确放弃后移除。抢救导出包含已提交 Workspace JSON、一致 DB、单独标记为 uncommitted 的未保存命令/当前草稿及缺失说明，资产留在原项目，不冒充完整备份。打不开的库可通过所选目录的「导出所选目录原始数据库」保留原始文件；越界的内部链接会被拒绝。断连后重新连接只查询状态，不自动重放写入。
 
-本地验证平台：Windows 11 x64 / 开发 Node 22.23.5；生产及打包 utilityProcess 为 Electron 45.5.0 / Node 24.22.3 / SQLite 3.54.1。沿用 Quality Windows/Node 24 CI，新增测试自动进入现有 gate；[分支 CI](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-02-project-storage) 的固定最终 run/SHA 由交付报告记录。
+本地验证平台：Windows 11 x64 / 开发 Node 22.23.5；生产及打包 utilityProcess 为 Electron 45.5.0 / Node 24.22.3 / SQLite 3.54.1。固定验收源码与 [Windows Quality CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668) 覆盖下表全部检查；纯文档收尾复用这些有效证据，不重新执行整套本地测试。
 
 | 验收 | 实际验证路径 |
 | --- | --- |
@@ -90,6 +90,6 @@ Playwright 截图输出到忽略的 `test-results/`，每次执行覆盖前次�
 | V12 | built/packaged 窗口经正式 IPC 创建、写入、关闭、重开、宿主重连及应用重启；沙盒/路径授权、已关闭拒绝、未知请求不重放；正常退出后 PID 消失、DB 可重开 |
 | V13 | lint、typecheck、34 项 Vitest、dev 1 项 E2E、built 4 项 E2E、build、package、packaged 4 项 E2E、diff --check；保留 PM-01 Pi/SQLite/security 探针 |
 
-Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 项，全部使用隔离目录和真实 node:sqlite，Windows 用例建立真实 file symlink/junction，不用路径 mock。另有 PM-01 原 10 项合同/宿主单测。Electron `tests/desktop.spec.ts` 的项目用例在 Main 测试侧控制原生对话框选择，全部业务写入仍走发布 IPC；新增身份替换/内部路径用例，实际读取抢救产物核对未提交数据。故障 trigger 只存在于临时 fixture，不进入生产接口。复审基线 `29c42a8` / [Windows CI 46540203494](https://github.com/Whatnamed/Morpho/actions/runs/46540203494) 的有效验证保留；本轮四项修复仍待网页端复审，最终 SHA/CI 见交付报告。
+Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 项，全部使用隔离目录和真实 node:sqlite，Windows 用例建立真实 file symlink/junction，不用路径 mock。另有 PM-01 原 10 项合同/宿主单测。Electron `tests/desktop.spec.ts` 的项目用例在 Main 测试侧控制原生对话框选择，全部业务写入仍走发布 IPC；新增身份替换/内部路径用例，实际读取抢救产物核对未提交数据。故障 trigger 只存在于临时 fixture，不进入生产接口。复审基线 `29c42a8` / [Windows CI 46540203494](https://github.com/Whatnamed/Morpho/actions/runs/46540203494) 的有效验证保留；四项修复已随最终验收基线 [`8791b0f6b3b5f699d86681058059e8ce992782f6`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6) 通过网页端复审，最终证据为 [Windows Quality CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668)。
 
 未验证 macOS、断电耐久或真实大规模设计资料；未实施 PM-03 的完整文件管线、PM-04 画布、Provider、备份恢复产品或系统文件关联。
