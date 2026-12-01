@@ -1,6 +1,6 @@
 # 本地项目存储与文件管理
 
-PM-02 项目存储与领域命令已通过网页端最终复审（accepted），实际范围及接口见[当前项目服务](project-services.md)；PM-03 文件管线及真实资料读取已实现、待网页端复审，见[资产服务](asset-services.md)；检索和备份产品仍是目标架构。
+PM-02 项目存储与领域命令已通过网页端最终复审（accepted），实际范围及接口见[当前项目服务](project-services.md)；PM-03 文件管线及真实资料读取已通过网页端最终复审（accepted），固定验收基线为 [`46761bd6e00922bbb00f8ff53fd6e6245b6f142e`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e)，[Windows Quality CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313) 成功，见[资产服务](asset-services.md)；检索和备份产品仍是目标架构。
 
 > 已确认的桌面端目标架构，PM-02 实施部分见上方说明。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)；探针结论仅适用于原验证环境。
 

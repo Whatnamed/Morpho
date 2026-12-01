@@ -1,6 +1,6 @@
 # 资产与真实资料服务
 
-PM-03 的当前实现；待网页端复审。项目与领域命令见 [项目服务](project-services.md)，验收证据见 [运行手册](../operations/runbook.md#pm-03-资产与资料验证)。
+PM-03 已通过网页端最终复审（accepted），固定验收基线为 [`46761bd6e00922bbb00f8ff53fd6e6245b6f142e`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e)，[Windows Quality CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313) 成功。项目与领域命令见 [项目服务](project-services.md)，验收证据见 [运行手册](../operations/runbook.md#pm-03-资产与资料验证)。
 
 ## 所有权和存储
 

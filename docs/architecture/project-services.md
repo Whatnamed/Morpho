@@ -1,6 +1,6 @@
 # 当前项目与 Workspace 接口
 
-PM-02 已通过网页端最终复审（accepted），验收基线 [`8791b0f6b3b5f699d86681058059e8ce992782f6`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6)，[Windows Quality CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668) 成功。本文供 PM-03/04 接入。领域语义见 [Workspace](workspace-data.md)，文件所有权见 [项目存储](project-storage.md)。
+PM-02 已通过网页端最终复审（accepted），验收基线 [`8791b0f6b3b5f699d86681058059e8ce992782f6`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6)，[Windows Quality CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668) 成功。PM-03 资产服务也已 accepted，固定基线 [`46761bd6e00922bbb00f8ff53fd6e6245b6f142e`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e) / [Windows Quality CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313)。本文供 PM-04 及后续模块接入。领域语义见 [Workspace](workspace-data.md)，文件所有权见 [项目存储](project-storage.md)。
 
 ## 项目服务与连接
 
@@ -62,7 +62,7 @@ Asset 为 `{id,path,ownership,mime,bytes,sha256}`；ownership 为 `user_file/mor
 
 修订 assets 为 `[{assetId,role}]`，inputs 为 `[{revisionId,purpose,intent}]`，intent 支持 `directed_edit/variation/derived_from/cropped_from/sourced_from`。引用须已存在或在 batch 前序 action 建立。普通 copy 共享不可变字节，副本编辑单独追加修订。
 
-文件导入、扫描、冻结、真实读取和协议现由 [PM-03 资产服务](asset-services.md) 实现，待网页端复审。未建 Session、Memory、ImageOperation 等未来空表。
+文件导入、扫描、冻结、真实读取和协议现由 [PM-03 资产服务](asset-services.md) 实现，已通过网页端最终复审（accepted）。未建 Session、Memory、ImageOperation 等未来空表。
 
 ## IPC、失败与抢救
 

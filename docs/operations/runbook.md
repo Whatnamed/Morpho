@@ -92,11 +92,11 @@ Playwright 截图输出到忽略的 `test-results/`，每次执行覆盖前次�
 
 Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 项，全部使用隔离目录和真实 node:sqlite，Windows 用例建立真实 file symlink/junction，不用路径 mock。另有 PM-01 原 10 项合同/宿主单测。Electron `tests/desktop.spec.ts` 的项目用例在 Main 测试侧控制原生对话框选择，全部业务写入仍走发布 IPC；新增身份替换/内部路径用例，实际读取抢救产物核对未提交数据。故障 trigger 只存在于临时 fixture，不进入生产接口。复审基线 `29c42a8` / [Windows CI 46540203494](https://github.com/Whatnamed/Morpho/actions/runs/46540203494) 的有效验证保留；四项修复已随最终验收基线 [`8791b0f6b3b5f699d86681058059e8ce992782f6`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6) 通过网页端复审，最终证据为 [Windows Quality CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668)。
 
-未验证 macOS、断电耐久或真实大规模设计资料；未实施 PM-03 的完整文件管线、PM-04 画布、Provider、备份恢复产品或系统文件关联。
+上述 PM-02 验收基线未验证 macOS、断电耐久或真实大规模设计资料；当时未实施 PM-03 的完整文件管线、PM-04 画布、Provider、备份恢复产品或系统文件关联。
 
 ## PM-03 资产与资料验证
 
-状态：已实施，待网页端复审；独立分支 `codex/pm-03-asset-pipeline`，从 main `f650963`（包含 PM-02 accepted `8791b0f`）开始。没有合入 main，也没有启动 PM-04。实现提交 [`625d54a`](https://github.com/Whatnamed/Morpho/commit/625d54ab667c4d849ba1cb6439fc1a143b9a5e6d)，[Windows Quality CI 46567336544](https://github.com/Whatnamed/Morpho/actions/runs/46567336544)；远端运行状态以该记录为准，下表为实际本地验证。
+状态：已通过网页端最终复审（accepted），固定验收基线为 [`46761bd6e00922bbb00f8ff53fd6e6245b6f142e`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e)，[Windows Quality CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313) 已核实成功。实施从 main `f650963`（包含 PM-02 accepted `8791b0f`）开始，主体实现和四项复审修复均包含在固定验收提交中。本次纯文档收尾复用这些有效证据，fast-forward 合入 main，不重跑整套本地测试，不启动 PM-04 或 PM-05。
 
 真实临时入口位于打开项目后的「项目资料」：打开及窗口回焦扫描；「刷新文件」「导入资料」；选择文件读取指定页/段落，查看原图、缩略图、PDF 页图；显式冻结、释放和固化历史版本。操作走正式受限 IPC；不修改外部原件，不自动建立画布摆放。后端、Renderer、PM-04/06/07/08 可复用接口见[资产服务](../architecture/asset-services.md)。
 
@@ -117,7 +117,7 @@ Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 �
 | V11 | Markdown 两个标题和不同段落，按段落范围返回；冻结/当前版本差异正确，无伪造页码 |
 | V12 | 24MP 大图实际导入期间填写 Renderer 输入并请求真实后端 runtime 均成功；复制和哈希分块、sharp 异步、PDF worker；事务不等待 I/O；单测在准备中关闭，迟到登记拒绝；既有断连/重连 E2E 验证不重放 |
 | V13 | 从 accepted `8791b0f` 原 DDL 导出的真实 Schema 1 fixture，含项目/对象/修订/资产引用/固定布局；1→2 后身份引用保留且 foreign_key_check 为空；PM-02 24 项测试仍通过 |
-| V14 | npm ci、lint、typecheck、39 项 Vitest、dev 1 项、build、built 5 项、package、packaged 5 项及 diff --check；沿用 Windows Quality 工作流 |
+| V14 | npm ci、lint、typecheck、45 项 Vitest、dev 1 项、build、built 6 项、package、packaged 6 项及 diff --check；沿用 Windows Quality 工作流 |
 
 `tests/material-fixtures.ts` 生成真实编码文件：24MP JPEG、3 页 PDF（第 3 页为嵌入扫描图片）和分段 Markdown；不提交高清二进制。`tests/materials.spec.ts` 在发布 IPC 和真实工作台 session 验证；对话框选择和 SQLite 故障只在测试侧控制，没有生产故障 API。每次 E2E 附加 material-evidence JSON；CI 的 desktop-test-results 保留实际结果。迁移 SQL fixture 来自 accepted PM-02，不用新版 Schema 冒充旧项目。
 
@@ -125,7 +125,7 @@ Vitest 的项目集成测试位于 `src/backend/projects/service.test.ts`，24 �
 
 ### PM-03 网页端复审定点修复
 
-复审起点 `7e09ddf` / Windows CI 46567406777 的主体证据保留；本轮只修复四项问题，仍待网页端复审。
+复审起点 [`7e09ddf`](https://github.com/Whatnamed/Morpho/commit/7e09ddfdb9827bd18514b0e7b00667a792aab4ea) / [Windows CI 46567406777](https://github.com/Whatnamed/Morpho/actions/runs/46567406777) 的主体证据保留；以下四项修复已随最终验收基线 [`46761bd6e00922bbb00f8ff53fd6e6245b6f142e`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e) 通过网页端最终复审，最终证据为 [Windows Quality CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313)。
 
 - 发布时将公开文件索引与 assetId 绑定纳入同一 Workspace 短事务，不再补扫全项目；真实索引 trigger 或 COMMIT 失败时资产/metadata/索引一起回滚，没有成功事件，已发布未引用文件留存并明确报告。snapshot 不登记普通文件。
 - 复用实际 DB/sidecar 与内部目录 realpath 检查，合法 `.morpho→store`、`project.sqlite→database.sqlite` 布局仍可打开；真实文件 ID（包括旧索引）不能读取保护数据。临时冻结读取、释放和关闭清理重新检查项目边界。
