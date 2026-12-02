@@ -65,6 +65,17 @@ npm.cmd run dev
 
 首轮 CI 的 packaged Electron 中，PM-05 模型保存用例在等待 `编辑 offline-responses` 按钮时超时，确切原因未确定。同一 SHA 第 2 次运行全部通过。[首轮 CI](https://github.com/Whatnamed/Morpho/actions/runs/46886395953/attempts/1)
 
+## M0-Fix-03 验证
+
+状态为 validating，等待网页端复审。验证使用隔离项目、合成凭证与回环服务。真实付费文本与图像请求均为零。
+
+| 验收 | 验证入口与证据 |
+| --- | --- |
+| F01 | 基线用例在第 120 次 `running` 后仍读到空说明。修复后 `images/service.test.ts` 核对 `list`、项目及操作事件、原账本身份和恰好 120 次同 ID 的 GET。真实 Electron 的画布占位卡和 AI 会话任务卡均显示已提交、查询结束及最后远端状态。两处均未出现重新生成按钮。 |
+| F02 | 夹具将同一 task ID 切为 `succeeded`，点击 `继续查询原任务` 后各发一次原 ID 的 GET。Service 并发及重复恢复保持原 attempt、对象、资产和修订，仅下载并登记一次，清除旧说明，新增 POST 为零。 |
+| F03 | ImageService 与 Runtime 回归覆盖正常生成、查询异常、服务商确认失败、关闭重开、迟到结果及保存失败。Agent Lab 的 6 个 scripted 场景通过，含 `payment-recovery`、`slot-retry`、`save-failure`。Electron 使用真实 SQLite trigger 验证生成成功待保存、重试恢复与重开后的结果。 |
+| F04 | 本地通过 lint、typecheck、Vitest 127 项、开发态 Electron 1 项、生产构建及 `git diff --check`。首次并行 Vitest 有一个既有 Runtime 用例超时，按 CI 串行方式复跑后全部通过。远端构建态与打包态 Electron 见 [任务分支 Windows Quality CI](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fm0-fix-03-image-observation)。 |
+
 ## 旧 Web 保留与隔离（V01）
 
 2026-12-01 负责人明确确认：Vercel `jiajie-s-projects/morpho` 早已断开 Git 自动部署，涵盖 Production 与 Preview；保留现有线上 Web 部署、域名、环境及 Supabase，不删除项目或数据。负责人指示无可读连接时不再阻塞本次切换。
