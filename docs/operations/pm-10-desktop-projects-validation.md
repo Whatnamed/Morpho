@@ -1,6 +1,6 @@
 # PM-10 首页、多项目标签与项目管理实施验证
 
-2026-12-03，任务分支 `codex/pm-10-desktop-projects` 提交网页端复审。界面沿用桌面工程的基础临时样式。[任务分支](https://github.com/Whatnamed/Morpho/tree/codex/pm-10-desktop-projects) · [Windows Quality CI](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-10-desktop-projects)
+2026-12-03，PM-10 主体实施及三项定点修复通过网页端最终复审（accepted）。界面沿用桌面工程的基础临时样式。[最终实现 `f0813f1`](https://github.com/Whatnamed/Morpho/commit/f0813f1b91a2813833b1510c59e50cb43589f9ab)
 
 | 验收 | 代码中的可重跑证据 |
 | --- | --- |
@@ -18,7 +18,7 @@
 
 ## 网页端复审定点修复
 
-保留上表的验收证据。复审前提交 `a41c114` 的 Windows Quality CI 已通过。[原验收 CI](https://github.com/Whatnamed/Morpho/actions/runs/46933553735)
+复审前提交 `a41c114` 的 Windows Quality CI 已通过，对应上表验收。[原验收 CI](https://github.com/Whatnamed/Morpho/actions/runs/46933553735)
 
 | 修复 | 回归证据 |
 | --- | --- |
@@ -26,7 +26,7 @@
 | 父目录回收保护 | `src/backend/projects/service.test.ts` 验证已登记的子项目和从坏索引直接打开的子项目均阻止回收，反馈列出受影响项目。Windows 大小写别名仍受保护，同名前缀的同级目录不计入，父项目仍可仅移出列表。 |
 | 失效记录移出 | `src/backend/projects/service.test.ts` 验证原路径为空目录或被其他项目占用时可移出记录，两类路径仍拒绝实际删除，原库及替换项目保留。现有回执回归同时验证：原库移走、原路径换成空目录时，已知未决回执继续阻止移出。真实 Electron 在首页验证空目录占位时的拒绝回收及仅移出列表。 |
 
-本地通过 lint、typecheck、69 项项目／图像／Agent 服务测试、生产构建及 5 项 built Electron 回归。验证使用隔离项目和回环夹具，真实 Provider 付费调用为 0。[任务分支 Windows Quality CI](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-10-desktop-projects)
+本地通过 lint、typecheck、69 项项目／图像／Agent 服务测试、生产构建及 5 项 built Electron 回归。最终实现 `f0813f1` 通过 Windows Quality CI，覆盖 lint、typecheck、Vitest、开发态 Electron、生产构建及构建态与打包态 Electron。验证使用隔离项目和回环夹具，真实 Provider 付费调用为 0。[最终 Windows CI](https://github.com/Whatnamed/Morpho/actions/runs/46934903678)
 
 ## Windows 文件关联人工验收
 
