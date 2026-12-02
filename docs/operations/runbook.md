@@ -27,6 +27,7 @@ npm.cmd run dev
 
 - `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`asset/importFiles`、PM-04 新增的 `importDroppedFiles/pasteClipboard/openExternal` 及 PM-07 新增的 `preferences/memory/exportMemoryMarkdown/onMemoryChange/skills/mountSkillDirectory`；不暴露原始 Electron、通用文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe，目录、外部 Skill 目录挂载与 Markdown 导出路径均须经系统对话框或真实项目索引授权，外部链接仅允许 `http(s):`。
 - PM-05 增加 `model/credential/onDiagnostic`，用于业务配置、可信凭证窗口和按诊断 ID 订阅。启动诊断后以事件通报结果，推理上限 45 秒，获取模型列表上限 25 秒。
+- PM-08 增加 `image/onImage`，用于本项目图像计划、任务卡和原任务恢复。付费授权与凭证核验由后端处理。
 - 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、普通请求 5 秒超时，PM-03 资料请求 300 秒、PDF worker 240 秒，启动握手上限 15 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。异常会在 Main 日志中明确报告。
 - 默认单窗口、单后端；重复启动恢复/聚焦已有窗口。`morpho-asset://thumb|original/<projectId>/<assetId>` 在实际工作台 session 注册，PM-03 已按已打开项目和真实资产记录授权原件、缩略图及实际源文件页图；未知/已关闭/变化资产拒绝，非法结构或路径参数 400，详见[资产服务](../architecture/asset-services.md)。
@@ -40,6 +41,8 @@ npm.cmd run dev
 当前环境没有可读取该项目配置的 CLI/连接，因此**未二次远端拉取项目配置**。此前只读核对：GitHub deployment `8170341193`（Production）记录 commit `e1d989fad51464ec1d0b9c9fe08fea47d9ff3159`，对应 [Vercel 部署记录](https://vercel.com/jiajie-s-projects/morpho/2nBaUWs91KbCNcHivSzNECxZwnko)；GitHub Preview deployment 为 `8170329449`。记录的部署地址返回 Vercel SSO 302，不能据此声称已验证线上应用页面或当前域名映射。
 
 此次未修改 Vercel、域名、Supabase、环境变量或线上数据；仓库 CI 只有质量与宿主测试，没有部署 hook。生产配置隔离结论来自负责人的确认，不将历史自动部署记录当作当前仍连接的证据。合入 main 前仍按任务边界确认隔离成立。
+
+2026-12-02 PM-08 收尾再次核对，GitHub Production / Preview 最新部署仍是上述历史记录，PM-08 沿用同一 Windows Quality 工作流。Vercel 的只读项目查询返回 404，Git 断连状态沿用负责人确认。
 
 ## PM-01 验证证据
 
@@ -196,7 +199,7 @@ Windows 本地通过 `npm ci`、lint、typecheck、63 项 Vitest、dev E2E、生
 1. 启动 Windows 打包应用，从「模型设置」录入本次确认的 Responses Base URL（填写 API 根，如 `https://provider.example/v1`）、实际 Model ID 和能力。通过独立凭证窗口录入本次授权的 Key，或选「仅当次使用」。可通过已支持的 `/models` 获取 ID。
 2. 在「连接测试与请求诊断」选择模型。经明确授权后，按允许的次数分别运行「文本」「用户图片」「工具结果图片」。内置图样为蓝色 256 × 256 PNG（V08 实测定点修复自 32 × 32 调整）。图片样本可用提示「用一句话描述收到的图片主色」。若需要区分原生和兼容投影，在模型档案切换「原生支持工具结果带图」，按已授权次数复测。仅选择实际端点声明支持的思考档位。
 3. 记录实际 Base URL、Model ID、请求数、完成/失败、输出、reasoning、服务商报告的 usage 及实用代理路线。用量缺失标未知。Windows 系统代理实机核对时选择「跟随系统」，根据本机既有代理配置与已有连接记录确认出站路径及绕过效果。测试输入、检查记录与报告均不附 Key 或 Authorization。
-4. GrsAI 在同一界面建立图像档案，核对比例、分辨率与其他能力的来源。本阶段只检查配置及用户提供的非付费连接信息。图像请求由 PM-08 接入后验证。
+4. GrsAI 在同一界面建立图像档案，核对比例、分辨率与其他能力的来源。PM-05 只检查配置及用户提供的非付费连接信息。付费图像请求见 [PM-08 验证记录](pm-08-image-validation.md)。
 
 #### 2026-12-01 V08 实机验证证据（accepted）
 
@@ -217,7 +220,7 @@ Windows 本地通过 `npm ci`、lint、typecheck、63 项 Vitest、dev E2E、生
 
 - **Reasoning 实测限制**：请求体与服务端 `response.created`/`response.completed` 确认 `ModelAdapter` 已按 `low` 档位发送 `reasoning: { effort: 'low', summary: 'auto' }` 与 `include: ['reasoning.encrypted_content']`，服务端回显 `reasoning: { effort: 'low', summary: 'detailed', context: 'all_turns', mode: 'standard' }`。在 `gpt-6-sol` `low` 档位下 6 次实测均返回 `reasoning_tokens: 0`、无 `reasoning` 输出项，`ModelAdapter` 如实报告 `思考 0` 不伪造摘要；`reasoning` 流式增量与摘要解析已在离线单测/E2E 验证。达到 6 次授权上限后未继续测 `medium`/`high` 档位。
 - **定点修复与回归**：将 `src/backend/models/service.ts` 内置诊断蓝色 PNG 从 `32×32` 调整为 `256×256`（约 1.4 KB），以规避 `32×32` 过小图样在真实视觉端点上识别不稳定的现象（诊断图片尺寸过小为实测支持的可能原因，不宣称已严格证明具体 patch 机制）；同步更新 `src/backend/models/model-access.test.ts` 像素尺寸断言。最终复审基线 [`fea38f7ccef4a80848bee631db05eaa8cf94d25a`](https://github.com/Whatnamed/Morpho/commit/fea38f7ccef4a80848bee631db05eaa8cf94d25a) 已通过本地回归及 [Windows Quality CI 46636556098](https://github.com/Whatnamed/Morpho/actions/runs/46636556098)。
-- **GrsAI 配置核对（付费生图留待 PM-08）**：在同一「模型设置」界面核对现有非密钥配置（来源本机 `.env.local` 与历史 `grsImageModels.ts`）：`https://grsai.dakka.com.cn`（历史备用域名记录 `https://grsaiapi.com`），默认图像模型 `gpt-image-2`（`edits=true`、`比例=1:1, 4:3, 3:4, 16:9, 9:16`、`分辨率=1K`，默认 `1:1 / 1K`，`maxReferences / mask / outpaint` 保持未知）。未录入 GrsAI Key，未提交付费生图请求，付费生图验证按计划留待 PM-08。
+- **GrsAI 非付费配置核对**：在同一「模型设置」界面核对现有非密钥配置（来源本机 `.env.local` 与历史 `grsImageModels.ts`）：`https://grsai.dakka.com.cn`（历史备用域名记录 `https://grsaiapi.com`），默认图像模型 `gpt-image-2`（`edits=true`、`比例=1:1, 4:3, 3:4, 16:9, 9:16`、`分辨率=1K`，默认 `1:1 / 1K`，`maxReferences / mask / outpaint` 保持未知）。PM-05 核对时未录入 GrsAI Key、未提交付费生图请求。当前实测档案见 [PM-08 记录](pm-08-image-validation.md)。
 
 ## PM-06 Runtime 与 Session 验证
 
@@ -238,7 +241,7 @@ PM-06 已通过网页端最终复审（accepted）及 V01–V13 离线验收。�
 | V03、V05、V09、V11 | `tests/model-access.spec.ts` 的 PM-06 场景在 built / packaged 工作台内通过本地 fixture 创建、编辑和移动主题卡，验证画布、SQLite、撤销重做、流式输出、草稿校验失败时停止、截断终态、后台会话及重开。`tests/workbench.spec.ts` 验证同次导出包含主题卡编辑和带显式引用的未落盘 AI 草稿。 |
 | V13 | Windows Quality CI 通过 `npm ci`、lint、typecheck、78 项 Vitest、dev E2E 1 项、生产构建、built E2E 11 项、Windows 打包及 packaged E2E 11 项。提交前执行 `git diff --check`。 |
 
-上表使用合成凭证与回环服务。PM-05 V08 实测与定点修复已通过网页端最终复审（accepted，见上方 V08 实测记录）；PM-07 亦已通过网页端最终复审（accepted，见下方 PM-07 验证记录）。I1 仍依赖 PM-08～09。
+上表使用合成凭证与回环服务。PM-05 V08、PM-07 及 PM-08 的验收记录见本手册对应章节。I1 仍待 PM-09 完成。
 
 ## PM-07 Context、连续记忆与 Skill 验证
 
@@ -263,8 +266,10 @@ PM-07 验收时的边界：当时未实施 PM-08 统一 ImageService 与真实�
 
 ## PM-08 快速生成与恢复
 
-在模型设置中配置 GrsAI、录入凭证，选择图像模型与默认参数。画布「文字生图」或单选图片后的「生图」直接授权。会话中的图像计划可以调整模型、比例、分辨率和张数，点击生成后逐张执行。3 张以上可在批次卡中查看并放上画布。
+PM-08 已通过网页端最终复审（accepted）及 V01–V12 验收。最终实现为 [`f64d29c`](https://github.com/Whatnamed/Morpho/commit/f64d29cbe7ed5bec3f632bda49743dcecd6d1eb0)，对应 [Windows Quality CI 46828848678](https://github.com/Whatnamed/Morpho/actions/runs/46828848678)。V11 沿用 4 次真实 GrsAI 实测。I1 仍待 PM-09 完成。
 
-查询或恢复保存沿用已有 attempt。若状态待确认，优先查询原任务；只有明确点击重新生成才创建新 attempt。保存故障通过工作台告警重试或抢救导出。进程重启会核验登记项目与原凭证身份，再查询已知任务。
+在模型设置中配置 GrsAI 并选择图像模型及默认参数。画布「文字生图」或单选图片后的「生图」直接授权。会话确认卡可调整模型、比例、分辨率和张数，点击生成后逐张执行。1–2 张在源实例或发起时的画布工作位置附近找空位，保持当前视口。3 张以上保留在批次卡，可显式放上画布。
 
-离线测试、三种 Electron 宿主的入口和四张真实样图见 [PM-08 验证记录](pm-08-image-validation.md)。
+「查询 / 恢复保存」沿用原 attempt，优先使用已核验的本地文件。本地字节缺失且已有 task ID 时，以原凭证身份查询新下载地址并核对已记录的摘要。原任务已过期或下载摘要不符时，错误显示在原任务中。重启时仅恢复登记项目中的已知任务。保存故障可通过工作台重试或导出抢救副本，只有明确点击重新生成才创建新 attempt。
+
+定点修复、三种 Electron 宿主验收、实测能力范围、回执和样图见 [PM-08 验证记录](pm-08-image-validation.md)。

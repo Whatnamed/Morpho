@@ -1,6 +1,6 @@
 # PM-08 图像服务验证
 
-2026-12-02。任务分支待网页端复审。数据来自 Windows 桌面宿主、回环服务和本次单独授权的 GrsAI 国内节点。测试使用独立项目目录。
+2026-12-02。PM-08 已通过网页端最终复审（accepted），V01–V12 全部通过。最终验收实现为 [`f64d29cbe7ed5bec3f632bda49743dcecd6d1eb0`](https://github.com/Whatnamed/Morpho/commit/f64d29cbe7ed5bec3f632bda49743dcecd6d1eb0)，对应 [Windows Quality CI 46828848678](https://github.com/Whatnamed/Morpho/actions/runs/46828848678) 已核实成功。测试使用独立项目目录，V11 沿用初审基线的 L1–L4 真实实测。
 
 ## 真实生成与恢复
 
@@ -42,4 +42,10 @@ L2 的原图和结果尺寸相同。48 组匹配点中有 30 组符合近似相�
 
 离线入口为 `npm test` 中的 [ImageService](../../src/backend/images/service.test.ts)、[编辑编译](../../src/backend/images/edit.test.ts) 和 [Pi Runtime](../../src/backend/agent/runtime.test.ts)。Electron 流程见 [桌面闭环](../../tests/image-desktop.ts)，运行命令见[运行手册](runbook.md)。
 
-L1–L4 记录于[网页端初审基线](https://github.com/Whatnamed/Morpho/commit/8af1c3f4de218e60cf3f0bba4c8bdec89f6bb546)。落点与下载恢复的定点修复使用离线夹具和 Windows Electron 宿主验证，新增真实付费调用为零。
+## 最终复审与质量门禁
+
+- [落点修复](https://github.com/Whatnamed/Morpho/commit/e9c8622899e1cd2939bca22c8253fbe0597d3841)覆盖 V05 / V12。Workspace 提交前按最新几何找空位，并发生成避让已摆放结果。有源时从实际源实例找位置，无源时使用发起时的画布工作位置。
+- [下载恢复修复](https://github.com/Whatnamed/Morpho/commit/f64d29cbe7ed5bec3f632bda49743dcecd6d1eb0)覆盖 V06。核验本地字节后决定是否查询原 task ID，保持原摘要、Provider 身份与稳定资产身份。回归断言恢复阶段新增 POST 为零且只物化一份结果。
+- 本地 Windows 通过 lint、typecheck、109 项 Vitest、开发态 Electron E2E 1 项、构建、构建态 Electron E2E 12 项、Windows 打包、打包态 Electron E2E 12 项及 `git diff --check`。远端 Windows Quality CI 对同一实现通过 `npm ci` 和对应质量与宿主门禁。
+
+L1–L4 记录于[网页端初审基线](https://github.com/Whatnamed/Morpho/commit/8af1c3f4de218e60cf3f0bba4c8bdec89f6bb546)。两项定点修复使用离线夹具和 Windows Electron 宿主验证，新增真实付费调用为零。纯文档收尾复用上述证据。完整图像编辑器归 PM-18，完整样品盘归 PM-19，Agent Lab 和 I1 收口归 PM-09。

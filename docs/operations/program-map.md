@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-01 · 总体工程规划已确认。PM-01～PM-04 已 accepted，**I0 本地使用里程碑已达成**。PM-05～PM-07 均已 accepted，I1 仍待 PM-08～09。PM-08 已实施并处于 validating；后续任务按授权开展。
+> 2026-12-02 · 总体工程规划已确认。PM-01～PM-04 已 accepted，**I0 本地使用里程碑已达成**。PM-05～PM-08 均已 accepted，I1 仍待 PM-09 完成。后续任务按授权开展。
 > 检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)；两个本地 `main` 均干净且与远端一致。
 
 ## 使用与维护
@@ -92,7 +92,7 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **完成标准**：用户通过真实窗口创建、导入、编辑、关闭重开；位置不改变对象事实，撤销不混入视口；代表性高清图加载与拖动可用，保存失败可见；不靠一次性 Demo 或内存假数据交付。
 
 ### PM-05｜模型接入、凭证与基础配置 — accepted
-- **当前状态**：已通过网页端最终复审（accepted），覆盖离线验收（V01～V07、V09）与 V08 真实端点实测（AiJWS `gpt-6-sol` 6 次授权请求、实机 Windows 系统代理及 GrsAI 非付费配置核对）及内置诊断图样尺寸定点修复。Reasoning 实测限制与 GrsAI 付费生图留待 PM-08 的边界见运行手册。
+- **当前状态**：已通过网页端最终复审（accepted），覆盖离线验收（V01～V07、V09）与 V08 真实端点实测（AiJWS `gpt-6-sol` 6 次授权请求、实机 Windows 系统代理及 GrsAI 非付费配置核对）及内置诊断图样尺寸定点修复。Reasoning 实测限制见运行手册，GrsAI 付费生图证据见 PM-08。
 - **验收证据**：离线基线 [`39cb286c817ad7f4ba3441a3ae4a23c897c8a218`](https://github.com/Whatnamed/Morpho/commit/39cb286c817ad7f4ba3441a3ae4a23c897c8a218) / [Windows Quality CI 46597512029](https://github.com/Whatnamed/Morpho/actions/runs/46597512029)；V08 最终复审基线 [`fea38f7ccef4a80848bee631db05eaa8cf94d25a`](https://github.com/Whatnamed/Morpho/commit/fea38f7ccef4a80848bee631db05eaa8cf94d25a) / [Windows Quality CI 46636556098](https://github.com/Whatnamed/Morpho/actions/runs/46636556098)。[模型接入服务](../architecture/model-access.md) · [验收与 V08 实测记录](runbook.md#pm-05-模型接入验证)
 - **目标/范围**：全局配置服务、服务商/模型基本管理、BYOK/safeStorage、ModelProfile、会话/图像默认角色、pi-ai Responses 接入；系统/手动 HTTP/SOCKS5/直连偏好作用于实际模型、图像与搜索出站。
 - **主要依赖**：PM-01；先接负责人实际使用的推理与图像组合，PM-16 补齐管理体验。
@@ -106,14 +106,15 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **完成标准**：工具顺序执行；`beforeToolCall` 阻断停止/付费等待/保存失败后的同批副作用，`finishTurn` 结束 Run；重开不重放未知本地写；压缩保留原历史与 call/result 配对；双会话不串历史、共享写冲突不覆盖。
 
 ### PM-07｜有效 Context、连续记忆与 Skill 读取 — accepted
-- **当前状态**：已通过网页端最终复审（accepted）及 V01–V13 验收。复审核实了保存失败真实恢复、可变 PDF 页图历史保真、Skill 来源根目录边界授权、基于 HTTP 2xx 实际送达状态及请求级图像总字节预算五项定点修复。真实设计质量效果、真实端点 Prompt Cache 表现及 PM-08/09/13–17 分期功能按既定边界留待后续任务，I1 尚未达成。服务接口与 Schema 5 边界见[当前 Runtime 服务](../architecture/runtime-services.md)。
+- **当前状态**：已通过网页端最终复审（accepted）及 V01–V13 验收。复审核实了保存失败真实恢复、可变 PDF 页图历史保真、Skill 来源根目录边界授权、基于 HTTP 2xx 实际送达状态及请求级图像总字节预算五项定点修复。真实设计质量效果、真实端点 Prompt Cache 表现及 PM-09/13–17 分期功能按既定边界留待后续任务。服务接口与 Schema 5 边界见[当前 Runtime 服务](../architecture/runtime-services.md)。
 - **验收证据**：固定验收实现 [`27325d981ba5929db570ff245f1c041414bdacdf`](https://github.com/Whatnamed/Morpho/commit/27325d981ba5929db570ff245f1c041414bdacdf) / [Windows Quality CI 46655938188](https://github.com/Whatnamed/Morpho/actions/runs/46655938188)（初审基线 [`b632d93bad5564d53251e96acedaf09f58a5c8ac`](https://github.com/Whatnamed/Morpho/commit/b632d93bad5564d53251e96acedaf09f58a5c8ac) / [CI 46650571992](https://github.com/Whatnamed/Morpho/actions/runs/46650571992)）。[验收与修复记录](runbook.md#pm-07-context连续记忆与-skill-验证)
 - **目标/范围**：三段 Context 的实际装配、每步最新项目事实与冻结输入并存、真实资料/像素送达及预算反馈；连续记忆整体编辑/局部更新、来源修订与独立撤销；有效 Skill 目录、按需正文/参考读取、显式选用基础接口。
 - **主要依赖**：PM-03/06；全局/项目指令与有效 Skill 作用域先落实服务，管理页由 PM-17 接入。
 - **完成标准**：UI 已读范围与模型收到内容一致；超限不静默丢输入；记忆与 Context 共用唯一有效版本、并发受 OCC 保护，明确决定有真实来源；Skill/资料不能扩权，记忆 Undo 不撤画布或改旧产物。
 
-### PM-08｜统一 ImageService 与早期接口实测
-- **当前状态**：validating，等待网页端复审。Schema 6、画布快速生成、Pi 确认、逐槽恢复与 GrsAI 国内节点实测见[验收记录](pm-08-image-validation.md)。
+### PM-08｜统一 ImageService 与早期接口实测 — accepted
+- **当前状态**：已通过网页端最终复审（accepted）及 V01–V12 验收。验收覆盖 Schema 6、画布快速生成与实际空位摆放、Pi 确认、逐槽物化、原任务查询恢复和 GrsAI 国内节点实测。V11 沿用原 L1–L4。
+- **验收证据**：最终实现 [`f64d29c`](https://github.com/Whatnamed/Morpho/commit/f64d29cbe7ed5bec3f632bda49743dcecd6d1eb0) / [Windows Quality CI 46828848678](https://github.com/Whatnamed/Morpho/actions/runs/46828848678)。[定点修复、回执及样图](pm-08-image-validation.md)
 - **目标/范围**：冻结计划/用途/授权、Operation/Slot/Attempt、实际 Provider、独立后台任务、逐张保存/重试、未知状态查询、迟到结果与本地保存恢复；基础快速生成和 Agent 确认接入。用真实设计图提前试原生 Mask/视觉引导/留白扩图及反遮罩合成。
 - **主要依赖**：PM-02/03/05；基础直触入口接 PM-04，Agent 确认接 PM-06/07；完整编辑交互留 PM-18。
 - **完成标准**：先持久意图再提交；已知任务只查询、未知任务不静默重发；部分成功立即可用，下载/DB 失败不重新扣费；停止 Agent 不假报远端取消；结果幂等归原项目，保留输入及来源；实测结论回填所用 ModelProfile。
@@ -275,6 +276,6 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**首批进度** · PM-01～PM-04 已 accepted，I0 本地使用里程碑已达成。PM-05～PM-07 均已 accepted。PM-08 待网页端复审，PM-09 尚未开始，I1 尚未达成。PM-23 的首个真实设计任务随功能推进。
+**首批进度** · PM-01～PM-08 均已 accepted，I0 本地使用里程碑已达成。I1 仍待 PM-09 完成，PM-09 尚未开始。PM-23 的首个真实设计任务随功能推进。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。

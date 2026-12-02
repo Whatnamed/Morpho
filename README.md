@@ -2,7 +2,7 @@
 
 Morpho 面向产品与工业设计前期、概念设计和视觉迭代，以 Design Agent、工作画布及本地资料支持研究、方案比较和交付。
 
-当前根工程为 **Electron 桌面工程**。PM-01～PM-04 已通过网页端最终复审（accepted），**I0 本地使用闭环里程碑已达成**。PM-05 的全局模型设置、安全凭证、Responses 诊断与出站代理已完成离线验收及 V08 真实端点实测，并通过网页端最终复审（accepted）。PM-06 的 Pi Runtime、持久会话与基础聊天工作台已通过网页端最终复审（accepted）及 V01–V13 离线验收。PM-07 的三段式 Context、按需资料与像素读取、连续项目记忆及 Skill 读取已通过网页端最终复审（accepted）及 V01–V13 验收。PM-08 已接入统一 ImageService，完成 4 次真实 GrsAI 实测，待网页端复审。I1 尚未达成。[图像生成与恢复验证](docs/operations/pm-08-image-validation.md) · [工作台验证](docs/operations/runbook.md#pm-04-工作台与主画布验证) · [模型接入验证](docs/operations/runbook.md#pm-05-模型接入验证) · [Runtime 与 Session 验收](docs/operations/runbook.md#pm-06-runtime-与-session-验证) · [Context、记忆与 Skill 验收](docs/operations/runbook.md#pm-07-context连续记忆与-skill-验证) · [Program Map](docs/operations/program-map.md)
+当前根工程为 **Electron 桌面工程**。PM-01～PM-04 已通过网页端最终复审（accepted），**I0 本地使用闭环里程碑已达成**。PM-05 的全局模型设置、安全凭证、Responses 诊断与出站代理已完成离线验收及 V08 真实端点实测，并通过网页端最终复审（accepted）。PM-06 的 Pi Runtime、持久会话与基础聊天工作台已通过网页端最终复审（accepted）及 V01–V13 离线验收。PM-07 的三段式 Context、按需资料与像素读取、连续项目记忆及 Skill 读取已通过网页端最终复审（accepted）及 V01–V13 验收。PM-08 的统一 ImageService、画布快速生图、Agent 确认和任务恢复已通过网页端最终复审（accepted）及 V01–V12 验收，含 4 次真实 GrsAI 实测。**I1 仍待 PM-09 完成。**[图像生成与恢复验证](docs/operations/pm-08-image-validation.md) · [工作台验证](docs/operations/runbook.md#pm-04-工作台与主画布验证) · [模型接入验证](docs/operations/runbook.md#pm-05-模型接入验证) · [Runtime 与 Session 验收](docs/operations/runbook.md#pm-06-runtime-与-session-验证) · [Context、记忆与 Skill 验收](docs/operations/runbook.md#pm-07-context连续记忆与-skill-验证) · [Program Map](docs/operations/program-map.md)
 
 ## 开发与验证
 
@@ -13,7 +13,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-`dev` 打开真实 Electron 窗口，提供最小主页与 React Flow 项目工作台：新建/打开/原地初始化项目、导入/拖放/智能粘贴图片/PDF/Markdown/链接/主题卡、移动与等比缩放、双击编辑、移出画布、共享撤销重做、视口恢复与显式问 AI。会话可流式回复、按需读取资料与像素、维护连续项目记忆、按作用域读取或显式选用 Skills 及写入画布，见[运行手册](docs/operations/runbook.md#pm-07-context连续记忆与-skill-验证)。
+`dev` 打开真实 Electron 窗口，提供最小主页与 React Flow 项目工作台：新建/打开/原地初始化项目、导入/拖放/智能粘贴图片/PDF/Markdown/链接/主题卡、移动与等比缩放、双击编辑、移出画布、共享撤销重做、视口恢复与显式问 AI。会话可流式回复、按需读取资料与像素、维护连续项目记忆、按作用域读取或显式选用 Skills 及写入画布。配置图像模型后，可从画布直接生图或在会话中确认 Agent 的生图计划。见[运行手册](docs/operations/runbook.md#pm-08-快速生成与恢复)。
 
 ```powershell
 npm.cmd run lint

@@ -27,6 +27,6 @@ flowchart TB
 | [Agent Runtime](agent-runtime.md) | Pi、模型、工具、Context、Skills、Session、压缩与 Agent Lab |
 | [当前 Runtime 服务](runtime-services.md) | PM-06 / PM-07 已验收的真实会话、执行、三段式 Context、连续记忆、Skill、压缩与恢复边界 |
 | [当前模型接入服务](model-access.md) | PM-05 的全局配置、凭证、Responses adapter 与出站代理 |
-| [ImageService](image-service.md) | 视觉计划、适配器、付费授权、任务生命周期和恢复 |
+| [ImageService](image-service.md) | PM-08 已验收的视觉计划、GrsAI 异步执行、付费授权与恢复 |
 
 状态归属由相应领域服务维护，Renderer 不拥有第二份持久化事实。共享领域命令实现原子提交与必要并发保护，图像付费执行单独维护精确的持久化任务账本；不把普通本地操作升级为通用恢复平台。验证范围见各技术章节。历史决策及研究证据保留在 [Morpho-Notes 的固定收口基线](https://github.com/Whatnamed/Morpho-Notes/tree/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2)。

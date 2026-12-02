@@ -15,7 +15,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 
 ## Schema 与迁移
 
-当前版本 `PRAGMA user_version=6`（PM-08 增量图像账本）；PM-02 accepted 基线为 1，PM-03 accepted 基线为 2，PM-04 accepted 基线为 3，PM-06 accepted 基线为 4，PM-07 accepted 基线为 5，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前版本 `PRAGMA user_version=6`（PM-08 已验收的增量图像账本）；PM-02 accepted 基线为 1，PM-03 accepted 基线为 2，PM-04 accepted 基线为 3，PM-06 accepted 基线为 4，PM-07 accepted 基线为 5，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |

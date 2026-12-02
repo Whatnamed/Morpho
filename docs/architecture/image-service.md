@@ -1,6 +1,6 @@
 # 统一 ImageService
 
-> PM-08 已实施画布快速生图、Pi 确认、GrsAI 异步执行、逐槽物化与恢复，等待网页端复审。编辑器、矩阵、样品盘与交付入口按各自阶段实施。[真实端点与恢复验证](../operations/pm-08-image-validation.md)。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)；探针结论仅适用于原验证环境。
+> PM-08 的画布快速生图、Pi 确认、GrsAI 异步执行、逐槽物化与恢复已通过网页端最终复审（accepted）及 V01–V12 验收。编辑器、矩阵、样品盘与交付入口按各自阶段实施。[验收实现、CI 与真实端点证据](../operations/pm-08-image-validation.md)。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)。
 
 ## 视觉生成、编辑与防重扣费
 
@@ -74,7 +74,7 @@ Workspace 在同一事务内登记资产、修订、可选摆放和结果关联�
 
 ## 实施验证
 
-- 实际选用 Provider 的原生 Mask/Outpaint 透传、视觉引导及留白扩图效果、可选反遮罩本地合成与断网/重启恢复实测（[图像生成与编辑](../product/image-generation-and-editor.md)）；
+- 已验收的国内 GrsAI 异步路由无原生 Mask / Outpaint 字段。V11 验证了视觉引导、留白扩图和反遮罩本地合成。参考图上限仍未知，内置档案只开放观察到的参考图数量及参数。已知 task ID 的重启恢复含真实 L1 和离线故障回归。[实际能力与样图](../operations/pm-08-image-validation.md)
 
 图像编辑的原图坐标、局部提取和内容修订见 [Workspace 数据](workspace-data.md)；物理文件提交与备份见 [项目存储](project-storage.md)；界面控制与授权信息见 [图像产品规格](../product/image-generation-and-editor.md) 与 [AI 会话](../product/ai-and-memory.md)。
 
