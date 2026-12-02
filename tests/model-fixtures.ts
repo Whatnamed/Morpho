@@ -5,6 +5,7 @@ import sharp from 'sharp';
 
 export const modelId = 'offline-responses';
 export const canary = 'morpho-offline-' + 'canary-no-real-key';
+export const opaqueCanary = 'fixture-opaque-secret';
 
 async function listen(server: Server | HttpServer) {
   server.listen(0, '127.0.0.1');
@@ -88,7 +89,7 @@ export async function responseFixture() {
     emit(reply, 'response.reasoning_summary_text.delta', { output_index: 0, delta: 'fixture reasoning' });
     emit(reply, 'response.output_item.done', { output_index: 0, item: {
       ...thinking, summary: [{ type: 'summary_text', text: 'fixture reasoning' }],
-      ...(behavior === 'trace-secrets' && { encrypted_content: 'fixture-opaque-secret' })
+      ...(behavior === 'trace-secrets' && { encrypted_content: opaqueCanary })
     } });
     const message = { type: 'message', id: 'msg_fixture', role: 'assistant', content: [] };
     const echo = behavior === 'echo' || behavior === 'trace-secrets';

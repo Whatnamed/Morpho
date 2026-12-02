@@ -47,7 +47,7 @@ npm.cmd run agent:lab -- live --allow-network --max-requests 3 --base-url https:
 | V02 | PDF 场景对照同 fixture 的 inspect 与实际首步 Context。独立检查覆盖无视觉拒绝和历史预算用尽，模型请求为零。 |
 | V03 | 六个脚本场景覆盖付费挂起与已知 ID 查询、OCC、PDF 文本/扫描页、无视觉拦截、单槽位重试及 SQLite 保存失败停机。 |
 | V04 | 回环 live 完成 Skill 读取、主题卡写入、回复及辅助摘要。4 次请求额度可在出站前拦截第 5 次，待确认图像不提交。 |
-| V05–V06 | Vitest 以 Responses fixture 验证 wire、用量、接受/失败/取消、跨片段凭证回显清洗、图片和签名 URL 省略。验证有界保留、默认关闭、目录阻塞及工作台故障隔离。 |
+| V05–V06 | Vitest 以 Responses fixture 验证 wire、用量、接受/失败/取消、跨片段凭证回显清洗、图片和签名 URL 省略。辅助摘要回归核对真实请求仍携带原始历史并写入 checkpoint，trace 与 Lab 输出清除序列化历史中的签名、密文、凭证及图像编码。验证有界保留、默认关闭、目录阻塞及工作台故障隔离。 |
 | V07 | 既有 Electron PM-06 场景覆盖真实开关、偏好文件、固定目录入口，以及真实回环请求的启停与落盘。 |
 | V08 | pending。实际外部模型请求 0，实际生图请求 0。 |
 | V09 | Windows Quality 工作流运行 lint、typecheck、Vitest、dev E2E、build、built E2E、Windows package 与 packaged E2E。 |

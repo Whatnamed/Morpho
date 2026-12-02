@@ -7,7 +7,8 @@ import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { withFixture, type LabOptions } from '../../../scripts/agent-lab/fixture';
 import { runScenario } from '../../../scripts/agent-lab/scenarios';
-import { canary } from '../../../tests/model-fixtures';
+import { canary, opaqueCanary } from '../../../tests/model-fixtures';
+import { sanitize } from '../models/debug-traces';
 
 const execute = promisify(execFile);
 const cli = (...args: string[]) => execute(process.execPath, ['scripts/agent-lab.mjs', ...args], { timeout: 30_000, windowsHide: true });
@@ -68,6 +69,55 @@ it('counts real loopback Responses including the auxiliary request and preserves
     http: { prepared: true, accepted: false }, outcome: { state: 'failed', code: 'budget' }
   });
 }), 30_000);
+
+it('sends original history to the auxiliary model and sanitizes its serialized copy in the trace', async () => inTemp(async root => {
+  const opts: LabOptions = { root, mode: 'live', scenario: 'responses-loopback', trace: true, signal: AbortSignal.timeout(10_000),
+    live: { prompt: 'Review fixture history.', key: canary, model: 'offline-responses', profile: 'vision', thinking: 'low',
+      budget: 3, network: { mode: 'direct' }, compact: false } };
+  const credential = 'fixture-nested-credential', signature = 'fixture-nested-signature', encrypted = 'fixture-nested-encrypted';
+  const pixels = Buffer.from('fixture raw pixels').toString('base64');
+  const priorPrompt = JSON.stringify({
+    prompt: 'Review the removable shell.',
+    material: JSON.stringify({ text: 'Keep the fastening evidence.', apiKey: credential, thoughtSignature: signature,
+      encrypted_content: encrypted, image: { type: 'image', mimeType: 'image/png', data: pixels } })
+  });
+  await withFixture(opts, async f => {
+    const responses = f.responseServer!;
+    responses.setMode('trace-secrets');
+    expect((await f.send({ text: priorPrompt, refs: [] })).kind).toBe('accepted');
+    responses.setMode('normal');
+    expect((await f.send({ text: 'Keep the latest turn.', refs: [] })).kind).toBe('accepted');
+    expect((await f.view()).runs.map(run => run.status)).toEqual(['completed', 'completed']);
+    expect(await f.runtime.request({ type: 'compact', projectId: f.projectId, sessionId: f.sessionId }))
+      .toMatchObject({ kind: 'session', view: { checkpoint: 2 } });
+
+    expect(responses.requests).toHaveLength(3);
+    const sent = responses.requests[2].body?.input.find(item => item.role === 'user')?.content?.find(part => part.type === 'input_text')?.text ?? '';
+    const original = JSON.parse(sent);
+    expect(original.turns[0].content).toBe(priorPrompt);
+    const reasoning = original.turns[1].content.find((part: { type: string }) => part.type === 'thinking');
+    expect(JSON.parse(reasoning.thinkingSignature).encrypted_content).toBe(opaqueCanary);
+
+    const summary = await f.summary();
+    const records = await Promise.all((await readdir(summary.traceDirectory)).map(async name =>
+      JSON.parse(await readFile(join(summary.traceDirectory, name), 'utf8'))));
+    const auxiliary = records.find(record => record.purpose === 'compaction');
+    expect(auxiliary).toMatchObject({ http: { status: 200, accepted: true }, outcome: { state: 'completed' } });
+    const trace = JSON.stringify(records), labOutput = JSON.stringify(sanitize(summary, [canary]));
+    for (const excluded of [opaqueCanary, credential, signature, encrypted, pixels, canary]) {
+      expect(trace.includes(excluded), 'trace retained excluded fixture data').toBe(false);
+      expect(labOutput.includes(excluded), 'Lab output retained excluded fixture data').toBe(false);
+    }
+    const copied = auxiliary.wire.input.find((item: { role?: string }) => item.role === 'user').content[0].text;
+    const sanitized = JSON.parse(copied);
+    expect(sanitized.turns[1].content).toContainEqual({ type: 'thinking', thinking: 'fixture reasoning' });
+    const prompt = JSON.parse(sanitized.turns[0].content);
+    expect(prompt.prompt).toBe('Review the removable shell.');
+    expect(JSON.parse(prompt.material)).toMatchObject({
+      text: 'Keep the fastening evidence.', image: { mimeType: 'image/png', pixels: 'omitted' }
+    });
+  });
+}), 15_000);
 
 it('suspends live Tier 2 and completes a model turn when the trace directory is obstructed', async () => inTemp(async root => {
   const opts: LabOptions = { root, mode: 'live', scenario: 'responses-loopback', trace: true, signal: AbortSignal.timeout(10_000),

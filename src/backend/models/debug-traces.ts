@@ -8,6 +8,7 @@ export const traceLimit = 1_048_576;
 export const traceCount = 20;
 const owned = /^trace-\d{13}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.json$/;
 const omitted = '[已遮盖]';
+const clipText = (text: string) => text.length <= 160_000 ? text : text.slice(0, 160_000) + '[文本已截断]';
 
 export function sanitize(value: unknown, secrets: string[]): unknown {
   const spellings = new Set(secrets.filter(Boolean).flatMap(secret => [
@@ -26,11 +27,19 @@ export function sanitize(value: unknown, secrets: string[]): unknown {
       .replace(/\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, omitted)
       .replace(/(["']?(?:authorization|api[-_ ]?key|access[-_ ]?token|password|cookie|secret)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}&]+)/gi, '$1' + omitted)
       .replace(/[A-Za-z0-9+/_-]{128,}={0,2}/g, '[编码数据已省略]');
-    return text.length <= 160_000 ? text : text.slice(0, 160_000) + '[文本已截断]';
+    return clipText(text);
   };
   const visit = (input: unknown, depth: number): unknown => {
     if (depth > 24) return '[层级已截断]';
-    if (typeof input === 'string') return safeText(input);
+    if (typeof input === 'string') {
+      const first = input.trimStart()[0];
+      if (first !== '{' && first !== '[') return safeText(input);
+      // Compaction and tool results can carry serialized JSON inside text fields.
+      let decoded: unknown;
+      try { decoded = JSON.parse(input); }
+      catch { return safeText(input); }
+      return clipText(JSON.stringify(visit(decoded, depth + 1)));
+    }
     if (Array.isArray(input)) {
       const list = input.slice(0, 250).map(item => visit(item, depth + 1));
       if (input.length > 250) list.push('[列表已截断]');
