@@ -19,10 +19,10 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 ## 三段式 Context、预算与真实送达
 
 1. **稳定前缀（Segment 1）**：Core System Prompt（角色、产出落点、诚实边界与不可信资料约束）+ 固定顺序的 11 个 Zod v4 工具声明 + 当前项目有效非冲突 L1 Skill 目录（`id/name/description` 固定排序）。配置不变时前缀逐字节稳定；仅在有效 Skill 集合变化时刷新。
-2. **会话轨迹（Segment 2）**：最新 `CompactionCheckpoint` 及其后的有效消息与配对 `toolCall`/`toolResult`。原 `session_entries` 不可变。
+2. **会话轨迹（Segment 2）**：最新 `CompactionCheckpoint` 及其后的有效消息与配对 `toolCall`/`toolResult`。已持久化的 `awaiting_approval` Run 可纳入压缩，保留最近完整轮次和仍在写入的 Run。每次从 checkpoint 装配历史时，按覆盖序号读取图像账本，附上仍待批准或有未决槽位的操作 ID 与状态。付费授权、恢复和评阅继续读取原始记录。
 3. **动态尾部（Segment 3）**：每步由 `transformContext` 现算瞬态投影，绝不持久化或跨步累积。包含实时项目概况/对象与摆放前 20 项及总数提示、项目指令（优先）与全局指令、当前权威项目记忆（附 `memoryRevisionId/memoryVersion/coverage/deliveredChars/totalChars`）、本轮冻结引用与最新 head 的差异标注、本会话可引用的真实用户消息 `seq` 列表及预算折叠说明。
 
-- **分级预算与能力护栏**：先折叠较早轮次的历史像素，再折叠陈旧大块工具正文（>800 字符，保留原 `seq`、范围与 ID，不改 SQLite、不拆 call/result 对），随后按需裁剪动态记忆送达并如实标记 `partial`/`omitted`，再触发有界自动压缩；请求级总图像字节预算（默认 12 MB）在最终有效输入层统一约束多条消息合计大小，优先收敛较早历史像素，当前显式图片或本轮工具图像超限时明确报错并保留草稿。纯文本续聊沿用带图历史文字与引用；本轮含显式图片或运行中已产生图像观察时，切至无视觉模型立即以 `vision-required` 阻断。
+- **分级预算与能力护栏**：先折叠较早轮次的历史像素，再折叠陈旧大块工具正文（>800 字符，保留原 `seq`、范围与 ID，不改 SQLite、不拆 call/result 对）。自动压缩沿用 72% 阈值，可让出的记忆正文不会单独触发辅助请求。最终投影使用同一序列化 UTF-8 估算裁剪记忆正文，保留版本与实际 `full/partial/omitted/empty` 范围，整步通过预算后方可出站。请求级总图像字节预算默认 12 MB，优先收敛较早历史像素，当前显式图片或本轮工具图像超限时明确报错并保留草稿。纯文本续聊沿用带图历史文字与引用；本轮含显式图片或运行中已产生图像观察时，切至无视觉模型立即以 `vision-required` 阻断。
 - **诚实送达状态**：`ModelAdapter` 仅在服务商返回 HTTP 2xx 接受请求后回调 `onDispatched` 更新 `run_deliveries.delivered_through_seq`，且序号严格取自本次实际进入有效模型输入的消息集合。发送前网络/代理/鉴权失败或工具后停止均保持「已读取，尚未送达」。
 
 ## 工具、Tier 1 授权与 PM-08/09 接口
@@ -30,6 +30,7 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 `workspaceTools` 固定顺序注册 11 个工具：`list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（链接附未联网说明）、`read_material`（项目内 PDF 页/扫描页图与 Markdown 段落，支持 `assetId/fileId/objectId`，本轮冻结引用优先，普通可变 PDF 页图记录观察时 SHA-256 防源文件变更后冒充历史，文本读取不强制建永久快照，未接入格式如实拒读）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
 
 - **Tier 2 图像提案**：生产工具 `propose_image` 仅持久化计划。Pi 的工具结果和 Run 挂起均已保存后，Renderer 才可授权；回执、轮询与落盘由独立 [ImageService](image-service.md) 负责。按需评阅使用原会话 Pi 内核，结果观察单列展示，不构成记忆授权来源。
+- **Tier 0 记忆补读**：`memory_read` 默认从头读取，单次最多 1,024 个 UTF-16 代码单元。`startChar` 从 0 起算，`endChar` 为下次起点，切片保持完整字符。指定的 `version` 已过期时，返回当前版本、`revisionId` 与从头重读提示。会话保留实际返回的正文和范围，折叠旧工具正文时保留版本及范围。动态尾部送达记录仅对应当步附带的记忆前缀。
 - **Tier 1 记忆授权**：`beforeToolCall` 仅放行 `memory_update`，未知 Tier 1 仍拒；后端核验 `sourceSeq` 为当前项目、当前会话中真实且非 `queued` 的 `role='user'` 消息（含已取用 `steer`），拒绝助手、工具、未取用补充、伪造或跨会话来源。`memory_update` 遇 SQLite 存储故障立即触发 fatal-stop 阻断同批后续副作用，未落盘内容随 `memory.json`、`sessions.json` 与 `uncommitted.json.memoryDraft` 一并抢救。
 - **PM-08 / PM-09 消费面**：
   - `ExplicitAiRef.purpose` / `FrozenInput.purpose`：多图用途标签随输入冻结。
