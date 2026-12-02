@@ -15,6 +15,7 @@ import { imageFixture } from '../../../tests/image-fixture';
 import { canary, httpProxy } from '../../../tests/model-fixtures';
 import { ImageRequest, type ImageEvent, type ImageParameters } from '../../shared/images';
 import type { CanvasPoint } from '../../shared/projects';
+import { applicationId, initialSchema, projectMigrations } from '../storage/database';
 
 let root: string,
   projects: ProjectService,
@@ -89,14 +90,16 @@ afterEach(async () => {
 it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
   const path = p().info.path;
   await projects.request({ type: 'close', projectId });
-  const old = new DatabaseSync(join(path, '.morpho', 'project.sqlite'));
-  old.exec(
-    'DROP TABLE image_results; DROP TABLE image_attempts; DROP TABLE image_slots; DROP TABLE image_operation_refs; DROP TABLE image_operations; PRAGMA user_version=5'
-  );
+  const file = join(path, '.morpho', 'project.sqlite');
+  await unlink(file);
+  const old = new DatabaseSync(file);
+  old.exec(initialSchema + projectMigrations.filter(migration => migration.version <= 5).map(migration => migration.sql).join(''));
+  old.prepare('INSERT INTO project VALUES (?,?)').run(projectId, 'Studio');
+  old.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=5`);
   old.close();
   expect(await projects.request({ type: 'open', path, expectedId: projectId })).toMatchObject({
     ok: true,
-    value: { project: { schemaVersion: 6 } }
+    value: { project: { schemaVersion: 7 } }
   });
   expect(rows('image_operations')).toEqual([]);
   expect(

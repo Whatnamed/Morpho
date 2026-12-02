@@ -121,7 +121,7 @@ export class Backend extends EventEmitter {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Backend request timed out'));
-      }, method === 'prepareShutdown' || method === 'asset' || method==='image' || method === 'session' || method === 'project' && (input as ProjectRequest).type === 'close' ? 300_000 : method === 'model' && (input as ModelRequest).type === 'listModels' ? 30_000 : 5_000);
+      }, method === 'prepareShutdown' || method === 'asset' || method==='image' || method === 'session' || method === 'project' && ['close','remove','sample','list','setCover'].includes((input as ProjectRequest).type) ? 300_000 : method === 'model' && (input as ModelRequest).type === 'listModels' ? 30_000 : 5_000);
       this.pending.set(id, { resolve, reject, timer });
       try { this.child!.postMessage(HostRequest.parse({ type: 'request', id, method, input })); }
       catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }

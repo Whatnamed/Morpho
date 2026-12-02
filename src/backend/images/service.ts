@@ -16,7 +16,7 @@ import type { AssetService } from '../assets/service';
 import type { ProjectService } from '../projects/service';
 import type { ModelService } from '../models/service';
 import { ProjectError, transaction } from '../storage/database';
-import { attempt, cards, insertPlan, operation, slot } from './store';
+import { attempt, cards, imageRecoveryPending, insertPlan, operation, slot } from './store';
 import { GrsProvider, namespace, parameters, raster, type Receipt } from './provider';
 
 type Project = ReturnType<ProjectService['context']>;
@@ -50,6 +50,11 @@ export class ImageService {
   }
   private notify(p: Project, id: string) {
     this.emit({ projectId: p.info.id, operationId: id });
+  }
+  activity(p: Project) {
+    if (this.jobs.get(p)?.size) return 'running';
+    if (p.imageRescue.size || imageRecoveryPending(p.db, p.info.id) || p.db.prepare("SELECT 1 FROM image_operations WHERE status='pending' LIMIT 1").get()) return 'attention';
+    return 'idle';
   }
   private guard(p: Project) {
     if (this.closing.has(p.info.id) || this.projects.context(p.info.id) !== p) throw new Error('项目正在关闭。');
@@ -280,8 +285,10 @@ export class ImageService {
       })
       .finally(() => {
         jobs.delete(key);
+        this.notify(p, opId);
       });
     jobs.set(key, job);
+    this.notify(p, opId);
     return job;
   }
   private submit(p: Project, slotId: string, previous?: string) {

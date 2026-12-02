@@ -104,7 +104,7 @@ async function seed(
   let requests = 0, blockedRequests = 0;
   const modelTarget = provider.baseUrl + '/responses';
   const models = new ModelService(config, async input => {
-    if (input.type === 'systemProxy') return { kind: 'unavailable' };
+    if (input.type !== 'credential') return { kind: 'unavailable' };
     if (input.provider.id === provider.id) return { kind: 'credential', status: 'temporary', key: options.live?.key ?? canary };
     if (input.provider.id === imageProvider.id && options.mode === 'scripted') return { kind: 'credential', status: 'temporary', key: canary };
     return { kind: 'unavailable' };

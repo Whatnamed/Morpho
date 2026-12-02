@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 6;
+export const schemaVersion = 7;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -147,12 +147,33 @@ CREATE TABLE image_results (
  revisionId TEXT NOT NULL UNIQUE REFERENCES revisions(id), PRIMARY KEY(attemptId,resultIndex)
 ) STRICT;
 `;
+const activityTime = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+const contentChanges = [
+  ['project', 'UPDATE OF name', 'OLD.name != NEW.name'],
+  ['instances', 'INSERT'], ['instances', 'UPDATE'], ['instances', 'DELETE'],
+  ['objects', 'UPDATE'], ['revisions', 'INSERT'], ['assets', 'INSERT'],
+  ['project_settings', 'INSERT'], ['project_settings', 'UPDATE', 'NEW.overview != OLD.overview OR NEW.instructions != OLD.instructions'],
+  ['project_skill_overrides', 'INSERT'], ['project_skill_overrides', 'UPDATE'], ['project_skill_overrides', 'DELETE'],
+  ['sessions', 'UPDATE OF draft', 'NEW.draft != OLD.draft'], ['sessions', 'UPDATE OF name', 'NEW.name != OLD.name'],
+  ['session_entries', 'INSERT'], ['memory_revisions', 'INSERT']
+];
+export const projectPresentationSchema = `
+CREATE TABLE project_presentation (id INTEGER PRIMARY KEY CHECK(id=1), updatedAt INTEGER, canvasRevision INTEGER NOT NULL DEFAULT 0) STRICT;
+INSERT INTO project_presentation(id) VALUES(1);
+CREATE TABLE project_covers (kind TEXT PRIMARY KEY CHECK(kind IN ('manual','auto')), revision TEXT NOT NULL, data BLOB) STRICT;
+${contentChanges.map(([table, event, condition], i) => `
+CREATE TRIGGER project_update_${i} AFTER ${event} ON ${table} ${condition ? `WHEN ${condition}` : ''} BEGIN
+  UPDATE project_presentation SET updatedAt=max(coalesce(updatedAt,0),${activityTime})
+  ${['instances', 'objects', 'revisions'].includes(table) ? ',canvasRevision=canvasRevision+1' : ''};
+END;`).join('')}
+`;
 export const projectMigrations: Migration[] = [
   { version: 2, irreversible: false, sql: fileSchema },
   { version: 3, irreversible: false, sql: workbenchSchema },
   { version: 4, irreversible: false, sql: sessionSchema },
   { version: 5, irreversible: false, sql: contextMemorySchema },
-  { version: 6, irreversible: false, sql: imageSchema }
+  { version: 6, irreversible: false, sql: imageSchema },
+  { version: 7, irreversible: false, sql: projectPresentationSchema }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

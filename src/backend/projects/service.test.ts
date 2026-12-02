@@ -5,7 +5,10 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectService } from './service';
-import { applicationId, consistentBackup, migrate } from '../storage/database';
+import { applicationId, consistentBackup, initialSchema, migrate, projectMigrations } from '../storage/database';
+import { AppPreferencesService } from '../config/app-preferences';
+import { insertPlan } from '../images/store';
+import sharp from 'sharp';
 import type { ProjectRequest, ProjectValue, WorkspaceAction, Change } from '../../shared/projects';
 
 let root: string, service: ProjectService, id: string, projectPath: string;
@@ -187,12 +190,100 @@ it('V11: actual SQLite write failure preserves committed data, exposes persisten
   const backup = new DatabaseSync(join(rescued.exportPath!, 'project.sqlite')); expect(backup.prepare('SELECT count(*) AS n FROM objects').get()!.n).toBe(1); backup.close();
   db.exec('DROP TRIGGER fail_save'); db.close(); await ok({ type: 'command', projectId: id, command: failedCommand, retry: true }); expect((await ok({ type: 'workspace', projectId: id })).project!.saveError).toBeNull();
 });
-it('V11: catalog replacement failures are reported without registering successful project opens', async () => {
+it('P10: a damaged index stays visible while an explicitly selected real project can open', async () => {
   await ok({ type: 'close', projectId: id });
   const path = join(root, 'app', 'projects.json'); const saved = readFileSync(path); rmSync(path); mkdirSync(path);
-  expect((await service.request({ type: 'open', path: projectPath })).ok).toBe(false);
+  expect((await ok({ type: 'open', path: projectPath })).project!.id).toBe(id);
+  expect(await ok({ type: 'list' })).toMatchObject({ opened: [{ id }], catalogError: expect.stringContaining('无法读取项目目录') });
+  await ok({ type: 'close', projectId: id });
   rmSync(path, { recursive: true }); writeFileSync(path, saved); expect((await ok({ type: 'list' })).opened).toHaveLength(0);
   expect((await ok({ type: 'open', path: projectPath })).project!.id).toBe(id);
+});
+
+it('P10: migrates an old index and schema 6, keeps closed-project facts and preserves flags on relocation', async () => {
+  await ok({ type: 'close', projectId: id });
+  const oldRoot = join(root, 'Legacy'); mkdirSync(join(oldRoot, '.morpho'), { recursive: true });
+  const legacyDb = new DatabaseSync(join(oldRoot, '.morpho', 'project.sqlite'));
+  const oldId = randomUUID(), lastOpened = '2025-01-01T00:00:00.000Z';
+  legacyDb.exec(initialSchema + projectMigrations.filter(m => m.version <= 6).map(m => m.sql).join(''));
+  legacyDb.prepare('INSERT INTO project VALUES (?,?)').run(oldId, 'Legacy');
+  legacyDb.prepare('INSERT INTO project_settings(project_id,overview,updated_at) VALUES (?,?,?)').run(oldId, 'Old portable overview', Date.parse(lastOpened));
+  legacyDb.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=6'); legacyDb.close();
+  writeFileSync(join(root, 'app', 'projects.json'), JSON.stringify([{ id: oldId, name: 'Legacy', path: oldRoot, lastOpened }]));
+  expect((await ok({ type: 'list' })).catalog![0]).toMatchObject({ id: oldId, lastOpened, overview: 'Old portable overview', updatedAt: Date.parse(lastOpened), pinned: false, archived: false, cover: null });
+  expect((await ok({ type: 'open', path: oldRoot, expectedId: oldId })).project).toMatchObject({ id: oldId, schemaVersion: 7 });
+  expect((await ok({ type: 'list' })).catalog![0].updatedAt).toBe(Date.parse(lastOpened));
+  const prefs = new AppPreferencesService(service.dataDirectory, service);
+  expect(prefs.setProjectInstructions(oldId, 1, 'Portable overview', 'Current instructions').rowVersion).toBe(2);
+  expect(() => prefs.setProjectInstructions(oldId, 1, 'Stale', '')).toThrow();
+  await ok({ type: 'catalogFlags', projectId: oldId, pinned: true, archived: true });
+  const afterEdit = (await ok({ type: 'list' })).catalog![0];
+  expect(afterEdit).toMatchObject({ overview: 'Portable overview', updatedAt: expect.any(Number), pinned: true, archived: true });
+  const viewport = { x: 50, y: 5, zoom: 2 };
+  await ok({ type: 'saveViewState', projectId: oldId, viewState: { version: 1, viewport, workLocation: { view: 'canvas', viewport, focusInstanceId: null }, tool: 'select', resourcesOpen: true } });
+  expect((await ok({ type: 'list' })).catalog![0].updatedAt).toBe(afterEdit.updatedAt);
+  await ok({ type: 'close', projectId: oldId });
+  writeFileSync(join(oldRoot, 'New name.morpho'), 'unrelated file');
+  expect((await ok({ type: 'rename', projectId: oldId, name: 'New name' })).project).toMatchObject({ id: oldId, path: oldRoot, name: 'New name' });
+  expect((await ok({ type: 'list' })).opened).toHaveLength(0);
+  await service.shutdown(); service = new ProjectService(join(root, 'app'));
+  const moved = join(root, 'moved legacy'); renameSync(oldRoot, moved);
+  expect((await ok({ type: 'list' })).catalog![0]).toMatchObject({ id: oldId, name: 'New name', overview: 'Portable overview', availability: 'missing' });
+  expect((await ok({ type: 'relocate', projectId: oldId, path: moved })).project!.id).toBe(oldId);
+  expect((await ok({ type: 'list' })).catalog![0]).toMatchObject({ id: oldId, path: moved, pinned: true, archived: true });
+  expect(readFileSync(join(moved, 'New name.morpho'), 'utf8')).toBe('unrelated file');
+});
+
+it('P10: preflights conflicting layout items without creating a database or changing original files', async () => {
+  const materials = join(root, 'material layout'); mkdirSync(materials);
+  writeFileSync(join(materials, 'sources'), 'original source inventory');
+  expect(await service.request({ type: 'classify', path: materials })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  expect(await service.request({ type: 'initialize', path: materials, name: 'Materials' })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  expect(readdirSync(materials)).toEqual(['sources']);
+  expect(readFileSync(join(materials, 'sources'), 'utf8')).toBe('original source inventory');
+  rmSync(join(materials, 'sources')); mkdirSync(join(materials, 'sources'));
+  symlinkSync(projectPath, join(materials, 'generated'), 'junction');
+  expect(await service.request({ type: 'initialize', path: materials, name: 'Materials' })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  expect(existsSync(join(materials, '.morpho'))).toBe(false);
+});
+
+it('P10: persists distinct automatic and manual covers while keeping closed projects closed', async () => {
+  const action = create() as Extract<WorkspaceAction, { type: 'create' }>;
+  expect((await ok({ type: 'list' })).catalog![0].cover).toBeNull();
+  await batch([action, { type: 'place', instanceId: randomUUID(), objectId: action.objectId, geometry }]);
+  const automatic = (await ok({ type: 'list' })).catalog![0].cover!;
+  const original = (await ok({ type: 'cover', projectId: id, revision: automatic })).coverData!;
+  expect(await sharp(Buffer.from(original, 'base64')).metadata()).toMatchObject({ format: 'png', width: 512, height: 288 });
+  await ok({ type: 'close', projectId: id });
+  const source = join(root, 'cover.png');
+  await sharp({ create: { width: 200, height: 100, channels: 3, background: '#ec3a83' } }).png().toFile(source);
+  await ok({ type: 'setCover', projectId: id, source }); rmSync(source);
+  const manual = (await ok({ type: 'list' })).catalog![0];
+  expect(manual.manualCover).toBe(true);
+  expect((await ok({ type: 'cover', projectId: id, revision: manual.cover! })).coverData).not.toBe(original);
+  await service.shutdown(); service = new ProjectService(join(root, 'app'));
+  expect((await ok({ type: 'list' })).catalog![0].cover).toBe(manual.cover);
+  await ok({ type: 'setCover', projectId: id, source: null });
+  expect(await ok({ type: 'list' })).toMatchObject({ opened: [], catalog: [{ cover: automatic, manualCover: false }] });
+});
+
+it('P10: protects a closed project with a persisted paid receipt and permits removal when the provider confirmed failure', async () => {
+  const db = service.context(id).db, operation = randomUUID(), slot = randomUUID();
+  insertPlan(db, operation, id, { prompt: 'Offline recovery', refs: [], review: false,
+    parameters: { profileId: randomUUID(), ratio: '1:1', resolution: '1K', count: 1 } });
+  db.prepare('INSERT INTO image_slots(id,operationId,position) VALUES(?,?,0)').run(slot, operation);
+  db.prepare("INSERT INTO image_attempts(id,slotId,identity,taskId,remote,assetId,objectId,revisionId,instanceId) VALUES(?,?,'offline','old-task','submitted',?,?,?,?)")
+    .run(randomUUID(), slot, randomUUID(), randomUUID(), randomUUID(), randomUUID());
+  db.prepare("INSERT INTO image_attempts(id,slotId,identity,remote,assetId,objectId,revisionId,instanceId) VALUES(?,?,'offline','unknown',?,?,?,?)")
+    .run(randomUUID(), slot, randomUUID(), randomUUID(), randomUUID(), randomUUID());
+  await ok({ type: 'close', projectId: id });
+  const remove = { type: 'remove', projectId: id, expectedPath: projectPath, trash: false } as const;
+  expect(await service.request(remove)).toMatchObject({ ok: false, error: { message: expect.stringContaining('继续查询') } });
+  expect(await service.request({ ...remove, trash: true })).toMatchObject({ ok: false, error: { message: expect.stringContaining('继续查询') } });
+  const closed = new DatabaseSync(file()); closed.exec("UPDATE image_attempts SET remote='failed' WHERE taskId='old-task'"); closed.close();
+  await ok(remove);
+  expect(existsSync(file())).toBe(true);
+  expect((await ok({ type: 'list' })).catalog).toEqual([]);
 });
 it('V08/V10: COMMIT-time deferred FK failure rolls back all data and publishes nothing', async () => {
   const events: Change[] = []; service.subscribe(change => events.push(change));

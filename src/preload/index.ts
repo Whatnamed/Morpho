@@ -5,7 +5,7 @@ import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
 import { SkillRequest, SkillResult } from '../shared/skills';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { channels, ConnectionState, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
+import { channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
 import { Change, ProjectRequest, ProjectResult } from '../shared/projects';
 import { CredentialRequest, DiagnosticEvent, ModelRequest, ModelResult } from '../shared/model-config';
@@ -75,6 +75,19 @@ const api: DesktopApi = {
   getRuntime: async () => RuntimeInfo.parse(await ipcRenderer.invoke(channels.runtime, EmptyRequest.parse({}))),
   reconnect: async () => ConnectionState.parse(await ipcRenderer.invoke(channels.reconnect, EmptyRequest.parse({}))),
   project: async input => ProjectResult.parse(await ipcRenderer.invoke(channels.project, ProjectRequest.parse(input))),
+  desktopProject: async input => DesktopProjectValue.parse(await ipcRenderer.invoke(channels.desktopProject, DesktopProjectAction.parse(input))),
+  droppedProject: async file => {
+    const path = trustedDroppedPaths.get(file);
+    if (!path) throw new Error('请从系统拖入一个本地文件夹。');
+    trustedDroppedPaths.delete(file);
+    return z.string().parse(await ipcRenderer.invoke(channels.droppedProject, path));
+  },
+  takeProjectEntries: async () => z.array(ProjectResult).parse(await ipcRenderer.invoke(channels.takeEntries)),
+  onProjectEntry(listener) {
+    const receive = () => listener();
+    ipcRenderer.on(channels.entryPending, receive);
+    return () => { ipcRenderer.removeListener(channels.entryPending, receive); };
+  },
   chooseDirectory: async () => z.string().nullable().parse(await ipcRenderer.invoke(channels.directory, {})),
   model: async input => ModelResult.parse(await ipcRenderer.invoke(channels.model, ModelRequest.parse(input))),
   credential: async input => ModelResult.parse(await ipcRenderer.invoke(channels.credential, CredentialRequest.parse(input))),

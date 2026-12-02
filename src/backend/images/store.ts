@@ -1,6 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { ImageCard, ImagePlan } from '../../shared/images';
 
+export function imageRecoveryPending(db: DatabaseSync, id: string, recoverableOnly = false) {
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < 6) return false;
+  return !!db.prepare(
+    `SELECT 1 FROM image_attempts a JOIN image_slots s ON s.id=a.slotId
+    JOIN image_operations o ON o.id=s.operationId LEFT JOIN image_results r ON r.attemptId=a.id
+    WHERE o.projectId=? AND r.attemptId IS NULL AND a.remote!='failed'
+    AND (?=0 OR a.taskId IS NOT NULL OR (a.remote='succeeded' AND (a.locator IS NOT NULL OR a.digest IS NOT NULL))) LIMIT 1`
+  ).get(id, Number(recoverableOnly));
+}
+
 export function insertPlan(
   db: DatabaseSync,
   id: string,

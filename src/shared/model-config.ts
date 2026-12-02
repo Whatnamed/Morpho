@@ -117,12 +117,14 @@ export const CredentialSubmission = z.strictObject({
 });
 export const HostCapability = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('credential'), provider: Provider }),
-  z.strictObject({ type: z.literal('systemProxy'), url: z.url() })
+  z.strictObject({ type: z.literal('systemProxy'), url: z.url() }),
+  z.strictObject({ type: z.literal('trashProject'), path: z.string().min(1) })
 ]);
 export type HostCapability = z.infer<typeof HostCapability>;
 export const HostCapabilityResult = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('credential'), status: CredentialStatus, key: z.string().optional() }),
   z.strictObject({ kind: z.literal('proxy'), route: z.string() }),
+  z.strictObject({ kind: z.literal('trash'), error: z.string().optional() }),
   z.strictObject({ kind: z.literal('unavailable') })
 ]);
 export type HostCapabilityResult = z.infer<typeof HostCapabilityResult>;

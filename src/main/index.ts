@@ -8,18 +8,19 @@ import { SkillRequest } from '../shared/skills';
 import { z } from 'zod';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, net } from 'electron';
 import { lstatSync, statSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame } from './security';
-import { channels, ConnectionState, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
-import { Change, ProjectRequest } from '../shared/projects';
+import { channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
+import { Change, ProjectRequest, type ProjectResult } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult } from '../shared/model-config';
 import { Credentials } from './credentials';
 import { openCredentialWindow } from './credential-window';
 import { traceDirectory } from '../backend/models/debug-traces';
+import { defaultProjectLocation, entryArguments, registerProjectAssociation, safeTrashTarget, syncFolder } from './project-desktop';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'morpho-asset', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true
@@ -31,9 +32,14 @@ const credentials = new Credentials(dataDirectory, {
   encrypt: value => safeStorage.encryptString(value),
   decrypt: value => safeStorage.decryptString(value)
 });
-const backend = new Backend(async input => input.type === 'credential'
-  ? { kind: 'credential', ...credentials.resolve(input.provider) }
-  : { kind: 'proxy', route: await session.fromPartition('morpho-model-network').resolveProxy(input.url) });
+const backend = new Backend(async input => {
+  if (input.type === 'credential') return { kind: 'credential', ...credentials.resolve(input.provider) };
+  if (input.type === 'trashProject') {
+    try { await safeTrashTarget(input.path, dataDirectory); await shell.trashItem(input.path); return { kind: 'trash' }; }
+    catch (error) { return { kind: 'trash', error: '无法将项目移到系统回收站：' + String(error) }; }
+  }
+  return { kind: 'proxy', route: await session.fromPartition('morpho-model-network').resolveProxy(input.url) };
+});
 let window: BrowserWindow | undefined;
 let quitting = false;
 let preparingQuit = false;
@@ -64,10 +70,14 @@ const entry = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  const pendingEntries = entryArguments(process.argv.slice(app.isPackaged ? 1 : 2));
+  app.on('second-instance', (_event, commandLine) => {
     if (window?.isMinimized()) window.restore();
     window?.show();
     window?.focus();
+    const entries = entryArguments(commandLine.slice(app.isPackaged ? 1 : 2));
+    pendingEntries.push(...entries);
+    if (entries.length && window?.webContents.mainFrame.url === entry) window.webContents.send(channels.entryPending);
   });
   app.whenReady().then(async () => {
     const workbench = session.fromPartition('persist:morpho-workbench');
@@ -77,6 +87,14 @@ if (!app.requestSingleInstanceLock()) {
       if (assetStatus(request.url) === 400) return new Response(null, { status: 400 });
       if (!window || window.webContents.mainFrame.url !== entry) return new Response(null, {status:403});
       const url = new URL(request.url), [projectId, id, page] = url.pathname.slice(1).split('/');
+      if (url.hostname === 'cover') {
+        if (!z.uuid().safeParse(projectId).success) return new Response(null, { status: 403 });
+        const result = await backend.project({ type: 'cover', projectId, revision: id }).catch(() => null);
+        if (!result?.ok || !result.value.coverData) return new Response(null, { status: 404 });
+        return new Response(Uint8Array.from(Buffer.from(result.value.coverData, 'base64')), {
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }
+        });
+      }
       if (!z.uuid().safeParse(projectId).success || !z.uuid().safeParse(id).success) return new Response(null,{status:403});
       const result = await backend.asset({ type:'resolve',projectId,source:{kind:url.hostname.startsWith('file-') ? 'file' : url.hostname.startsWith('frozen-') ? 'frozen' : 'asset',id},variant:url.hostname.endsWith('page') ? 'page' : url.hostname.endsWith('thumb') ? 'thumb' : 'original',page:Number(page ?? 1) }).catch(() => null);
       if (!result?.ok || !result.value.path) return new Response(null,{status:403});
@@ -115,6 +133,37 @@ if (!app.requestSingleInstanceLock()) {
     const directories = new Set<string>();
     function trusted(event: Electron.IpcMainInvokeEvent) {
       if (!window || !isTrustedFrame(event.sender.id, window.webContents.id, event.senderFrame, entry)) throw new Error('Untrusted IPC sender');
+    }
+    let suggestedParent: Promise<string> | undefined;
+    const canRegisterAssociation = process.platform === 'win32' && app.isPackaged && !process.env.MORPHO_DATA_DIRECTORY;
+    async function projectLocation() {
+      const result = await backend.preferences({ type: 'getGlobal' });
+      if (!result.ok) throw new Error(result.error.message);
+      let defaultParent = result.value.projectParent;
+      if (!defaultParent) {
+        const suggested = await (suggestedParent ??= defaultProjectLocation(dataDirectory));
+        const saved = await backend.preferences({ type: 'setProjectParent', parent: suggested, onlyIfUnset: true });
+        if (!saved.ok) throw new Error(saved.error.message);
+        defaultParent = saved.value.projectParent ?? suggested;
+      }
+      return { parent: defaultParent, sampleCreated: result.value.sampleCreated, syncWarning: syncFolder(defaultParent), canRegisterAssociation };
+    }
+    async function ensureProjectParent(parent: string) {
+      const location = await projectLocation();
+      if (parent !== location.parent && !directories.has(parent)) throw new Error('Directory has not been selected or authorized');
+      if (parent === location.parent) await mkdir(parent, { recursive: true });
+      if (!(await lstat(parent)).isDirectory()) throw new Error('保存位置必须是真实目录。');
+    }
+    function successful(result: ProjectResult) {
+      if (!result.ok) throw new Error(result.error.message);
+      return result.value;
+    }
+    function remember(result: ProjectResult) {
+      if (result.ok) {
+        for (const item of result.value.catalog ?? []) directories.add(item.path);
+        if (result.value.project) directories.add(result.value.project.path);
+      }
+      return result;
     }
     function withStatus(config: ModelConfig): ModelResult {
       return { kind: 'settings', settings: { config, credentials: Object.fromEntries(
@@ -257,13 +306,86 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle(channels.project, async (event, input: unknown) => {
       trusted(event);
       const request = ProjectRequest.parse(input);
-      for (const field of ['parent', 'path', 'directory'] as const) if (field in request && !directories.has(request[field as keyof typeof request] as string)) throw new Error('Directory has not been selected or registered');
-      const result = await backend.project(request);
-      if (result.ok) {
-        for (const item of result.value.catalog ?? []) directories.add(item.path);
-        if (result.value.project) directories.add(result.value.project.path);
+      if (request.type === 'cover' || request.type === 'folder' || request.type === 'sample' || request.type === 'setCover' && request.source !== null) {
+        throw new Error('Use the dedicated host capability');
       }
-      return result;
+      for (const field of ['path', 'directory'] as const) if (field in request && !directories.has(request[field as keyof typeof request] as string)) throw new Error('Directory has not been selected or registered');
+      if (request.type === 'create') await ensureProjectParent(request.parent);
+      return remember(await backend.project(request));
+    });
+    ipcMain.handle(channels.desktopProject, async (event, input: unknown) => {
+      trusted(event);
+      const action = DesktopProjectAction.parse(input);
+      switch (action.type) {
+        case 'location': {
+          const { parent, syncWarning, canRegisterAssociation } = await projectLocation();
+          return { parent, syncWarning, canRegisterAssociation };
+        }
+        case 'chooseLocation': {
+          const selected = await dialog.showOpenDialog(window!, { properties: ['openDirectory', 'createDirectory'] });
+          if (selected.canceled || !selected.filePaths[0]) return { cancelled: true };
+          const parent = await realpath(selected.filePaths[0]);
+          if (!(await lstat(parent)).isDirectory()) throw new Error('请选择真实目录。');
+          const result = await backend.preferences({ type: 'setProjectParent', parent });
+          if (!result.ok) throw new Error(result.error.message);
+          directories.add(parent);
+          return { parent, syncWarning: syncFolder(parent), canRegisterAssociation };
+        }
+        case 'sample': {
+          const location = await projectLocation();
+          if (action.automatic && location.sampleCreated) return {};
+          await ensureProjectParent(location.parent);
+          successful(await backend.project({ type: 'sample', parent: location.parent, automatic: action.automatic }));
+          return {};
+        }
+        case 'chooseCover': {
+          const file = await dialog.showOpenDialog(window!, {
+            properties: ['openFile'],
+            filters: [{ name: '图像', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'] }]
+          });
+          if (file.canceled || !file.filePaths[0]) return { cancelled: true };
+          const result = successful(await backend.project({ type: 'setCover', projectId: action.projectId, source: file.filePaths[0] }));
+          if (result.catalogError) throw new Error(result.catalogError);
+          return {};
+        }
+        case 'copyPath':
+        case 'folder': {
+          const result = successful(await backend.project({ type: 'folder', projectId: action.projectId }));
+          if (action.type === 'copyPath') { clipboard.writeText(result.folder!); return {}; }
+          const error = await shell.openPath(result.folder!);
+          if (error) throw new Error('无法打开项目文件夹：' + error);
+          return {};
+        }
+        case 'association': {
+          if (!canRegisterAssociation) throw new Error('请在 Windows 的打包版 Morpho 中注册文件关联。');
+          const { response } = await dialog.showMessageBox(window!, { type: 'question', message: '将此 Morpho 注册为 .morpho 文件的可选应用？',
+            detail: process.execPath, buttons: ['取消', '注册并打开默认应用设置'], defaultId: 0, cancelId: 0, noLink: true });
+          if (response !== 1) return { cancelled: true };
+          await registerProjectAssociation(process.execPath);
+          await shell.openExternal('ms-settings:defaultapps?registeredAppUser=Morpho');
+          return {};
+        }
+      }
+    });
+    ipcMain.handle(channels.droppedProject, async (event, input: unknown) => {
+      trusted(event);
+      const path = z.string().min(1).parse(input);
+      if (!isAbsolute(path) || !(await lstat(path)).isDirectory()) throw new Error('请拖入真实的本地文件夹。');
+      const root = await realpath(path);
+      directories.add(root);
+      return root;
+    });
+    ipcMain.handle(channels.takeEntries, async event => {
+      trusted(event);
+      const results: ProjectResult[] = [];
+      for (const path of pendingEntries.splice(0)) {
+        if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+          results.push({ ok: false, error: { code: 'invalid', message: '找不到有效的 Morpho 入口文件：' + path } });
+        } else {
+          results.push(remember(await backend.project({ type: 'open', path })));
+        }
+      }
+      return results;
     });
     ipcMain.handle(channels.image,(event,input:unknown)=>{ trusted(event);return backend.image(ImageRequest.parse(input)); });
     ipcMain.handle(channels.session,(event,input:unknown) => {
@@ -272,6 +394,7 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle(channels.preferences, async (event, input: unknown) => {
       trusted(event);
       const request = PreferencesRequest.parse(input);
+      if (request.type === 'setProjectParent') throw new Error('Use the directory picker to set the project location');
       if (request.type !== 'openDebugTraces') return backend.preferences(request);
       const path = join(dataDirectory, traceDirectory);
       try {
@@ -344,7 +467,7 @@ if (!app.requestSingleInstanceLock()) {
       const { risks, discard } = await flushWindow();
       if (risks.length && window && !window.isDestroyed()) {
         const { response } = await dialog.showMessageBox(window, {
-          type: 'warning', title: '退出 Morpho', message: '以下项目有未保存的工作',
+          type: 'warning', title: '退出 Morpho', message: '以下项目有未保存的工作或活动会话',
           detail: risks.join('\n'), buttons: ['取消退出', '放弃未保存工作并退出'], defaultId: 0, cancelId: 0, noLink: true
         });
         if (response !== 1) return;

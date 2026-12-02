@@ -44,7 +44,9 @@ export const CanvasViewState = z.strictObject({
   viewport: Viewport,
   workLocation: WorkLocation,
   tool: z.enum(['select', 'hand']).default('select'),
-  resourcesOpen: z.boolean().default(false)
+  resourcesOpen: z.boolean().default(false),
+  aiOpen: z.boolean().optional(),
+  settingsOpen: z.boolean().optional()
 });
 export const CanvasAssetSummary = z.strictObject({
   id: Id,
@@ -134,13 +136,31 @@ export const FailedCommand = z.strictObject({ projectId: Id, command: WorkspaceC
 export type FailedCommand = z.infer<typeof FailedCommand>;
 export const CommandDiscards = z.array(z.strictObject({ projectId: Id, commands: z.array(WorkspaceCommand) }));
 export type CommandDiscards = z.infer<typeof CommandDiscards>;
-export const CatalogItem = z.strictObject({ id: Id, name: z.string(), path: z.string(), lastOpened: z.string(), availability: z.enum(['available', 'missing', 'unavailable']) });
+export const CatalogRecord = z.strictObject({
+  id: Id, name: z.string(), path: z.string(), lastOpened: z.string(),
+  overview: z.string().default(''), updatedAt: z.number().nullable().default(null),
+  pinned: z.boolean().default(false), archived: z.boolean().default(false),
+  cover: z.string().nullable().default(null), manualCover: z.boolean().default(false), recoveryPending: z.boolean().default(false),
+  example: z.boolean().default(false), presentationCached: z.boolean().default(false)
+});
+export const CatalogItem = CatalogRecord.extend({ availability: z.enum(['available', 'missing', 'unavailable']) });
+export const ProjectActivity = z.enum(['running', 'attention', 'idle']);
+export type ProjectActivity = z.infer<typeof ProjectActivity>;
 export const Change = z.strictObject({ projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id) });
 export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('list') }),
   z.strictObject({ type: z.literal('create'), parent: z.string().min(1), name: z.string().min(1).max(200) }),
   z.strictObject({ type: z.literal('open'), path: z.string().min(1), expectedId: Id.optional() }),
   z.strictObject({ type: z.literal('initialize'), path: z.string().min(1), name: z.string().min(1).max(200) }),
+  z.strictObject({ type: z.literal('classify'), path: z.string().min(1) }),
+  z.strictObject({ type: z.literal('rename'), projectId: Id, name: z.string().trim().min(1).max(200) }),
+  z.strictObject({ type: z.literal('catalogFlags'), projectId: Id, pinned: z.boolean().optional(), archived: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('remove'), projectId: Id, expectedPath: z.string().min(1), trash: z.boolean(), checkOnly: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('folder'), projectId: Id }),
+  z.strictObject({ type: z.literal('activity'), projectId: Id }),
+  z.strictObject({ type: z.literal('cover'), projectId: Id, revision: z.string().regex(/^[0-9a-f-]{36,55}$/) }),
+  z.strictObject({ type: z.literal('setCover'), projectId: Id, source: z.string().min(1).nullable() }),
+  z.strictObject({ type: z.literal('sample'), parent: z.string().min(1), automatic: z.boolean() }),
   z.strictObject({ type: z.literal('relocate'), path: z.string().min(1), projectId: Id }),
   z.strictObject({ type: z.literal('close'), projectId: Id, discard: z.array(WorkspaceCommand).optional() }),
   z.strictObject({ type: z.literal('workspace'), projectId: Id }),
@@ -156,7 +176,9 @@ export const ProjectValue = z.strictObject({
   project: ProjectInfo.optional(), opened: z.array(ProjectInfo).optional(), catalog: z.array(CatalogItem).optional(),
   catalogError: z.string().optional(), failedCommands: z.array(FailedCommand).optional(),
   workspace: Workspace.optional(), canvas: CanvasProjection.optional(), viewState: CanvasViewState.nullable().optional(),
-  revision: Revision.optional(), change: Change.optional(), undoToken: Id.optional(), exportPath: z.string().optional()
+  revision: Revision.optional(), change: Change.optional(), undoToken: Id.optional(), exportPath: z.string().optional(),
+  directoryKind: z.enum(['project', 'materials']).optional(), coverData: z.base64().optional(),
+  folder: z.string().optional(), activity: ProjectActivity.optional()
 });
 export const ProjectResult = z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), value: ProjectValue }),

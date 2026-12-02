@@ -20,7 +20,10 @@ const port = process.parentPort;
 if (!port) throw new Error('Backend entry requires Electron utilityProcess');
 let closing = false;
 let shutdownDiscards: CommandDiscards | undefined;
-const projects = new ProjectService(process.env.MORPHO_DATA_DIRECTORY);
+const projects = new ProjectService(process.env.MORPHO_DATA_DIRECTORY, async path => {
+  const result = await capability({ type: 'trashProject', path });
+  if (result.kind !== 'trash' || result.error) throw new ProjectError('storage', result.kind === 'trash' ? result.error! : '无法调用系统回收站。');
+});
 const assets = new AssetService(projects);
 const preferences = new AppPreferencesService(projects.dataDirectory, projects);
 const memory = new MemoryService(projects, (value) => send({ type: 'memoryEvent', value }));
@@ -34,7 +37,7 @@ function capability(input: HostCapability): Promise<HostCapabilityResult> {
     const timer = setTimeout(() => {
       pendingCapabilities.delete(id);
       resolve({ kind: 'unavailable' });
-    }, 5_000);
+    }, input.type === 'trashProject' ? 30_000 : 5_000);
     pendingCapabilities.set(id, value => { clearTimeout(timer); resolve(value); });
     send({ type: 'capability', id, input });
   });
@@ -71,28 +74,49 @@ async function pauseImages(connections: Project[]) {
   if (blocked.length) throw await imageCloseError(blocked);
 }
 function projectRequest(input: ProjectRequest) {
-  if(!['open','create','initialize','relocate','close'].includes(input.type))return projects.request(input);
+  if (input.type === 'activity') return activity(input.projectId);
+  if(!['open','create','initialize','relocate','close','remove'].includes(input.type))return projects.request(input);
   const run=lifecycle.then(async ()=>{
-    if(input.type==='close'){
-      await projects.settleRequests();
-      const p=projects.context(input.projectId);
-      agent.checkClose(p, input.discard);
-      await checkImages([p]);
-      try {
-        await pauseImages([p]);
-        const result = await agent.close(input.projectId, input.discard);
-        if (!result.ok) images.resume(p);
-        return result;
-      } catch (error) {
-        images.resume(p);
-        throw error;
+    if (input.type === 'close') return closeProject(input.projectId, input.discard);
+    if (input.type === 'remove') {
+      const p = projects.connections().find(p => p.info.id === input.projectId);
+      if (p && images.activity(p) === 'running') return closeFailure(new Error('项目正在处理图像，请先在原项目检查任务。'));
+      if (!input.checkOnly && p?.background) {
+        const check = await projects.request({ ...input, checkOnly: true });
+        if (!check.ok) return check;
+        const closed = await closeProject(input.projectId);
+        if (!closed.ok) return closed;
       }
+      return projects.request(input);
     }
+    const foreground = new Set(projects.connections().filter(p => !p.background).map(p => p.info.id));
     const result=await projects.request(input);
-    if(result.ok && result.value.project)images.resume(projects.context(result.value.project.id));
+    if (result.ok && result.value.project && !foreground.has(result.value.project.id)) images.resume(projects.context(result.value.project.id));
     return result;
   }).catch(closeFailure);
   lifecycle=run;return run;
+}
+async function closeProject(id: string, discard?: NonNullable<CommandDiscards[0]['commands']>) {
+  await projects.settleRequests();
+  const p = projects.context(id);
+  agent.checkClose(p, discard);
+  await checkImages([p]);
+  try {
+    await pauseImages([p]);
+    const result = await agent.close(id, discard);
+    if (!result.ok) images.resume(p);
+    return result;
+  } catch (error) {
+    images.resume(p);
+    throw error;
+  }
+}
+async function activity(projectId: string): Promise<ProjectResult> {
+  try {
+    const p = projects.context(projectId);
+    const result = await agent.request({ type: 'activity', projectId });
+    return { ok: true, value: { activity: result.kind === 'activity' && result.count ? 'running' : images.activity(p) } };
+  } catch (error) { return closeFailure(error); }
 }
 async function start() {
   if (process.argv.includes('--compatibility-probe')) probe = await runCompatibilityProbe();

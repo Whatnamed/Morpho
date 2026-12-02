@@ -18,6 +18,8 @@ export const AppPreferences = z.strictObject({
   version: z.literal(1),
   debugTraces: z.boolean().default(false),
   globalInstructions: InstructionText.default(''),
+  projectParent: z.string().min(1).optional(),
+  sampleCreated: z.boolean().optional(),
   skills: z.strictObject({
     mountedDirs: z.array(MountedSkillDir).max(32).default([]),
     states: z.record(z.string().min(1).max(300), SkillGlobalState).default({})
@@ -37,6 +39,7 @@ export type ProjectInstructions = z.infer<typeof ProjectInstructions>;
 
 export const PreferencesRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('getGlobal') }),
+  z.strictObject({ type: z.literal('setProjectParent'), parent: z.string().min(1), onlyIfUnset: z.boolean().optional() }),
   z.strictObject({ type: z.literal('setDebugTraces'), enabled: z.boolean() }),
   z.strictObject({ type: z.literal('openDebugTraces') }),
   z.strictObject({ type: z.literal('setGlobalInstructions'), instructions: InstructionText }),
@@ -59,6 +62,8 @@ export const PreferencesResult = z.discriminatedUnion('ok', [
       globalInstructions: InstructionText.optional(),
       debugTraces: z.boolean().optional(),
       debugTraceError: z.string().nullable().optional(),
+      projectParent: z.string().optional(),
+      sampleCreated: z.boolean().optional(),
       project: ProjectInstructions.optional()
     })
   }),

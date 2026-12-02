@@ -6,6 +6,7 @@ export function isTrustedFrame(
 
 export function assetStatus(raw: string): 400 | 403 {
   // Structural gate only; the backend checks the currently open project and source.
+  if (/^morpho-asset:\/\/cover\/[0-9a-f-]{36}\/[0-9a-f-]{36,55}$/.test(raw)) return 403;
   return /^morpho-asset:\/\/(thumb|original|page|file-original|file-thumb|file-page|frozen-original|frozen-thumb|frozen-page)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(?:\/[1-9][0-9]*)?$/.test(raw) ? 403 : 400;
 }
 

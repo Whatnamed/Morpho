@@ -5,7 +5,7 @@ import { PreferencesRequest, PreferencesResult } from './preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from './memory';
 import { SkillRequest, SkillResult } from './skills';
 import { z } from 'zod';
-import { Change, CommandDiscards, ProjectRequest, ProjectResult } from './projects';
+import { Change, CommandDiscards, Id, ProjectRequest, ProjectResult } from './projects';
 import { type CredentialRequest, DiagnosticEvent, HostCapability, HostCapabilityResult, ModelRequest, ModelResult } from './model-config';
 
 export const ConnectionState = z.strictObject({
@@ -67,11 +67,25 @@ export const PasteResult = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('text'), text: z.string() })
 ]);
 export type PasteResult = z.infer<typeof PasteResult>;
+export const DesktopProjectAction = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('location') }),
+  z.strictObject({ type: z.literal('chooseLocation') }),
+  z.strictObject({ type: z.literal('sample'), automatic: z.boolean() }),
+  z.strictObject({ type: z.literal('association') }),
+  z.strictObject({ type: z.literal('folder'), projectId: Id }),
+  z.strictObject({ type: z.literal('copyPath'), projectId: Id }),
+  z.strictObject({ type: z.literal('chooseCover'), projectId: Id })
+]);
+export const DesktopProjectValue = z.strictObject({ parent: z.string().optional(), syncWarning: z.boolean().optional(), canRegisterAssociation: z.boolean().optional(), cancelled: z.boolean().optional() });
+export type DesktopProjectAction = z.infer<typeof DesktopProjectAction>;
+export type DesktopProjectValue = z.infer<typeof DesktopProjectValue>;
 export const channels = {
   asset: 'asset:request', importFiles: 'asset:import-files', importDropped: 'asset:import-dropped',
   pasteClipboard: 'asset:paste-clipboard', openExternal: 'shell:open-external',
   state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
   project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory',
+  desktopProject: 'project:desktop-action', droppedProject: 'project:dropped-directory',
+  entryPending: 'project:entry-pending', takeEntries: 'project:take-entries',
   flush: 'app:flush', flushed: 'app:flushed',
   image:'image:request', imageEvent:'image:event',
   session: 'session:request', sessionEvent: 'session:event',
@@ -102,6 +116,10 @@ export interface DesktopApi {
   reconnect(): Promise<ConnectionState>;
   onState(listener: (state: ConnectionState) => void): () => void;
   project(request: ProjectRequest): Promise<ProjectResult>;
+  desktopProject(request: DesktopProjectAction): Promise<DesktopProjectValue>;
+  droppedProject(file: File): Promise<string>;
+  takeProjectEntries(): Promise<ProjectResult[]>;
+  onProjectEntry(listener: () => void): () => void;
   chooseDirectory(): Promise<string | null>;
   onProjectChange(listener: (change: Change) => void): () => void;
   model(request: ModelRequest): Promise<ModelResult>;

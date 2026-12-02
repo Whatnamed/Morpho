@@ -1,17 +1,23 @@
 import { recover } from '../agent/store';
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, fsyncSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, parse, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { z } from 'zod';
-import { ProjectRequest, ProjectResult, WorkspaceCommand, type ProjectInfo, type CatalogItem, type Change, type ProjectValue, type FailedCommand } from '../../shared/projects';
-import { applicationId, check, consistentBackup, initialSchema, fileSchema, workbenchSchema, sessionSchema, contextMemorySchema, imageSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
+import { CatalogRecord, ProjectRequest, ProjectResult, WorkspaceCommand, type ProjectInfo, type CatalogItem, type Change, type ProjectValue, type FailedCommand } from '../../shared/projects';
+import { applicationId, check, consistentBackup, initialSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath } from '../storage/project-paths';
+import { writeAtomicJson } from '../config/atomic-json';
+import { AppPreferencesService } from '../config/app-preferences';
+import { imageRecoveryPending } from '../images/store';
+import { manualCover, presentation, refreshPreview } from './presentation';
+import { createCanvas } from '@napi-rs/canvas';
 
 type OpenProject = { background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: Map<string, string> };
-const Catalog = z.array(z.strictObject({ id: z.uuid(), name: z.string(), path: z.string(), lastOpened: z.string() }));
+const Catalog = z.array(CatalogRecord);
+type Record = z.infer<typeof CatalogRecord>;
 const Entry = z.strictObject({ format: z.literal('morpho-project'), version: z.literal(1) });
 function safeName(name: string) {
   if (!name.trim() || /[<>:"/\\|?*\u0000-\u001f]/.test(name) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name) || name === '.' || name === '..') throw new ProjectError('invalid', 'Invalid project name');
@@ -22,7 +28,7 @@ export class ProjectService {
   private listeners = new Set<(change: Change) => void>();
   private tail: Promise<unknown> = Promise.resolve();
   private stopped = false;
-  constructor(readonly dataDirectory = join(homedir(), '.morpho')) {}
+  constructor(readonly dataDirectory = join(homedir(), '.morpho'), private trashDirectory?: (root: string) => Promise<void>) {}
   subscribe(listener: (change: Change) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   request(raw: ProjectRequest): Promise<ProjectResult> {
     const run = this.tail.then(async (): Promise<ProjectResult> => {
@@ -33,7 +39,7 @@ export class ProjectService {
         return ProjectResult.parse({ ok: true, value: await this.dispatch(request) });
       } catch (error) {
         const failure = error instanceof ProjectError ? error : error instanceof z.ZodError ? new ProjectError('invalid', error.message) : new ProjectError('storage', error instanceof Error ? error.message : String(error));
-        if (failure.code === 'storage' && request && 'projectId' in request) {
+        if (failure.code === 'storage' && request && (request.type === 'command' || request.type === 'saveViewState')) {
           const project = this.opened.get(request.projectId);
           if (project) {
             project.info.saveError = failure.message;
@@ -53,108 +59,170 @@ export class ProjectService {
       throw new ProjectError('storage', `无法读取项目目录（projects.json）：${String(error)}`);
     }
   }
-  private register(info: ProjectInfo) {
-    const records = this.catalog().filter(item => item.id !== info.id);
-    records.push({ id: info.id, name: info.name, path: info.path, lastOpened: new Date().toISOString() });
-    mkdirSync(this.dataDirectory, { recursive: true });
-    const temporary = join(this.dataDirectory, `projects-${randomUUID()}.tmp`);
-    const fd = openSync(temporary, 'wx');
-    try { writeFileSync(fd, JSON.stringify(records, null, 2)); fsyncSync(fd); } finally { closeSync(fd); }
-    renameSync(temporary, join(this.dataDirectory, 'projects.json'));
+  private saveCatalog(records: Record[]) { writeAtomicJson(join(this.dataDirectory, 'projects.json'), records); }
+  private display(record: Record, project: Pick<OpenProject, 'info' | 'db'>): Record {
+    return { ...record, name: project.info.name, path: project.info.path, ...presentation(project.db, project.info.id) };
+  }
+  private register(info: ProjectInfo, db: DatabaseSync, example?: boolean) {
+    const records = this.catalog();
+    const previous = records.find(item => item.id === info.id);
+    const item = CatalogRecord.parse({ ...previous, id: info.id, name: info.name, path: info.path,
+      example: example ?? previous?.example, lastOpened: example ? previous?.lastOpened ?? '' : new Date().toISOString() });
+    this.saveCatalog([...records.filter(record => record.id !== info.id), this.display(item, { info, db })]);
   }
   private foreground() { return this.connections().filter(p => !p.background).map(p => ({ ...p.info })); }
-  private list(): ProjectValue {
+  private async list(): Promise<ProjectValue> {
     const opened = this.foreground();
     let records;
     try { records = this.catalog(); }
     catch (error) { if (!(error instanceof ProjectError)) throw error; return { opened, catalogError: error.message }; }
-    const catalog: CatalogItem[] = records.map(item => {
+    const current = await Promise.all(records.map(async item => {
+      const p = this.opened.get(item.id);
+      if (!p || key(p.info.path) !== key(item.path)) return item.presentationCached ? item : this.readUncachedPresentation(item);
+      await this.preview(p);
+      return this.display(item, p);
+    }));
+    let catalogError: string | undefined;
+    if (JSON.stringify(records) !== JSON.stringify(current)) {
+      try { this.saveCatalog(current); } catch (error) { catalogError = `无法保存项目列表：${String(error)}`; }
+    }
+    const catalog: CatalogItem[] = current.map(item => {
       let availability: CatalogItem['availability'];
       try { availability = statSync(item.path).isDirectory() ? 'available' : 'missing'; }
       catch (error) { availability = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unavailable'; }
       return { ...item, availability };
     });
-    return { opened, catalog };
+    return { opened, catalog, catalogError };
+  }
+  private readUncachedPresentation(item: Record) {
+    try {
+      const file = projectDatabase(item.path);
+      const { name, version } = this.inspect(file, item.id, false);
+      const db = new DatabaseSync(file, { readOnly: true });
+      try { return { ...item, name, ...presentation(db, item.id, version) }; }
+      finally { db.close(); }
+    } catch { return item; }
+  }
+  private isEntry(path: string) {
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.size > 1024) return false;
+    try { return Entry.safeParse(JSON.parse(readFileSync(path, 'utf8'))).success; } catch { return false; }
   }
   private entry(root: string, name: string) {
-    const path = projectPath(root, `${safeName(name)}.morpho`);
-    if (existsSync(path)) {
-      try { Entry.parse(JSON.parse(readFileSync(path, 'utf8'))); }
-      catch { throw new ProjectError('invalid', 'Project entry is occupied by non-Morpho data'); }
-    } else writeFileSync(path, JSON.stringify({ format: 'morpho-project', version: 1 }), { flag: 'wx' });
+    let stem: string;
+    try { stem = safeName(name); } catch { stem = basename(root) || 'Morpho Project'; }
+    const path = join(root, `${stem}.morpho`);
+    if (this.isEntry(path)) return;
+    if (readdirSync(root).some(file => file.toLowerCase().endsWith('.morpho') && this.isEntry(join(root, file)))) return;
+    if (lstatSync(path, { throwIfNoEntry: false })) throw new ProjectError('invalid', '项目入口已被非 Morpho 数据占用。');
+    writeFileSync(path, JSON.stringify({ format: 'morpho-project', version: 1 }), { flag: 'wx' });
   }
   resolveEntry(path: string) {
     const real = realpathSync(path);
     if (statSync(real).isDirectory()) return real;
-    if (!real.toLowerCase().endsWith('.morpho')) throw new ProjectError('invalid', 'Not a project entry');
-    Entry.parse(JSON.parse(readFileSync(real, 'utf8')));
+    if (!real.toLowerCase().endsWith('.morpho') || !this.isEntry(path)) throw new ProjectError('invalid', '文件不是有效的 Morpho 项目入口。');
     return dirname(real);
   }
-  private initialize(root: string, name: string) {
-    safeName(name);
-    const internal = projectPath(root, '.morpho');
-    if (existsSync(internal)) throw new ProjectError('invalid', 'Existing .morpho data is preserved; initialization refused');
-    const entry = join(root, `${name}.morpho`);
-    if (existsSync(entry)) throw new ProjectError('invalid', 'Project entry already exists');
-    mkdirSync(internal);
-    const db = new DatabaseSync(projectDatabase(root));
-    try {
-      db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
-      transaction(db, () => {
-        db.exec(initialSchema + fileSchema + workbenchSchema + sessionSchema + contextMemorySchema + imageSchema);
-        db.prepare('INSERT INTO project VALUES (?,?)').run(randomUUID(), name);
-        db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=${schemaVersion}`);
-      });
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    } finally { db.close(); }
-    for (const directory of ['sources', 'generated', 'deliverables']) mkdirSync(join(root, directory), { recursive: true });
-    this.entry(root, name);
+  private layout(root: string, name?: string) {
+    if (key(realpathSync(root)) !== key(root)) throw new ProjectError('invalid', '项目目录已重定向。');
+    if (lstatSync(join(root, '.morpho'), { throwIfNoEntry: false })) throw new ProjectError('invalid', '目录已有 .morpho 数据，已保留原数据。');
+    if (name && lstatSync(join(root, `${safeName(name)}.morpho`), { throwIfNoEntry: false })) throw new ProjectError('invalid', '项目入口已被占用。');
+    return ['sources', 'generated', 'deliverables'].map(directory => {
+      const path = join(root, directory), info = lstatSync(path, { throwIfNoEntry: false });
+      if (info && !info.isDirectory()) throw new ProjectError('invalid', `「${directory}」应为真实目录，当前路径已被占用。`);
+      return { path, exists: !!info };
+    });
   }
-  private async open(path: string, expectedId?: string, background=false): Promise<ProjectInfo> {
-    const catalog = this.catalog();
-    const root = this.resolveEntry(path);
-    const file = projectDatabase(root);
-    for (const project of this.opened.values()) if (key(project.info.path) === key(root)) {
-      this.get(project.info.id);
-      if (expectedId && expectedId !== project.info.id) throw new ProjectError('identity', 'Relocated project identity does not match');
-      if (!background) { this.register(project.info); project.background=false; } return { ...project.info };
+  private initialize(root: string, name: string) {
+    const layout = this.layout(root, name), created: string[] = [];
+    const internal = join(root, '.morpho'), staged = join(internal, `${randomUUID()}.sqlite`), target = join(internal, 'project.sqlite');
+    let published = false;
+    try {
+      for (const { path, exists } of [...layout, { path: internal, exists: false }]) {
+        if (!exists) { mkdirSync(path); created.push(path); }
+      }
+      const db = new DatabaseSync(staged);
+      try {
+        db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
+        transaction(db, () => {
+          db.exec(initialSchema + projectMigrations.map(m => m.sql).join(''));
+          db.prepare('INSERT INTO project VALUES (?,?)').run(randomUUID(), name);
+          db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=${schemaVersion}`);
+        });
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      } finally { db.close(); }
+      // Publish without replacing an independently created database.
+      copyFileSync(staged, target, constants.COPYFILE_EXCL);
+      published = true;
+      unlinkSync(staged);
+      this.entry(root, name);
+    } catch (error) {
+      if (created.includes(internal)) {
+        for (const file of [staged, staged + '-wal', staged + '-shm', ...(published ? [target] : [])]) {
+          try { unlinkSync(file); } catch { /* Only remove files created by this initialization. */ }
+        }
+      }
+      for (const directory of created.reverse()) { try { rmdirSync(directory); } catch { /* Preserve any other content. */ } }
+      throw error;
     }
+  }
+  private inspect(file: string, expectedId?: string, integrity = true) {
     if (!existsSync(file)) throw new ProjectError('not-project', 'No project database; initialize this directory explicitly');
     let inspection: DatabaseSync | undefined;
     try {
       inspection = new DatabaseSync(file, { readOnly: true });
-      check(inspection);
+      if (integrity) check(inspection);
       if (Number(inspection.prepare('PRAGMA application_id').get()!.application_id) !== applicationId) throw new ProjectError('corrupt', 'Database is not a Morpho project');
       const version = Number(inspection.prepare('PRAGMA user_version').get()!.user_version);
       if (version > schemaVersion) throw new ProjectError('newer-schema', `Schema ${version} is newer than supported ${schemaVersion}; write refused`);
       if (version < 1) throw new ProjectError('corrupt', `Unsupported project schema ${version}`);
-      if (expectedId && inspection.prepare('SELECT id FROM project').get()?.id !== expectedId) throw new ProjectError('identity', 'Project identity does not match the registered project');
+      const rows = inspection.prepare('SELECT id,name FROM project LIMIT 2').all();
+      if (rows.length !== 1) throw new ProjectError('corrupt', 'Project identity is invalid');
+      const id = z.uuid().parse(rows[0].id), name = z.string().parse(rows[0].name);
+      if (expectedId && id !== expectedId) throw new ProjectError('identity', 'Project identity does not match the registered project');
+      return { id, name, version };
     } catch (error) { if (error instanceof ProjectError) throw error; throw new ProjectError('corrupt', String(error)); }
     finally { inspection?.close(); }
+  }
+  private async writable(root: string, file: string) {
     const db = new DatabaseSync(file);
     try {
       db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
       if (db.prepare('PRAGMA journal_mode').get()!.journal_mode !== 'wal' || db.prepare('PRAGMA synchronous').get()!.synchronous !== 2 || db.prepare('PRAGMA foreign_keys').get()!.foreign_keys !== 1) throw new ProjectError('storage', 'SQLite durability settings were not applied');
-      const row = db.prepare('SELECT * FROM project').all();
-      if (row.length !== 1) throw new ProjectError('corrupt', 'Project identity is invalid');
-      const id = z.uuid().parse(row[0].id), name = z.string().parse(row[0].name);
-      if (expectedId && expectedId !== id) throw new ProjectError('identity', 'Relocated project identity does not match');
-      const registered=catalog.find(item=>item.id===id);
-      if(registered && key(root)!==key(registered.path) && existsSync(registered.path)) {
-        let original:DatabaseSync|undefined;
-        try {original=new DatabaseSync(projectDatabase(registered.path),{readOnly:true});}
-        catch { /* A replaced directory may no longer contain this project. */ }
-        if(original)try {
-          if(original.prepare('SELECT id FROM project').get()?.id===id)throw new ProjectError('identity','另一个已登记目录保有同一项目身份。');
-        } finally {original.close();}
-      }
-      if (this.opened.has(id)) throw new ProjectError('identity', 'Same projectId is already open in another directory');
       await migrate(db, projectMigrations, projectPath(root, `.morpho/pre-upgrade-${randomUUID()}.sqlite`));
       if (Number(db.prepare('PRAGMA user_version').get()!.user_version) !== schemaVersion) throw new ProjectError('corrupt', 'No supported migration to current schema');
+      return db;
+    } catch (error) { db.close(); throw error; }
+  }
+  private async open(path: string, expectedId?: string, background=false): Promise<ProjectInfo> {
+    let catalog: Record[] | undefined;
+    try { catalog = this.catalog(); }
+    catch (error) { if (!(error instanceof ProjectError) || background) throw error; }
+    const root = this.resolveEntry(path), file = projectDatabase(root);
+    for (const project of this.opened.values()) if (key(project.info.path) === key(root)) {
+      this.get(project.info.id);
+      if (expectedId && expectedId !== project.info.id) throw new ProjectError('identity', 'Relocated project identity does not match');
+      if (!background) { if (catalog) this.register(project.info, project.db); project.background=false; }
+      return { ...project.info };
+    }
+    const { id, name } = this.inspect(file, expectedId);
+    if (this.opened.has(id)) throw new ProjectError('identity', 'Same projectId is already open in another directory');
+    const registered = catalog?.find(item => item.id === id);
+    if (registered && key(root) !== key(registered.path) && existsSync(registered.path)) {
+      let original: DatabaseSync | undefined;
+      try { original = new DatabaseSync(projectDatabase(registered.path), { readOnly: true }); }
+      catch { /* A replaced directory may no longer contain this project. */ }
+      if (original) try {
+        if (original.prepare('SELECT id FROM project').get()?.id === id) throw new ProjectError('identity', '另一个已登记目录保有同一项目身份。');
+      } finally { original.close(); }
+    }
+    const db = await this.writable(root, file);
+    try {
+      if (db.prepare('SELECT id FROM project').get()?.id !== id) throw new ProjectError('identity', '打开时项目身份已变化。');
       recover(db);
       const info: ProjectInfo = { id, name, path: root, schemaVersion, saveError: null };
       this.entry(root, name);
-      if (!background) this.register(info);
+      if (!background && catalog) this.register(info, db);
       const workspace = new WorkspaceService(db, id, root);
       const unsubscribe = workspace.subscribe(change => { for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error(error); } } });
       this.opened.set(id, { background,imageRescue:new Map(),info, file, db, workspace, unsubscribe, sessionRescue: new Map(), memoryRescue: [], failures: new Map() });
@@ -170,10 +238,7 @@ export class ProjectService {
         const db=new DatabaseSync(file,{readOnly:true});
         let pending=false;
         try {
-          pending=db.prepare('PRAGMA user_version').get()?.user_version===schemaVersion &&
-            !!db.prepare(`SELECT 1 FROM image_attempts a JOIN image_slots s ON s.id=a.slotId
-              JOIN image_operations o ON o.id=s.operationId LEFT JOIN image_results r ON r.attemptId=a.id
-              WHERE o.projectId=? AND r.attemptId IS NULL AND a.remote!='failed' LIMIT 1`).get(item.id);
+          pending=imageRecoveryPending(db, item.id);
         } finally { db.close(); }
         if(pending) await this.open(item.path,item.id,true);
       } catch { /* Missing or inaccessible catalog projects can recover on explicit reopen. */ }
@@ -186,6 +251,66 @@ export class ProjectService {
     p.info.saveError = message;
   }
   context(id: string) { return this.get(id); }
+  private record(id: string) {
+    const item = this.catalog().find(record => record.id === id);
+    if (!item) throw new ProjectError('identity', '项目尚未登记。');
+    return item;
+  }
+  private preview(p: Pick<OpenProject, 'info' | 'workspace' | 'db'>) {
+    return refreshPreview(p.db, p.workspace, p.info.path).catch(error => console.error('项目预览未能更新：', error));
+  }
+  private async updateClosedOrOpen(id: string, edit: (p: Pick<OpenProject, 'info' | 'db' | 'workspace'>) => Promise<void>) {
+    const active = this.opened.get(id);
+    const item = active ? undefined : this.record(id);
+    const root = active?.info.path ?? item!.path;
+    const file = projectDatabase(root);
+    const update = async (p: Pick<OpenProject, 'info' | 'db' | 'workspace'>) => {
+      await edit(p);
+      try {
+        const records = this.catalog();
+        const next = records.map(r => r.id === id ? this.display(r, p) : r);
+        if (JSON.stringify(next) !== JSON.stringify(records)) this.saveCatalog(next);
+        return { project: { ...p.info } };
+      } catch (error) {
+        return { project: { ...p.info }, catalogError: `项目已保存，列表未能更新：${String(error)}` };
+      }
+    };
+    if (active) { this.get(id); return update(active); }
+    const { name } = this.inspect(file, id);
+    const db = await this.writable(root, file);
+    const workspace = new WorkspaceService(db, id, root);
+    try {
+      if (db.prepare('SELECT id FROM project').get()?.id !== id) throw new ProjectError('identity', '项目身份已变化。');
+      return await update({ db, workspace, info: { id, name, path: root, schemaVersion, saveError: null } });
+    } finally { workspace.close(); db.close(); }
+  }
+  private async remove(id: string, expectedPath: string, trash: boolean, checkOnly?: boolean) {
+    const records = this.catalog(), item = records.find(record => record.id === id);
+    if (!item || key(item.path) !== key(expectedPath)) throw new ProjectError('identity', '列表路径已变化，请重新确认。');
+    const recovery = () => { throw new ProjectError('invalid', '项目仍有未决付费图像。请打开原项目继续查询、恢复保存或抢救，再处理列表或目录。'); };
+    const active = this.opened.get(id);
+    if (active) {
+      if (active.imageRescue.size || imageRecoveryPending(active.db, id, true)) recovery();
+      if (!checkOnly) throw new ProjectError('invalid', '请先安全关闭项目。');
+    }
+    const root = item.path, stat = lstatSync(root, { throwIfNoEntry: false });
+    if (stat) {
+      if (!stat.isDirectory() || key(realpathSync(root)) !== key(root)) throw new ProjectError('identity', '项目路径已重定向，请重新定位。');
+      const file = projectDatabase(root);
+      this.inspect(file, id);
+      const db = new DatabaseSync(file, { readOnly: true });
+      try { if (imageRecoveryPending(db, id, true)) recovery(); } finally { db.close(); }
+    } else if (item.recoveryPending) recovery();
+    if (trash && (!stat || !this.trashDirectory || key(parse(root).root) === key(root))) throw new ProjectError('invalid', '此目录无法移到系统回收站。');
+    if (checkOnly) return {};
+    if (trash && this.trashDirectory) await this.trashDirectory(root);
+    try { this.saveCatalog(records.filter(record => record.id !== id)); }
+    catch (error) {
+      if (trash) throw new ProjectError('storage', `项目目录已移到系统回收站，列表记录未能移除。可刷新后再次从列表移除。${String(error)}`);
+      throw error;
+    }
+    return {};
+  }
   private get(id: string) {
     const project = this.opened.get(id); if (!project) throw new ProjectError('closed', 'Project is not open');
     if (key(projectDatabase(project.info.path)) !== key(project.file)) throw new ProjectError('invalid', 'Project database path has changed');
@@ -210,10 +335,61 @@ export class ProjectService {
       throw new ProjectError('storage', `项目「${p.info.name}」仍有读取者，请稍后重试。`);
     }
   }
-  private close(id: string) {
+  private async close(id: string) {
     const p = this.get(id);
+    try {
+      const records = this.catalog();
+      if (records.some(r => r.id === id)) {
+        await this.preview(p);
+        const next = records.map(r => r.id === id ? this.display(r, p) : r);
+        if (JSON.stringify(next) !== JSON.stringify(records)) this.saveCatalog(next);
+      }
+    } catch (error) { console.error('关闭项目时未能更新列表展示信息：', error); }
     this.checkpoint(p);
     p.db.close(); p.workspace.close(); p.unsubscribe(); this.opened.delete(id);
+  }
+  private async sample(parent: string, automatic: boolean) {
+    const preferences = new AppPreferencesService(this.dataDirectory);
+    if (automatic && preferences.readGlobal().sampleCreated) return {};
+    const registered = this.catalog();
+    const rememberSample = () => preferences.updateGlobal(current => ({ ...current, sampleCreated: true }));
+    if (automatic && registered.some(item => item.example)) { rememberSample(); return {}; }
+    const directory = realpathSync(parent);
+    const title = '示例 · 便携工作灯';
+    let name = title, suffix = 2;
+    while (lstatSync(join(directory, name), { throwIfNoEntry: false })) name = `${title} ${suffix++}`;
+    const root = join(directory, name);
+    mkdirSync(root);
+    try { this.initialize(root, name); }
+    catch (error) { try { rmdirSync(root); } catch { /* Preserve existing content. */ } throw error; }
+    const file = projectDatabase(root), { id } = this.inspect(file);
+    const db = await this.writable(root, file), workspace = new WorkspaceService(db, id, root);
+    try {
+      const canvas = createCanvas(440, 290), ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#e8ece7'; ctx.fillRect(0, 0, 440, 290);
+      ctx.strokeStyle = '#293f3c'; ctx.lineWidth = 12; ctx.lineCap = 'round'; ctx.beginPath();
+      ctx.moveTo(130, 240); ctx.lineTo(295, 240); ctx.moveTo(210, 233); ctx.lineTo(255, 99); ctx.lineTo(185, 71); ctx.stroke();
+      ctx.fillStyle = '#3f625c'; ctx.fillRect(131, 51, 128, 28);
+      ctx.fillStyle = '#fff2bb'; ctx.fillRect(140, 78, 108, 9);
+      const bytes = canvas.toBuffer('image/png'), path = 'sources/work-lamp-concept.png', assetId = randomUUID();
+      writeFileSync(join(root, path), bytes, { flag: 'wx' });
+      const imageId = randomUUID(), topicId = randomUUID();
+      workspace.execute({ type: 'batch', actions: [
+        { type: 'asset', asset: { id: assetId, path, ownership: 'user_file', mime: 'image/png', bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } },
+        { type: 'create', kind: 'image', objectId: imageId, revisionId: randomUUID(), assets: [{ assetId, role: 'original' }],
+          content: { version: 1, title: '可折叠工作灯 · 侧视草图', text: '' }, inputs: [] },
+        { type: 'place', objectId: imageId, instanceId: randomUUID(), geometry: { x: 50, y: 50, width: 440, height: 290, order: 0 } },
+        { type: 'create', kind: 'topic', objectId: topicId, revisionId: randomUUID(), assets: [], inputs: [], content: {
+          version: 1, title: '便携工作灯 · 设计约束', text: '面向需要在现场检修的用户。下一轮比较折叠铰链和柔性灯臂，记录单手调节、夹持稳定性与阴影范围。'
+        } },
+        { type: 'place', objectId: topicId, instanceId: randomUUID(), geometry: { x: 530, y: 70, width: 264, height: 165, order: 1 } }
+      ] });
+      const info = { id, name, path: root, schemaVersion, saveError: null };
+      await this.preview({ info, db, workspace });
+      this.register(info, db, true);
+      rememberSample();
+      return {};
+    } finally { workspace.close(); db.close(); }
   }
   private async dispatch(request: ProjectRequest): Promise<ProjectValue> {
     switch (request.type) {
@@ -221,17 +397,75 @@ export class ProjectService {
       case 'create': {
         this.catalog();
         const root = resolve(realpathSync(request.parent), safeName(request.name));
-        mkdirSync(root); this.initialize(root, request.name); return { project: await this.open(root) };
+        try { mkdirSync(root); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new ProjectError('invalid', '保存位置已存在同名文件或文件夹，请更改名称或保存位置。');
+          throw error;
+        }
+        try { this.initialize(root, request.name); }
+        catch (error) { try { rmdirSync(root); } catch { /* Preserve any other content. */ } throw error; }
+        return { project: await this.open(root) };
       }
       case 'initialize': { this.catalog(); const root = realpathSync(request.path); this.initialize(root, request.name); return { project: await this.open(root) }; }
       case 'open': return { project: await this.open(request.path, request.expectedId) };
+      case 'classify': {
+        const root = realpathSync(request.path);
+        if (!statSync(root).isDirectory()) throw new ProjectError('invalid', '请选择项目或素材文件夹。');
+        if (lstatSync(join(root, '.morpho'), { throwIfNoEntry: false })) {
+          this.inspect(projectDatabase(root));
+          return { directoryKind: 'project' };
+        }
+        this.layout(root);
+        return { directoryKind: 'materials' };
+      }
+      case 'rename': return this.updateClosedOrOpen(request.projectId, async p => {
+        const { name } = request;
+        if (name === p.info.name) return;
+        this.entry(p.info.path, p.info.name);
+        transaction(p.db, () => { p.db.prepare('UPDATE project SET name=? WHERE id=?').run(name, request.projectId); });
+        p.info.name = name;
+      });
+      case 'catalogFlags': {
+        const { projectId, archived, pinned } = request;
+        this.record(projectId);
+        this.saveCatalog(this.catalog().map(item => item.id === projectId ? { ...item, pinned: pinned ?? item.pinned, archived: archived ?? item.archived } : item));
+        return {};
+      }
+      case 'folder': {
+        const p = this.opened.get(request.projectId), path = p?.info.path ?? this.record(request.projectId).path;
+        this.inspect(projectDatabase(path), request.projectId, false);
+        return { folder: path };
+      }
+      case 'remove': return this.remove(request.projectId, request.expectedPath, request.trash, request.checkOnly);
+      case 'sample': return this.sample(request.parent, request.automatic);
+      case 'setCover': return this.updateClosedOrOpen(request.projectId, async p => {
+        const bytes = request.source === null ? null : await manualCover(request.source);
+        transaction(p.db, () => {
+          if (bytes) p.db.prepare("INSERT INTO project_covers VALUES ('manual',?,?) ON CONFLICT(kind) DO UPDATE SET revision=excluded.revision,data=excluded.data").run(randomUUID(), bytes);
+          else if (!p.db.prepare("DELETE FROM project_covers WHERE kind='manual'").run().changes) return;
+          p.db.prepare('UPDATE project_presentation SET updatedAt=max(coalesce(updatedAt,0),?)').run(Date.now());
+        });
+        if (!bytes) await this.preview(p);
+      });
+      case 'cover': {
+        const item = this.record(request.projectId);
+        const file = projectDatabase(item.path);
+        if (this.inspect(file, item.id, false).version < 7) return {};
+        const db = this.opened.get(item.id)?.db ?? new DatabaseSync(file, { readOnly: true });
+        try {
+          const row = db.prepare('SELECT data FROM project_covers WHERE revision=?').get(request.revision);
+          if (row?.data instanceof Uint8Array && row.data.length <= 1024 * 1024) return { coverData: Buffer.from(row.data).toString('base64') };
+          return {};
+        } finally { if (db !== this.opened.get(item.id)?.db) db.close(); }
+      }
+      case 'activity': return { activity: 'idle' };
       case 'relocate': {
         if (!this.catalog().some(p => p.id === request.projectId)) throw new ProjectError('identity', 'Unknown catalog identity');
         return { project: await this.open(request.path, request.projectId) };
       }
       case 'close': {
         this.checkFailedCommands(this.get(request.projectId), request.discard);
-        this.close(request.projectId);
+        await this.close(request.projectId);
         return { opened: this.foreground() };
       }
       case 'workspace': { const p = this.get(request.projectId); return { project: { ...p.info }, workspace: p.workspace.state() }; }
@@ -286,7 +520,7 @@ export class ProjectService {
   async shutdown() {
     await this.tail; this.stopped = true;
     const failures: unknown[] = [];
-    for (const id of this.opened.keys()) { try { this.close(id); } catch (error) { failures.push(error); const p = this.opened.get(id)!; p.db.close(); p.workspace.close(); p.unsubscribe(); this.opened.delete(id); } }
+    for (const id of this.opened.keys()) { try { await this.close(id); } catch (error) { failures.push(error); const p = this.opened.get(id)!; p.db.close(); p.workspace.close(); p.unsubscribe(); this.opened.delete(id); } }
     this.listeners.clear();
     if (failures.length) throw new Error(`Project shutdown failed: ${failures.map(String).join('; ')}`);
   }
