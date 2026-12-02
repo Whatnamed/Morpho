@@ -1,6 +1,6 @@
 # 当前模型接入服务（PM-05）
 
-PM-05 交付全局设置、BYOK、OpenAI-compatible Responses 调用和出站传输。首页和工作台共用模型设置入口。真实服务商验收状态及操作见[运行手册](../operations/runbook.md#pm-05-模型接入验证)。
+PM-05 交付全局设置、BYOK、OpenAI-compatible Responses 调用和出站传输。首页和工作台共用模型设置入口。真实服务商验收状态及实测记录见[M0 阶段验收记录](../operations/m0-validation.md#pm-05-模型接入验证)。
 
 ## 配置与凭证
 
@@ -26,4 +26,4 @@ Responses 使用 pi-ai 1.6.1 的公开适配器，提供真实 SSE 语义与原�
 
 ## 系统代理边界
 
-跟随系统时，Main 用独立 Electron Session 对实际目标 URL 调用 `resolveProxy`，Node 使用该结果创建显式 dispatcher。首条结果为 `DIRECT` 时直连。当前识别 HTTP CONNECT、HTTPS CONNECT 和 SOCKS5。手工代理支持无认证的 HTTP CONNECT 与 SOCKS5。系统 PAC 返回多条候选时只使用首条，失败后停止，避免对交付状态不明的推理重发。系统 SOCKS4、代理认证或集成认证暂未接通。直连显式使用普通连接池。[代理诊断](../operations/runbook.md#pm-05-模型接入验证) · [Electron Session](https://www.electronjs.org/docs/latest/api/session#sesresolveproxyurl) · [Chromium 代理解析](https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md)
+跟随系统时，Main 用独立 Electron Session 对实际目标 URL 调用 `resolveProxy`，Node 使用该结果创建显式 dispatcher。首条结果为 `DIRECT` 时直连。当前识别 HTTP CONNECT、HTTPS CONNECT 和 SOCKS5。手工代理支持无认证的 HTTP CONNECT 与 SOCKS5。系统 PAC 返回多条候选时只使用首条，失败后停止，避免对交付状态不明的推理重发。系统 SOCKS4、代理认证或集成认证暂未接通。直连显式使用普通连接池。[代理诊断](../operations/m0-validation.md#pm-05-模型接入验证) · [Electron Session](https://www.electronjs.org/docs/latest/api/session#sesresolveproxyurl) · [Chromium 代理解析](https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md)

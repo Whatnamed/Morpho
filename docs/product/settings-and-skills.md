@@ -2,7 +2,7 @@
 
 > 桌面端目标规格（已确认）。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
 
-PM-05 已有从首页与工作台打开的基础模型设置，提供模型配置、凭证、默认角色、出站代理与显式连接诊断。当前入口及验证见[桌面运行手册](../operations/runbook.md#pm-05-模型接入验证)，下文为完整设置的目标形态。
+PM-05 已有从首页与工作台打开的基础模型设置，提供模型配置、凭证、默认角色、出站代理与显式连接诊断。当前入口及验证见[桌面运行手册](../operations/runbook.md#当前桌面操作入口)与[M0 阶段验收记录](../operations/m0-validation.md#pm-05-模型接入验证)，下文为完整设置的目标形态。
 
 PM-09 在现有模型设置中加入「调试记录」。开关默认关闭。开启后记录可能包含项目正文，已有记录可从固定目录打开。关闭后停止记录后续请求，已开始的记录会完成保存。详见 [目录、保留与脱敏范围](../operations/pm-09-agent-lab-validation.md#桌面调试记录)。
 

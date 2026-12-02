@@ -1,7 +1,7 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-02 · 总体工程规划已确认。M0 的 PM-01～PM-09 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。后续任务按授权开展。
-> 检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)；两个本地 `main` 均干净且与远端一致。
+> 2026-12-02 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**，V1 尚未开始。后续任务按授权开展。
+> 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
 
@@ -43,104 +43,62 @@ flowchart LR
 
 ## 现有工程处置
 
-规划基线的静态检查对象为单 npm 的 Next.js 16/React 19/tldraw Web 工程；项目正文走 localStorage、二进制走 IndexedDB。`WorkspaceClient.tsx`、领域对象和 A+ Runner 直接关联旧阶段/提案/记忆、Web API 与整体 Workspace 状态，不宜整体平移。PM-01 已将根工程替换为 Electron/React/utilityProcess 单一桌面运行线；真实宿主验证见[运行手册](runbook.md#pm-01-验证证据)，React Flow/Konva 等随对应消费者引入。
+PM-01 已将根工程从旧 Next.js/tldraw/Supabase Web 工程切换为 `main/preload/renderer/backend/shared` 单一 Electron 桌面运行线，旧入口、构建配置、226 个旧源码测试及 Ubuntu Web CI 均已退役；旧源码与 Web 规范通过[固定 Git 基线](../archive/README.md)（`e1d989f` / `6edb1dd`）保留，不长期留存 `legacy/` 兼容层。负责人已确认旧 Web 在线部署保留并断开 Production/Preview Git 自动部署，详见[运行手册](runbook.md#旧-web-保留与隔离v01)。
 
-下表路径均相对检查基线源码；删除后的参考从上述固定提交读取，不要求主干长期保留旧实现。
-
-| 当前代码/资产 | 处置及承担任务 |
-| --- | --- |
-| `src/app/`、`src/features/projects/ProjectHomeClient.tsx`、`src/features/workspace/WorkspaceClient.tsx`、`tldraw/` | 重建应用壳与功能组合；不包一层 Electron 继续运行 Next，不直接搬巨型工作台。PM-01/04/10/11 |
-| `src/domain/morpho/types.ts`、`workspace.ts`、`workspaceCodec.ts`、`projectContinuity.ts`、`projectMemory.ts`；`src/domain/operations/operations.ts` | 重建五类对象、不可变修订、布局、连续记忆与命令；保留身份/来源/冲突的有效语义，不继承六阶段、Proposal、七类记忆、`incarnationId` 或 v1–v18 迁移。PM-02/07 |
-| `src/infrastructure/persistence/`、`assets/indexedDbAssetStore.ts`、`usePersistentWorkspace.ts` | 以 SQLite/文件替换浏览器锁与整包保存；保留失败不报成功、先保存再通知的行为案例，按新事务边界重写。PM-02/03/22 |
-| `agentTurnRunner.ts`、Coordinator/Recovery、`src/server/ai/agentTurn*`、自写 Responses SSE | 用 Pi、Session Store、窄 IPC 替换；不迁跨端 ACK、HTTP Coordinator 或完整恢复状态机。Zod 单源模式从 `src/shared/agentReadTools.ts` 萃取，旧工具语义重写。PM-06/07 |
-| `src/server/image/grsProvider.ts`、`secureImageDownload.ts`、`imageInputBounds.ts` | 萃取当前实际 Provider 请求、轮询、下载预算及安全校验；移除 Supabase Journal/`server-only` 耦合，配置与取消/恢复适配新服务。模型能力仍须实际接口核对。PM-08 |
-| `imagePromptCompiler.ts`、`visualReferenceResolver.ts`、`visualLineage.ts`（`src/domain/operations/`） | 保留确定性编译、参考用途与来源冻结思路；重写旧方向/七类记忆输入，不整搬旧策略和自然语言路由。PM-07/08/23 |
-| `agentSourceReads.ts`、`documentReader.ts`、`src/domain/morpho/documentParsing.ts` | 旧链主要读取预提取且可能截断的文本；可萃取文本分段/搜索、PPTX 顺序和解析防护，重建原文件按页读取、扫描页栅格化、真实范围及 DOCX 支持。PM-03/13/14 |
-| `canvasPlacement.ts`、`canvasCamera.ts`、`imageSizing.ts`、`workspaceShortcuts.ts` | 选择性萃取纯几何、尺寸及焦点处理规则，解除 `MorphoWorkspace`/tldraw 类型耦合；重写实例投影和多作用域快捷键。PM-04/11/18/20 |
-| `src/shared/boundedZip.ts`、`src/domain/morpho/projectBundles.ts`、`src/features/archive/` | 复用 ZIP 预算与路径拒绝规则，另做流式文件 I/O、Windows 路径检查及 SQLite 一致快照；旧 JSON 备份格式与导入器不迁入。PM-21/22 |
-| `scripts/agent-lab/`、`src/shared/designMethodPack.ts`、旧测试与案例素材 | Lab 当前复用 A+ HTTP 路径，live 需服务端/Cookie，且不执行图像动作；重建宿主，保留有用场景。方法内容按需变为 Skills，去掉阶段路由和最多三包限制。PM-09/17/23；示例项目由 PM-10 按新模型构造 |
-| Supabase/Auth/API、旧 CSS/Token、部署脚本 | 不进入桌面本地核心；旧视觉不是新版规范。React/TypeScript/Zod、pdfjs-dist、fflate、Vitest/Playwright 等按真实消费者保留，具体版本由 PM-01 及引入任务锁定，不批量追新 |
-
-PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/renderer/backend/shared`，退役旧入口、构建配置、专属依赖与机制绑定测试。可复用代码在对应任务有消费者时携有效测试从历史移入新模块，不预建 `legacy/` 产品、空模块或兼容层。旧源码和 Web 运行入口由[固定 Git 基线](../archive/README.md)保留。负责人已明确确认旧 Web 保留并断开 Production/Preview Git 自动部署；配置读取限制见运行手册，合入 main 前仍须确认隔离成立，未经授权不改线上配置或数据。
-
-旧 Web 的 226 个源码测试文件、Next 浏览器宿主及 Ubuntu Web CI 已退役，其行为案例可随对应任务从历史提取。当前桌面工程有分环境 TS 配置、ESLint、Vitest 合同/生命周期测试及真实 Electron 开发/构建/Windows 打包验收，CI 使用 Windows/Node 24 执行同样命令，不维持两套全量 gate。
+V1/V2 仍可按真实消费者从历史基线选择性萃取纯逻辑，不整体平移旧状态或 UI：
+- 文本分段/PPTX 顺序与解析防护（`documentParsing.ts`）→ PM-13/14
+- 纯几何/尺寸与快捷键焦点规则（`canvasPlacement.ts`、`workspaceShortcuts.ts`）→ PM-11/18/20
+- ZIP 预算与路径拒绝规则（`boundedZip.ts`）→ PM-21/22（旧 JSON 备份导入器不迁入）
+- 设计方法内容（`designMethodPack.ts`）按需转为 Skills → PM-17/23
 
 ## M0：真实桌面工程原型
 
+M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均已通过网页端最终复审（accepted），**I0 与 I1 均已达成**。详细逐项验收证据见 [M0 阶段验收记录](m0-validation.md) 及 PM-08/09 专题验收文档。
+
 ### PM-01｜桌面工程、进程与系统边界 — accepted
-- **验收/证据**：负责人确认已通过网页端复审（accepted），验收基线为 [`a1f7bf520bb459821ef0f2f398e5927c693416bf`](https://github.com/Whatnamed/Morpho/commit/a1f7bf520bb459821ef0f2f398e5927c693416bf)，[Windows CI 46534532679](https://github.com/Whatnamed/Morpho/actions/runs/46534532679) 成功；[验证证据与运行命令](runbook.md#pm-01-验证证据)。收尾仅更新文档并 fast-forward 合入 main，复用已验收实现的有效验证，不启动后续任务。
-- **目标/范围**：根工程切换、Main/沙盒 CJS Preload/Renderer/utilityProcess、最窄业务 IPC、应用单实例、受限资产协议框架、退出与后端断连反馈；同步 npm 命令、lockfile、CI、运行入口，按上节退役旧运行线。
-- **主要依赖**：无已实现功能前置；实际切换工程及合入 `main` 前须完成上述旧 Web 部署去留确认。契约只覆盖本批消费者，PM-02/03 随业务补齐项目及路径授权。
-- **完成标准**：Windows 开发与打包程序均能启动后端、请求/订阅/重连并正常退出；验证目标宿主 Node/Pi 导入、SQLite/FTS5/backup 可用，Renderer 无 Node/任意文件权限，错误不假报成功。
+- **范围与依赖**：根工程切换为 Electron + utilityProcess + 沙盒 CJS Preload、窄 IPC、单实例、资产协议框架、退出/断连反馈与 Windows CI；无前置功能依赖。
+- **验收证据**：基线 [`a1f7bf5`](https://github.com/Whatnamed/Morpho/commit/a1f7bf520bb459821ef0f2f398e5927c693416bf) · [CI 46534532679](https://github.com/Whatnamed/Morpho/actions/runs/46534532679) · [PM-01 验证证据](m0-validation.md#pm-01-验证证据)
 
 ### PM-02｜项目存储与共享领域命令 — accepted
-- **验收/证据**：负责人确认已通过网页端最终复审（accepted），固定验收基线为 [`8791b0f6b3b5f699d86681058059e8ce992782f6`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6)，[Windows Quality CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668) 成功；[真实验证及 V01–V13](runbook.md#pm-02-项目操作与验证)、[PM-03/04 接口](../architecture/project-services.md)。收尾仅同步文档并 fast-forward 合入 main，复用已验收实现的有效验证，不启动后续任务。
-- **目标/范围**：创建/打开/重开普通目录、`.morpho` 项目身份、目录索引、每项目单写连接；对象/修订/资产引用/布局的最小记录，实体 OCC、短事务、提交通知、有界进程内撤销；Schema 顺序迁移和升级前一致备份原语。
-- **主要依赖**：PM-01；只建已有用例需要的记录，后续模块拥有各自增量迁移。
-- **完成标准**：WAL/FULL/外键、单 head 与布局/内容独立版本成立；并发冲突整笔回滚，Undo 不覆盖新工作；损坏库不覆盖、较新 Schema 拒写，目录搬迁/重复打开可辨认；保存失败有持续告警及可用数据抢救出口。
+- **范围与依赖**：普通目录与 `.morpho` 身份、目录索引、每项目单写 SQLite（WAL/FULL/外键）、不可变修订与实体 OCC、短事务、提交通知、有界撤销、顺序迁移与抢救导出；依赖 PM-01。
+- **验收证据**：基线 [`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6) · [CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668) · [项目服务](../architecture/project-services.md) · [V01–V13 验证](m0-validation.md#pm-02-项目操作与验证)
 
 ### PM-03｜资产管线与真实资料读取底座 — accepted
-- **验收/证据**：负责人确认已通过网页端最终复审（accepted），固定验收基线为 [`46761bd6e00922bbb00f8ff53fd6e6245b6f142e`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e)，[Windows Quality CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313) 成功；[实际服务接口](../architecture/asset-services.md)、[Windows 验收及复审修复记录](runbook.md#pm-03-资产与资料验证)。收尾仅同步文档并 fast-forward 合入 main，复用已验收代码的有效验证，不启动 PM-04 或 PM-05。
-- **目标/范围**：普通目录扫描、外部导入到 `sources/`、相对路径、先文件后 DB、按需缩略图/原图协议；显式发送的临时冻结与必要永久快照；PDF 原页文本/扫描页栅格化、Markdown 实际段落读取及来源范围。
-- **主要依赖**：PM-01/02；为 Runtime、阅读器和图像服务提供同一读取/发布入口。
-- **完成标准**：真实图片/PDF 在打包宿主可读；路径穿越/junction 越界被拒；外部改写不改变冻结输入；读取大文件不阻塞 UI、不经 Base64 IPC 整体复制；磁盘满/权限失败不留下悬空 DB 引用。
+- **范围与依赖**：目录扫描、导入 `sources/`、先文件后 DB、按需缩略图/原图协议、临时冻结与永久快照、PDF 原页文本/扫描页栅格化与 Markdown 段落读取；依赖 PM-01/02。
+- **验收证据**：基线 [`46761bd`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e) · [CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313) · [资产服务](../architecture/asset-services.md) · [验收与修复](m0-validation.md#pm-03-资产与资料验证)
 
 ### PM-04｜基础工作台与主画布闭环 — accepted（I0 达成）
-- **验收/证据**：负责人确认已通过网页端最终复审（accepted），**I0 本地使用里程碑达成**；固定验收基线为 [`3604bc2a3bfaf0a575818d2c5be168caadfe99f6`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6)，[Windows Quality CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315) 成功；见[工作台验证证据](runbook.md#pm-04-工作台与主画布验证)、[当前项目服务](../architecture/project-services.md)与[资产服务](../architecture/asset-services.md)。收尾仅同步文档并 fast-forward 合入 main，复用已验收代码的有效验证，不启动 PM-05 或其他后续任务。
-- **目标/范围**：最小首页/项目工作台、React Flow 图片/文档/主题卡/链接、导入/拖放/粘贴、选择/移动/等比缩放、改字、删除摆放和撤销；保存视口与当前工作位置、基础显式问 AI 入口。
-- **主要依赖**：PM-02/03；形成 I0，后续 PM-10/11 扩展同一工作台。
-- **完成标准**：用户通过真实窗口创建、导入、编辑、关闭重开；位置不改变对象事实，撤销不混入视口；代表性高清图加载与拖动可用，保存失败可见；不靠一次性 Demo 或内存假数据交付。
+- **范围与依赖**：最小首页与 React Flow 主画布、图片/文档/主题卡/链接、导入/拖放/粘贴、选择/移动/等比缩放、双击编辑、移出摆放、共享撤销、视口恢复与基础显式问 AI；依赖 PM-02/03，形成 I0。
+- **验收证据**：基线 [`3604bc2`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6) · [CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315) · [工作台验证](m0-validation.md#pm-04-工作台与主画布验证)
 
 ### PM-05｜模型接入、凭证与基础配置 — accepted
-- **当前状态**：已通过网页端最终复审（accepted），覆盖离线验收（V01～V07、V09）与 V08 真实端点实测（AiJWS `gpt-6-sol` 6 次授权请求、实机 Windows 系统代理及 GrsAI 非付费配置核对）及内置诊断图样尺寸定点修复。Reasoning 实测限制见运行手册，GrsAI 付费生图证据见 PM-08。
-- **验收证据**：离线基线 [`39cb286c817ad7f4ba3441a3ae4a23c897c8a218`](https://github.com/Whatnamed/Morpho/commit/39cb286c817ad7f4ba3441a3ae4a23c897c8a218) / [Windows Quality CI 46597512029](https://github.com/Whatnamed/Morpho/actions/runs/46597512029)；V08 最终复审基线 [`fea38f7ccef4a80848bee631db05eaa8cf94d25a`](https://github.com/Whatnamed/Morpho/commit/fea38f7ccef4a80848bee631db05eaa8cf94d25a) / [Windows Quality CI 46636556098](https://github.com/Whatnamed/Morpho/actions/runs/46636556098)。[模型接入服务](../architecture/model-access.md) · [验收与 V08 实测记录](runbook.md#pm-05-模型接入验证)
-- **目标/范围**：全局配置服务、服务商/模型基本管理、BYOK/safeStorage、ModelProfile、会话/图像默认角色、pi-ai Responses 接入；系统/手动 HTTP/SOCKS5/直连偏好作用于实际模型、图像与搜索出站。
-- **主要依赖**：PM-01；先接负责人实际使用的推理与图像组合，PM-16 补齐管理体验。
-- **完成标准**：真实端点流式请求、看图/工具结果带图、reasoning/usage 按能力准确处理；无视觉能力不丢图；安全存储不可用仅当次用密钥，打包程序不泄露凭证；未配置模型仍能用本地工作台且保留输入。
+- **范围与依赖**：全局配置、BYOK/safeStorage、ModelProfile、默认角色、pi-ai Responses 接入、系统/手动代理及 V08 实测（AiJWS `gpt-6-sol` 6 次授权请求与实机 Windows 代理）；依赖 PM-01。
+- **验收证据**：离线 [`39cb286`](https://github.com/Whatnamed/Morpho/commit/39cb286c817ad7f4ba3441a3ae4a23c897c8a218) / [CI 46597512029](https://github.com/Whatnamed/Morpho/actions/runs/46597512029)；V08 终审 [`fea38f7`](https://github.com/Whatnamed/Morpho/commit/fea38f7ccef4a80848bee631db05eaa8cf94d25a) / [CI 46636556098](https://github.com/Whatnamed/Morpho/actions/runs/46636556098) · [模型接入服务](../architecture/model-access.md) · [V08 实测](m0-validation.md#pm-05-模型接入验证)
 
 ### PM-06｜Pi Runtime、Session 与执行控制 — accepted
-- **当前状态**：已通过网页端最终复审及 V01–V13 离线验收。复审核实了历史视觉输入、输出截断终态、停止与草稿保存解耦和 Renderer 未落盘草稿抢救四项定点修复。运行边界见[当前 Runtime 服务](../architecture/runtime-services.md)。
-- **验收证据**：固定实现基线 [`bb326f9926220afe49b73c0edd92822151b33a69`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69)，[Windows Quality CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089) 已通过。[离线验收入口](runbook.md#pm-06-runtime-与-session-验证)
-- **目标/范围**：纯 Node Runtime、最小 System Prompt/三段 Context 接口、工具双通道与 Tier 0/1/2、独立多 Session 和单 Session 串行、有限运行预算与错误分类、stream/steer/stop、消息持久化、Compaction 和轻量中断恢复；基础聊天 UI 与画布写工具。
-- **主要依赖**：PM-02/03/05；PM-07 扩展 Context/Memory/Skill，PM-08 接付费挂起，均不用第二套 Loop。
-- **完成标准**：工具顺序执行；`beforeToolCall` 阻断停止/付费等待/保存失败后的同批副作用，`finishTurn` 结束 Run；重开不重放未知本地写；压缩保留原历史与 call/result 配对；双会话不串历史、共享写冲突不覆盖。
+- **范围与依赖**：纯 Node Runtime、工具双通道与 Tier 0/1/2、独立多 Session 与串行控制、stream/steer/stop、消息持久化、Compaction、轻量中断恢复与画布写工具；依赖 PM-02/03/05。
+- **验收证据**：基线 [`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69) · [CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089) · [Runtime 服务](../architecture/runtime-services.md) · [PM-06 验证](m0-validation.md#pm-06-runtime-与-session-验证)
 
 ### PM-07｜有效 Context、连续记忆与 Skill 读取 — accepted
-- **当前状态**：已通过网页端最终复审（accepted）及 V01–V13 验收。复审核实了保存失败真实恢复、可变 PDF 页图历史保真、Skill 来源根目录边界授权、基于 HTTP 2xx 实际送达状态及请求级图像总字节预算五项定点修复。真实设计质量、Prompt Cache 的进一步验证及 PM-13～17 分期功能按既定边界留待后续任务。服务接口与 Schema 5 边界见[当前 Runtime 服务](../architecture/runtime-services.md)。
-- **验收证据**：固定验收实现 [`27325d981ba5929db570ff245f1c041414bdacdf`](https://github.com/Whatnamed/Morpho/commit/27325d981ba5929db570ff245f1c041414bdacdf) / [Windows Quality CI 46655938188](https://github.com/Whatnamed/Morpho/actions/runs/46655938188)（初审基线 [`b632d93bad5564d53251e96acedaf09f58a5c8ac`](https://github.com/Whatnamed/Morpho/commit/b632d93bad5564d53251e96acedaf09f58a5c8ac) / [CI 46650571992](https://github.com/Whatnamed/Morpho/actions/runs/46650571992)）。[验收与修复记录](runbook.md#pm-07-context连续记忆与-skill-验证)
-- **目标/范围**：三段 Context 的实际装配、每步最新项目事实与冻结输入并存、真实资料/像素送达及预算反馈；连续记忆整体编辑/局部更新、来源修订与独立撤销；有效 Skill 目录、按需正文/参考读取、显式选用基础接口。
-- **主要依赖**：PM-03/06；全局/项目指令与有效 Skill 作用域先落实服务，管理页由 PM-17 接入。
-- **完成标准**：UI 已读范围与模型收到内容一致；超限不静默丢输入；记忆与 Context 共用唯一有效版本、并发受 OCC 保护，明确决定有真实来源；Skill/资料不能扩权，记忆 Undo 不撤画布或改旧产物。
+- **范围与依赖**：三段式 Context 装配、每步最新项目事实与冻结输入并存、按需资料与像素读取及预算反馈、连续记忆与独立撤销、四类来源 Skill 作用域与按需读取；依赖 PM-03/06。
+- **验收证据**：基线 [`27325d9`](https://github.com/Whatnamed/Morpho/commit/27325d981ba5929db570ff245f1c041414bdacdf) · [CI 46655938188](https://github.com/Whatnamed/Morpho/actions/runs/46655938188) · [Runtime 服务](../architecture/runtime-services.md) · [PM-07 验证](m0-validation.md#pm-07-context连续记忆与-skill-验证)
 
 ### PM-08｜统一 ImageService 与早期接口实测 — accepted
-- **当前状态**：已通过网页端最终复审（accepted）及 V01–V12 验收。验收覆盖 Schema 6、画布快速生成与实际空位摆放、Pi 确认、逐槽物化、原任务查询恢复和 GrsAI 国内节点实测。V11 沿用原 L1–L4。
-- **验收证据**：最终实现 [`f64d29c`](https://github.com/Whatnamed/Morpho/commit/f64d29cbe7ed5bec3f632bda49743dcecd6d1eb0) / [Windows Quality CI 46828848678](https://github.com/Whatnamed/Morpho/actions/runs/46828848678)。[定点修复、回执及样图](pm-08-image-validation.md)
-- **目标/范围**：冻结计划/用途/授权、Operation/Slot/Attempt、实际 Provider、独立后台任务、逐张保存/重试、未知状态查询、迟到结果与本地保存恢复；基础快速生成和 Agent 确认接入。用真实设计图提前试原生 Mask/视觉引导/留白扩图及反遮罩合成。
-- **主要依赖**：PM-02/03/05；基础直触入口接 PM-04，Agent 确认接 PM-06/07；完整编辑交互留 PM-18。
-- **完成标准**：先持久意图再提交；已知任务只查询、未知任务不静默重发；部分成功立即可用，下载/DB 失败不重新扣费；停止 Agent 不假报远端取消；结果幂等归原项目，保留输入及来源；实测结论回填所用 ModelProfile。
+- **范围与依赖**：冻结计划/用途/授权、Operation/Slot/Attempt、独立后台生图与逐槽物化、原任务查询恢复、画布快速生成与 Agent 确认，及 GrsAI 国内节点 4 次真实实测（L1–L4）；依赖 PM-02/03/05/04/06/07。
+- **验收证据**：基线 [`f64d29c`](https://github.com/Whatnamed/Morpho/commit/f64d29cbe7ed5bec3f632bda49743dcecd6d1eb0) · [CI 46828848678](https://github.com/Whatnamed/Morpho/actions/runs/46828848678) · [PM-08 图像验证与样图](pm-08-image-validation.md)
 
-### PM-09｜同核 Agent Lab 与调试入口
-- **目标/范围**：直接 import 桌面后端的 `inspect/scripted/live`、隔离项目 fixture、可替换模型流及回环 Provider、可读结果与 Workspace 差异；默认关闭的脱敏真实请求记录及有限滚动保留。
-- **主要依赖**：PM-06 可调用即开始；随 PM-07/08 增加 Context、图像及恢复场景，共同完成 I1。
-- **完成标准**：无 Next、Cookie、Supabase 或第二套 Runner；离线覆盖付费挂起、OCC、按页读取、无视觉拦截、单图重试和保存失败停机；live 使用同一内核与权限，经实际授权运行，能追踪 Prompt/Skill/工具送达而不存密钥/Base64。
-- **当前状态**：已通过「开发-2」网页端最终复审（accepted），V01～V09 全部通过。最终实现为 `0ca4422`，V08 证据提交为 `7c5b43a`。AiJWS 共 3 次真实文本请求、8,424 tokens，完成 Skill 读取、主题卡创建和回复，图像请求为 0。[验收记录](pm-09-agent-lab-validation.md) · [Windows Quality CI 46843454698](https://github.com/Whatnamed/Morpho/actions/runs/46843454698)
+### PM-09｜同核 Agent Lab 与调试入口 — accepted（I1 达成）
+- **范围与依赖**：直调桌面后端内核的 `inspect/scripted/live` CLI、隔离 fixture 与回环 Provider、默认关闭的脱敏调试记录，及 AiJWS 3 次真实 Responses 请求实测（8,424 tokens）；依赖 PM-06～08，形成 I1。
+- **验收证据**：实现 [`0ca4422`](https://github.com/Whatnamed/Morpho/commit/0ca4422ca416174d5530b51efd25caa2a65389b3) · [V08 证据 `7c5b43a`](https://github.com/Whatnamed/Morpho/commit/7c5b43a370223c45b9728bd1df1a47f75bf4adcb) · [CI 46843454698](https://github.com/Whatnamed/Morpho/actions/runs/46843454698) · [PM-09 验证记录](pm-09-agent-lab-validation.md)
 
 ### M0-Fix-01｜本地保存、退出与资产路径定点整改 — accepted
-
-- **当前状态**：2026-12-02 通过网页端最终复审，F01～F05 全部通过。整改覆盖本地关闭与退出、目录故障、后台图像抢救定位及同名重导。
-- **验收证据**：[最终实现 `8f36191`](https://github.com/Whatnamed/Morpho/commit/8f3619179f0b50426f144be711de0604d883c71b) · [Windows Quality CI 46880777614](https://github.com/Whatnamed/Morpho/actions/runs/46880777614) · [F01～F05 逐项验证](runbook.md#m0-fix-01-验证)
+- **范围与证据**：覆盖关闭与退出未保存汇总、坏目录故障与后台图像抢救定位及 Windows 大小写同名重导。[实现 `8f36191`](https://github.com/Whatnamed/Morpho/commit/8f3619179f0b50426f144be711de0604d883c71b) · [CI 46880777614](https://github.com/Whatnamed/Morpho/actions/runs/46880777614) · [F01～F05 验证](m0-validation.md#m0-fix-01-验证)
 
 ### M0-Fix-02｜会话压缩与项目记忆预算定点整改 — accepted
-
-- **当前状态**：2026-12-02 通过网页端最终复审，F01～F05 全部通过。整改解除历史图像提案对会话压缩的阻塞，按最终模型输入估算裁剪长记忆，为 `memory_read` 增加版本与范围补读。
-- **验收证据**：[最终实现 `305450b`](https://github.com/Whatnamed/Morpho/commit/305450ba1824703a44295ee5ccaeded26c5cd930) · [Windows Quality CI 46886395953 第 2 次运行](https://github.com/Whatnamed/Morpho/actions/runs/46886395953/attempts/2) · [F01～F05 逐项验证](runbook.md#m0-fix-02-验证)
+- **范围与证据**：解除历史图像提案对会话压缩的阻塞，按最终模型输入估算裁剪长记忆，为 `memory_read` 增加版本与范围补读。[实现 `305450b`](https://github.com/Whatnamed/Morpho/commit/305450ba1824703a44295ee5ccaeded26c5cd930) · [CI 46886395953 #2](https://github.com/Whatnamed/Morpho/actions/runs/46886395953/attempts/2) · [F01～F05 验证](m0-validation.md#m0-fix-02-验证)
 
 ### M0-Fix-03｜图像任务观察结束与原任务恢复 — accepted
-
-- **当前状态**：2026-12-02 通过网页端最终复审，F01～F04 全部通过。轮询到上限时保留已提交回执，显示本轮查询已结束及服务商最后报告。画布和 AI 会话可继续查询原任务。
-- **验收证据**：[最终实现 `eb87443`](https://github.com/Whatnamed/Morpho/commit/eb87443ce9413b08ed0f70e6b766216a180a6fad) · [Windows Quality CI 46892842433](https://github.com/Whatnamed/Morpho/actions/runs/46892842433/attempts/1) · [F01～F04 逐项验证](runbook.md#m0-fix-03-验证)
-
-**M0 工程整改批次已完成**。Fix-01～03 均已 accepted，负责人确认批次集成验收通过。后续事项按 V1 对应任务实施。[集成验收记录](runbook.md#m0-工程整改批次集成验收)
+- **范围与证据**：轮询到上限时保留已提交回执与远端最后状态，画布与会话提供「继续查询原任务」入口。[实现 `eb87443`](https://github.com/Whatnamed/Morpho/commit/eb87443ce9413b08ed0f70e6b766216a180a6fad) · [CI 46892842433](https://github.com/Whatnamed/Morpho/actions/runs/46892842433/attempts/1) · [F01～F04 验证](m0-validation.md#m0-fix-03-验证) · [批次集成验收](m0-validation.md#m0-工程整改批次集成验收)
 
 ## V1：可用于真实工业设计项目的工作台
 
@@ -298,6 +256,6 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**首批进度** · M0 的 PM-01～PM-09 均已 accepted，I0 和 I1 均已达成。
+**当前进度** · M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，I0 与 I1 均已达成；V1 尚未开始。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。

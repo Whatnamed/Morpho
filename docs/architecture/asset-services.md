@@ -1,6 +1,6 @@
 # 资产与真实资料服务
 
-PM-03 已通过网页端最终复审（accepted，[`46761bd`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e) / [CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313)）；PM-04 画布接入、外部拖放/剪贴板与扫描/缓存一致性加固也已 accepted，固定基线 [`3604bc2a3bfaf0a575818d2c5be168caadfe99f6`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6) / [CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315)。项目与领域命令见 [项目服务](project-services.md)，验收证据见 [运行手册](../operations/runbook.md#pm-04-工作台与主画布验证)。
+PM-03 已通过网页端最终复审（accepted，[`46761bd`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e) / [CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313)）；PM-04 画布接入、外部拖放/剪贴板与扫描/缓存一致性加固也已 accepted，固定基线 [`3604bc2a3bfaf0a575818d2c5be168caadfe99f6`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6) / [CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315)。项目与领域命令见 [项目服务](project-services.md)，验收证据见 [M0 阶段验收记录](../operations/m0-validation.md#pm-04-工作台与主画布验证)。
 
 ## 所有权和存储
 

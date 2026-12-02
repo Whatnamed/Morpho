@@ -37,4 +37,4 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
   - `MemoryProvenance`（`memoryRevisionId/memoryVersion/coverage/deliveredChars/totalChars/sessionId/runId`）：随每步模型请求记录并在 `create_topic`/`edit_topic` 事务内写入不可变 `revision_memory_refs`，记录模型实际看到的版本（不被并发新版漂移），供 PM-08 `ImageService` 直接复用。
   - `AgentRuntime` 与 `ModelAdapter` 按项目、会话、Run、step 和 request 关联调试记录。每个模型请求在工具批次结束、进入下一步或 Run 结束时归档。摘要另以 `compaction` 标记。
 
-操作与验收入口见[运行手册](../operations/runbook.md#pm-07-context连续记忆与-skill-验证)。
+操作与验收入口见[桌面运行手册](../operations/runbook.md#当前桌面操作入口)及[M0 阶段验收记录](../operations/m0-validation.md#pm-07-context连续记忆与-skill-验证)。

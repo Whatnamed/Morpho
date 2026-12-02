@@ -2,7 +2,7 @@
 
 Morpho 面向产品与工业设计前期、概念设计和视觉迭代，以 Design Agent、工作画布及本地资料支持研究、方案比较和交付。
 
-当前根工程为 **Electron 桌面工程**。M0 的 PM-01～PM-09 均已通过网页端最终复审（accepted），**I0 本地使用闭环与 I1 Agent 和图像闭环均已达成**。I1 覆盖模型接入、Pi Runtime、持久会话、真实资料读取、项目记忆、授权生图及同核 Agent Lab。PM-08 保留 4 次真实 GrsAI 图像实测，PM-09 完成 3 次真实 AiJWS Responses 请求，验证 Skill 读取、主题卡创建和回复。[Program Map](docs/operations/program-map.md) · [桌面运行手册](docs/operations/runbook.md) · [图像生成与恢复验收](docs/operations/pm-08-image-validation.md) · [Agent Lab 验收](docs/operations/pm-09-agent-lab-validation.md)
+当前根工程为 **Electron 桌面工程**。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已通过网页端最终复审（accepted），**I0 本地使用闭环与 I1 Agent 和图像闭环均已达成**，V1 尚未开始。I1 覆盖模型接入、Pi Runtime、持久会话、真实资料读取、项目记忆、授权生图及同核 Agent Lab。PM-08 保留 4 次真实 GrsAI 图像实测，PM-09 完成 3 次真实 AiJWS Responses 请求，验证 Skill 读取、主题卡创建和回复。[Program Map](docs/operations/program-map.md) · [桌面运行手册](docs/operations/runbook.md) · [M0 验收记录](docs/operations/m0-validation.md) · [图像生成与恢复验收](docs/operations/pm-08-image-validation.md) · [Agent Lab 验收](docs/operations/pm-09-agent-lab-validation.md)
 
 ## 开发与验证
 
@@ -13,7 +13,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-`dev` 打开真实 Electron 窗口，提供最小主页与 React Flow 项目工作台：新建/打开/原地初始化项目、导入/拖放/智能粘贴图片/PDF/Markdown/链接/主题卡、移动与等比缩放、双击编辑、移出画布、共享撤销重做、视口恢复与显式问 AI。会话可流式回复、按需读取资料与像素、维护连续项目记忆、按作用域读取或显式选用 Skills 及写入画布。配置图像模型后，可从画布直接生图或在会话中确认 Agent 的生图计划。见[运行手册](docs/operations/runbook.md#pm-08-快速生成与恢复)。
+`dev` 打开真实 Electron 窗口，提供最小主页与 React Flow 项目工作台：新建/打开/原地初始化项目、导入/拖放/智能粘贴图片/PDF/Markdown/链接/主题卡、移动与等比缩放、双击编辑、移出画布、共享撤销重做、视口恢复与显式问 AI。会话可流式回复、按需读取资料与像素、维护连续项目记忆、按作用域读取或显式选用 Skills 及写入画布。配置图像模型后，可从画布直接生图或在会话中确认 Agent 的生图计划。见[运行手册](docs/operations/runbook.md#当前桌面操作入口)。
 
 ```powershell
 npm.cmd run lint

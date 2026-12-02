@@ -1,6 +1,6 @@
 # AI 会话与项目记忆
 
-> 桌面端目标规格已确认。PM-06 的基础会话、补充与停止、真实工具、压缩与重开恢复，以及 PM-07 的三段式 Context、按需资料与像素读取、连续项目记忆与 Skill 读取均已通过网页端最终复审（accepted）。完整会话交互留 PM-15，完整 Skill 管理留 PM-17。正式视觉以未来设计规范为准。[PM-06 验收证据](../operations/runbook.md#pm-06-runtime-与-session-验证) · [PM-07 验收证据](../operations/runbook.md#pm-07-context连续记忆与-skill-验证) · [产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)
+> 桌面端目标规格已确认。PM-06 的基础会话、补充与停止、真实工具、压缩与重开恢复，以及 PM-07 的三段式 Context、按需资料与像素读取、连续项目记忆与 Skill 读取均已通过网页端最终复审（accepted）。完整会话交互留 PM-15，完整 Skill 管理留 PM-17。正式视觉以未来设计规范为准。[PM-06 验收证据](../operations/m0-validation.md#pm-06-runtime-与-session-验证) · [PM-07 验收证据](../operations/m0-validation.md#pm-07-context连续记忆与-skill-验证) · [产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)
 
 ## AI 会话与记忆
 
