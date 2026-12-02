@@ -15,6 +15,7 @@ test('PM-03 real files, frozen versions, protocol decoding and PDF worker in Win
  const page=await app.firstWindow();await expect(page.getByRole('status')).toHaveAttribute('data-status','ready');
  const select=async(path:string)=>app.evaluate(({dialog},p)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[p]});},path);
  await select(profile);await page.getByLabel('项目名称',{exact:true}).fill('Materials');await page.getByRole('button',{name:'选择父目录并新建'}).click();
+ await expect(page.getByTestId('project-workbench')).toContainText('Materials');
  const list=await page.evaluate(()=>window.morpho.project({type:'list'}));if(!list.ok)throw Error(list.error.message);const project=list.value.opened![0],projectId=project.id;
  await page.getByRole('button',{name:/^资料/}).click();
  await page.getByRole('button',{name:/^问 AI/}).click();
@@ -80,7 +81,8 @@ test('PM-03 real files, frozen versions, protocol decoding and PDF worker in Win
  await select(join(profile,'notes.md')); await rm(join(project.path,'sources'),{recursive:true}); await writeFile(join(project.path,'sources'),'blocked publication target');
  expect((await page.evaluate(id=>window.morpho.importFiles(id),projectId))[0]).toMatchObject({ok:false});
  expect(await page.evaluate(async u=>(await fetch(u)).status,`morpho-asset://original/${projectId}/${assets[1].id}`)).toBe(403);
- await page.evaluate(id=>window.morpho.project({type:'close',projectId:id}),projectId);
+ await page.getByRole('button',{name:'关闭项目',exact:true}).click();
+ await expect(page.getByTestId('home-view')).toBeVisible();
  expect(await page.evaluate(async u=>(await fetch(u)).status,`morpho-asset://original/${projectId}/${assets[1].id}`)).toBe(403);
  const evidence={image:[6000,4000],imageBytes:fixture.image.length,pdfBytes:fixture.pdf.length,pdfPages:3,scannedPage:3,host:info.project.name,projectId};
  await mkdir(info.outputDir,{recursive:true});await writeFile(info.outputPath('material-evidence.json'),JSON.stringify(evidence,null,2));
@@ -97,6 +99,7 @@ test('PM-03 review: real internal aliases, partial imports and persistent save r
  const page=await app.firstWindow();await expect(page.getByRole('status')).toHaveAttribute('data-status','ready');
  const select=async(paths:string[])=>app.evaluate(({dialog},filePaths)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths});},paths);
  await select([profile]);await page.getByLabel('项目名称',{exact:true}).fill('Review');await page.getByRole('button',{name:'选择父目录并新建'}).click();
+ await expect(page.getByTestId('project-workbench')).toContainText('Review');
  const listed=await page.evaluate(()=>window.morpho.project({type:'list'}));if(!listed.ok)throw Error(listed.error.message);const p=listed.value.opened![0],projectId=p.id;
  await writeFile(join(p.path,'visible.md'),'# Ordinary before link');
  const scan=await page.evaluate(id=>window.morpho.asset({type:'scan',projectId:id}),projectId);if(!scan.ok)throw Error(scan.error);const staleId=scan.value.files![0].id;
