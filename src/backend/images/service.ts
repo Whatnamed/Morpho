@@ -11,7 +11,8 @@ import {
   type ImageResult,
   type FrozenReference
 } from '../../shared/images';
-import type { WorkspaceAction } from '../../shared/projects';
+import { canvasWorkPoint } from '../../shared/canvas-placement';
+import type { CanvasPoint, WorkspaceAction } from '../../shared/projects';
 import type { AssetService } from '../assets/service';
 import type { ProjectService } from '../projects/service';
 import type { ModelService } from '../models/service';
@@ -78,7 +79,7 @@ export class ImageService {
     return images;
   }
   async propose(p: Project, raw: ImagePlan, sessionId: string, runId: string, guard: () => void) {
-    const plan = ImagePlan.parse(raw);
+    const plan = ImagePlan.parse({ ...raw, workPoint: raw.workPoint ?? canvasWorkPoint(p.workspace.viewState()?.viewport) });
     const config = this.models.imageConfig(),
       profile = config.models.find((m) => m.id === plan.parameters.profileId);
     const provider = config.providers.find((p) => p.id === profile?.providerId);
@@ -161,7 +162,8 @@ export class ImageService {
               title: node.content.title
             });
           }
-          plan = { prompt: r.prompt, parameters: r.parameters, refs, anchor: node?.geometry, review: false };
+          plan = { prompt: r.prompt, parameters: r.parameters, refs, sourceInstanceId: node?.instanceId,
+            workPoint: r.workPoint ?? canvasWorkPoint(p.workspace.viewState()?.viewport), review: false };
         } else {
           const op = operation(db, r.projectId, r.operationId);
           // A tool plan is payable only after its matching result and suspended run are durable.
@@ -215,7 +217,7 @@ export class ImageService {
         this.guard(p);
         if (!a.saved) throw new Error('结果尚未保存。');
         if (!db.prepare('SELECT 1 FROM instances WHERE object_id=? AND removed=0').get(a.objectId))
-          p.workspace.execute({ type: 'batch', actions: [this.placement(op, s.position, a.objectId, randomUUID())] });
+          p.workspace.execute({ type: 'batch', actions: [this.placement(p, op, s.position, a.objectId, randomUUID(), r.workPoint)] });
       }
     }
     return {
@@ -384,8 +386,8 @@ export class ImageService {
         .run(r.remote, r.taskId, r.locator, r.credits, r.error, id)
     );
   }
-  private placement(op: Op, pos: number, objectId: string, instanceId: string): WorkspaceAction {
-    return { type: 'place', instanceId, objectId, geometry: resultGeometry(op.plan, pos) };
+  private placement(p: Project, op: Op, pos: number, objectId: string, instanceId: string, at?: CanvasPoint): WorkspaceAction {
+    return { type: 'place', instanceId, objectId, geometry: resultGeometry(op.plan, pos, p.workspace.canvas(), undefined, at) };
   }
   private async observe(p: Project, id: string, signal: AbortSignal, recoveredBytes?: Buffer) {
     let a = attempt(p.db, id);
@@ -471,13 +473,15 @@ export class ImageService {
         memoryRef: op.plan.memory
       }
     ];
-    const current = p.db
-      .prepare('SELECT id FROM image_attempts WHERE slotId=? ORDER BY rowid DESC LIMIT 1')
-      .get(s.id)?.id;
-    if (current === a.id && op.plan.parameters.count <= 2)
-      actions.push(this.placement(op, s.position, a.objectId, a.instanceId));
     try {
-      await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! }, bytes, actions, () => {
+      await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! }, bytes, () => {
+        const current = p.db
+          .prepare('SELECT id FROM image_attempts WHERE slotId=? ORDER BY rowid DESC LIMIT 1')
+          .get(s.id)?.id;
+        return current === a.id && op.plan.parameters.count <= 2
+          ? [...actions, this.placement(p, op, s.position, a.objectId, a.instanceId)]
+          : actions;
+      }, () => {
         p.db.prepare('INSERT INTO image_results VALUES(?,0,?,?,?)').run(a.id, a.assetId, a.objectId, a.revisionId);
         p.db.prepare('UPDATE image_attempts SET error=NULL WHERE id=?').run(a.id);
       });

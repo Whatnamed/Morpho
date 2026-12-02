@@ -5,6 +5,7 @@ import type { SkillCatalog } from '../../shared/skills';
 import type { Chat } from './use-chat';
 import { ImageOperationCard } from './image-generation';
 import type { ImageCard } from '../../shared/images';
+import type { CanvasPoint } from '../../shared/projects';
 import { MemoryPanel, type UnsavedMemoryDraft } from './memory-panel';
 
 const labels = {
@@ -27,7 +28,8 @@ export function AskAiPanel({
   onSaveFailure,
   onClose,
   onSettings,
-  onLocate
+  onLocate,
+  getWorkPoint
 }: {
   imageCards:ImageCard[];
   open: boolean;
@@ -40,6 +42,7 @@ export function AskAiPanel({
   onClose: () => void;
   onSettings: () => void;
   onLocate: (instanceId: string) => void;
+  getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const { view, items, draft, action, change, projectId, busy, error, memoryReceipt, setMemoryReceipt } = chat;
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -312,7 +315,7 @@ export function AskAiPanel({
                   )}
                 </article>
               ))}
-            {imageCards.filter(c=>c.runId===item.id && c.sessionId===session?.id).map(card=><ImageOperationCard key={card.id} projectId={projectId} card={card} settings={settings}/>)}
+            {imageCards.filter(c=>c.runId===item.id && c.sessionId===session?.id).map(card=><ImageOperationCard key={card.id} projectId={projectId} card={card} settings={settings} getWorkPoint={getWorkPoint}/>)}
             {item.status==='awaiting_approval'&&imageCards.some(c=>c.runId===item.id&&c.plan.review&&c.reviewState==='available')&&<button onClick={()=>void action({...id,type:'stop',runId:item.id})}>停止后续评阅</button>}
             {imageCards.filter(c=>c.runId===item.id && c.plan.review && c.reviewState!=='started' && c.slots.some(s=>s.attempts.some(a=>a.saved))).map(c=>
               <button key={c.id} disabled={busy||active} onClick={()=>void action({...id,type:'reviewImages',operationId:c.id})}>继续评阅结果</button>)}
@@ -475,7 +478,7 @@ export function AskAiPanel({
         ) : (
           <button
             disabled={!session || busy || !available || (!draft.text.trim() && !draft.refs.length)}
-            onClick={() => void action({ ...id, type: 'send', draft })}
+            onClick={() => void action({ ...id, type: 'send', draft, workPoint: getWorkPoint() })}
           >
             {available ? '发送' : '发送（未接入模型）'}
           </button>

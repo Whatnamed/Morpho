@@ -3,7 +3,7 @@ import { ImagePrompt, ImageReference } from '../../shared/images';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
-import { Geometry, Id, ObjectKind, type MemoryProvenance, type WorkspaceAction } from '../../shared/projects';
+import { Geometry, Id, ObjectKind, type CanvasPoint, type MemoryProvenance, type WorkspaceAction } from '../../shared/projects';
 import type { Source } from '../../shared/assets';
 import { hashFile, type AssetService } from '../assets/service';
 import type { AppPreferencesService } from '../config/app-preferences';
@@ -25,6 +25,7 @@ export interface ToolHost {
   sessionId: string;
   runId: string;
   inputs: FrozenInput[];
+  workPoint?: CanvasPoint;
   verifiedSources: Map<string, VerifiedSource>;
   vision: () => boolean;
   currentMemoryDelivery: () => MemoryProvenance | undefined;
@@ -244,7 +245,16 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           if(verified.fileSha256 && frozen.value.asset.sha256!==verified.fileSha256)throw new ProjectError('invalid','文件在读取后已改变，请重新读取。');
           refs.push({...ref,region:verified.region,title:revision.content.title,assetId:frozen.value.asset.id});
         }
-        const operationId=await host.images!.propose(p,{prompt:args.prompt,refs,parameters:{...defaults,count:args.count},review:args.review,memory:host.currentMemoryDelivery()},host.sessionId,host.runId,host.guard);
+        const canvas = ws.canvas();
+        const source = refs.map(ref => {
+          const matches = canvas.nodes.filter(node => node.objectId === ref.objectId && node.revisionId === ref.revisionId);
+          const explicit = host.inputs.find(input => input.revisionId === ref.revisionId && input.instanceId);
+          return matches.find(node => node.instanceId === explicit?.instanceId) ?? (matches.length === 1 ? matches[0] : undefined);
+        }).find(node => node);
+        const operationId=await host.images!.propose(p,{
+          prompt:args.prompt,refs,parameters:{...defaults,count:args.count},review:args.review,memory:host.currentMemoryDelivery(),
+          sourceInstanceId:source?.instanceId,workPoint:host.workPoint
+        },host.sessionId,host.runId,host.guard);
         return result('等待用户确认图像计划。',{operationId});
       },2)] : []),
     tool(

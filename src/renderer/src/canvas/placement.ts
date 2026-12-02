@@ -3,7 +3,7 @@ import type { CanvasNodeProjection, Geometry } from '../../../shared/projects';
 export const DEFAULT_TOPIC_SIZE = { width: 260, height: 150 } as const;
 export const DEFAULT_DOC_SIZE = { width: 240, height: 180 } as const;
 export const DEFAULT_LINK_SIZE = { width: 280, height: 112 } as const;
-export const DEFAULT_VIEWPORT = { x: 40, y: 40, zoom: 1 } as const;
+export { DEFAULT_VIEWPORT, nextOrder } from '../../../shared/canvas-placement';
 
 export type { ExplicitAiRef } from '../../../shared/sessions';
 import type { ExplicitAiRef } from '../../../shared/sessions';
@@ -16,10 +16,6 @@ export function imageInitialSize(width?: number, height?: number, maxSide = 320)
   const w = Math.max(80, Math.round(width * scale));
   const h = Math.max(80, Math.round(height * scale));
   return { width: w, height: h };
-}
-
-export function nextOrder(nodes: CanvasNodeProjection[]): number {
-  return nodes.reduce((max, node) => Math.max(max, node.geometry.order), -1) + 1;
 }
 
 export function cascadeAnchor(

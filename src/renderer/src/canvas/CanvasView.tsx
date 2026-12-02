@@ -1,4 +1,5 @@
 import { resultGeometry,type ImageCard } from '../../../shared/images';
+import { canvasWorkPoint } from '../../../shared/canvas-placement';
 import { QuickImage,SlotActions } from '../image-generation';
 import type { ModelSettings } from '../../../shared/model-config';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -184,8 +185,7 @@ export function CanvasView(props: CanvasViewProps) {
   const getViewportCenter = useCallback(() => {
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) {
-      const vp = rf.getViewport();
-      return { x: Math.round((400 - vp.x) / vp.zoom), y: Math.round((260 - vp.y) / vp.zoom) };
+      return canvasWorkPoint(rf.getViewport());
     }
     const point = rf.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
     return { x: Math.round(point.x), y: Math.round(point.y) };
@@ -440,6 +440,7 @@ export function CanvasView(props: CanvasViewProps) {
     }
   }, [disabled, rf, onDropExternalFiles, onDropResourceFile, onDropResourceObject]);
 
+  const occupied = projection.nodes.map(n => n.geometry);
   return (
     <div
       ref={containerRef}
@@ -482,9 +483,11 @@ export function CanvasView(props: CanvasViewProps) {
           <ViewportPortal>{props.imageCards.filter(c=>c.status==='approved'&&c.plan.parameters.count<=2).flatMap(c=>c.slots.map(s=>{
             const latest=s.attempts.at(-1);
             if(s.cancelled||latest?.saved)return null;
-            const {x,y,width,height}=resultGeometry(c.plan,s.position);
+            const geometry = resultGeometry(c.plan, s.position, projection, occupied);
+            occupied.push(geometry);
+            const {x,y,width,height}=geometry;
             return <div key={s.id} className="m-image-placeholder nodrag nopan" style={{left:x,top:y,width,height}}>
-              <small>{c.plan.prompt.slice(0,72)}</small><SlotActions projectId={projectId} card={c} slot={s}/></div>;
+              <small>{c.plan.prompt.slice(0,72)}</small><SlotActions projectId={projectId} card={c} slot={s} getWorkPoint={getViewportCenter}/></div>;
           }))}</ViewportPortal>
           <Background gap={24} size={1} color="#d6d8d2" />
         </ReactFlow>
@@ -497,7 +500,7 @@ export function CanvasView(props: CanvasViewProps) {
       )}
 
       {quick&&<div className="m-quick-image" style={{left:Math.max(8,Math.min(quick.x,window.innerWidth-310)),top:Math.max(8,Math.min(quick.y,window.innerHeight-270))}}>
-        <QuickImage key={quick.instanceId??'text'} projectId={projectId} instanceId={quick.instanceId} revisionId={quick.revisionId} settings={props.imageSettings} close={()=>setQuick(null)}/></div>}
+        <QuickImage key={quick.instanceId??'text'} projectId={projectId} instanceId={quick.instanceId} revisionId={quick.revisionId} settings={props.imageSettings} getWorkPoint={getViewportCenter} close={()=>setQuick(null)}/></div>}
       {selectedProjections.length > 0 && (
         <div className="m-selection-bar" role="toolbar" aria-label="选中操作" data-testid="selection-bar">
           <span className="m-meta">已选 {selectedProjections.length} 项</span>

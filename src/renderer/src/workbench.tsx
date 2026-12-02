@@ -605,7 +605,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           >
             问 AI ({chat.draft.refs.length})
           </button>
-          {images.cards.some(c=>!c.sessionId)&&<details className="m-image-results"><summary>生图结果</summary><div>{images.cards.filter(c=>!c.sessionId).map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings}/>)}</div></details>}
+          {images.cards.some(c=>!c.sessionId)&&<details className="m-image-results"><summary>生图结果</summary><div>{images.cards.filter(c=>!c.sessionId).map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings} getWorkPoint={()=>viewportBridgeRef.current?.center()}/>)}</div></details>}
           <button type="button" disabled={busy} onClick={() => void flushBeforeLeave().then(onGoHome)}>主页</button>
           <button type="button" disabled={!ready || busy} onClick={handleCloseClick}>关闭项目</button>
         </div>
@@ -723,6 +723,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onSettings={props.onModelSettings}
           onLocate={id=>viewportBridgeRef.current?.locate(id)}
+          getWorkPoint={()=>viewportBridgeRef.current?.center()}
           onClose={() => updateUi(prev => ({ ...prev, aiOpen: false }))}
         />
       </div>

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { Id, Geometry, MemoryProvenance } from './projects';
+import { Id, Geometry, MemoryProvenance, CanvasPoint, type CanvasProjection } from './projects';
+import { canvasWorkPoint, clearPlacement, nextOrder } from './canvas-placement';
 
 export const ImageParameters = z.strictObject({
   profileId: Id,
@@ -32,20 +33,34 @@ export const ImagePlan = z.strictObject({
   refs: z.array(FrozenReference).max(16),
   parameters: ImageParameters,
   anchor: Geometry.optional(),
+  sourceInstanceId: Id.optional(),
+  workPoint: CanvasPoint.optional(),
   memory: MemoryProvenance.optional(),
   review: z.boolean()
 });
 export type ImagePlan = z.infer<typeof ImagePlan>;
-export function resultGeometry(plan: ImagePlan, position: number) {
+export function resultGeometry(
+  plan: ImagePlan,
+  position: number,
+  canvas: Pick<CanvasProjection, 'nodes' | 'viewState'>,
+  occupied = canvas.nodes.map(n => n.geometry),
+  at?: CanvasPoint
+): Geometry {
   const [w, h] = plan.parameters.ratio.split(':').map(Number);
   const ratio = w > 0 && h > 0 ? w / h : 1;
-  return {
-    x: (plan.anchor ? plan.anchor.x + plan.anchor.width + 32 : 80) + position * 264,
-    y: plan.anchor?.y ?? 80,
-    width: Math.round(Math.min(240, 240 * ratio)),
-    height: Math.round(Math.min(240, 240 / ratio)),
-    order: (plan.anchor?.order ?? 0) + position + 1
-  };
+  const width = Math.round(Math.min(240, 240 * ratio)), height = Math.round(Math.min(240, 240 / ratio));
+  const source = at ? undefined : plan.sourceInstanceId
+    ? canvas.nodes.find(n => n.instanceId === plan.sourceInstanceId)?.geometry
+    : plan.anchor;
+  const point = at ?? plan.workPoint ?? canvasWorkPoint(canvas.viewState?.viewport);
+  const gap = 32, offset = at ? 0 : position * (width + gap);
+  const right = { x: (source ? source.x + source.width + gap : Math.round(point.x - width / 2)) + offset,
+    y: source?.y ?? Math.round(point.y - height / 2), width, height, order: nextOrder(canvas.nodes) };
+  const along = clearPlacement(right, 'x', occupied, gap);
+  if (along.x === right.x) return along;
+  const below = source ? { ...right, x: source.x + offset, y: source.y + source.height + gap } : right;
+  const down = clearPlacement(below, 'y', occupied, gap);
+  return along.x - right.x <= down.y - below.y + (source ? width + gap : 0) ? along : down;
 }
 export const ImageRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('list'), projectId: Id }),
@@ -57,12 +72,14 @@ export const ImageRequest = z.discriminatedUnion('type', [
     prompt: ImagePrompt,
     instanceId: Id.optional(),
     revisionId: Id.optional(),
+    workPoint: CanvasPoint.optional(),
     parameters: ImageParameters
   }),
   z.strictObject({ type: z.literal('approve'), projectId: Id, operationId: Id, parameters: ImageParameters }),
   z.strictObject({ type: z.literal('cancel'), projectId: Id, operationId: Id, slotId: Id.optional() }),
   z.strictObject({ type: z.literal('continue'), projectId: Id, slotId: Id }),
-  z.strictObject({ type: z.enum(['recover', 'regenerate', 'place']), projectId: Id, attemptId: Id })
+  z.strictObject({ type: z.enum(['recover', 'regenerate']), projectId: Id, attemptId: Id }),
+  z.strictObject({ type: z.literal('place'), projectId: Id, attemptId: Id, workPoint: CanvasPoint.optional() })
 ]);
 export type ImageRequest = z.infer<typeof ImageRequest>;
 export const ImageEvent = z.strictObject({ projectId: Id, operationId: Id });

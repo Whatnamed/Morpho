@@ -162,11 +162,16 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
   const images=new ImageService(projects,assets,service,()=>{},grs.origin,30);
   let steps=0;
   const explicit:ExplicitAiRef[]=[];
+  const sourceGeometry={...geometry,x:6200,y:-900};
   if(mode==='generate-only'){
     const file=join(p().info.path,'mutable.png');await writeFile(file,grs.bytes);
-    const item=(await assets.scan(projectId))[0],objectId=randomUUID(),revisionId=randomUUID();
-    p().workspace.execute({type:'batch',actions:[{type:'create',objectId,revisionId,kind:'image',content:{version:1,title:'水壶',text:''},assets:[],inputs:[],files:[{fileId:item.id,role:'original'}]}]});
-    explicit.push({key:objectId,objectId,revisionId,kind:'image',title:'水壶',purpose:'主体',fileId:item.id,isFixedRevision:false});
+    const item=(await assets.scan(projectId))[0],objectId=randomUUID(),revisionId=randomUUID(),instanceId=randomUUID();
+    p().workspace.execute({type:'batch',actions:[
+      {type:'create',objectId,revisionId,kind:'image',content:{version:1,title:'水壶',text:''},assets:[],inputs:[],files:[{fileId:item.id,role:'original'}]},
+      {type:'place',instanceId:randomUUID(),objectId,geometry},
+      {type:'place',instanceId,objectId,geometry:sourceGeometry}
+    ]});
+    explicit.push({key:objectId,objectId,revisionId,instanceId,kind:'image',title:'水壶',purpose:'主体',fileId:item.id,isFixedRevision:false});
   }
   const imageArgs={prompt:'检查生成外壳',refs:explicit.map(({objectId,revisionId})=>({objectId,revisionId,purpose:'主体'})),count:1,review:mode!=='generate-only'};
   wire({images,streamFn:scripted(ctx=>{
@@ -196,7 +201,14 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
     expect(responses.every(r=>r.kind==='images')).toBe(true);
     await expect.poll(()=>p().db.prepare('SELECT COUNT(*) AS n FROM image_results').get()?.n).toBe(1);
     expect(grs.posts).toHaveLength(1);expect(grs.posts[0]).toMatchObject({model:'nano-banana-2.1',aspectRatio:'16:9',imageSize:'2K'});
-    if(mode==='generate-only')expect(grs.posts[0].images).toEqual(['data:image/png;base64,'+grs.bytes.toString('base64')]);
+    if(mode==='generate-only'){
+      expect(grs.posts[0].images).toEqual(['data:image/png;base64,'+grs.bytes.toString('base64')]);
+      const nodes=p().workspace.canvas().nodes;
+      expect(nodes.find(n=>n.instanceId===explicit[0].instanceId)?.geometry).toEqual(sourceGeometry);
+      expect(nodes.find(n=>n.objectId!==explicit[0].objectId)?.geometry).toMatchObject({
+        x:sourceGeometry.x+sourceGeometry.width+32,y:sourceGeometry.y
+      });
+    }
     expect(p().workspace.state().revisions.find(r=>r.memoryRef)?.memoryRef).toMatchObject({sessionId,runId});
     if(mode==='review'){
       await expect.poll(()=>steps).toBe(3);await settled();

@@ -12,6 +12,7 @@ import { ImageService } from './service';
 import { imageFixture } from '../../../tests/image-fixture';
 import { canary, httpProxy } from '../../../tests/model-fixtures';
 import { ImageRequest, type ImageParameters } from '../../shared/images';
+import type { CanvasPoint } from '../../shared/projects';
 
 let root: string,
   projects: ProjectService,
@@ -33,8 +34,8 @@ const request = async (r: ImageRequest) => {
   if (v.kind === 'imageError') throw new Error(v.message);
   return v;
 };
-const direct = (count = 1, operationId: string = randomUUID(), instanceId?: string) =>
-  request({ type: 'direct', projectId, operationId, prompt: '青色外壳', instanceId, parameters: { ...params, count } });
+const direct = (count = 1, operationId: string = randomUUID(), instanceId?: string, workPoint?: CanvasPoint) =>
+  request({ type: 'direct', projectId, operationId, prompt: '青色外壳', instanceId, workPoint, parameters: { ...params, count } });
 const results = async (n: number) =>
   expect.poll(() => rows('image_results').length, { timeout: 8000, interval: 25 }).toBe(n);
 const recover = (id: string) => request({ type: 'recover', projectId, attemptId: id });
@@ -164,6 +165,32 @@ it('V04 intent failure sends nothing and response loss requires an explicit new 
   await results(1);
   expect(rows('image_attempts')).toHaveLength(2);
   expect(fixture.posts).toHaveLength(2);
+});
+it('places text results by the submitted work point and concurrent edits in free space beside the original', async () => {
+  const workPoint = { x: 4600, y: -2100 };
+  await direct(1, randomUUID(), undefined, workPoint);
+  await results(1);
+  const original = p().workspace.canvas().nodes[0];
+  expect(original.geometry).toMatchObject({ x: workPoint.x - 120, y: workPoint.y - 120 });
+  const { x, y, width, height } = original.geometry;
+  const obstacle = { x: x + width + 32, y, width: 160, height, order: 1 };
+  const topicId = randomUUID();
+  p().workspace.execute({ type: 'batch', actions: [
+    { type: 'create', objectId: topicId, revisionId: randomUUID(), kind: 'topic',
+      content: { version: 1, title: '现有内容', text: '' }, assets: [], inputs: [] },
+    { type: 'place', instanceId: randomUUID(), objectId: topicId, geometry: obstacle }
+  ] });
+  await Promise.all([direct(1, randomUUID(), original.instanceId), direct(1, randomUUID(), original.instanceId)]);
+  await results(3);
+  const nodes = p().workspace.canvas().nodes;
+  expect(nodes.find(n => n.instanceId === original.instanceId)).toEqual(original);
+  expect(nodes.find(n => n.objectId === topicId)?.geometry).toEqual(obstacle);
+  const edits = nodes.filter(n => n.kind === 'image' && n.instanceId !== original.instanceId);
+  expect(edits.map(n => ({ x: n.geometry.x, y: n.geometry.y }))).toEqual([
+    { x: obstacle.x + obstacle.width + 32, y }, { x, y: y + height + 32 }
+  ]);
+  expect(edits.map(n => n.inputs[0]?.revisionId)).toEqual([original.revisionId, original.revisionId]);
+  expect(fixture.posts).toHaveLength(3);
 });
 it('V06 retains published bytes, rescue and result IDs across a failed Workspace commit', async () => {
   p().db.exec("CREATE TRIGGER fail_result BEFORE INSERT ON image_results BEGIN SELECT RAISE(FAIL,'commit'); END");

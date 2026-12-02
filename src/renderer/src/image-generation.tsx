@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ImageCard, ImageParameters, ImageRequest } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
+import type { CanvasPoint } from '../../shared/projects';
 
 export function useImages(projectId: string, ready: boolean) {
   const [cards, setCards] = useState<ImageCard[]>([]);
@@ -118,12 +119,14 @@ export function QuickImage({
   projectId,
   instanceId,
   revisionId,
+  getWorkPoint,
   settings,
   close
 }: {
   projectId: string;
   instanceId?: string;
   revisionId?: string;
+  getWorkPoint: () => CanvasPoint;
   settings: Settings;
   close: () => void;
 }) {
@@ -142,7 +145,7 @@ export function QuickImage({
         setBusy(true);
         setError('');
         try {
-          await perform({ type: 'direct', projectId, instanceId, revisionId, operationId, prompt, parameters: value });
+          await perform({ type: 'direct', projectId, instanceId, revisionId, operationId, prompt, parameters: value, workPoint: getWorkPoint() });
           close();
         } catch (e) {
           setError(String(e));
@@ -203,11 +206,13 @@ function useImageAction() {
 export function SlotActions({
   projectId,
   card,
-  slot: s
+  slot: s,
+  getWorkPoint
 }: {
   projectId: string;
   card: ImageCard;
   slot: ImageCard['slots'][number];
+  getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const { act, busy, error } = useImageAction();
   return (
@@ -244,7 +249,7 @@ export function SlotActions({
               </button>
             )}
             {a.saved && (
-              <button onClick={() => void act({ type: 'place', projectId, attemptId: a.id })}>放上画布</button>
+              <button onClick={() => void act({ type: 'place', projectId, attemptId: a.id, workPoint: getWorkPoint() })}>放上画布</button>
             )}
           </div>
         ))}
@@ -256,11 +261,13 @@ export function SlotActions({
 export function ImageOperationCard({
   projectId,
   card,
-  settings
+  settings,
+  getWorkPoint
 }: {
   projectId: string;
   card: ImageCard;
   settings: Settings;
+  getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const [value, change] = useState(card.plan.parameters);
   const { act, busy, error } = useImageAction();
@@ -288,7 +295,7 @@ export function ImageOperationCard({
       )}
       {card.status === 'cancelled' && <small>已取消</small>}
       {card.slots.map((slot) => (
-        <SlotActions key={slot.id} projectId={projectId} card={card} slot={slot} />
+        <SlotActions key={slot.id} projectId={projectId} card={card} slot={slot} getWorkPoint={getWorkPoint} />
       ))}
       {error && <p role="alert">{error}</p>}
     </article>

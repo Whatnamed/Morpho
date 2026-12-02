@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ExplicitAiRef, Id, MemoryProvenance } from './projects';
+import { CanvasPoint, ExplicitAiRef, Id, MemoryProvenance } from './projects';
 import { Thinking, UsageReport } from './model-config';
 
 export { ExplicitAiRef, MemoryProvenance };
@@ -20,7 +20,7 @@ export const SessionRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('draft'), ...session, draft: ChatDraft }),
   z.strictObject({ type: z.literal('settings'), ...session, modelId: Id.nullable(), thinking: Thinking.nullable() }),
   z.strictObject({type:z.literal('reviewImages'),...session,operationId:Id}),
-  z.strictObject({ type: z.literal('send'), ...session, draft: ChatDraft }),
+  z.strictObject({ type: z.literal('send'), ...session, draft: ChatDraft, workPoint: CanvasPoint.optional() }),
   z.strictObject({ type: z.literal('steer'), ...session, runId: Id, text: z.string().trim().min(1).max(64000) }),
   z.strictObject({ type: z.literal('stop'), ...session, runId: Id })
 ]);

@@ -182,7 +182,7 @@ export class AssetService {
     } finally { await unlink(temp).catch(() => {}); }
   }
   async publishResult(projectId:string, ids:{objectId:string;assetId:string;digest:string;format:string}, bytes:Buffer|undefined,
-    actions:import('../../shared/projects').WorkspaceAction[], commit:()=>void) {
+    actions:()=>import('../../shared/projects').WorkspaceAction[], commit:()=>void) {
     const p=this.projects.context(projectId), root=p.info.path;
     if (!['png','jpeg','webp'].includes(ids.format) || !/^[a-f0-9-]{36}$/.test(ids.assetId)) throw new Error('无效的图像文件身份。');
     const path='generated/'+ids.assetId+'.'+ids.format, actual=materialPath(root,path);
@@ -209,7 +209,7 @@ export class AssetService {
     if(this.projects.context(projectId)!==p) throw new Error('项目已关闭。');
     const file=ProjectFile.parse({id:p.db.prepare('SELECT id FROM project_files WHERE path=?').get(path)?.id??randomUUID(),
       path,name:basename(path),type:ids.format,bytes:published.size,mtime:published.mtimeMs,status:'available',assetId:ids.assetId});
-    p.workspace.execute({type:'batch',actions:[{type:'asset',asset},...actions]},new Map([[asset.id,{asset,mtime:published.mtimeMs,ctime:published.ctimeMs,metadata:meta,file}]]),{objectId:ids.objectId,register:commit});
+    p.workspace.execute({type:'batch',actions:[{type:'asset',asset},...actions()]},new Map([[asset.id,{asset,mtime:published.mtimeMs,ctime:published.ctimeMs,metadata:meta,file}]]),{objectId:ids.objectId,register:commit});
     const gen=(this.publishGeneration.get(projectId)??0)+1;
     this.publishGeneration.set(projectId,gen);
     const paths=this.publishedAt.get(projectId)??new Map<string,number>();

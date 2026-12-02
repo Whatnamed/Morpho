@@ -81,15 +81,46 @@ export async function imageDesktop(
     }
     await page.reload();
     await page.getByRole('button', { name: 'Image Studio', exact: true }).click();
+    const canvas = page.getByTestId('canvas-host');
+    const state = async () => {
+      const result = await page.evaluate(id => window.morpho.project({ type: 'canvas', projectId: id }), projectId);
+      if (!result.ok || !result.value.canvas) throw new Error('Canvas projection unavailable');
+      return result.value.canvas;
+    };
+    const workLocation = () => canvas.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const transform = getComputedStyle(el.querySelector('.react-flow__viewport')!).transform;
+      const { a: zoom, e: x, f: y } = new DOMMatrixReadOnly(transform);
+      return { transform, point: { x: Math.round((rect.width / 2 - x) / zoom), y: Math.round((rect.height / 2 - y) / zoom) } };
+    });
+    await page.getByRole('button', { name: '抓手 (H)', exact: true }).click();
+    const box = (await canvas.boundingBox())!;
+    const beforePan = await workLocation();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 - 220, box.y + box.height / 2 + 100, { steps: 5 });
+    await page.mouse.up();
+    await page.getByRole('button', { name: '选择 (V)', exact: true }).click();
+    const { transform, point } = await workLocation();
+    expect(transform).not.toBe(beforePan.transform);
     await page.getByRole('button', { name: '文字生图', exact: true }).click();
     await page.getByLabel('生成指令').fill('生成一把蓝色水壶');
     await page.getByRole('button', { name: '生成', exact: true }).click();
     await expect(page.getByTestId('canvas-node')).toHaveCount(1);
+    const original = (await state()).nodes[0];
+    expect(original.geometry).toMatchObject({ x: point.x - 120, y: point.y - 120 });
+    expect((await workLocation()).transform).toBe(transform);
     await page.getByTestId('canvas-node').click();
     await page.getByRole('button', { name: '生图', exact: true }).click();
     await page.getByLabel('生成指令').fill('将水壶改为银色');
     await page.getByRole('button', { name: '生成', exact: true }).click();
     await expect(page.getByTestId('canvas-node')).toHaveCount(2);
+    const nodes = (await state()).nodes;
+    expect(nodes.find(n => n.instanceId === original.instanceId)?.geometry).toEqual(original.geometry);
+    expect(nodes.find(n => n.instanceId !== original.instanceId)?.geometry).toMatchObject({
+      x: original.geometry.x + original.geometry.width + 32, y: original.geometry.y
+    });
+    expect((await workLocation()).transform).toBe(transform);
     expect(fixture.posts[1].images).toHaveLength(1);
     await page.getByRole('button', { name: /^问 AI \(/ }).click();
     text.tool('propose_image', { prompt: '绿色外壳', refs: [], count: 1, review: false });

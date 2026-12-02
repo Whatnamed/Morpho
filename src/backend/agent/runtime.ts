@@ -11,7 +11,7 @@ import {
   type SessionResult,
   type SessionInfo
 } from '../../shared/sessions';
-import type { MemoryProvenance } from '../../shared/projects';
+import type { CanvasPoint, MemoryProvenance } from '../../shared/projects';
 import type { UsageReport } from '../../shared/model-config';
 import { ModelError } from '../config/model-config';
 import { AppPreferencesService } from '../config/app-preferences';
@@ -127,7 +127,7 @@ export class AgentRuntime {
       if(manual)throw new ModelError('inactive','请等待结果保存并完成当前会话中的工作。');
       return {kind:'saved'};
     }
-    const started=await this.start(p,sessionInfo(p.db,sessionId),{refs:[],text:'图像任务结果观察（系统）：'+JSON.stringify(results)}, {id:op.id,eligible});
+    const started=await this.start(p,sessionInfo(p.db,sessionId),{refs:[],text:'图像任务结果观察（系统）：'+JSON.stringify(results)}, undefined, {id:op.id,eligible});
     if(op.runId)this.options.images?.planReady(p,op.runId);
     return started;
   }
@@ -367,7 +367,7 @@ export class AgentRuntime {
         }
         return { kind: 'saved' };
       }
-      if (r.type === 'send') return await this.start(p, s, r.draft);
+      if (r.type === 'send') return await this.start(p, s, r.draft, r.workPoint);
       if (r.type === 'compact') {
         const j = this.reserve(p, s.id);
         try {
@@ -450,7 +450,7 @@ export class AgentRuntime {
       this.closing.delete(projectId);
     }
   }
-  private async start(p: Project, s: SessionInfo, draft: ChatDraft, observation?:{id:string;eligible:()=>boolean}): Promise<SessionResult> {
+  private async start(p: Project, s: SessionInfo, draft: ChatDraft, workPoint?: CanvasPoint, observation?:{id:string;eligible:()=>boolean}): Promise<SessionResult> {
     if (!draft.text.trim() && !draft.refs.length) throw new ModelError('invalid', '请输入消息或带入对象。');
     const j = this.reserve(p, s.id);
     try {
@@ -483,7 +483,7 @@ export class AgentRuntime {
         );
       }
       const messageSeq = new WeakMap<Message, number>();
-      const agent = await this.agent(j, input, connection, prompt, messageSeq);
+      const agent = await this.agent(j, input, connection, prompt, messageSeq, workPoint);
       this.guard(j);
       if(observation && !observation.eligible())throw new ModelError('inactive','原会话已有新工作。');
       try {
@@ -541,7 +541,8 @@ export class AgentRuntime {
     input: Entry,
     first: ModelConnection,
     prompt: Message,
-    messageSeq: WeakMap<Message, number>
+    messageSeq: WeakMap<Message, number>,
+    workPoint?: CanvasPoint
   ) {
     const p = j.project,
       guard = () => this.guard(j);
@@ -575,6 +576,7 @@ export class AgentRuntime {
       sessionId: j.sessionId,
       runId: j.id,
       inputs: input.inputs ?? [],
+      workPoint,
       verifiedSources: new Map(),
       vision: () => connection.profile.supportsVision,
       currentMemoryDelivery: () => lastDeliveredMemory,
