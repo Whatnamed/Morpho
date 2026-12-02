@@ -2,7 +2,7 @@
 
 PM-06（[`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69) / [CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089)）与 PM-07（[`27325d9`](https://github.com/Whatnamed/Morpho/commit/27325d981ba5929db570ff245f1c041414bdacdf) / [CI 46655938188](https://github.com/Whatnamed/Morpho/actions/runs/46655938188)）均已通过网页端最终复审（accepted）。PM-07 补齐三段式 Context、按需资料与像素读取、连续项目记忆及 Skill 读取。PM-08 已通过同一 Pi 1.6.1 Runtime 的 Tier 2 图像提案与确认验收。I1 仍待 PM-09 完成。[PM-08 验收](../operations/pm-08-image-validation.md)
 
-纯 Node 入口仍为 `src/backend/agent/runtime.ts` 的 `AgentRuntime(projects, assets, models, emit, options?)`，并通过 `options` 共享纯 Node `AppPreferencesService`、`MemoryService` 与 `SkillService`。PM-09 可直接 import 同一内核并注入 `streamFn` 与工具集，无第二套执行循环。
+纯 Node 入口为 `src/backend/agent/runtime.ts` 的 `AgentRuntime(projects, assets, models, emit, options?)`，并通过 `options` 共享纯 Node `AppPreferencesService`、`MemoryService` 与 `SkillService`。PM-09 直接实例化该 Runtime、Workspace、Asset 和 ImageService。离线只注入 `streamFn` 与回环服务商，保留生产工具和权限。纯 Node `inspect` 复用输入准备与请求投影。
 
 ## 服务与 Schema 5 所有权
 
@@ -34,6 +34,6 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 - **PM-08 / PM-09 消费面**：
   - `ExplicitAiRef.purpose` / `FrozenInput.purpose`：多图用途标签随输入冻结。
   - `MemoryProvenance`（`memoryRevisionId/memoryVersion/coverage/deliveredChars/totalChars/sessionId/runId`）：随每步模型请求记录并在 `create_topic`/`edit_topic` 事务内写入不可变 `revision_memory_refs`，记录模型实际看到的版本（不被并发新版漂移），供 PM-08 `ImageService` 直接复用。
-  - `AgentRuntime` 构造选项 `streamFn`/`tools`/`preferences`/`memory`/`skills` 供 PM-09 无 UI 离线与实测同核直连。
+  - `AgentRuntime` 与 `ModelAdapter` 按项目、会话、Run、step 和 request 关联调试记录。每个模型请求在工具批次结束、进入下一步或 Run 结束时归档。摘要另以 `compaction` 标记。
 
 操作与验收入口见[运行手册](../operations/runbook.md#pm-07-context连续记忆与-skill-验证)。

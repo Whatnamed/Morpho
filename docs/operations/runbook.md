@@ -15,13 +15,14 @@ npm.cmd run dev
 | --- | --- |
 | `lint` / `typecheck` / `test` | ESLint、Main/后端、Preload、Renderer、测试各自 TS 环境、Vitest 合同与进程管理测试 |
 | `dev` | electron-vite 编译并打开真实 Electron；Vite 只供 Renderer 开发资源与 HMR |
+| `agent:lab` | 在 Node 下独立执行 `inspect`、`scripted` 或 `live`；见 [PM-09 命令与验证](pm-09-agent-lab-validation.md) |
 | `test:e2e:dev` | 实际调用 `npm run dev`，通过临时调试端口连接实际窗口，退出并清理隔离 profile |
 | `build` | 生产 Main、utilityProcess 子入口、单文件沙盒 CJS Preload、Renderer；输出 `out/` |
 | `test:e2e` | 先 `build`；Playwright Electron 启动生产构建并做真实跨进程验收 |
 | `package` | 构建并生成 `dist/win-unpacked/Morpho.exe` 与 `resources/app.asar` |
 | `test:e2e:package` | 先 `package`；直接启动真实 Windows 可执行文件，验证 asar 内模块路径与完整宿主链 |
 
-本批产物为本机测试用 unpacked 应用，未签名、未制作安装包、未安装到系统。不承诺 macOS/Linux 分发；Agent Lab 在 PM-09 引入，目前无 `agent:lab` 命令。
+本批产物为本机测试用 unpacked 应用，未签名、未制作安装包、未安装到系统。不承诺 macOS/Linux 分发。
 
 ## 宿主诊断与边界
 
@@ -273,3 +274,7 @@ PM-08 已通过网页端最终复审（accepted）及 V01–V12 验收。最终�
 「查询 / 恢复保存」沿用原 attempt，优先使用已核验的本地文件。本地字节缺失且已有 task ID 时，以原凭证身份查询新下载地址并核对已记录的摘要。原任务已过期或下载摘要不符时，错误显示在原任务中。重启时仅恢复登记项目中的已知任务。保存故障可通过工作台重试或导出抢救副本，只有明确点击重新生成才创建新 attempt。
 
 定点修复、三种 Electron 宿主验收、实测能力范围、回执和样图见 [PM-08 验证记录](pm-08-image-validation.md)。
+
+## PM-09 Agent Lab 与调试记录
+
+同核 CLI 提供无模型的 Context 检查、脚本场景及有界真实 Responses 运行。桌面从「模型设置 → 调试记录」切换和打开固定记录目录。复现命令、记录限制与验收状态见 [PM-09 运行与验证](pm-09-agent-lab-validation.md)。

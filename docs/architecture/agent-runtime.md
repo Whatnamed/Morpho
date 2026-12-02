@@ -229,11 +229,11 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 
 保持“**一个 Runtime 内核同时驱动桌面工作台与无 UI Agent Lab**”，移除现行 Lab 对 Next loopback server、Playwright Cookie 登录与 Supabase 的耦合 [M-LAB]。
 
-- **轻量调试观测**：生产运行仅依赖 Session Store、ImageOperation Store 与驱动 UI 的结构化事件（如 `source.reading`、`approval.required`、`storage.write_failed`、`workspace.conflict`），不常驻写入重量级全量审计包。需要排查模型行为或调优 Prompt/Skill 时，启用基于 `pi-ai` `onPayload` / 自定义 `fetch` 的调试抓包，导出脱敏后的真实 Provider 请求/响应（大图片用资产引用与尺寸/遗漏标记替代 Base64）、工具调用、usage 与缓存命中信息。全局「调试记录」默认关闭，保存到 `~/.morpho/debug-traces/`，脱敏并有限滚动保留；不记录凭证。
+- **轻量调试观测**：`ModelAdapter` 捕获实际 SDK `fetch` 的请求正文、HTTP 接受事实与已解析的终止事件。Runtime 关联实际送达、工具结果和 Run 终态。对话请求及辅助摘要共用脱敏和滚动写入器，连接诊断沿用已有增量界面。全局「调试记录」默认关闭，写入 `~/.morpho/debug-traces/`。
 - **Agent Lab 三种实用模式**：
-  - `inspect`：不调模型，直接输出实际装配的 3 段 Context、Skill 目录、工具 Schema 与图片预算清单；
-  - `scripted`：注入固定模型流与假 `ImageService`（补齐现行 Lab 缺少生图闭环的缺口），用于离线回归验证 Tier 2 挂起恢复、OCC 冲突、单张生图重试、PDF 按页读取、无视觉模型拦截与落盘失败停机；
-  - `live`：直连真实模型运行隔离本地 fixture，输出可读运行结果与工作区差异，服务后期其他模型集中调试工业设计 Prompt 与 Skill。
+  - `inspect` 直接复用实际输入准备、预算和像素投影，展示三段 Context、Skill、工具定义及图片预算。只读检查沿用已固定的资产和现有历史。需要摘要时展示阈值或预算错误。
+  - `scripted` 注入固定 Pi 模型流，实际 `ImageService` 使用回环 Provider。场景覆盖 Tier 2 挂起恢复、OCC、单槽位重试、PDF 按页读取、无视觉拦截及失败停机。
+  - `live` 使用同一 Runtime 与 Responses transport，可选择回环或显式授权的端点。调用额度在出站边界计数，包含辅助摘要。图像请求可提出待确认计划。见 [运行与验证](../operations/pm-09-agent-lab-validation.md)。
 
 ## 实施验证
 

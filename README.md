@@ -6,7 +6,7 @@ Morpho 面向产品与工业设计前期、概念设计和视觉迭代，以 Des
 
 ## 开发与验证
 
-Windows x64 优先；使用 Node.js 24 和 npm（最低 Node 22.19.0）。无需旧 Web 登录、Supabase、Provider 密钥或在线服务即可启动。
+Windows x64 优先，使用 Node.js 24 和 npm（最低 Node 22.19.0）。无需旧 Web 登录、Supabase、Provider 密钥或在线服务即可启动。
 
 ```powershell
 npm.cmd ci
@@ -27,6 +27,8 @@ npm.cmd run test:e2e:package
 ```
 
 `package` 生成本机可运行的 `dist/win-unpacked/Morpho.exe`，不安装或覆盖已有程序。开发、打包、探针复现与验收证据见 [运行手册](docs/operations/runbook.md)。
+
+PM-09 的同核 Agent Lab 和桌面调试记录处于 validating。使用 `npm.cmd run agent:lab -- inspect` 检查实际 Context，或用 `npm.cmd run agent:lab -- scripted` 跑完六个离线场景。真实 Responses 回环和调试开关见 [运行与验证](docs/operations/pm-09-agent-lab-validation.md)。
 
 ## 文档入口
 
