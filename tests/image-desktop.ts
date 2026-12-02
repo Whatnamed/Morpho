@@ -118,6 +118,12 @@ export async function imageDesktop(
     await page.getByRole('button', { name: '文字生图', exact: true }).click();
     await page.getByLabel('生成指令').fill('生成一把蓝色水壶');
     await page.getByRole('button', { name: '生成', exact: true }).click();
+    const navigation = page.getByRole('navigation', { name: '应用导航' });
+    await navigation.getByRole('button', { name: '主页', exact: true }).click();
+    const imageTab = navigation.getByTestId('project-tab');
+    await expect(imageTab).toContainText('运行中');
+    await expect(imageTab).toContainText('待处理', { timeout: 15_000 });
+    await navigation.getByRole('button', { name: 'Image Studio', exact: true }).click();
     const quickTask = await recoverAfterObservation(canvas.locator('.m-image-placeholder'), 0);
     await expect(page.getByTestId('canvas-node')).toHaveCount(1);
     expect(fixture.posts).toHaveLength(1);

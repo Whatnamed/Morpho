@@ -54,6 +54,7 @@ interface CanvasViewProps {
   projectId: string;
   projection: CanvasProjection;
   disabled: boolean;
+  showEmptyHint: boolean;
   mediaNonce: number;
   readingObjectIds?: string[];
   resourcesOpen: boolean;
@@ -121,7 +122,8 @@ export function CanvasView(props: CanvasViewProps) {
   const initialViewport = useMemo(() => projection.viewState?.viewport ?? DEFAULT_VIEWPORT, [projectId]);
   const [zoomPercent, setZoomPercent] = useState(() => Math.round(initialViewport.zoom * 100));
   const readingKey = (readingObjectIds ?? []).join(',');
-  const [nodes, setNodes] = useState<MorphoFlowNode[]>(() => toFlowNodes(projectId, projection, editing, mediaNonce, new Set(), new Set(readingObjectIds ?? [])));
+  const selectedIdsRef = useRef(new Set(projection.viewState?.workLocation.focusInstanceId ? [projection.viewState.workLocation.focusInstanceId] : []));
+  const [nodes, setNodes] = useState<MorphoFlowNode[]>(() => toFlowNodes(projectId, projection, editing, mediaNonce, selectedIdsRef.current, new Set(readingObjectIds ?? [])));
   const [dragActive, setDragActive] = useState(false);
 
   const projectionRef = useRef(projection);
@@ -136,7 +138,6 @@ export function CanvasView(props: CanvasViewProps) {
   const dragBaselinesRef = useRef(new Map<string, { x: number; y: number; width: number; height: number; order: number; expectedRowVersion: number }>());
   const resizeBaselinesRef = useRef(new Map<string, { order: number; expectedRowVersion: number }>());
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const selectedIdsRef = useRef(new Set<string>());
 
   // Sync authoritative projection into React Flow nodes without clobbering active drag/resize or selection.
   useEffect(() => {
@@ -493,9 +494,9 @@ export function CanvasView(props: CanvasViewProps) {
         </ReactFlow>
       </CanvasNodeActionsContext.Provider>
 
-      {projection.nodes.length === 0 && (
+      {props.showEmptyHint && projection.nodes.length === 0 && (
         <div className="m-canvas-empty" data-testid="canvas-empty">
-          拖入图片 / PDF / Markdown、按 Ctrl+V 粘贴，或点击下方工具创建主题卡与导入资料
+          拖入或粘贴资料，也可以新建主题卡。
         </div>
       )}
 

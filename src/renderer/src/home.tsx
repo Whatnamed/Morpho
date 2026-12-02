@@ -1,96 +1,199 @@
-import { useState } from 'react';
-import type { CatalogItem, ProjectInfo, ProjectRequest } from '../../shared/projects';
+import { useState, type MouseEvent } from 'react';
+import type { CatalogItem, ProjectRequest } from '../../shared/projects';
+import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
+import { SkillsPanel } from './skills-panel';
 
 interface HomeViewProps {
-  ready: boolean;
-  busy: boolean;
-  catalog?: CatalogItem[];
-  catalogError?: string;
-  opened: ProjectInfo[];
-  rawPath?: string;
-  onRawPath: (path: string) => void;
-  onRun: (request: ProjectRequest) => Promise<void>;
-  onOpenActive: (projectId: string) => void;
+  ready: boolean; busy: boolean; catalog?: CatalogItem[]; catalogError?: string; sampleError: string; problem: string;
+  onRun: (request: ProjectRequest) => Promise<boolean>;
+  onRemove: (item: CatalogItem, trash: boolean) => Promise<boolean>;
   onRefresh: () => Promise<void>;
   onChooseDirectory: (action: (path: string) => Promise<void>) => Promise<void>;
+  onNew: () => void; onSettings: () => void; onSample: () => Promise<void>; onMessage: (message: string) => void;
 }
 
-export function HomeView(props: HomeViewProps) {
-  const { ready, busy, catalog, catalogError, opened, rawPath, onRawPath, onRun, onOpenActive, onRefresh, onChooseDirectory } = props;
-  const [name, setName] = useState('新项目');
+type Dialog = { type: 'initialize'; path: string } | { type: 'rename'; item: CatalogItem } | { type: 'remove'; item: CatalogItem; trash: boolean };
+const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const collator = new Intl.Collator('zh-CN', { numeric: true });
 
-  return (
-    <section className="m-home" aria-label="Morpho 主页" data-testid="home-view">
-      <div className="m-home-header">
-        <div>
-          <h1>项目</h1>
-          <p className="m-muted">新建本地项目、打开已有项目目录，或原地初始化普通素材目录。</p>
-        </div>
-        <button type="button" disabled={!ready || busy} onClick={() => void onRefresh()}>刷新目录</button>
+function Cover({ item }: { item: CatalogItem }) {
+  const [failed, setFailed] = useState(false);
+  return <span className="m-project-cover">
+    {item.cover && !failed ? <img alt="" loading="lazy" src={'morpho-asset://cover/' + item.id + '/' + item.cover} onError={() => setFailed(true)} />
+      : failed ? <small>封面暂不可用</small> : null}
+  </span>;
+}
+
+export function HomeView({ ready, busy, catalog, catalogError, sampleError, problem, onRun, onRemove, onRefresh, onChooseDirectory,
+  onNew, onSettings, onSample, onMessage }: HomeViewProps) {
+  const [section, setSection] = useState<'projects' | 'archived' | 'skills'>('projects');
+  const [query, setQuery] = useState('');
+  const [order, setOrder] = useState<'opened' | 'updated' | 'name'>('opened');
+  const [compact, setCompact] = useState(false);
+  const [importMenu, setImportMenu] = useState(false);
+  const [dialog, setDialog] = useState<Dialog>();
+  const [dialogError, setDialogError] = useState('');
+  const [rawPath, setRawPath] = useState<string>();
+  const [menu, setMenu] = useState<{ x: number; y: number; actions: MenuAction[] }>();
+  const [handling, setHandling] = useState(false);
+  const disabled = busy || handling || !ready;
+  const searched = query.trim().toLocaleLowerCase();
+  const records = catalog?.filter(item => item.archived === (section === 'archived')) ?? [];
+  const shown = records.filter(item => !searched || [item.name, item.overview, item.path].some(value => value.toLocaleLowerCase().includes(searched)))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) ||
+      (order === 'name' ? collator.compare(a.name, b.name) :
+        order === 'updated' ? (b.updatedAt ?? -1) - (a.updatedAt ?? -1) : b.lastOpened.localeCompare(a.lastOpened)) ||
+      collator.compare(a.name, b.name));
+
+  async function importDirectory(path: string) {
+    setRawPath(path);
+    setHandling(true);
+    onMessage('');
+    try {
+      const result = await window.morpho.project({ type: 'classify', path });
+      if (!result.ok) { onMessage(result.error.code + ': ' + result.error.message); return; }
+      if (result.value.directoryKind === 'project') await onRun({ type: 'open', path });
+      else showDialog({ type: 'initialize', path });
+    } catch (error) { onMessage(String(error)); }
+    finally { setHandling(false); }
+  }
+  function showDialog(next: Dialog) {
+    onMessage('');
+    setDialogError('');
+    setDialog(next);
+  }
+  function runDialog(work: () => Promise<boolean>) {
+    setDialogError('');
+    setHandling(true);
+    void work().then(success => { if (success) setDialog(undefined); else setDialogError('操作未完成，请查看提示或重试。'); })
+      .catch(error => setDialogError(String(error))).finally(() => setHandling(false));
+  }
+  function relocate(item: CatalogItem) {
+    void onChooseDirectory(async path => { await onRun({ type: 'relocate', projectId: item.id, path }); });
+  }
+  function open(item: CatalogItem) {
+    if (item.availability === 'missing') { relocate(item); return; }
+    setRawPath(item.path);
+    void onRun({ type: 'open', path: item.path, expectedId: item.id });
+  }
+  function hostAction(type: 'folder' | 'chooseCover', item: CatalogItem) {
+    setHandling(true);
+    onMessage('');
+    void window.morpho.desktopProject({ type, projectId: item.id }).then(async result => {
+      if (!result.cancelled && type === 'chooseCover') await onRefresh();
+    }).catch(error => onMessage(String(error))).finally(() => setHandling(false));
+  }
+  function flags(item: CatalogItem, state: { pinned?: boolean; archived?: boolean }) {
+    void onRun({ type: 'catalogFlags', projectId: item.id, ...state });
+  }
+  function cardMenu(event: MouseEvent, item: CatalogItem) {
+    event.preventDefault();
+    if (disabled) return;
+    const available = item.availability === 'available', location = event.currentTarget.getBoundingClientRect();
+    setMenu({ x: event.clientX || location.left, y: event.clientY || location.bottom, actions: [
+      { label: '打开', run: () => open(item), disabled: !available },
+      { label: '重新定位文件夹', run: () => relocate(item) },
+      { label: item.pinned ? '取消置顶' : '置顶', run: () => flags(item, { pinned: !item.pinned }) },
+      { label: '重命名', run: () => showDialog({ type: 'rename', item }), disabled: !available },
+      { label: '更换封面', run: () => hostAction('chooseCover', item), disabled: !available },
+      ...(item.manualCover ? [{ label: '恢复自动预览', disabled: !available,
+        run: () => { void onRun({ type: 'setCover', projectId: item.id, source: null }); } }] : []),
+      { label: '打开所在文件夹', run: () => hostAction('folder', item), disabled: !available },
+      { label: item.archived ? '取消归档' : '归档', run: () => flags(item, { archived: !item.archived }) },
+      { label: '从列表移除', run: () => showDialog({ type: 'remove', item, trash: false }) },
+      { label: '删除项目', run: () => showDialog({ type: 'remove', item, trash: true }), disabled: !available }
+    ] });
+  }
+  const cancel = () => { if (!disabled) setDialog(undefined); };
+  const nav = (next: typeof section) => { setSection(next); setQuery(''); setImportMenu(false); setMenu(undefined); };
+  const title = section === 'archived' ? '已归档' : '项目';
+
+  return <section className="m-home" aria-label="Morpho 主页" data-testid="home-view"
+    onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+    onDrop={event => {
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      if (disabled) return;
+      if (event.dataTransfer.files.length !== 1) { onMessage('请一次拖入一个本地文件夹。'); return; }
+      void window.morpho.droppedProject(event.dataTransfer.files[0]).then(importDirectory).catch(error => onMessage(String(error)));
+    }}>
+    <aside className="m-home-sidebar" aria-label="主页导航">
+      <div>
+        <button type="button" aria-pressed={section === 'projects'} onClick={() => nav('projects')}>项目</button>
+        <button type="button" aria-pressed={section === 'archived'} onClick={() => nav('archived')}>已归档</button>
       </div>
-
-      <fieldset className="m-home-card" disabled={!ready || busy}>
-        <legend>创建或打开本地项目</legend>
-        <label className="m-label">
-          项目名称
-          <input value={name} onChange={e => setName(e.target.value)} />
-        </label>
-        <div className="actions">
-          <button type="button" className="m-btn-primary" onClick={() => void onChooseDirectory(async parent => onRun({ type: 'create', parent, name }))}>
-            选择父目录并新建
-          </button>
-          <button type="button" onClick={() => void onChooseDirectory(async path => { onRawPath(path); await onRun({ type: 'open', path }); })}>
-            打开项目目录
-          </button>
-          <button type="button" onClick={() => void onChooseDirectory(async path => onRun({ type: 'initialize', path, name }))}>
-            选择素材目录并原地初始化
-          </button>
-          {rawPath && (
-            <button type="button" onClick={() => void onChooseDirectory(async directory => onRun({ type: 'rescueRaw', path: rawPath, directory }))}>
-              导出所选目录原始数据库
-            </button>
-          )}
+      <div>
+        <small>设计能力</small>
+        <button type="button" aria-pressed={section === 'skills'} onClick={() => nav('skills')}>Skills</button>
+        <span>灵感参考库</span><span>设计知识库</span><span>产品调研</span>
+      </div>
+      <footer><button type="button" onClick={onSettings}>设置</button><p><span aria-hidden="true">●</span> 本地用户</p></footer>
+    </aside>
+    <div className="m-home-content">
+      {section === 'skills' ? <section><h1>Skills</h1><SkillsPanel ready={ready} /></section> : <>
+        <header className="m-home-header">
+          <h1>{title}</h1>
+          <div className="actions">
+            <div className="m-home-import">
+              <button type="button" disabled={disabled} aria-expanded={importMenu} onClick={() => setImportMenu(value => !value)}>导入</button>
+              {importMenu && <div className="m-import-list">
+                <button type="button" disabled={disabled} onClick={() => { setImportMenu(false); void onChooseDirectory(importDirectory); }}>本地文件夹</button>
+                <button type="button" disabled>项目备份</button>
+              </div>}
+            </div>
+            <button type="button" className="m-btn-primary" disabled={disabled} onClick={onNew}>＋ 新建项目</button>
+          </div>
+        </header>
+        <div className="m-home-filters actions">
+          <input type="search" aria-label="搜索项目" placeholder="搜索项目名称、概况或路径" value={query} onChange={event => setQuery(event.target.value)} />
+          <select aria-label="项目排序" value={order} onChange={event => setOrder(event.target.value as typeof order)}>
+            <option value="opened">最近打开</option><option value="updated">最近更新</option><option value="name">名称</option>
+          </select>
+          <button type="button" aria-pressed={!compact} onClick={() => setCompact(false)}>网格</button>
+          <button type="button" aria-pressed={compact} onClick={() => setCompact(true)}>列表</button>
+          <button type="button" disabled={disabled} onClick={() => void onRefresh()}>刷新目录</button>
         </div>
-      </fieldset>
-
-      {opened.length > 0 && (
-        <fieldset className="m-home-card" disabled={!ready || busy}>
-          <legend>已打开项目</legend>
-          <ul className="m-catalog-list">
-            {opened.map(item => (
-              <li key={item.id}>
-                <button type="button" className="m-btn-primary" onClick={() => onOpenActive(item.id)}>进入：{item.name}</button>
-                <small>{item.path}</small>
-                <button type="button" onClick={() => void onRun({ type: 'close', projectId: item.id })}>关闭</button>
-              </li>
-            ))}
-          </ul>
-        </fieldset>
-      )}
-
-      <fieldset className="m-home-card" disabled={!ready || busy}>
-        <legend>已登记项目目录</legend>
-        {catalogError ? (
-          <p className="m-banner-alert" role="alert">{catalogError}</p>
-        ) : !catalog ? null : catalog.length === 0 ? (
-          <p className="m-muted">暂无已登记项目。</p>
-        ) : (
-          <ul className="m-catalog-list" data-testid="project-catalog">
-            {catalog.map(item => (
-              <li key={item.id}>
-                <button type="button" onClick={() => void onRun({ type: 'open', path: item.path, expectedId: item.id })}>
-                  {item.name}
-                </button>
-                <span className={`m-badge${item.availability !== 'available' ? ' is-warn' : ''}`}>{item.availability}</span>
-                <small>{item.path}</small>
-                <button type="button" onClick={() => void onChooseDirectory(async path => onRun({ type: 'relocate', projectId: item.id, path }))}>
-                  重新定位
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </fieldset>
-    </section>
-  );
+        {catalogError && <p className="m-banner-alert" role="alert">{catalogError}</p>}
+        {sampleError && <div className="actions"><p role="alert">{sampleError}</p><button type="button" disabled={disabled} onClick={() => void onSample()}>重新创建示例项目</button></div>}
+        {rawPath && <button className="m-btn-sm" type="button" disabled={disabled}
+          onClick={() => void onChooseDirectory(async directory => { await onRun({ type: 'rescueRaw', path: rawPath, directory }); })}>导出所选目录原始数据库</button>}
+        {shown.length ? <ul className={'m-project-cards' + (compact ? ' is-compact' : '')} data-testid="project-catalog">
+          {shown.map(item => <li key={item.id} className="m-project-card" onContextMenu={event => cardMenu(event, item)}>
+            <button className="m-project-card-open" type="button" disabled={disabled} aria-label={item.name} title={item.path} onClick={() => open(item)}>
+              <Cover key={item.cover ?? 'empty'} item={item} />
+              <span className="m-project-card-text">
+                <strong>{item.name}</strong>
+                <small>{item.lastOpened && Number.isFinite(Date.parse(item.lastOpened)) ? date.format(new Date(item.lastOpened)) : '尚未打开'}</small>
+                {item.availability !== 'available' && <small className="m-path-warning">{item.availability === 'missing' ? '路径未找到' : '路径不可访问'}</small>}
+              </span>
+            </button>
+            <span className={'m-card-actions' + (item.pinned || item.availability !== 'available' ? ' is-visible' : '')}>
+              <button type="button" aria-label={(item.pinned ? '取消置顶 ' : '置顶 ') + item.name} title={item.pinned ? '取消置顶' : '置顶'}
+                disabled={disabled} onClick={() => flags(item, { pinned: !item.pinned })}>{item.pinned ? '★' : '☆'}</button>
+              <button type="button" aria-label={item.name + ' 的更多操作'} disabled={disabled} onClick={event => cardMenu(event, item)}>⋯</button>
+            </span>
+          </li>)}
+        </ul> : catalog && <div className="m-home-empty">
+          <p>{searched ? '未找到匹配的项目。' : section === 'archived' ? '暂无已归档项目。' : '暂无项目。'}</p>
+          {searched ? <button type="button" onClick={() => setQuery('')}>清空搜索</button> : section === 'projects' && !sampleError &&
+            <button type="button" disabled={disabled} onClick={() => void onSample()}>重新创建示例项目</button>}
+        </div>}
+      </>}
+    </div>
+    {menu && <ProjectMenu menu={menu} onClose={() => setMenu(undefined)} />}
+    {dialog?.type === 'initialize' && <ProjectNameDialog title="初始化本地文件夹" initial={dialog.path.split(/[\\/]+/).at(-1) || '新项目'}
+      initializePath={dialog.path} onCancel={cancel} busy={disabled} error={problem || dialogError}
+      onSave={name => runDialog(() => onRun({ type: 'initialize', path: dialog.path, name }))} />}
+    {dialog?.type === 'rename' && <ProjectNameDialog title="重命名" initial={dialog.item.name} onCancel={cancel} busy={disabled}
+      error={problem || dialogError} onSave={name => runDialog(() => onRun({ type: 'rename', projectId: dialog.item.id, name }))} />}
+    {dialog?.type === 'remove' && <ProjectDialog title={dialog.trash ? '删除项目' : '从列表移除'} onCancel={cancel}>
+      <p><strong>{dialog.item.path}</strong></p>
+      <p>{dialog.trash ? '整个项目文件夹将移到系统回收站，包括原地初始化时已有的所有文件。' : '仅移除 Morpho 的列表记录，磁盘文件保留。'}</p>
+      {(problem || dialogError) && <p role="alert">{problem || dialogError}</p>}
+      <div className="actions">
+        <button type="button" onClick={cancel} disabled={disabled}>取消</button>
+        <button type="button" disabled={disabled} onClick={() => runDialog(() => onRemove(dialog.item, dialog.trash))}>{dialog.trash ? '移到系统回收站' : '确认移除'}</button>
+      </div>
+    </ProjectDialog>}
+  </section>;
 }

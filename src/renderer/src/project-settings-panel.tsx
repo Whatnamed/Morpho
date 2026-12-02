@@ -1,23 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ProjectInstructions } from '../../shared/preferences';
+import type { ProjectInfo } from '../../shared/projects';
 import type { SkillCatalog } from '../../shared/skills';
 import { SkillsPanel } from './skills-panel';
 
 export function ProjectSettingsPanel({
   open,
-  projectId,
+  project,
+  onRename,
   ready,
   onCatalogChange,
   onSaveFailure,
   onClose
 }: {
   open: boolean;
-  projectId: string;
+  project: ProjectInfo;
+  onRename: (name: string) => Promise<boolean>;
   ready: boolean;
   onCatalogChange: (catalog: SkillCatalog) => void;
   onSaveFailure: (message: string) => void;
   onClose: () => void;
 }) {
+  const projectId = project.id;
   const [info, setInfo] = useState<ProjectInstructions | null>(null);
   const [overview, setOverview] = useState('');
   const [instructions, setInstructions] = useState('');
@@ -86,6 +90,24 @@ export function ProjectSettingsPanel({
         </button>
       </div>
       <div className="m-panel-section">
+        <form key={project.name} onSubmit={event => {
+          event.preventDefault();
+          const name = String(new FormData(event.currentTarget).get('name')).trim();
+          if (name && name !== project.name) {
+            setBusy(true);
+            void onRename(name).then(ok => { if (ok) setStatus('已更新项目名称。'); }).finally(() => setBusy(false));
+          }
+        }}>
+          <label>项目名称<input name="name" required maxLength={200} defaultValue={project.name} disabled={!ready || busy} /></label>
+          <button type="submit" className="m-btn-sm" disabled={!ready || busy}>保存名称</button>
+        </form>
+        <div className="m-label">
+          <span>项目位置</span><small>{project.path}</small>
+          <div className="actions">
+            <button type="button" disabled={!ready} onClick={() => void window.morpho.desktopProject({ type: 'copyPath', projectId }).then(() => setStatus('已复制路径。')).catch(error => setStatus(String(error)))}>复制路径</button>
+            <button type="button" disabled={!ready} onClick={() => void window.morpho.desktopProject({ type: 'folder', projectId }).catch(error => setStatus(String(error)))}>打开所在文件夹</button>
+          </div>
+        </div>
         <label>
           项目概况
           <textarea

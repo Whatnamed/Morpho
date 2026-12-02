@@ -26,16 +26,18 @@ npm.cmd run dev
 
 ## 宿主诊断与边界
 
-- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange/skills/mountSkillDirectory` 及 `image/onImage`；不暴露原始 Electron、通用文件、SQL、Shell 或测试控制能力。订阅返回 unsubscribe，目录、外部 Skill 目录挂载与 Markdown 导出路径均须经系统对话框或真实项目索引授权，外部链接仅允许 `http(s):`。
+- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange/skills/mountSkillDirectory` 及 `image/onImage`。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
 - 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、普通请求 5 秒超时，资料请求 300 秒、PDF worker 240 秒，启动握手上限 15 秒，模型诊断推理上限 45 秒、获取模型列表上限 25 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。关闭项目和窗口时先等待聊天草稿与画布视口保存结果，若存在未保存工作或待抢救后台图像，提示对应项目与处理入口。异常会在 Main 日志中明确报告。
-- 默认单窗口、单后端；重复启动恢复/聚焦已有窗口。`morpho-asset://thumb|original/<projectId>/<assetId>` 在实际工作台 session 注册，按已打开项目和真实资产记录授权原件、缩略图及实际源文件页图；未知/已关闭/变化资产拒绝，非法结构或路径参数 400，详见[资产服务](../architecture/asset-services.md)。
+- 默认单窗口、单后端。重复启动聚焦已有窗口，并交付有效的 `.morpho` 入口。`morpho-asset://thumb|original/<projectId>/<assetId>` 依打开项目、真实资产记录与有效源文件授权。`morpho-asset://cover/<projectId>/<revision>` 支持已关闭项目的指定封面，校验真实列表和库身份。非法路径参数返回 400。[资产服务](../architecture/asset-services.md)
 - `--compatibility-probe` 是显式离线诊断参数：在真实 utilityProcess 中导入 Pi、创建临时 SQLite 文件库、验证后删除；报告位于 `getRuntime().probe`，日常启动没有该字段。例：`npm.cmd run dev -- -- --compatibility-probe`，或 `.\dist\win-unpacked\Morpho.exe --compatibility-probe`。零 Provider 请求。
 - 测试只使用隔离 profile、临时数据库；故障控制、临时 test preload 和 Main 调试注入均留在测试侧，不进入发布 IPC。
 
 ## 当前桌面操作入口
 
-- **项目与工作台**：主页支持「选择父目录并新建」「打开项目目录」「选择素材目录并原地初始化」、目录索引重定位及已打开项目切换/关闭；工作台包含 React Flow 主画布、底部创作工具条（选择/抓手/主题卡/导入/撤销重做/缩放定位）、可收起「资料」面板（扫描、导入、PDF/Markdown 读取与冻结）与可收起「问 AI」面板。
+- **项目与工作台**支持从主页或标签栏 `+` 新建。用「导入 → 本地文件夹」或拖入目录打开项目或确认原地初始化。主页可搜索、排序、置顶、归档、重定位、改名、更换封面、移出列表和回收项目。单窗口内可切换与拖动标签，右键可关闭其他或右侧标签。资料、画布与问 AI 保留在各自工作台。
+- **项目和文件设置**可通过主页或 `Ctrl+,` 打开。默认父目录优先使用可写的非系统固定盘，回退至用户目录的 `Morpho Projects`。手动选择存入 `preferences.json`。首次正常启动创建可编辑的便携工作灯示例，设置提供重新创建入口。
+- **Windows 文件关联**可在打包版设置的「项目和文件」中显式注册当前用户候选程序。确认后系统打开默认应用设置。在 Windows 中为 `.morpho` 选择 Morpho，再双击真实项目入口。自动化验证直接用解析后的 Windows argv 运行两个进程。账户的默认应用选择与资源管理器双击见 PM-10 人工验收项。[PM-10 实施验证](pm-10-desktop-projects-validation.md)
 - **保存失败与抢救**：真实保存失败逐项保留未保存命令并持续告警，可明确「重试保存」或「放弃此未保存操作」。抢救导出包含已提交 Workspace JSON、一致 DB、单独标记为 `uncommitted` 的未保存命令及草稿（`draft`/`chatDraft`/`memoryDraft`）与缺失说明；打不开的库可通过「导出所选目录原始数据库」保留原始文件。断连重连不自动重放写入。
 - **模型设置与连接诊断**：首页和工作台共用「模型设置」，管理 Responses/GrsAI 档案、独立安全凭证窗口、出站代理、全局指令/Skills 及默认关闭的「调试记录」开关。真实端点连接测试在「连接测试与请求诊断」中按授权次数运行「文本」「用户图片」「工具结果图片」（内置 256 × 256 蓝色 PNG），记录 Base URL、Model ID、结果、usage 与实用代理路线，不附 Key 或 Authorization。
 - **AI 会话、项目记忆与 Skills**：工作台顶栏「项目设置」维护项目概况、指令与 Skill 覆写；「问 AI」支持多会话、显式带入对象、补充（steer）/停止、后台运行、手动及自动压缩、独立「项目记忆」编辑/导出/前向撤销，以及显式选用有效 Skill。

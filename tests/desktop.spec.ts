@@ -1,3 +1,4 @@
+import { createProject, importProjectFolder } from './project-ui';
 import { imageFixture } from './image-fixture';
 import { imageDesktop } from './image-desktop';
 import { test, expect, _electron as electron, chromium, type ElectronApplication, type Page } from '@playwright/test';
@@ -17,8 +18,7 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
   }, profile);
   await expect(page.evaluate(() => window.morpho.project({ type: 'open', path: 'C:/Windows' }))).rejects.toThrow('Directory has not been selected');
-  await page.getByLabel('项目名称', { exact: true }).fill('Persisted');
-  await page.getByRole('button', { name: '选择父目录并新建' }).click();
+  await createProject(page, 'Persisted', true);
   await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toBeVisible();
   const list = await page.evaluate(() => window.morpho.project({ type: 'list' }));
   if (!list.ok) throw new Error(list.error.message);
@@ -158,8 +158,8 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
 
     expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({
       node: 'undefined', process: 'undefined', ipc: 'undefined',
-      keys: ['asset', 'chooseDirectory', 'credential', 'exportMemoryMarkdown', 'getRuntime', 'getState', 'image', 'importDroppedFiles', 'importFiles',
-        'memory', 'model', 'mountSkillDirectory', 'onDiagnostic', 'onFlush', 'onImage', 'onMemoryChange', 'onProjectChange', 'onSession', 'onState', 'openExternal', 'pasteClipboard', 'preferences', 'project', 'reconnect', 'session', 'skills']
+      keys: ['asset', 'chooseDirectory', 'credential', 'desktopProject', 'droppedProject', 'exportMemoryMarkdown', 'getRuntime', 'getState', 'image', 'importDroppedFiles', 'importFiles',
+        'memory', 'model', 'mountSkillDirectory', 'onDiagnostic', 'onFlush', 'onImage', 'onMemoryChange', 'onProjectChange', 'onProjectEntry', 'onSession', 'onState', 'openExternal', 'pasteClipboard', 'preferences', 'project', 'reconnect', 'session', 'skills', 'takeProjectEntries']
     });
     const privateFile = join(profile, 'private-fixture.txt');
     await writeFile(privateFile, 'must-not-be-readable-from-renderer');
@@ -220,6 +220,12 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
     }
     await imageDesktop(page,app,dev?process.env.MORPHO_DEV_TEST_PROFILE!:profile,images);
     if (dev) await page.evaluate(() => window.close());
+  } catch (error) {
+    if (dev) {
+      console.error(error instanceof Error ? error.message : String(error));
+      await browser?.contexts()[0]?.pages()[0]?.evaluate(() => window.close()).catch(() => undefined);
+    }
+    throw error;
   } finally {
     await images.close();
     await app?.close();
@@ -276,8 +282,7 @@ test('registered identity and internal path boundaries in the real desktop host'
     async function select(path: string) { await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, path); }
     await select(profile);
     for (const name of ['Original', 'Replacement']) {
-      await page.getByLabel('项目名称', { exact: true }).fill(name);
-      await page.getByRole('button', { name: '选择父目录并新建', exact: true }).click();
+      await createProject(page, name, true);
       await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toBeVisible();
       await page.getByRole('button', { name: '关闭项目', exact: true }).click();
       await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
@@ -287,7 +292,7 @@ test('registered identity and internal path boundaries in the real desktop host'
     await page.getByRole('button', { name: 'Original', exact: true }).click();
     await expect(page.getByTestId('project-message')).toContainText('identity:');
     await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
-    await select(original); await page.getByRole('button', { name: '打开项目目录', exact: true }).click();
+    await select(original); await importProjectFolder(page);
     await expect(page.getByTestId('project-workbench')).toContainText('Replacement');
     await page.getByRole('button', { name: '关闭项目', exact: true }).click();
     await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
@@ -295,14 +300,14 @@ test('registered identity and internal path boundaries in the real desktop host'
     const malicious = join(profile, 'redirected'); await mkdir(malicious);
     await symlink(join(moved, '.morpho'), join(malicious, '.morpho'), 'junction');
     const outside = await readFile(join(moved, '.morpho', 'project.sqlite'));
-    await select(malicious); await page.getByRole('button', { name: '打开项目目录', exact: true }).click();
+    await select(malicious); await importProjectFolder(page);
     await expect(page.getByTestId('project-message')).toContainText('invalid:');
     await select(profile); await page.getByRole('button', { name: '导出所选目录原始数据库', exact: true }).click();
     await expect(page.getByTestId('project-message')).toContainText('invalid:');
     expect((await readdir(profile)).filter(name => name.startsWith('morpho-raw-rescue-'))).toHaveLength(0);
     expect(await readFile(join(moved, '.morpho', 'project.sqlite'))).toEqual(outside);
 
-    await select(moved); await page.getByRole('button', { name: '打开项目目录', exact: true }).click();
+    await select(moved); await importProjectFolder(page);
     await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toBeVisible();
     const list = await page.evaluate(() => window.morpho.project({ type: 'list' }));
     if (!list.ok) throw new Error(list.error.message);

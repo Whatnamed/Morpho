@@ -1,3 +1,4 @@
+import { activeWorkbench, createProject, importProjectFolder } from './project-ui';
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -66,7 +67,6 @@ test('M0-Fix-01 keeps project drafts through close cancellation, switching and r
     child = app.process();
     const page = await app.firstWindow();
     const nav = page.getByRole('navigation', { name: '应用导航' });
-    const home = page.getByTestId('home-view');
     const confirm = page.getByTestId('unsaved-close-confirm');
     const closeProject = page.getByRole('button', { name: '关闭项目', exact: true });
     const back = () => nav.getByRole('button', { name: '主页', exact: true }).click();
@@ -85,7 +85,7 @@ test('M0-Fix-01 keeps project drafts through close cancellation, switching and r
     await cancel();
     await expect(topic).toHaveValue('Uncommitted topic');
     await back();
-    await home.getByRole('button', { name: '进入：Sketch', exact: true }).click();
+    await openProject(page, 'Sketch');
     await expect(chat).toHaveValue('Saved chat draft');
     await expect(page.getByLabel('当前会话')).not.toHaveValue('');
     await chat.fill('x'.repeat(64001));
@@ -112,7 +112,7 @@ test('M0-Fix-01 keeps project drafts through close cancellation, switching and r
     await closeWindow(app);
     await expect.poll(() => dialogs(app!)).toEqual([allRisks]);
     await back();
-    const closeFromHome = (name: string) => home.getByRole('listitem').filter({ hasText: `进入：${name}` }).getByRole('button', { name: '关闭', exact: true }).click();
+    const closeFromHome = (name: string) => nav.getByRole('button', { name: '关闭标签：' + name, exact: true }).click();
     await closeFromHome('Sketch');
     await expect(confirm).toContainText('主题卡编辑、聊天草稿');
     await expect(confirm).not.toContainText('Notes');
@@ -121,7 +121,7 @@ test('M0-Fix-01 keeps project drafts through close cancellation, switching and r
     await expect.poll(() => dialogs(app!)).toEqual([allRisks, allRisks]);
     await closeFromHome('Notes');
     await confirm.getByRole('button', { name: '确认仍关闭' }).click();
-    await expect(home.getByRole('button', { name: '进入：Notes', exact: true })).toHaveCount(0);
+    await expect(nav.getByRole('button', { name: '关闭标签：Notes', exact: true })).toHaveCount(0);
 
     process.kill((await page.evaluate(() => window.morpho.getRuntime())).pid);
     await expect(page.getByRole('status')).toHaveAttribute('data-status', 'disconnected');
@@ -197,7 +197,7 @@ test('M0-Fix-01 reports background image rescue and keeps a corrupt catalog inde
     await expect.poll(() => dialogs(app!)).toEqual([expect.stringContaining(`「Recovered」（${recovering.path}）`)]);
     await writeFile(index, broken);
     await page.getByRole('button', { name: '关闭项目', exact: true }).click();
-    await expect(page.getByTestId('home-view').getByRole('alert')).toContainText('无法读取项目目录');
+    await expect(page.getByTestId('home-view').getByRole('alert').filter({ hasText: '无法读取项目目录（projects.json）' }).first()).toContainText('无法读取项目目录');
     expect(await page.evaluate(id => window.morpho.project({ type: 'workspace', projectId: id }), visible.id)).toMatchObject({ ok: false, error: { code: 'closed' } });
     await closeWindow(app);
     await expect.poll(() => dialogs(app!)).toEqual([expect.any(String), expect.stringMatching(/Recovered.+从主页打开对应项目.+无法读取项目目录/)]);
@@ -222,24 +222,32 @@ test('M0-Fix-01 reports background image rescue and keeps a corrupt catalog inde
     page = await app.firstWindow();
     await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
     const home = page.getByTestId('home-view');
-    await expect(home.getByRole('alert')).toContainText('无法读取项目目录');
-    await expect(home.getByText('暂无已登记项目。')).toHaveCount(0);
+    await expect(home.getByRole('alert').filter({ hasText: '无法读取项目目录（projects.json）' }).first()).toContainText('无法读取项目目录');
+    await expect(home.getByText('暂无项目。')).toHaveCount(0);
     expect(await page.evaluate(() => window.morpho.model({ type: 'get' }))).toMatchObject({ kind: 'settings' });
     await app.evaluate(({ dialog }, directory) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
     }, profile);
-    await home.getByLabel('项目名称').fill('Blocked');
-    await home.getByRole('button', { name: '选择父目录并新建' }).click();
-    await expect(page.getByTestId('project-message')).toContainText('无法读取项目目录');
+    await createProject(page, 'Blocked', true);
+    const create = page.getByRole('dialog', { name: '新建项目' });
+    await expect(create.getByRole('alert')).toContainText('无法读取项目目录');
+    await create.getByRole('button', { name: '取消', exact: true }).click();
     await expect(stat(join(profile, 'Blocked'))).rejects.toMatchObject({ code: 'ENOENT' });
-    await home.getByRole('button', { name: '选择素材目录并原地初始化' }).click();
-    await expect(page.getByTestId('project-message')).toContainText('无法读取项目目录');
+    await importProjectFolder(page);
+    const initialize = page.getByRole('dialog', { name: '初始化本地文件夹' });
+    await initialize.getByRole('button', { name: '确认初始化' }).click();
+    await expect(initialize.getByRole('alert')).toContainText('无法读取项目目录');
+    await initialize.getByRole('button', { name: '取消', exact: true }).click();
     await expect(stat(join(profile, '.morpho'))).rejects.toMatchObject({ code: 'ENOENT' });
     await app.evaluate(({ dialog }, directory) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
     }, visible.path);
-    await home.getByRole('button', { name: '打开项目目录', exact: true }).click();
-    await expect(page.getByTestId('project-message')).toContainText('无法读取项目目录');
+    await importProjectFolder(page);
+    await expect(activeWorkbench(page)).toContainText(visible.name);
+    await activeWorkbench(page).getByRole('button', { name: '关闭项目', exact: true }).click();
+    await app.evaluate(({ dialog }, directory) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
+    }, profile);
     await home.getByRole('button', { name: '导出所选目录原始数据库' }).click();
     await expect(page.getByTestId('project-message')).toContainText('已导出可抢救数据');
     expect(await readFile(index, 'utf8')).toBe(broken);

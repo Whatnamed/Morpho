@@ -70,7 +70,10 @@ Renderer 通过 contextBridge 暴露的窄业务 API 与 Main 通信。读写采
 - 后端 COMMIT 后返回已保存结果并发送受影响 ID/版本的变更通知；Renderer 重连按实际状态重新查询。流式 token 只更新运行视图，避免每个 token 广播全项目；必要时合并 UI 高频增量，不压缩真实会话语义。
 - 原生文件选择/拖入路径经宿主取得并限定授权范围；大文件以受控路径/流/资产 ID 传递，不把 File DOM 对象、Base64 或全部二进制经通用 IPC 往返。
 - **项目入口及系统操作**：注册 `.morpho` 文件关联，Main 处理冷启动与已运行时的项目打开请求，入口仅定位同目录项目，由后端核验真实项目身份；入口丢失可从目录打开并重建。文件选择、打开目录/外部软件、项目删除到系统回收站由宿主 API 完成，不将通用文件或 Shell 权限暴露给 Renderer。项目内部回收站由[项目存储](project-storage.md)负责。
+- 当前 Windows unpacked 版在设置中显式注册当前用户的候选程序，默认程序由 Windows 设置选择。Main 从启动或 `second-instance` 只接收绝对 `.morpho` 入口文件，实际打开后才授权项目目录。
+- 目录拖入复用受信的系统 `File`，与系统目录选择共用分类及初始化流程。复制项目位置、打开位置和回收目录均按真实项目登记或连接核对，Main 只接受专用动作。
 - `morpho-asset://` 由 Main 在可信工作台 session 中注册处理，只解析已打开项目且允许访问的资产 ID；后端校验实际相对路径和链接越界。缩略图按需生成，原件按需流式读取；不要为潜在性能问题预建路径映射缓存。关闭项目、删除或替换后不能继续使用失效授权。
+- `morpho-asset://cover/<projectId>/<revision>` 独立验证索引、当前库身份和封面版本，可读取已关闭项目的指定 PNG。工作台素材仍沿用已打开项目授权。
 - 可信 Renderer 维持 sandbox、contextIsolation、nodeIntegration=false；Preload 输出为可在沙盒执行的单文件 CommonJS bundle（即使项目使用 ESM），不为 ESM 或依赖方便而禁用 sandbox。生产 CSP、限制外部导航与新窗口。
 - 生成的 HTML/外部内容使用隔离 WebContents 和独立 session，默认不授予项目 Preload、工作台资产协议、任意外部网络或导航权限；仅提供当前交付物需要的附件读取。不能把生成 HTML 当作可信 React 内容执行。
 - **配置与 Skills**：`~/.morpho/` 为全局用户配置、个人资料、目录索引、用户 Skills 与调试记录的存放位置；Electron `userData` 用于宿主内部状态及应用级缓存。全局配置共用一份服务，项目覆写保存在项目内；Main 处理目录选择、挂载及密钥输入，后端负责有效 Skill 集合、模型配置/连接测试、文件监听及实际出站代理设置。凭证与项目数据分离。

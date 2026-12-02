@@ -61,6 +61,7 @@ export function defaultProjectUiState(): ProjectUiState {
 }
 
 interface ProjectWorkbenchProps {
+  active: boolean;
   project: ProjectInfo;
   ready: boolean;
   busy: boolean;
@@ -73,6 +74,7 @@ interface ProjectWorkbenchProps {
   onDiscardFailed: (projectId: string, command: WorkspaceCommand) => Promise<void>;
   onRescue: (projectId: string) => Promise<void>;
   onSaveFailure: (projectId: string, message: string) => void;
+  onRename: (name: string) => Promise<boolean>;
   onCloseProject: (projectId: string) => Promise<void>;
   onGoHome: () => Promise<void>;
   onMessage: (message: string) => void;
@@ -83,7 +85,7 @@ interface ProjectWorkbenchProps {
 
 export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const {
-    project, ready, busy, uiState, onUpdateUiState, unresolved, onFailedCommands, extraFailure,
+    active, project, ready, busy, uiState, onUpdateUiState, unresolved, onFailedCommands, extraFailure,
     onExecuteCommand, onDiscardFailed, onRescue, onSaveFailure, onCloseProject, onGoHome, onMessage, registerBeforeLeave
   } = props;
 
@@ -105,6 +107,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   resourcesTouchedRef.current = resourcesTouched;
   const activeProjectIdRef = useRef(project.id);
   activeProjectIdRef.current = project.id;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const projectionRef = useRef<CanvasProjection | null>(null);
   projectionRef.current = projection;
   const editingRef = useRef<EditingTopic | null>(editing);
@@ -135,7 +139,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         const saved = initialUnsavedView.current ?? canvas.viewState;
         setProjection({ ...canvas, viewState: saved });
         if (saved && !resourcesTouchedRef.current) {
-          updateUi(prev => (prev.resourcesTouched ? prev : { ...prev, tool: saved.tool, resourcesOpen: saved.resourcesOpen }));
+          updateUi(prev => (prev.resourcesTouched ? prev : {
+            ...prev, tool: saved.tool, resourcesOpen: saved.resourcesOpen, aiOpen: saved.aiOpen ?? false, settingsOpen: saved.settingsOpen ?? false
+          }));
         }
       } else setProjection(canvas);
     }
@@ -172,6 +178,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if (res.ok && activeProjectIdRef.current === project.id) setSkillCatalog(res.value);
     }).catch(() => undefined);
     const onFocus = () => {
+      if (!activeRef.current) return;
       void scanFiles(true);
       void window.morpho.skills({ type: 'refresh', projectId: project.id }).then(res => {
         if (res.ok && activeProjectIdRef.current === project.id) setSkillCatalog(res.value);
@@ -197,6 +204,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   const saveViewState = useCallback(async (viewState: CanvasViewState) => {
     if (!ready || activeProjectIdRef.current !== project.id) return;
+    viewState = { ...viewState, aiOpen, settingsOpen };
     updateUi(prev => ({ ...prev, unsavedView: viewState }));
     try {
       const res = await window.morpho.project({ type: 'saveViewState', projectId: project.id, viewState });
@@ -205,7 +213,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } catch {
       // Ignore transient view state errors if disconnected during shutdown.
     }
-  }, [project.id, ready, onSaveFailure, updateUi]);
+  }, [project.id, ready, onSaveFailure, updateUi, aiOpen, settingsOpen]);
 
   const flushBeforeLeave = useCallback(async () => {
     await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush()]);
@@ -634,7 +642,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 imageSettings={props.modelSettings} imageCards={images.cards}
                 projectId={project.id}
                 projection={projection}
-                disabled={!ready || busy}
+                disabled={!active || !ready || busy}
+                showEmptyHint={!aiOpen && !chat.draft.text && !chat.view?.entries.length}
                 mediaNonce={mediaNonce}
                 readingObjectIds={chat.view?.live?.readingObjectIds}
                 resourcesOpen={resourcesOpen}
@@ -671,7 +680,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
         <ProjectSettingsPanel
           open={settingsOpen}
-          projectId={project.id}
+          project={project}
+          onRename={props.onRename}
           ready={ready}
           onCatalogChange={setSkillCatalog}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}

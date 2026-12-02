@@ -6,9 +6,10 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 
 - `src/backend/projects/service.ts`：纯 Node `ProjectService(dataDirectory?)`，默认 `~/.morpho`；`request(ProjectRequest): Promise<ProjectResult>` 串行执行（PM-03 耗时资料请求使用独立通道），`subscribe` 返回 unsubscribe，`shutdown` 关闭全部连接。
 - `src/shared/projects.ts`：Zod 合同及同名 TS 类型。结果为 `{ok:true,value}` 或 `{ok:false,error}`，错误码有 `conflict / invalid / closed / corrupt / newer-schema / storage / identity / not-project`。
-- 请求支持 `list/create/open/initialize/relocate/close/workspace/revision/command/discardFailedCommand/rescue/rescueRaw`。创建输入为 parent/name；open 支持目录或入口文件，从目录索引打开必须携带 expectedId，直接选择目录可省略。`resolveEntry(path)` 可供 PM-10 系统打开适配。入口只标明格式，DB 决定身份。
+- `classify` 将选择或拖入的目录分为有效项目与可初始化素材目录。`create` 接收父目录和名称，`open` 接收目录或入口文件。从列表打开携带 `expectedId`，系统入口及直接选择目录以真实库身份为准。原地初始化在新建 `.morpho` 前检查入口和外部布局占位。
+- `rename`、`setCover` 通过同一项目服务更新已打开项目或短时访问关闭项目的库。`catalogFlags` 只写置顶和归档。`remove` 重新检查确认路径、登记身份与连接，读取已关闭库的原任务回执，仅在安全关闭且可恢复结果已处理后允许移出或回收。实际回收由 Main 调用系统回收站。
 - `list` 返回前台 `opened` 与 `catalog`。目录读取失败时返回实际 `opened` 和 `catalogError`。后台图像发现需要可读目录，关闭和退出使用实际连接，包含尚未显示为标签的后台项目。
-- 目录保留暂时不可用的登记记录。relocate 必须匹配已登记 projectId；realpath（Windows 忽略大小写）复用相同目录连接，同 ID 的另一目录拒绝激活。名称来自 DB，不据此移动根目录。
+- 目录保留暂时不可用的登记记录。`relocate` 匹配已登记 `projectId` 并保留列表属性。realpath（Windows 忽略大小写）复用相同目录连接。相同身份的第二个有效目录拒绝激活。坏索引仍显示真实错误，直接选择有效目录可进入工作台。
 - 每项目唯一写连接在 utilityProcess，Main 不导入 SQLite。关闭执行 `wal_checkpoint(TRUNCATE)`，busy 时保留打开状态并返回错误。退出等待全部关闭，超时沿用 PM-01 有界终止。
 - 可信工作台先 flush 聊天草稿和视口，再列出各项目剩余的未保存内容。宿主在暂停图像观察、停止会话前检查抢救数据、失败命令和 checkpoint。普通失败命令可逐条处理，或随关闭确认放弃已列出的命令。会话、记忆及图像抢救数据仍阻止关闭，已发布的磁盘文件留在原项目。抢救导出同时纳入宿主独立持有的失败命令。
 - `MORPHO_DATA_DIRECTORY` 是宿主侧隔离目录覆盖；测试不使用真实用户索引，Renderer 无法更改。
@@ -16,7 +17,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 
 ## Schema 与迁移
 
-当前版本 `PRAGMA user_version=6`（PM-08 已验收的增量图像账本）；PM-02 accepted 基线为 1，PM-03 accepted 基线为 2，PM-04 accepted 基线为 3，PM-06 accepted 基线为 4，PM-07 accepted 基线为 5，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前版本 `PRAGMA user_version=7`。PM-02 至 PM-08 的已验收增量 Schema 分别为 1（项目）、2（资料）、3（画布）、4（会话）、5（记忆与 Skills）、6（图像账本）。`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |
@@ -29,6 +30,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 | revision_inputs | 固定来源修订、purpose、intent |
 | instances | UUID、对象、可选固定修订、geometry、独立 row_version、removed |
 | view_settings | Schema 3 新增：轻量视图恢复记录（如 `key='canvas'` 存视口 x/y/zoom、工作位置与基础工作台偏好），不混入对象版本或撤销栈 |
+| project_presentation / project_covers | Schema 7 新增。内容事务同步写入最近实际更新时间及画布修订计数。列表刷新或关闭时按变化生成小尺寸画布 PNG，手动封面优先。仅视口或浏览变更不会推动项目更新时间。 |
 
 Schema 4 在 3→4 迁移中追加四张会话表；Schema 5（PM-07 accepted）在 4→5 迁移中追加 `project_settings`、`project_skill_overrides`、`memory_revisions`、`memory_state`、`revision_memory_refs` 与 `run_deliveries`。会话、记忆与 Skill 服务见[当前 Runtime 服务](runtime-services.md)。
 
@@ -59,7 +61,7 @@ kind 为 `image/document/topic/link/deliverable`。当前 Content 为 `{version:
 - 后续复用边界：
   - **PM-06（Runtime）**：通过同一 `command` 提交画布变更、借助 `onProjectChange` 驱动工作台刷新，直接消费 `ExplicitAiRef`（显式带入的 `objectId/revisionId/isFixedRevision/assetId/fileId`），经后端核验后冻结。
   - **PM-08（ImageService）**：由 `AssetService.publishResult` 发布到 attempt 预分配的路径。资产、对象、可选摆放和物化记录在同一 Workspace 事务内提交。
-  - **PM-10/11**：扩展现有 `main.tsx` 应用壳、`home.tsx`、`workbench.tsx`、`canvas/CanvasView.tsx` 与 `canvas/nodes.tsx`，沿用 `instanceId` 节点身份、视口持久化及焦点作用域规则。
+  - **PM-10**：应用壳按项目 ID 保持工作台挂载和窗口内标签顺序，隐藏工作台隔离交互。关闭与退出使用各自工作台的 flush 和同一后端关闭检查。标签提示由会话活动与图像观察/待恢复状态驱动。
 
 冲突返回 `error={code:'conflict',message,baseline,current}`，current 为冲突时实体；整笔事务回滚，不是部分成功。对象与布局分别 OCC，无关对象互不冲突。成功返回 change 及适用的 undoToken；COMMIT 后发送 Change，仅含 projectId、受影响 objects/instances 的 id/rowVersion 和 assets ID，消费者按需查询。
 

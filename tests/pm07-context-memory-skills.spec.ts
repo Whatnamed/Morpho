@@ -1,3 +1,4 @@
+import { createProject } from './project-ui';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -90,8 +91,7 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
     await app.evaluate(({ dialog }, dir) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
     }, profile);
-    await page.getByLabel('项目名称').fill('PM07 Studio');
-    await button('选择父目录并新建').click();
+    await createProject(page, 'PM07 Studio', true);
     await expect(page.getByTestId('project-workbench')).toBeVisible();
     const projectId = (await page.getByTestId('project-workbench').getAttribute('data-project-id'))!;
     const projectRoot = join(profile, 'PM07 Studio');
@@ -237,7 +237,6 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
     await expect(page.getByTestId('home-view')).toBeVisible();
     await button('PM07 Studio').click();
     await expect(page.getByTestId('project-workbench')).toBeVisible();
-    await page.getByRole('button', { name: /^问 AI \(/ }).click();
     await expect(page.getByTestId('ask-ai-panel').getByRole('button', { name: /项目记忆 \(v3\)/ })).toBeVisible();
 
     // Verify SQLite recorded revision_memory_refs on the created topic card and zero plaintext key on disk

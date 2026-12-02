@@ -1,3 +1,4 @@
+import { createProject } from './project-ui';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { ModelConfigService } from '../src/backend/config/model-config';
@@ -164,8 +165,7 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
     }, projectRoot);
     await button('关闭设置').click();
-    await page.getByLabel('项目名称', { exact: true }).fill('PM05 I0');
-    await page.getByRole('button', { name: '选择父目录并新建' }).click();
+    await createProject(page, 'PM05 I0', true);
     await page.getByRole('button', { name: '新建主题卡', exact: true }).click();
     await expect(page.getByTestId('canvas-node')).toHaveCount(1);
     await page.getByRole('button', { name: /^问 AI \(/ }).click();
@@ -288,7 +288,7 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     const page=await app.firstWindow();const button=(name:string)=>page.getByRole('button',{name,exact:true});
     await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
     await app.evaluate(({dialog},directory)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[directory]});},profile);
-    await page.getByLabel('项目名称').fill('Agent Studio');await button('选择父目录并新建').click();
+    await createProject(page, 'Agent Studio', true);
     await page.getByRole('button',{name:/^问 AI \(/}).click();
     const input=page.getByLabel('问 AI 输入',{exact:true}),current=page.getByLabel('当前会话'),history=page.getByLabel('消息历史');
     await input.fill('Create the target topic');await expect(button('发送（未接入模型）')).toBeDisabled();
@@ -298,12 +298,21 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     await expect(input).toHaveValue('Create the target topic');
     fixture.tool('create_topic',{title:'Workbench topic',text:'through Responses',x:120,y:140});fixture.setMode('gate');
     await button('发送').click();await expect(page.getByTestId('chat-live')).toContainText('fixture ');
+    const navigation = page.getByRole('navigation', { name: '应用导航' });
+    await navigation.getByRole('button', { name: '主页', exact: true }).click();
+    await expect(navigation.getByTestId('project-tab')).toContainText('运行中');
+    await navigation.getByRole('button', { name: 'Agent Studio', exact: true }).click();
     await expect(page.getByTestId('canvas-node')).toContainText('Workbench topic');
     const first=await current.inputValue();
     await button('新建会话').click();await expect(current).not.toHaveValue(first);const second=await current.inputValue();
     await input.fill('unsent independent draft');await expect(history).not.toContainText('Workbench topic');
     await current.selectOption(first);await expect(page.getByTestId('chat-live')).toContainText('fixture');
-    await input.fill('continue at the next boundary');await button('补充').click();await expect(input).toHaveValue('');fixture.setMode('normal');fixture.release();
+    await input.fill('continue at the next boundary');await button('补充').click();await expect(input).toHaveValue('');
+    await navigation.getByRole('button', { name: '主页', exact: true }).click();
+    await expect(page.getByTestId('home-view')).toBeVisible();
+    fixture.setMode('normal');fixture.release();
+    await expect(navigation.getByTestId('project-tab')).toContainText('就绪');
+    await navigation.getByRole('button', { name: 'Agent Studio', exact: true }).click();
     await expect(history).toContainText('已完成');expect(JSON.stringify(fixture.requests.at(-1)?.body)).toContain('continue at the next boundary');
     const traces = join(data, 'debug-traces');
     await expect(readdir(traces)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -346,7 +355,7 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     await expect(truncated).not.toContainText('已完成');
     await current.selectOption(second);await expect(input).toHaveValue('unsent independent draft');
     await button('关闭项目').click();await expect(page.getByTestId('home-view')).toBeVisible();await button('Agent Studio').click();
-    await page.getByRole('button',{name:/^问 AI \(/}).click();await expect(current).toHaveValue(second);await expect(input).toHaveValue('unsent independent draft');
+    await expect(current).toHaveValue(second);await expect(input).toHaveValue('unsent independent draft');
     await current.selectOption(first);await expect(history).toContainText('Edited by Agent');await expect(history).toContainText('已停止');
     const traceFiles = await readdir(traces);
     const recorded = await Promise.all(traceFiles.map(async name => JSON.parse(await readFile(join(traces, name), 'utf8'))));

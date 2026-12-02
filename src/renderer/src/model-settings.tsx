@@ -1,4 +1,4 @@
-import { cloneElement, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { cloneElement, useEffect, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import {
   Defaults, DiagnosticInput, ModelProfile, NetworkProfile, ProviderInput, Thinking,
   type ModelRequest, type ModelResult, type ModelSettings as Settings, type Provider, type UsageReport
@@ -338,8 +338,8 @@ function Diagnostics({ config, request, ready }: { config: Settings['config']; r
   </section>;
 }
 
-export function ModelSettings({ value, ready, onUpdate, onClose }: {
-  value: Settings | null; ready: boolean; onUpdate: (value: Settings | null) => void; onClose: () => void
+export function ModelSettings({ value, ready, onUpdate, onClose, projectOptions }: {
+  value: Settings | null; ready: boolean; onUpdate: (value: Settings | null) => void; onClose: () => void; projectOptions?: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [message, setMessage] = useState('');
@@ -386,6 +386,7 @@ export function ModelSettings({ value, ready, onUpdate, onClose }: {
   }, [ready, onUpdate]);
   return <dialog ref={dialog} className="m-model-settings" aria-label="模型设置" onCancel={event => { event.preventDefault(); onClose(); }}>
     <header><h2>模型设置</h2><button type="button" onClick={onClose}>关闭设置</button></header>
+    {projectOptions}
     <button type="button" disabled={!ready} onClick={() => void request({ type: 'get' })}>重新查询模型设置</button>
     {!ready && <p>后端已断开。</p>}
     {message && <p role="alert">{message}</p>}

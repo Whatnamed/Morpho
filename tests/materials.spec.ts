@@ -1,3 +1,4 @@
+import { createProject } from './project-ui';
 import {test,expect,_electron as electron} from '@playwright/test';
 import {mkdtemp,writeFile,readFile,mkdir,rm,stat,symlink,readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -14,7 +15,7 @@ test('PM-03 real files, frozen versions, protocol decoding and PDF worker in Win
  try{
  const page=await app.firstWindow();await expect(page.getByRole('status')).toHaveAttribute('data-status','ready');
  const select=async(path:string)=>app.evaluate(({dialog},p)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[p]});},path);
- await select(profile);await page.getByLabel('项目名称',{exact:true}).fill('Materials');await page.getByRole('button',{name:'选择父目录并新建'}).click();
+ await select(profile);await createProject(page, 'Materials', true);
  await expect(page.getByTestId('project-workbench')).toContainText('Materials');
  const list=await page.evaluate(()=>window.morpho.project({type:'list'}));if(!list.ok)throw Error(list.error.message);const project=list.value.opened![0],projectId=project.id;
  await page.getByRole('button',{name:/^资料/}).click();
@@ -98,7 +99,7 @@ test('PM-03 review: real internal aliases, partial imports and persistent save r
  try{
  const page=await app.firstWindow();await expect(page.getByRole('status')).toHaveAttribute('data-status','ready');
  const select=async(paths:string[])=>app.evaluate(({dialog},filePaths)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths});},paths);
- await select([profile]);await page.getByLabel('项目名称',{exact:true}).fill('Review');await page.getByRole('button',{name:'选择父目录并新建'}).click();
+ await select([profile]);await createProject(page, 'Review', true);
  await expect(page.getByTestId('project-workbench')).toContainText('Review');
  const listed=await page.evaluate(()=>window.morpho.project({type:'list'}));if(!listed.ok)throw Error(listed.error.message);const p=listed.value.opened![0],projectId=p.id;
  await writeFile(join(p.path,'visible.md'),'# Ordinary before link');

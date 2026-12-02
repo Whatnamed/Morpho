@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { ConnectionState, FlushResult, RuntimeInfo } from '../../shared/contracts';
+import type { ConnectionState, DesktopProjectValue, FlushResult, RuntimeInfo } from '../../shared/contracts';
 import type { ModelSettings as Settings } from '../../shared/model-config';
-import { WorkspaceCommand, type CatalogItem, type Content, type FailedCommand, type ProjectInfo, type ProjectRequest, type ProjectValue } from '../../shared/projects';
+import { WorkspaceCommand, type CatalogItem, type Content, type FailedCommand, type ProjectActivity, type ProjectInfo, type ProjectRequest, type ProjectValue } from '../../shared/projects';
 import { HomeView } from './home';
 import { ModelSettings } from './model-settings';
+import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
 import { ProjectWorkbench, defaultProjectUiState, type ProjectUiState } from './workbench';
 import './style.css';
 
@@ -25,14 +26,35 @@ function App() {
   const [pending, setPending] = useState<FailedCommand[]>([]);
   const [extraFailures, setExtraFailures] = useState<Record<string, string>>({});
   const [sessions, setSessions] = useState<Record<string, ProjectUiState>>({});
-  const [rawPath, setRawPath] = useState<string>();
-  const [confirmClose, setConfirmClose] = useState<{ projectId: string; report: FlushResult }>();
+  const [location, setLocation] = useState<DesktopProjectValue>();
+  const [choosingLocation, setChoosingLocation] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
+  const [sampleError, setSampleError] = useState('');
+  const [settingsMessage, setSettingsMessage] = useState('');
+  const [confirmClose, setConfirmClose] = useState<{ report: FlushResult; resolve: (accepted: boolean) => void }>();
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; actions: MenuAction[] }>();
+  const [activity, setActivity] = useState<Partial<Record<string, ProjectActivity>>>({});
 
-  const beforeLeaveRef = useRef<{ projectId: string; flush: () => Promise<void> } | null>(null);
+  const beforeLeaveRef = useRef(new Map<string, () => Promise<void>>());
+  const openedRef = useRef(opened);
+  const activeRef = useRef(activeId);
+  const dragId = useRef<string | null>(null);
+  const closing = useRef(false);
+  const locationRevision = useRef(0);
   const sessionsRef = useRef(sessions);
   const pendingRef = useRef(pending);
   const knownProjects = useRef(new Map<string, ProjectInfo>());
   const ready = state.status === 'ready';
+
+  const updateActivity = useCallback(async (projectId: string) => {
+    try {
+      const result = await window.morpho.project({ type: 'activity', projectId });
+      if (!openedRef.current.some(item => item.id === projectId)) return;
+      const signal = result.ok ? result.value.activity : undefined;
+      setActivity(previous => ({ ...previous,
+        [projectId]: signal === 'idle' && (activeRef.current === projectId || !previous[projectId]) ? undefined : signal }));
+    } catch { setActivity(previous => ({ ...previous, [projectId]: undefined })); }
+  }, []);
 
   const updatePending = useCallback((update: (items: FailedCommand[]) => FailedCommand[]) => {
     pendingRef.current = update(pendingRef.current);
@@ -77,7 +99,7 @@ function App() {
       if (result.error.code === 'storage' && 'projectId' in request) {
         if (request.type === 'command') {
           mergeFailedCommands([{ projectId: request.projectId, command: WorkspaceCommand.parse(request.command), message: result.error.message }]);
-        } else {
+        } else if (request.type === 'saveViewState' || request.type === 'close') {
           setExtraFailures(prev => ({ ...prev, [request.projectId]: result.error.message }));
         }
       }
@@ -87,9 +109,14 @@ function App() {
   }, [mergeFailedCommands]);
 
   const updateOpened = useCallback((projects: ProjectInfo[]) => {
+    const previous = openedRef.current;
+    const next = previous.flatMap(item => projects.filter(project => project.id === item.id));
+    const added = projects.filter(project => !previous.some(item => item.id === project.id));
+    openedRef.current = [...next, ...added];
     for (const project of projects) knownProjects.current.set(project.id, project);
-    setOpened(projects);
-  }, []);
+    setOpened(openedRef.current);
+    for (const project of added) void updateActivity(project.id);
+  }, [updateActivity]);
 
   const refreshList = useCallback(async () => {
     const list = await callProject({ type: 'list' });
@@ -103,9 +130,11 @@ function App() {
 
   useEffect(() => {
     // Keep per-project in-memory drafts/pending commands so rescue data is preserved across disconnects/reopens.
+    activeRef.current = null;
     setActiveId(null);
+    openedRef.current = [];
     setOpened([]);
-    setConfirmClose(undefined);
+    setActivity({});
     if (ready) void refreshList().catch(err => setMessage(String(err)));
   }, [ready, refreshList]);
 
@@ -138,6 +167,17 @@ function App() {
     return report;
   }, []);
 
+  const switchProject = useCallback(async (nextId: string | null) => {
+    const previous = activeRef.current;
+    if (nextId === previous) return;
+    if (previous) await beforeLeaveRef.current.get(previous)?.();
+    if (nextId && !openedRef.current.some(item => item.id === nextId)) return;
+    activeRef.current = nextId;
+    setActiveId(nextId);
+    if (nextId) setActivity(previous => previous[nextId] === 'idle' ? { ...previous, [nextId]: undefined } : previous);
+    else await refreshList().catch(error => setMessage(String(error)));
+  }, [refreshList]);
+
   const runHomeRequest = useCallback(async (request: ProjectRequest): Promise<boolean> => {
     setBusy(true);
     setMessage('');
@@ -157,6 +197,7 @@ function App() {
       }
       if (value.exportPath) setMessage(`已导出可抢救数据：${value.exportPath}`);
       if (request.type === 'close') {
+        const tabIndex = openedRef.current.findIndex(item => item.id === request.projectId);
         const opened = value.opened ?? [];
         updateOpened(opened);
         updatePending(items => items.filter(item => item.projectId !== request.projectId));
@@ -169,12 +210,16 @@ function App() {
           delete next[request.projectId];
           return next;
         });
-        setActiveId(curr => (curr === request.projectId ? (opened[0]?.id ?? null) : curr));
-        void refreshList().catch(err => setMessage(String(err)));
+        if (activeRef.current === request.projectId) {
+          activeRef.current = (openedRef.current[tabIndex] ?? openedRef.current[tabIndex - 1])?.id ?? null;
+          setActiveId(activeRef.current);
+        }
+        await refreshList();
       } else {
         await refreshList();
+        if (value.catalogError) setMessage(value.catalogError);
         if (value.project && (request.type === 'create' || request.type === 'open' || request.type === 'initialize' || request.type === 'relocate')) {
-          setActiveId(value.project.id);
+          await switchProject(value.project.id);
         }
       }
       return true;
@@ -184,7 +229,7 @@ function App() {
     } finally {
       setBusy(false);
     }
-  }, [callProject, mergeFailedCommands, refreshList, updateOpened, updatePending]);
+  }, [callProject, mergeFailedCommands, refreshList, switchProject, updateOpened, updatePending]);
 
   const executeCommand = useCallback(async (projectId: string, command: WorkspaceCommand, retry = false): Promise<boolean> => {
     setBusy(true);
@@ -246,19 +291,28 @@ function App() {
     });
   }, [pending, chooseDirectory, runHomeRequest]);
 
-  const switchProject = useCallback(async (nextId: string | null) => {
-    if (nextId === activeId) return;
-    setConfirmClose(undefined);
-    await beforeLeaveRef.current?.flush();
-    setActiveId(nextId);
-  }, [activeId]);
-
-  const closeProject = useCallback(async (projectId: string) => {
-    if (beforeLeaveRef.current?.projectId === projectId) await beforeLeaveRef.current.flush();
+  const closeOne = useCallback(async (projectId: string) => {
+    await beforeLeaveRef.current.get(projectId)?.();
     const report = closeReport(projectId);
-    if (report.risks.length) setConfirmClose({ projectId, report });
-    else await runHomeRequest({ type: 'close', projectId });
+    if (report.risks.length && !await new Promise<boolean>(resolve => setConfirmClose({ report, resolve }))) return false;
+    return runHomeRequest({ type: 'close', projectId, discard: report.discard[0]?.commands });
   }, [closeReport, runHomeRequest]);
+
+  const closeTabs = useCallback(async (ids: string[]) => {
+    if (closing.current) return false;
+    closing.current = true;
+    try {
+      for (const id of ids) if (openedRef.current.some(item => item.id === id) && !await closeOne(id)) return false;
+      return true;
+    } finally { closing.current = false; }
+  }, [closeOne]);
+  const closeProject = useCallback(async (id: string) => { await closeTabs([id]); }, [closeTabs]);
+
+  const removeProject = useCallback(async (item: CatalogItem, trash: boolean) => {
+    const removal = { type: 'remove', projectId: item.id, expectedPath: item.path, trash } as const;
+    if (!await runHomeRequest({ ...removal, checkOnly: true }) || !await closeTabs([item.id])) return false;
+    return runHomeRequest(removal);
+  }, [runHomeRequest, closeTabs]);
 
   const handleSaveFailure = useCallback((projectId: string, msg: string) => {
     setExtraFailures(prev => ({ ...prev, [projectId]: msg }));
@@ -267,15 +321,122 @@ function App() {
   const handleGoHome = useCallback(() => switchProject(null), [switchProject]);
 
   const registerBeforeLeave = useCallback((projectId: string, flush: () => Promise<void>) => {
-    const registration = { projectId, flush };
-    beforeLeaveRef.current = registration;
-    return () => { if (beforeLeaveRef.current === registration) beforeLeaveRef.current = null; };
+    const entries = beforeLeaveRef.current;
+    entries.set(projectId, flush);
+    return () => { if (entries.get(projectId) === flush) entries.delete(projectId); };
   }, []);
 
   useEffect(() => window.morpho.onFlush(async () => {
-    await beforeLeaveRef.current?.flush();
-    return closeReport();
-  }), [closeReport]);
+    await Promise.allSettled([...beforeLeaveRef.current.values()].map(flush => flush()));
+    const report = closeReport();
+    if (ready) for (const item of openedRef.current) {
+      const result = await window.morpho.session({ type: 'activity', projectId: item.id });
+      if (result.kind === 'activity' && result.count) report.risks.push(`「${item.name}」的活动会话将停止。`);
+    }
+    return report;
+  }), [closeReport, ready]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let disposed = false;
+    const takeEntries = async () => {
+      const results = await window.morpho.takeProjectEntries();
+      if (disposed || !results.length) return;
+      let last: string | undefined;
+      for (const result of results) {
+        if (result.ok) last = result.value.project?.id ?? last;
+        else setMessage(result.error.message);
+      }
+      await refreshList();
+      if (last) await switchProject(last);
+    };
+    const take = () => { void takeEntries().catch(error => { if (!disposed) setMessage(String(error)); }); };
+    const unsubscribe = window.morpho.onProjectEntry(take);
+    take();
+    return () => { disposed = true; unsubscribe(); };
+  }, [ready, refreshList, switchProject]);
+
+  useEffect(() => {
+    if (!ready) return;
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    let homeTimer: ReturnType<typeof setTimeout> | undefined;
+    const refreshHome = () => {
+      if (activeRef.current) return;
+      clearTimeout(homeTimer);
+      homeTimer = setTimeout(() => void refreshList().catch(error => setMessage(String(error))), 250);
+    };
+    const signal = (id: string) => {
+      if (!openedRef.current.some(item => item.id === id)) { refreshHome(); return; }
+      if (!timers.has(id)) timers.set(id, setTimeout(() => { timers.delete(id); void updateActivity(id); }, 100));
+      refreshHome();
+    };
+    const stops = [window.morpho.onSession(event => {
+      if (event.type === 'changed' || event.type === 'warning') signal(event.projectId);
+    }), window.morpho.onImage(event => signal(event.projectId)), window.morpho.onProjectChange(refreshHome), window.morpho.onMemoryChange(refreshHome)];
+    return () => { for (const stop of stops) stop(); for (const timer of timers.values()) clearTimeout(timer); clearTimeout(homeTimer); };
+  }, [ready, refreshList, updateActivity]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let disposed = false;
+    const revision = locationRevision.current;
+    void window.morpho.desktopProject({ type: 'location' }).then(result => {
+      if (!disposed && locationRevision.current === revision) setLocation(result);
+    })
+      .catch(error => { if (!disposed) setMessage(String(error)); });
+    void window.morpho.desktopProject({ type: 'sample', automatic: true }).then(() => {
+      if (!disposed) { setSampleError(''); void refreshList().catch(error => setMessage(String(error))); }
+    })
+      .catch(error => { if (!disposed) setSampleError('示例项目未能创建。' + String(error)); });
+    return () => { disposed = true; };
+  }, [ready, refreshList]);
+
+  const chooseLocation = async () => {
+    setChoosingLocation(true);
+    try {
+      const value = await window.morpho.desktopProject({ type: 'chooseLocation' });
+      if (!value.cancelled) { locationRevision.current++; setLocation(value); setMessage(''); setSettingsMessage(''); }
+    } catch (error) { setMessage(String(error)); setSettingsMessage(String(error)); }
+    finally { setChoosingLocation(false); }
+  };
+  const createSample = async () => {
+    try {
+      await window.morpho.desktopProject({ type: 'sample', automatic: false });
+      setSampleError(''); setSettingsMessage('已创建独立的示例项目。');
+      await refreshList();
+    } catch (error) { setSampleError('示例项目未能创建。' + String(error)); setSettingsMessage(String(error)); }
+  };
+  const openSettings = useCallback(() => { setSettingsMessage(''); setSettingsOpen(true); }, []);
+  const openCreate = () => { setMessage(''); setNewOpen(true); };
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === ',' && !document.querySelector('dialog[open]')) {
+        event.preventDefault(); openSettings();
+      }
+    };
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, [openSettings]);
+
+  function showTabMenu(event: MouseEvent, item: ProjectInfo) {
+    event.preventDefault();
+    if (!ready || busy) return;
+    const ids = openedRef.current.map(project => project.id), index = ids.indexOf(item.id);
+    setTabMenu({ x: event.clientX, y: event.clientY, actions: [
+      { label: '打开所在文件夹', run: () => { void window.morpho.desktopProject({ type: 'folder', projectId: item.id }).catch(error => setMessage(String(error))); } },
+      { label: '关闭标签页', run: () => { void closeTabs([item.id]); } },
+      { label: '关闭其他标签页', disabled: ids.length < 2, run: () => { void closeTabs(ids.filter(id => id !== item.id)); } },
+      { label: '关闭右侧标签页', disabled: index === ids.length - 1, run: () => { void closeTabs(ids.slice(index + 1)); } }
+    ] });
+  }
+  function reorder(target: string) {
+    const ids = openedRef.current, source = dragId.current;
+    const from = ids.findIndex(item => item.id === source), to = ids.findIndex(item => item.id === target);
+    if (from < 0 || to < 0 || from === to) return;
+    const next = [...ids];
+    next.splice(to, 0, next.splice(from, 1)[0]);
+    openedRef.current = next; setOpened(next); dragId.current = null;
+  }
 
   const activeProject = opened.find(item => item.id === activeId);
 
@@ -283,20 +444,26 @@ function App() {
     <div className="m-app-shell">
       <nav className="m-top-shell" aria-label="应用导航">
         <div className="m-shell-left">
-          <span className="m-brand">Morpho</span>
           <button type="button" className={`m-tab${!activeProject ? ' is-active' : ''}`} onClick={() => void switchProject(null)}>
             主页
           </button>
           {opened.map(item => (
-            <button
-              key={item.id}
-              type="button"
-              className={`m-tab${activeProject?.id === item.id ? ' is-active' : ''}`}
-              onClick={() => void switchProject(item.id)}
-            >
-              {item.name}
-            </button>
+            <div className={'m-project-tab' + (activeProject?.id === item.id ? ' is-active' : '')}
+              key={item.id} draggable={!busy} data-testid="project-tab" onContextMenu={event => showTabMenu(event, item)}
+              onDragStart={event => { dragId.current = item.id; event.dataTransfer.setData('text/plain', item.id); event.dataTransfer.effectAllowed = 'move'; }}
+              onDragEnd={() => { dragId.current = null; }}
+              onDragOver={event => { if (dragId.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
+              onDrop={event => { if (dragId.current) { event.preventDefault(); reorder(item.id); } }}>
+              <button type="button" className="m-tab" aria-current={activeId === item.id ? 'page' : undefined}
+                onClick={() => void switchProject(item.id)}>{item.name}</button>
+              {ready && activeId !== item.id && activity[item.id] && <small className="m-tab-activity">
+                {activity[item.id] === 'running' ? '运行中' : activity[item.id] === 'attention' ? '待处理' : '就绪'}
+              </small>}
+              <button className="m-tab-close" type="button" disabled={!ready || busy} aria-label={'关闭标签：' + item.name}
+                onClick={() => void closeProject(item.id)}>×</button>
+            </div>
           ))}
+          <button type="button" className="m-tab" aria-label="标签栏新建项目" disabled={!ready || busy} onClick={openCreate}>+</button>
         </div>
         <div className="m-shell-right">
           <span className="m-status-pill" role="status" data-status={state.status}>{state.message}</span>
@@ -312,7 +479,7 @@ function App() {
             重新连接
           </button>
           <button type="button" className="m-btn-sm" aria-expanded={diagOpen} onClick={() => setDiagOpen(v => !v)}>系统</button>
-          <button type="button" className="m-btn-sm" onClick={() => setSettingsOpen(true)}>模型设置</button>
+          <button type="button" className="m-btn-sm" onClick={openSettings}>模型设置</button>
         </div>
       </nav>
 
@@ -328,59 +495,84 @@ function App() {
 
       {hostError && <p className="m-banner-alert" role="alert">{hostError}</p>}
       {message && <p className="m-banner-info" aria-live="polite" data-testid="project-message">{message}</p>}
-      {confirmClose && (
-        <div className="m-close-confirm" role="alert" data-testid="unsaved-close-confirm">
+      {confirmClose && <ProjectDialog title="关闭项目" onCancel={() => { confirmClose.resolve(false); setConfirmClose(undefined); }}>
+        <div data-testid="unsaved-close-confirm">
           <span>{confirmClose.report.risks[0]}。确认后将放弃这些内容。</span>
           <div className="actions">
             <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy} onClick={() => {
+              confirmClose.resolve(true);
               setConfirmClose(undefined);
-              void runHomeRequest({ type: 'close', projectId: confirmClose.projectId, discard: confirmClose.report.discard[0]?.commands });
             }}>确认仍关闭</button>
-            <button type="button" className="m-btn-sm" onClick={() => setConfirmClose(undefined)}>取消关闭</button>
+            <button type="button" className="m-btn-sm" onClick={() => { confirmClose.resolve(false); setConfirmClose(undefined); }}>取消关闭</button>
           </div>
         </div>
-      )}
+      </ProjectDialog>}
 
       <main className="m-shell-main">
-        {activeProject ? (
+        {opened.map(project => <div key={project.id} className="m-project-surface" data-active={project.id === activeId} inert={project.id !== activeId}>
           <ProjectWorkbench
-            key={activeProject.id}
-            project={activeProject}
+            active={project.id === activeId && !settingsOpen && !newOpen && !confirmClose && !tabMenu}
+            project={project}
             ready={ready}
             busy={busy}
-            uiState={sessions[activeProject.id] ?? defaultProjectUiState()}
+            uiState={sessions[project.id] ?? defaultProjectUiState()}
             onUpdateUiState={updateProjectSession}
-            unresolved={pending.filter(item => item.projectId === activeProject.id)}
+            unresolved={pending.filter(item => item.projectId === project.id)}
             onFailedCommands={mergeFailedCommands}
-            extraFailure={extraFailures[activeProject.id]}
+            extraFailure={extraFailures[project.id]}
             onExecuteCommand={executeCommand}
             onDiscardFailed={discardFailed}
             onRescue={rescueProject}
             onSaveFailure={handleSaveFailure}
+            onRename={name => runHomeRequest({ type: 'rename', projectId: project.id, name })}
             onCloseProject={closeProject}
             onGoHome={handleGoHome}
             onMessage={setMessage}
             registerBeforeLeave={registerBeforeLeave}
             modelSettings={ready ? modelSettings : null}
-            onModelSettings={() => setSettingsOpen(true)}
+            onModelSettings={openSettings}
           />
-        ) : (
+        </div>)}
+        <div className="m-project-surface" data-active={!activeProject} inert={!!activeProject}>
           <HomeView
             ready={ready}
             busy={busy}
             catalog={catalog}
             catalogError={catalogError}
-            opened={opened}
-            rawPath={rawPath}
-            onRawPath={setRawPath}
-            onRun={async req => { if (req.type === 'close') await closeProject(req.projectId); else await runHomeRequest(req); }}
-            onOpenActive={id => void switchProject(id)}
+            sampleError={sampleError}
+            problem={message}
+            onRun={runHomeRequest}
+            onRemove={removeProject}
+            onNew={openCreate}
+            onSettings={openSettings}
+            onSample={createSample}
+            onMessage={setMessage}
             onRefresh={async () => { await refreshList(); }}
             onChooseDirectory={chooseDirectory}
           />
-        )}
+        </div>
       </main>
-      {settingsOpen && <ModelSettings value={modelSettings} ready={ready} onUpdate={setModelSettings} onClose={() => setSettingsOpen(false)} />}
+      {tabMenu && <ProjectMenu menu={tabMenu} onClose={() => setTabMenu(undefined)} />}
+      {newOpen && <ProjectNameDialog title="新建项目" initial="" location={location} onChoose={chooseLocation} busy={busy || choosingLocation} error={message}
+        onCancel={() => { if (!busy && !choosingLocation) setNewOpen(false); }} onSave={name => {
+          if (location?.parent) void runHomeRequest({ type: 'create', parent: location.parent, name }).then(ok => { if (ok) setNewOpen(false); });
+        }} />}
+      {settingsOpen && <ModelSettings value={modelSettings} ready={ready} onUpdate={setModelSettings} onClose={() => setSettingsOpen(false)}
+        projectOptions={<section>
+          <h3>项目和文件</h3>
+          {location?.parent && <p>默认项目位置 <strong>{location.parent}</strong></p>}
+          {location?.syncWarning && <p className="m-muted">这是同步目录。</p>}
+          <div className="actions">
+            <button type="button" disabled={!ready || choosingLocation} onClick={() => void chooseLocation()}>修改默认项目位置</button>
+            <button type="button" disabled={!ready} onClick={() => void createSample()}>重新创建示例项目</button>
+            {location?.canRegisterAssociation && <button type="button" disabled={!ready} onClick={() => {
+              void window.morpho.desktopProject({ type: 'association' }).then(result => {
+                if (!result.cancelled) setSettingsMessage('已注册候选应用，请在系统设置中为 .morpho 选择 Morpho。');
+              }).catch(error => setSettingsMessage(String(error)));
+            }}>注册 .morpho 文件关联</button>}
+          </div>
+          {settingsMessage && <p aria-live="polite">{settingsMessage}</p>}
+        </section>} />}
     </div>
   );
 }
