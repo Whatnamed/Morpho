@@ -16,6 +16,7 @@ import { canary, httpProxy } from '../../../tests/model-fixtures';
 import { ImageRequest, type ImageEvent, type ImageParameters } from '../../shared/images';
 import type { CanvasPoint } from '../../shared/projects';
 import { applicationId, initialSchema, projectMigrations } from '../storage/database';
+import { insertPlan } from './store';
 
 let root: string,
   projects: ProjectService,
@@ -106,6 +107,62 @@ it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
     ImageRequest.safeParse({ type: 'approve', projectId, operationId: randomUUID(), parameters: params, key: 'no' })
       .success
   ).toBe(false);
+});
+it('PM-10 checks the current recovery entry before every new submission and can still recover the original task', async () => {
+  fixture.setNext('running');
+  await direct();
+  await expect.poll(() => fixture.queries.length).toBeGreaterThan(0);
+  const original = rows('image_attempts')[0];
+  const path = p().info.path, index = join(projects.dataDirectory, 'projects.json');
+  const registered = JSON.parse(await readFile(index, 'utf8'));
+  await images.pause(p());
+  p().db.prepare("UPDATE image_attempts SET remote='unknown' WHERE id=?").run(original.id);
+  expect(await projects.request({ type: 'close', projectId })).toMatchObject({ ok: true });
+  await writeFile(index, '{broken index');
+  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { id: projectId } } });
+  wire();
+
+  const operationId = randomUUID();
+  const slotFor = (operationId: string) => rows('image_slots').find(s => s.operationId === operationId);
+  await direct(1, operationId);
+  await expect.poll(() => slotFor(operationId)?.error).toContain('无法读取项目目录');
+
+  const sessionId = randomUUID(), runId = randomUUID(), proposal = randomUUID();
+  const db = p().db;
+  db.prepare("INSERT INTO sessions(id,projectId,name,selected,updated) VALUES(?,?,'Fixture',1,0)").run(sessionId, projectId);
+  db.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,0,'awaiting_approval')").run(runId, sessionId);
+  db.prepare('INSERT INTO session_entries VALUES(?,1,?,?)').run(sessionId, runId, JSON.stringify({
+    message: { role: 'toolResult', toolName: 'propose_image', details: { operationId: proposal } }
+  }));
+  insertPlan(db, proposal, projectId, { prompt: 'Approved fixture', parameters: params, refs: [], review: false }, sessionId, runId);
+  await request({ type: 'approve', projectId, operationId: proposal, parameters: params });
+  await expect.poll(() => slotFor(proposal)?.error).toContain('无法读取项目目录');
+
+  await writeFile(index, '[]');
+  const slotId = String(slotFor(operationId)?.id);
+  await request({ type: 'continue', projectId, slotId });
+  await expect.poll(() => slotFor(operationId)?.error).toContain('项目尚未登记');
+
+  await writeFile(index, JSON.stringify([{ ...registered[0], path: root }]));
+  await request({ type: 'regenerate', projectId, attemptId: String(original.id) });
+  await expect.poll(() => rows('image_slots')[0].error).toContain('登记路径与当前项目不一致');
+  expect(rows('image_attempts')).toHaveLength(1);
+  expect(fixture.posts).toHaveLength(1);
+
+  await writeFile(index, '{broken index');
+  fixture.outcomes.set(String(original.taskId), 'succeeded');
+  await recover(String(original.id));
+  await results(1);
+  expect(fixture.queries.at(-1)).toBe(original.taskId);
+  expect(fixture.posts).toHaveLength(1);
+
+  await writeFile(index, '[]');
+  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true });
+  fixture.setNext('succeeded');
+  await request({ type: 'continue', projectId, slotId });
+  await results(2);
+  expect(fixture.posts).toHaveLength(2);
+  expect(slotFor(operationId)?.error).toBeNull();
 });
 it('V02/V03/V05/V09 sends approved singles once, saves equal bytes independently, undo/redo and places candidates locally', async () => {
   const proxy = await httpProxy();

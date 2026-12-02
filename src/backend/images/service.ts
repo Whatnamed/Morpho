@@ -323,6 +323,7 @@ export class ImageService {
         this.guard(p);
         signal.throwIfAborted();
         if (latest() !== previous || slot(p.db, slotId).cancelled) return;
+        this.projects.assertImageRecoveryEntry(p);
         const next = randomUUID();
         transaction(p.db, () => {
           p.db.prepare('UPDATE image_slots SET error=NULL WHERE id=?').run(slotId);

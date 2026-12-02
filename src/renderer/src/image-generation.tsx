@@ -253,6 +253,7 @@ export function SlotActions({
             )}
           </div>
         ))}
+        {!!s.attempts.length && s.error && <small role="alert">{s.error}</small>}
       </div>
       {error && <small role="alert">{error}</small>}
     </>

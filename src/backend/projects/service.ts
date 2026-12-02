@@ -256,6 +256,17 @@ export class ProjectService {
     if (!item) throw new ProjectError('identity', '项目尚未登记。');
     return item;
   }
+  assertImageRecoveryEntry(p: OpenProject) {
+    try {
+      const item = this.record(p.info.id);
+      if (key(this.resolveEntry(item.path)) !== key(p.info.path)) {
+        throw new ProjectError('identity', '登记路径与当前项目不一致。');
+      }
+      this.inspect(p.file, p.info.id, false);
+    } catch (error) {
+      throw new ProjectError('storage', `项目无法通过目录登记恢复，新图像提交已暂停。请检查项目列表，再重新打开原项目。${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   private preview(p: Pick<OpenProject, 'info' | 'workspace' | 'db'>) {
     return refreshPreview(p.db, p.workspace, p.info.path).catch(error => console.error('项目预览未能更新：', error));
   }
