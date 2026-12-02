@@ -115,7 +115,12 @@ export async function imageDesktop(
     await expect(card.getByRole('img')).toBeVisible();
     expect(text.requests.filter((r) => r.url === '/v1/responses')).toHaveLength(1);
     await page.getByRole('button', { name: '关闭项目', exact: true }).click();
-    await page.getByRole('button', { name: 'Image Studio', exact: true }).click();
+    const home = page.getByTestId('home-view');
+    await expect(home).toBeVisible();
+    expect(await page.evaluate(() => window.morpho.project({ type: 'list' }))).toMatchObject({
+      ok: true, value: { opened: [] }
+    });
+    await home.getByTestId('project-catalog').getByRole('button', { name: 'Image Studio', exact: true }).click();
     await expect(page.getByTestId('canvas-node')).toHaveCount(3);
     expect(
       await page.evaluate((projectId) => window.morpho.image({ type: 'list', projectId }), projectId)
