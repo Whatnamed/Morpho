@@ -1,7 +1,7 @@
 import { expect, test, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,6 +12,7 @@ import { activeWorkbench, createProject, importProjectFolder } from './project-u
 const sampleName = '示例 · 便携工作灯';
 const location = (profile: string) => join(profile, 'catalog');
 const env = (profile: string) => ({ ...process.env, MORPHO_DATA_DIRECTORY: location(profile), ELECTRON_RENDERER_URL: '' });
+const temporaryProfile = async (label: string) => realpath(await mkdtemp(join(tmpdir(), label)));
 const installed = () => resolve('dist/win-unpacked/Morpho.exe');
 const appArgs = (profile: string, packaged: boolean, args: string[] = []) => [
   ...(packaged ? [] : ['.']), '--user-data-dir=' + profile, ...args
@@ -45,7 +46,7 @@ async function ready(app: ElectronApplication) {
 test('PM-10 home manages real local projects, covers, retained tabs and Recycle Bin', async ({}, info) => {
   test.skip(info.project.name === 'dev', 'Uses independent built and packaged profiles');
   test.setTimeout(120_000);
-  const profile = await mkdtemp(join(tmpdir(), 'morpho-project-ui-'));
+  const profile = await temporaryProfile('morpho-project-ui-');
   const packaged = info.project.name === 'packaged';
   let app = await launch(profile, packaged);
   try {
@@ -191,7 +192,7 @@ test('PM-10 home manages real local projects, covers, retained tabs and Recycle 
 
 test('PM-10 opens Chinese and spaced entry paths at cold start and in the running window, plus real directory drop', async ({}, info) => {
   test.skip(info.project.name === 'dev', 'Launches two full Electron processes with isolated Windows argv');
-  const profile = await mkdtemp(join(tmpdir(), 'morpho-project-entry-'));
+  const profile = await temporaryProfile('morpho-project-entry-');
   const packaged = info.project.name === 'packaged';
   const seed = new ProjectService(location(profile));
   const first = '前置 方案', second = '后续 参考';
@@ -250,7 +251,7 @@ test('PM-10 opens Chinese and spaced entry paths at cold start and in the runnin
 
 test('PM-10 sample startup failure leaves the home usable and manual creation can be retried', async ({}, info) => {
   test.skip(info.project.name === 'dev', 'Uses an independent first-start profile');
-  const profile = await mkdtemp(join(tmpdir(), 'morpho-sample-failure-'));
+  const profile = await temporaryProfile('morpho-sample-failure-');
   const packaged = info.project.name === 'packaged';
   await mkdir(location(profile)); await writeFile(join(location(profile), 'Morpho Projects'), 'occupied');
   const app = await launch(profile, packaged);

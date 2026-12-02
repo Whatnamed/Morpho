@@ -14,6 +14,8 @@
 
 本地通过 lint、typecheck、131 项 Vitest 及开发态 Electron。生产构建态回归与定点复跑通过，Windows unpacked 包通过全部 3 项 PM-10 宿主用例。验收使用隔离目录、真实 SQLite、本地合成资料与回环服务。实际 Provider 付费调用为 0。[复跑命令](runbook.md)
 
+首轮 CI 的两个确认路径断言使用了 Runner 的 8.3 短路径，而程序显示真实长路径。夹具改为按磁盘解析临时目录，继续精确验证所显示的路径。[首轮运行](https://github.com/Whatnamed/Morpho/actions/runs/46933008395)
+
 ## Windows 文件关联人工验收
 
 打包版设置的「项目和文件 → 注册 .morpho 文件关联」会注册当前用户候选程序并打开 Windows 默认应用。保持打包可执行文件在固定位置。在 Windows 默认应用中为 `.morpho` 选择 Morpho，关闭应用后双击一个真实入口。应用运行时双击另一入口，再双击第一个，核对聚焦与标签行为。自动化运行了冷/热 Windows argv 与项目打开链。当前账户的候选注册、默认应用选择及资源管理器双击仍待人工验收。[Microsoft 默认应用入口](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-default-apps-settings)
