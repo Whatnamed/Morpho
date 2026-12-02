@@ -7,7 +7,7 @@ import {
   Asset,
   CanvasAssetSummary,
   CanvasFileSummary,
-  CanvasInstance,
+  CanvasInstance, CanvasGroup,
   CanvasNodeProjection,
   CanvasProjection,
   CanvasViewState,
@@ -26,8 +26,8 @@ function hashPublished(path: string) {
   const fd = openSync(path, 'r'), hash = createHash('sha256'), buffer = Buffer.alloc(1024 * 1024);
   try { for (;;) { const size = readSync(fd, buffer); if (!size) break; hash.update(buffer.subarray(0, size)); } return hash.digest('hex'); } finally { closeSync(fd); }
 }
-type Entity = WorkspaceObject | CanvasInstance;
-type Saved = { table: 'objects' | 'instances'; before: Entity; after: Entity; expected: number };
+type Entity = WorkspaceObject | CanvasInstance | CanvasGroup;
+type Saved = { table: 'objects' | 'instances' | 'canvas_groups'; before: Entity; after: Entity; expected: number };
 type History = { token: string; changes: Saved[] };
 export class WorkspaceService {
   private undo: History[] = [];
@@ -40,15 +40,23 @@ export class WorkspaceService {
   private assertOpen() { if (this.closed) throw new ProjectError('closed', 'Project is closed'); }
   object(id: string): WorkspaceObject {
     this.assertOpen();
-    const row = this.db.prepare('SELECT id,kind,head_revision_id AS headRevisionId,row_version AS rowVersion,active FROM objects WHERE id=?').get(id);
+    const row = this.db.prepare('SELECT id,kind,head_revision_id AS headRevisionId,row_version AS rowVersion,active,attributes FROM objects WHERE id=?').get(id);
     if (!row) throw new ProjectError('invalid', `Object not found: ${id}`);
-    return WorkspaceObject.parse({ ...row, active: Boolean(row.active) });
+    return WorkspaceObject.parse({ ...row, attributes: JSON.parse(String(row.attributes)), active: Boolean(row.active) });
   }
   instance(id: string): CanvasInstance {
     this.assertOpen();
-    const row = this.db.prepare('SELECT id,object_id AS objectId,fixed_revision_id AS fixedRevisionId,geometry,row_version AS rowVersion,removed FROM instances WHERE id=?').get(id);
+    const row = this.db.prepare('SELECT id,object_id AS objectId,fixed_revision_id AS fixedRevisionId,geometry,row_version AS rowVersion,hidden,locked,sectionId,stackId,removed FROM instances WHERE id=?').get(id);
     if (!row) throw new ProjectError('invalid', `Instance not found: ${id}`);
-    return CanvasInstance.parse({ ...row, geometry: JSON.parse(String(row.geometry)), removed: Boolean(row.removed) });
+    return CanvasInstance.parse({ ...row, hidden: Boolean(row.hidden), locked: Boolean(row.locked), geometry: JSON.parse(String(row.geometry)), removed: Boolean(row.removed) });
+  }
+  private group(id: string): CanvasGroup {
+    const row = this.db.prepare('SELECT id,kind,title,geometry,row_version AS rowVersion,removed FROM canvas_groups WHERE id=?').get(id);
+    if (!row) throw new ProjectError('invalid','空间容器不存在');
+    return CanvasGroup.parse({...row, geometry: JSON.parse(String(row.geometry)), removed: Boolean(row.removed)});
+  }
+  private groups(activeOnly: boolean) {
+    return this.db.prepare('SELECT id FROM canvas_groups' + (activeOnly ? ' WHERE removed=0' : '') + ' ORDER BY id').all().map(row => this.group(String(row.id)));
   }
   revision(id: string): Revision {
     this.assertOpen();
@@ -71,7 +79,7 @@ export class WorkspaceService {
   }
   state(): WorkspaceState {
     this.assertOpen();
-    return { objects: this.db.prepare('SELECT id FROM objects').all().map(row => this.object(String(row.id))),
+    return { groups: this.groups(false), objects: this.db.prepare('SELECT id FROM objects').all().map(row => this.object(String(row.id))),
       revisions: this.db.prepare('SELECT id FROM revisions').all().map(row => this.revision(String(row.id))),
       assets: this.db.prepare('SELECT * FROM assets').all().map(row => Asset.parse(row)),
       instances: this.db.prepare('SELECT id FROM instances').all().map(row => this.instance(String(row.id))) };
@@ -121,7 +129,7 @@ export class WorkspaceService {
     const activeInstances = this.db.prepare('SELECT id FROM instances WHERE removed=0').all()
       .map(row => this.instance(String(row.id)))
       .filter(inst => objectMap.has(inst.objectId))
-      .sort((a, b) => a.geometry.order - b.geometry.order);
+      .sort((a, b) => a.geometry.order - b.geometry.order || a.id.localeCompare(b.id));
     const placedCounts = new Map<string, number>();
     for (const inst of activeInstances) placedCounts.set(inst.objectId, (placedCounts.get(inst.objectId) ?? 0) + 1);
     const resolveMedia = (rev: Revision, isFixed: boolean) => {
@@ -146,7 +154,7 @@ export class WorkspaceService {
         headRevisionId: obj.headRevisionId,
         revisionId: rev.id,
         fixedRevisionId: inst.fixedRevisionId,
-        geometry: inst.geometry,
+        geometry: inst.geometry, hidden: inst.hidden, locked: inst.locked, sectionId: inst.sectionId, stackId: inst.stackId, attributes: obj.attributes,
         content: rev.content,
         assets: rev.assets,
         inputs: rev.inputs,
@@ -171,7 +179,7 @@ export class WorkspaceService {
         primaryFile
       });
     });
-    return CanvasProjection.parse({ nodes, contents, viewState: this.viewState() });
+    return CanvasProjection.parse({ groups: this.groups(true), nodes, contents, viewState: this.viewState() });
   }
   private expect(entity: Entity, version: number) {
     if (entity.rowVersion !== version) throw new ProjectError('conflict', '已有新版', version, entity);
@@ -216,13 +224,42 @@ export class WorkspaceService {
     }
   }
   private write(entity: Entity, table: Saved['table'], expected: number) {
+    if (table === 'canvas_groups') {
+      const group = entity as CanvasGroup;
+      if (this.db.prepare('UPDATE canvas_groups SET title=?,geometry=?,removed=?,row_version=row_version+1 WHERE id=? AND row_version=?')
+        .run(group.title,JSON.stringify(group.geometry),Number(group.removed),group.id,expected).changes !== 1) this.expect(this.group(group.id),expected);
+      return;
+    }
+    const inst = entity as CanvasInstance;
     const result = table === 'objects'
-      ? this.db.prepare('UPDATE objects SET head_revision_id=?,active=?,row_version=row_version+1 WHERE id=? AND row_version=?').run((entity as WorkspaceObject).headRevisionId, Number((entity as WorkspaceObject).active), entity.id, expected)
-      : this.db.prepare('UPDATE instances SET geometry=?,removed=?,row_version=row_version+1 WHERE id=? AND row_version=?').run(JSON.stringify((entity as CanvasInstance).geometry), Number((entity as CanvasInstance).removed), entity.id, expected);
+      ? this.db.prepare('UPDATE objects SET attributes=?,head_revision_id=?,active=?,row_version=row_version+1 WHERE id=? AND row_version=?').run(JSON.stringify((entity as WorkspaceObject).attributes ?? {}),(entity as WorkspaceObject).headRevisionId, Number((entity as WorkspaceObject).active), entity.id, expected)
+      : this.db.prepare('UPDATE instances SET hidden=?,locked=?,sectionId=?,stackId=?,geometry=?,removed=?,row_version=row_version+1 WHERE id=? AND row_version=?').run(Number(!!inst.hidden),Number(!!inst.locked),inst.sectionId ?? null,inst.stackId ?? null,JSON.stringify(inst.geometry), Number((entity as CanvasInstance).removed), entity.id, expected);
     if (result.changes !== 1) this.expect(this.get(table, entity.id), expected);
   }
-  private get(table: Saved['table'], id: string): Entity { return table === 'objects' ? this.object(id) : this.instance(id); }
+  private get(table: Saved['table'], id: string): Entity { return table === 'objects' ? this.object(id) : table === 'canvas_groups' ? this.group(id) : this.instance(id); }
   private apply(action: WorkspaceAction, changes: Saved[], assetIds: string[]) {
+    if (action.type === 'group') {
+      this.db.prepare('INSERT INTO canvas_groups VALUES(?,?,?,?,1,0)').run(action.groupId,action.kind,action.title,JSON.stringify(action.geometry));
+      const after = this.group(action.groupId);
+      changes.push({table:'canvas_groups',before:{...after,removed:true},after,expected:1});
+      return;
+    }
+    if (action.type === 'updateGroup') {
+      const before = this.group(action.groupId);
+      this.expect(before,action.expectedRowVersion);
+      if (before.removed) throw new ProjectError('invalid','空间容器已移出');
+      this.write({...before,title:action.title ?? before.title,geometry:action.geometry ?? before.geometry,removed:action.removed ?? false},'canvas_groups',before.rowVersion);
+      changes.push({table:'canvas_groups',before,after:this.group(before.id),expected:before.rowVersion+1});
+      return;
+    }
+    if (action.type === 'attributes') {
+      const before = this.object(action.objectId);
+      this.expect(before,action.expectedRowVersion);
+      if (!before.active) throw new ProjectError('invalid','对象已移出');
+      this.write({...before,attributes:{...before.attributes,...action.attributes}},'objects',before.rowVersion);
+      changes.push({table:'objects',before,after:this.object(before.id),expected:before.rowVersion+1});
+      return;
+    }
     if (action.type === 'asset') {
       const a = action.asset;
       if (this.db.prepare('SELECT id FROM assets WHERE id=? OR path=?').get(a.id, a.path)) throw new ProjectError('invalid', 'Asset ID or path already exists');
@@ -236,7 +273,7 @@ export class WorkspaceService {
       const { kind, content, assets, inputs, files } = draft;
       if (kind === 'link' && !content.url) throw new ProjectError('invalid', 'Link requires URL');
       this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? [], action.type === 'create' ? action.memoryRef : undefined);
-      this.db.prepare('INSERT INTO objects VALUES (?,?,?,1,1)').run(action.objectId, kind, action.revisionId);
+      this.db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active,attributes) VALUES (?,?,?,1,1,?)').run(action.objectId, kind, action.revisionId, JSON.stringify(source ? this.object(source.objectId).attributes : {}));
       const after = this.object(action.objectId);
       changes.push({ table: 'objects', before: { ...after, active: false }, after, expected: 1 }); return;
     }
@@ -251,12 +288,29 @@ export class WorkspaceService {
       if (this.db.prepare('SELECT id FROM instances WHERE id=?').get(action.instanceId)) throw new ProjectError('invalid', 'Instance ID already exists');
       if (!this.object(action.objectId).active) throw new ProjectError('invalid', 'Inactive object');
       if (action.fixedRevisionId && this.revision(action.fixedRevisionId).objectId !== action.objectId) throw new ProjectError('invalid', 'Fixed revision belongs to another object');
-      this.db.prepare('INSERT INTO instances VALUES (?,?,?,?,1,0)').run(action.instanceId, action.objectId, action.fixedRevisionId ?? null, JSON.stringify(action.geometry));
+      this.db.prepare('INSERT INTO instances(id,object_id,fixed_revision_id,geometry,row_version,removed) VALUES (?,?,?,?,1,0)').run(action.instanceId, action.objectId, action.fixedRevisionId ?? null, JSON.stringify(action.geometry));
       const after = this.instance(action.instanceId);
       changes.push({ table: 'instances', before: { ...after, removed: true }, after, expected: 1 }); return;
     }
     const before = this.instance(action.instanceId); this.expect(before, action.expectedRowVersion);
-    this.write(action.type === 'layout' ? { ...before, geometry: action.geometry } : { ...before, removed: true }, 'instances', before.rowVersion);
+    if (before.removed) throw new ProjectError('invalid','摆放已移出');
+    let updated = {...before};
+    if (action.type === 'layout') {
+      if (before.locked) throw new ProjectError('invalid','摆放已锁定');
+      updated.geometry = action.geometry;
+      const {x,y,width,height} = action.geometry;
+      const sections = this.groups(true).filter(g => g.kind==='section' && x+width/2>=g.geometry.x && y+height/2>=g.geometry.y &&
+        x+width/2<=g.geometry.x+g.geometry.width && y+height/2<=g.geometry.y+g.geometry.height);
+      updated.sectionId = sections.find(g => g.id===before.sectionId)?.id ?? sections.sort((a,b)=>b.geometry.order-a.geometry.order)[0]?.id ?? null;
+      if (before.stackId && (x!==before.geometry.x || y!==before.geometry.y)) updated.stackId=null;
+    } else if (action.type === 'organize') {
+      const {type: _type,instanceId: _id,expectedRowVersion: _version,order,...flags}=action;
+      updated={...before,...flags,geometry:{...before.geometry,order:order ?? before.geometry.order}};
+    } else if (action.type === 'carry') {
+      if (action.groupId!==before.sectionId && action.groupId!==before.stackId) throw new ProjectError('invalid','摆放不属于此容器');
+      updated.geometry={...before.geometry,x:before.geometry.x+action.delta.x,y:before.geometry.y+action.delta.y};
+    } else updated={...before,removed:true,stackId:null,sectionId:null};
+    this.write(updated,'instances',before.rowVersion);
     changes.push({ table: 'instances', before, after: this.instance(before.id), expected: before.rowVersion + 1 });
   }
   execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown; file?: ProjectFile }>(), generated?: { objectId:string; register:()=>void }): { change: Change; undoToken?: string } {
@@ -278,6 +332,19 @@ export class WorkspaceService {
     try { transaction(this.db, () => {
       if (command.type === 'batch') {
         for (const action of command.actions) this.apply(action, changes, assets);
+        const memberships = new Set<string>();
+        for (const change of changes) if (change.table==='instances') {
+          const before=change.before as CanvasInstance, after=change.after as CanvasInstance;
+          for (const field of ['stackId','sectionId'] as const) if (before[field]!==after[field]) {
+            if (before[field]) memberships.add(before[field]);
+            if (after[field]) memberships.add(after[field]);
+          }
+        }
+        for (const id of memberships) if (!changes.some(c=>c.table==='canvas_groups' && c.after.id===id)) {
+          const before=this.group(id);
+          this.write(before,'canvas_groups',before.rowVersion);
+          changes.push({table:'canvas_groups',before,after:this.group(id),expected:before.rowVersion+1});
+        }
         for (const id of assets) {
           const proof = prepared.get(id);
           if (proof) {
@@ -296,14 +363,20 @@ export class WorkspaceService {
       }
       for (const change of changes) {
         const current = this.get(change.table, change.after.id);
+        if (change.table==='canvas_groups') continue;
         const object = change.table === 'objects' ? current as WorkspaceObject : this.object((current as CanvasInstance).objectId);
         if (!object.active && this.db.prepare('SELECT id FROM instances WHERE object_id=? AND removed=0 LIMIT 1').get(object.id)) throw new ProjectError('conflict', 'Active placement requires an active object', change.before.rowVersion, current);
       }
+      const invalidMember = this.db.prepare(`SELECT i.id FROM instances i JOIN objects o ON o.id=i.object_id
+        LEFT JOIN canvas_groups s ON s.id=i.sectionId LEFT JOIN canvas_groups t ON t.id=i.stackId
+        WHERE i.removed=0 AND ((s.id IS NOT NULL AND (s.removed=1 OR s.kind!='section')) OR
+        (t.id IS NOT NULL AND (t.removed=1 OR t.kind!='stack' OR o.kind!='image'))) LIMIT 1`).get();
+      if (invalidMember) throw new ProjectError('conflict','容器成员已变化',undefined,this.instance(String(invalidMember.id)));
       generated?.register();
     }); } catch (error) {
       if (error instanceof ProjectError && error.code === 'conflict') {
         const entity = error.current as Entity;
-        const table = 'objectId' in entity ? 'instances' : 'objects';
+        const table = 'objectId' in entity ? 'instances' : 'title' in entity ? 'canvas_groups' : 'objects';
         const current = this.db.prepare(`SELECT id FROM ${table} WHERE id=?`).get(entity.id) ? this.get(table, entity.id) : undefined;
         throw new ProjectError('conflict', error.message, error.baseline, current);
       }
@@ -343,6 +416,7 @@ export class WorkspaceService {
       (command.type === 'undo' ? this.redo : this.undo).push(history!);
     }
     const change: Change = { projectId: this.projectId,
+      groups: [...new Map(changes.filter(c => c.table === 'canvas_groups').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()],
       objects: [...new Map(changes.filter(c => c.table === 'objects').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()],
       instances: [...new Map(changes.filter(c => c.table === 'instances').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()], assets };
     for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error('Project subscriber failed:', error); } }

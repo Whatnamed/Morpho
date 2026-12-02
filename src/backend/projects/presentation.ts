@@ -36,7 +36,7 @@ export async function refreshPreview(db: DatabaseSync, workspace: WorkspaceServi
   const revision = String(db.prepare('SELECT canvasRevision FROM project_presentation WHERE id=1').get()?.canvasRevision);
   const existing = db.prepare("SELECT revision FROM project_covers WHERE kind='auto'").get();
   if (String(existing?.revision ?? '').startsWith(`${revision}-`)) return;
-  const nodes = workspace.canvas().nodes.slice(0, 48);
+  const nodes = workspace.canvas().nodes.filter(node => !node.hidden).slice(0, 48);
   let png: Buffer | null = null;
   if (nodes.length) {
     const canvas = createCanvas(width, height), ctx = canvas.getContext('2d');

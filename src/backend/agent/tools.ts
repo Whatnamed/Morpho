@@ -259,9 +259,10 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       },2)] : []),
     tool(
       'list_workspace',
-      '分页发现本项目内的全部活动对象、摆放与项目文件（用于超出最近 20 项的资料发现）。',
+      '默认排除仅隐藏的摆放及对象；用户明确要求时可设 includeHidden。分页发现本项目内的活动对象、摆放与项目文件（用于超出最近 20 项的资料发现）。',
       z.strictObject({
         scope: z.enum(['all', 'objects', 'placements', 'files']).default('all'),
+        includeHidden: z.boolean().default(false),
         objectKind: ObjectKind.optional(),
         query: z.string().trim().max(200).optional(),
         offset: z.number().int().min(0).default(0),
@@ -276,7 +277,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
             .prepare(
               `SELECT o.id,o.kind,o.head_revision_id AS revisionId,o.row_version AS rowVersion,
                       json_extract(r.content,'$.title') AS title
-               FROM objects o JOIN revisions r ON r.id=o.head_revision_id
+               FROM ${args.includeHidden ? 'objects' : 'discoverable_objects'} o JOIN revisions r ON r.id=o.head_revision_id
                WHERE o.active=1 ORDER BY o.rowid DESC`
             )
             .all()
@@ -293,7 +294,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         if (args.scope === 'all' || args.scope === 'placements') {
           const all = p.db
             .prepare(
-              'SELECT id,object_id AS objectId,fixed_revision_id AS fixedRevisionId,row_version AS rowVersion FROM instances WHERE removed=0 ORDER BY rowid DESC'
+              `SELECT id,object_id AS objectId,fixed_revision_id AS fixedRevisionId,row_version AS rowVersion FROM instances WHERE removed=0 ${args.includeHidden ? '' : 'AND hidden=0'} ORDER BY rowid DESC`
             )
             .all();
           out.placementsTotal = all.length;

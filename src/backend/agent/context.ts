@@ -402,19 +402,19 @@ export async function materialize(
 }
 
 export function projectFacts(p: Project, prefs?: AppPreferencesService) {
-  const totalObjects = Number(p.db.prepare('SELECT COUNT(*) AS count FROM objects WHERE active=1').get()?.count ?? 0);
-  const totalPlacements = Number(p.db.prepare('SELECT COUNT(*) AS count FROM instances WHERE removed=0').get()?.count ?? 0);
+  const totalObjects = Number(p.db.prepare('SELECT COUNT(*) AS count FROM discoverable_objects').get()?.count ?? 0);
+  const totalPlacements = Number(p.db.prepare('SELECT COUNT(*) AS count FROM instances WHERE removed=0 AND hidden=0').get()?.count ?? 0);
   const objects = p.db
     .prepare(
       `SELECT o.id,o.kind,o.head_revision_id AS revisionId,o.row_version AS rowVersion,
               json_extract(r.content,'$.title') AS title
-       FROM objects o JOIN revisions r ON r.id=o.head_revision_id
+       FROM discoverable_objects o JOIN revisions r ON r.id=o.head_revision_id
        WHERE o.active=1 ORDER BY o.rowid DESC LIMIT 20`
     )
     .all();
   const placements = p.db
     .prepare(
-      'SELECT id,object_id AS objectId,fixed_revision_id AS fixedRevisionId,row_version AS rowVersion FROM instances WHERE removed=0 ORDER BY rowid DESC LIMIT 20'
+      'SELECT id,object_id AS objectId,fixed_revision_id AS fixedRevisionId,row_version AS rowVersion FROM instances WHERE removed=0 AND hidden=0 ORDER BY rowid DESC LIMIT 20'
     )
     .all();
   const projSettings = prefs ? prefs.getProjectInstructions(p.info.id) : null;

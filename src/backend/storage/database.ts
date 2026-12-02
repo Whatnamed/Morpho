@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 7;
+export const schemaVersion = 8;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -173,7 +173,22 @@ export const projectMigrations: Migration[] = [
   { version: 4, irreversible: false, sql: sessionSchema },
   { version: 5, irreversible: false, sql: contextMemorySchema },
   { version: 6, irreversible: false, sql: imageSchema },
-  { version: 7, irreversible: false, sql: projectPresentationSchema }
+  { version: 7, irreversible: false, sql: projectPresentationSchema },
+  { version: 8, irreversible: false, sql: `
+    CREATE TABLE canvas_groups(id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('section','stack')),title TEXT NOT NULL,
+      geometry TEXT NOT NULL CHECK(json_valid(geometry)),row_version INTEGER NOT NULL,removed INTEGER NOT NULL CHECK(removed IN (0,1))) STRICT;
+    ALTER TABLE objects ADD COLUMN attributes TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(attributes));
+    ALTER TABLE instances ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0,1));
+    ALTER TABLE instances ADD COLUMN locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1));
+    ALTER TABLE instances ADD COLUMN sectionId TEXT REFERENCES canvas_groups(id);
+    ALTER TABLE instances ADD COLUMN stackId TEXT REFERENCES canvas_groups(id);
+    CREATE INDEX placement_visibility ON instances(object_id,removed,hidden);
+    CREATE VIEW discoverable_objects AS SELECT o.* FROM objects o WHERE o.active=1 AND
+      (NOT EXISTS(SELECT 1 FROM instances i WHERE i.object_id=o.id AND i.removed=0)
+      OR EXISTS(SELECT 1 FROM instances i WHERE i.object_id=o.id AND i.removed=0 AND i.hidden=0));
+    ${['INSERT','UPDATE'].map(event => `CREATE TRIGGER group_${event} AFTER ${event} ON canvas_groups BEGIN
+      UPDATE project_presentation SET updatedAt=max(coalesce(updatedAt,0),${activityTime}),canvasRevision=canvasRevision+1; END;`).join('')}
+  ` }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

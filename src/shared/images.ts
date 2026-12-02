@@ -43,7 +43,7 @@ export function resultGeometry(
   plan: ImagePlan,
   position: number,
   canvas: Pick<CanvasProjection, 'nodes' | 'viewState'>,
-  occupied = canvas.nodes.map(n => n.geometry),
+  occupied = canvas.nodes.filter(n => !n.hidden).map(n => n.geometry),
   at?: CanvasPoint
 ): Geometry {
   const [w, h] = plan.parameters.ratio.split(':').map(Number);

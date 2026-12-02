@@ -100,7 +100,7 @@ it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
   old.close();
   expect(await projects.request({ type: 'open', path, expectedId: projectId })).toMatchObject({
     ok: true,
-    value: { project: { schemaVersion: 7 } }
+    value: { project: { schemaVersion: 8 } }
   });
   expect(rows('image_operations')).toEqual([]);
   expect(

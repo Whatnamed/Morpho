@@ -211,7 +211,7 @@ it('P10: migrates an old index and schema 6, keeps closed-project facts and pres
   legacyDb.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=6'); legacyDb.close();
   writeFileSync(join(root, 'app', 'projects.json'), JSON.stringify([{ id: oldId, name: 'Legacy', path: oldRoot, lastOpened }]));
   expect((await ok({ type: 'list' })).catalog![0]).toMatchObject({ id: oldId, lastOpened, overview: 'Old portable overview', updatedAt: Date.parse(lastOpened), pinned: false, archived: false, cover: null });
-  expect((await ok({ type: 'open', path: oldRoot, expectedId: oldId })).project).toMatchObject({ id: oldId, schemaVersion: 7 });
+  expect((await ok({ type: 'open', path: oldRoot, expectedId: oldId })).project).toMatchObject({ id: oldId, schemaVersion: 8 });
   expect((await ok({ type: 'list' })).catalog![0].updatedAt).toBe(Date.parse(lastOpened));
   const prefs = new AppPreferencesService(service.dataDirectory, service);
   expect(prefs.setProjectInstructions(oldId, 1, 'Portable overview', 'Current instructions').rowVersion).toBe(2);
@@ -524,4 +524,30 @@ it('PM-04: persists revision_files, compact canvas projection and isolated view_
   await ok({ type: 'open', path: projectB.path });
   expect((await ok({ type: 'canvas', projectId: id })).canvas!.viewState).toEqual(viewStateA);
   expect((await ok({ type: 'canvas', projectId: projectB.id })).canvas!.viewState).toEqual(viewStateB);
+});
+
+it('PM-11 commits 51 independent placements and rolls back stale group edits with one history step',async()=>{
+  const groupId=randomUUID();
+  const actions:WorkspaceAction[]=[{type:'group',groupId,kind:'section',title:'材料',geometry}];
+  for(let i=0;i<51;i++){
+    const objectId=randomUUID(), instanceId=randomUUID();
+    actions.push({type:'create',objectId,revisionId:randomUUID(),kind:'topic',content:content(),assets:[],inputs:[]},
+      {type:'place',instanceId,objectId,geometry},{type:'organize',instanceId,expectedRowVersion:1,sectionId:groupId,hidden:true,locked:true});
+  }
+  await batch(actions);
+  const canvas=async()=>(await ok({type:'canvas',projectId:id})).canvas!;
+  const snapshot=await canvas();
+  expect(snapshot.nodes).toHaveLength(51);
+  const member=snapshot.nodes[0];
+  const db=service.context(id).db;
+  expect(db.prepare('SELECT count(*) AS n FROM discoverable_objects').get()?.n).toBe(0);
+  await expect(batch([{type:'layout',instanceId:member.instanceId,expectedRowVersion:member.instanceRowVersion,geometry}])).rejects.toThrow('锁定');
+  await expect(batch([{type:'organize',instanceId:member.instanceId,expectedRowVersion:member.instanceRowVersion,hidden:false},
+    {type:'updateGroup',groupId,expectedRowVersion:99,title:'未提交'}])).rejects.toThrow('conflict');
+  expect(await canvas()).toEqual(snapshot);
+  await ok({type:'command',projectId:id,command:{type:'undo'}});
+  expect((await canvas()).nodes).toHaveLength(0);
+  await ok({type:'command',projectId:id,command:{type:'redo'}});
+  expect((await canvas()).nodes).toHaveLength(51);
+  expect((await service.request({type:'command',projectId:id,command:{type:'batch',actions:Array(2049).fill(actions[0])}})).ok).toBe(false);
 });
