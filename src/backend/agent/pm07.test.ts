@@ -26,7 +26,7 @@ import { AppPreferencesService } from '../config/app-preferences';
 import { MemoryService } from '../memory/service';
 import { SkillService } from '../skills/service';
 import { AgentRuntime } from './runtime';
-import { entries } from './store';
+import { checkpoint, entries, readDelivery } from './store';
 import { workspaceTools } from './tools';
 
 let root: string;
@@ -632,6 +632,131 @@ it('V06: folds stale large tool results and past pixels under tight budget witho
   // Raw session entries untouched and Memory NOT auto-modified
   expect(entries(p().db, sessionId).slice(0, rawBefore.length)).toEqual(rawBefore);
   expect(memory.get(projectId).version).toBe(1);
+});
+
+it.each(['约', 'a', '约😀"\\\n'])(
+  'F02: fits long memory (pattern %j) in a 12k context without compacting short history', async pattern => {
+    const content = pattern.repeat(Math.ceil(40_000 / pattern.length));
+    const state = memory.saveManual(projectId, 0, content).state;
+    config.change({ type: 'model', model: { ...profile, contextWindow: 12_000 } });
+    const draft = { text: 'short request', refs: [] };
+    const inspected = await runtime.inspect(projectId, sessionId, draft);
+    expect(inspected).toMatchObject({ status: 'inspected', projection: {
+      memory: { coverage: 'partial', totalChars: content.length },
+      budget: { estimatedTokens: expect.toSatisfy((value: number) => value <= 10_976), inputTokens: 10_976,
+        autoCompactionConsidered: false }
+    } });
+    expect(fixture.requests).toHaveLength(0);
+    expect(entries(p().db, sessionId)).toHaveLength(0);
+    expect(p().db.prepare('SELECT COUNT(*) AS n FROM run_deliveries').get()?.n).toBe(0);
+
+    for (const text of [draft.text, 'second short request', 'third short request']) {
+      const runId = await send(text);
+      expect(await settled()).toMatchObject({ status: 'completed' });
+      const delivery = readDelivery(p().db, runId)!;
+      expect(delivery).toMatchObject({ memoryCoverage: 'partial', memoryVersion: state.version,
+        memoryRevisionId: state.revisionId, totalChars: content.length });
+      const wire = fixture.requests.at(-1)!.body!.input;
+      const tail = wire.at(-1)!.content![0].text!;
+      expect(JSON.stringify(wire)).toContain(text);
+      const sent = tail.slice(tail.indexOf(']\n', tail.indexOf('[当前权威项目记忆')) + 2, tail.indexOf('\n…[项目记忆'));
+      expect(sent).toBe(content.slice(0, delivery.deliveredChars));
+      expect(sent).not.toMatch(/[\uD800-\uDFFF]/u);
+      expect(tail).toContain(`startChar=${delivery.deliveredChars}`);
+    }
+    expect(fixture.requests).toHaveLength(3);
+    expect(checkpoint(p().db, sessionId)).toBeNull();
+  }
+);
+
+it('F02: keeps explicit material and the complete user input when memory text must be omitted', async () => {
+  const content = '😀\u0001"\\中文'.repeat(6_000);
+  const state = memory.saveManual(projectId, 0, content).state;
+  config.change({ type: 'model', model: { ...profile, contextWindow: 12_000 } });
+  const objectId = randomUUID(), revisionId = randomUUID();
+  const title = '冻结参考';
+  const sourceText = '必须完整送达的显式材料';
+  p().workspace.execute({ type: 'batch', actions: [
+    { type: 'create', kind: 'topic', objectId, revisionId, content: { version: 1, title, text: sourceText },
+      assets: [], inputs: [] }
+  ] });
+  const text = '请核对显式材料 ' + 'a'.repeat(12_300);
+  const runId = await send(text, [{ key: objectId, objectId, revisionId, kind: 'topic', title, isFixedRevision: false }]);
+  const run = await settled();
+  expect(run.status, run.reason ?? undefined).toBe('completed');
+  const wire = fixture.requests[0].body!.input;
+  const parts = wire.flatMap(item => item.content ?? []).map(part => part.text ?? '');
+  expect(parts).toContain(text);
+  expect(parts.find(part => part.includes('发送时的冻结引用'))).toEqual(expect.stringContaining(sourceText));
+  expect(parts.at(-1)).toContain(`memory_read(version=${state.version}, startChar=0)`);
+  expect(readDelivery(p().db, runId)).toMatchObject({ memoryCoverage: 'omitted', memoryVersion: state.version,
+    memoryRevisionId: state.revisionId, deliveredChars: 0, totalChars: content.length });
+});
+
+it('F03: reads a bounded range from the same memory on the next real Responses step', async () => {
+  const content = 'a'.repeat(20_000) + '边界😀"\\正文\n'.repeat(2_000);
+  const state = memory.saveManual(projectId, 0, content).state;
+  config.change({ type: 'model', model: { ...profile, contextWindow: 12_000 } });
+  const startChar = 20_001;
+  fixture.tool('memory_read', { version: state.version, startChar, maxChars: 1_024 });
+  const runId = await send('read a later section of the memory');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(fixture.requests).toHaveLength(2);
+  const payload = fixture.requests[1].body!.input.find(item => item.type === 'function_call_output')!;
+  const returned = JSON.parse(typeof payload.output === 'string' ? payload.output : payload.output![0].text!);
+  const readEntry = (await view()).entries.find(entry => entry.tool === 'memory_read');
+  expect(returned).toMatchObject({ version: state.version, revisionId: state.revisionId, startChar,
+    endChar: expect.any(Number), hasMore: true, totalChars: content.length });
+  expect(returned.content).toBe(content.slice(startChar, returned.endChar));
+  expect(returned.content.length).toBeLessThanOrEqual(1_024);
+  expect(returned.content.isWellFormed()).toBe(true);
+  expect(returned.next).toMatchObject({ startChar: returned.endChar, version: state.version });
+  expect(readEntry).toMatchObject({ deliveryStatus: 'sent', readingRange: expect.stringContaining(`${startChar}–${returned.endChar}`) });
+  const memorySteps = entries(p().db, sessionId).flatMap(entry => entry.memoryDelivery ? [entry.memoryDelivery] : []);
+  expect(memorySteps[0]).toMatchObject({ coverage: 'partial', memoryVersion: state.version });
+  expect(memorySteps[1].deliveredChars).toBeLessThan(memorySteps[0].deliveredChars);
+  expect(readDelivery(p().db, runId)).toMatchObject({ memoryCoverage: 'partial', deliveredChars: memorySteps[1].deliveredChars });
+  expect(memory.get(projectId).content).toBe(content);
+  await send('resume after reading');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  const folded = fixture.requests.at(-1)!.body!.input.find(item => item.type === 'function_call_output')!;
+  const foldedText = typeof folded.output === 'string' ? folded.output : folded.output![0].text!;
+  expect(foldedText).toContain('陈旧工具正文已折叠');
+  expect(foldedText).toContain(JSON.stringify({ version: state.version, revisionId: state.revisionId,
+    startChar, endChar: returned.endChar, totalChars: content.length }).slice(1));
+  expect(foldedText).not.toContain('边界');
+});
+
+it('F03: reads short memory by default, bounds long pages at Unicode boundaries and reports stale versions', async () => {
+  config.change({ type: 'model', model: { ...profile, contextWindow: 12_000 } });
+  const initial = memory.saveManual(projectId, 0, '短记忆😀').state;
+  const outputs = (request: number) => fixture.requests[request].body!.input
+    .filter(item => item.type === 'function_call_output')
+    .map(({ output }) => JSON.parse(typeof output === 'string' ? output : output![0].text!));
+  fixture.tool('memory_read', {});
+  await send('read the short memory');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(outputs(1).at(-1)).toEqual({ version: initial.version, revisionId: initial.revisionId,
+    startChar: 0, endChar: initial.content.length, totalChars: initial.content.length,
+    content: initial.content, hasMore: false, next: null });
+
+  const content = 'a'.repeat(1023) + '😀' + '长'.repeat(38_975);
+  const state = memory.saveManual(projectId, initial.version, content).state;
+  fixture.tool('memory_read', {});
+  fixture.tool('memory_read', { version: state.version, startChar: 1023, maxChars: 2 });
+  fixture.tool('memory_read', { version: initial.version, startChar: 1023 });
+  await send('read the latest memory in pages');
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(fixture.requests).toHaveLength(6);
+  expect(outputs(3).at(-1)).toMatchObject({ version: state.version, revisionId: state.revisionId,
+    content: content.slice(0, 1023), startChar: 0, endChar: 1023, totalChars: content.length, hasMore: true,
+    next: { version: state.version, startChar: 1023 } });
+  expect(outputs(4).at(-1)).toMatchObject({ version: state.version, content: '😀', startChar: 1023, endChar: 1025 });
+  const stale = outputs(5).at(-1);
+  expect(stale).toMatchObject({ code: 'conflict', version: state.version, revisionId: state.revisionId,
+    next: { version: state.version, startChar: 0 } });
+  expect(stale).not.toHaveProperty('content');
+  expect(memory.get(projectId)).toMatchObject({ version: state.version, content });
 });
 
 it('V07 & V08: enforces Tier 1 Memory source verification, OCC concurrency, independent forward Undo, and exact Memory provenance binding', async () => {

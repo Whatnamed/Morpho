@@ -10,7 +10,7 @@ import type { AppPreferencesService } from '../config/app-preferences';
 import type { MemoryService } from '../memory/service';
 import type { SkillService } from '../skills/service';
 import { ProjectError } from '../storage/database';
-import { assetRequest, projectFacts, renderImageObservation, type Project } from './context';
+import { assetRequest, memoryCharBoundary, projectFacts, renderImageObservation, type Project } from './context';
 import type { FrozenInput, Pixel } from './store';
 
 export type VerifiedSource = { revisionId: string; assetId?: string; fileId?:string; fileSha256?:string; region?:Pixel['region'] };
@@ -560,19 +560,33 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         }
       }
     ),
-    tool('memory_read', '读取当前项目的权威连续记忆文档及最新版本号。', z.strictObject({}), host, () => {
-      const state = host.memory.get(p.info.id);
-      return result(
-        JSON.stringify({
-          revisionId: state.revisionId,
-          version: state.version,
-          content: state.content,
-          updatedAt: state.updatedAt,
-          lastChange: state.lastChange
-        }),
-        { version: state.version, revisionId: state.revisionId, readingRange: `项目记忆 v${state.version}（${state.content.length} 字符）` }
-      );
-    }),
+    tool(
+      'memory_read',
+      '读取同一份当前项目记忆的一段正文。startChar 为从 0 开始的 UTF-16 偏移，endChar 为下一位置。补读时传入已见 version，并按结果 next 继续。',
+      z.strictObject({
+        startChar: z.number().int().nonnegative().default(0),
+        maxChars: z.number().int().min(2).max(1024).default(1024),
+        version: z.number().int().nonnegative().optional()
+      }),
+      host,
+      (args) => {
+        const { version, revisionId, content } = host.memory.get(p.info.id);
+        const totalChars = content.length;
+        const identity = { version, revisionId, totalChars };
+        if (args.version !== undefined && args.version !== version) {
+          return { ...result(JSON.stringify({ ...identity, code: 'conflict',
+            note: '项目记忆已有新版，请从新版起点重新读取。', next: { version, startChar: 0 } }), identity), isError: true };
+        }
+        const startChar = memoryCharBoundary(content, Math.min(args.startChar, totalChars));
+        const endChar = memoryCharBoundary(content, Math.min(startChar + args.maxChars, totalChars));
+        const hasMore = endChar < totalChars;
+        const range = { ...identity, startChar, endChar, hasMore };
+        return result(JSON.stringify({ ...range, content: content.slice(startChar, endChar),
+          next: hasMore ? { version, startChar: endChar } : null }), {
+          ...range, readingRange: `项目记忆 v${version}（${startChar}–${endChar} / ${totalChars} 字符${hasMore ? '，可继续补读' : ''}）`
+        });
+      }
+    ),
     tool(
       'memory_update',
       '仅在用户明确拍板、确认约束或明确要求记入时更新连续项目记忆（Tier 1）。局部修订需提供唯一匹配的 targetText 与真实用户消息的 sourceSeq。',

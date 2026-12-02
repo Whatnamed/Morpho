@@ -1,4 +1,4 @@
-import { operation, settledResults } from '../images/store';
+import { operation, settledResults, unresolvedImageReferences } from '../images/store';
 import { randomUUID } from 'node:crypto';
 import { Agent, type AgentOptions, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createInitialSystemMessage, normalizeContext, toToolDeclaration, type Message, type UserMessage } from '@earendil-works/pi-ai';
@@ -588,7 +588,12 @@ export class AgentRuntime {
     const history = async () => {
       const ck = checkpoint(p.db, j.sessionId),
         messages: Message[] = [];
-      if (ck) messages.push({ role: 'user', timestamp: 0, content: '前段会话摘要：' + ck.summary });
+      if (ck) {
+        const unresolved = unresolvedImageReferences(p.db, j.sessionId, ck.through);
+        const content = '前段会话摘要：' + ck.summary +
+          (unresolved.length ? '\n压缩范围内仍未结束的图像任务（当前账本）：' + JSON.stringify(unresolved) : '');
+        messages.push({ role: 'user', timestamp: 0, content });
+      }
       for (const entry of entries(p.db, j.sessionId, ck?.through)) {
         if (entry.queued) continue;
         const pastPixels = entry.runId !== j.id && Boolean(entry.pixels?.length);
@@ -601,6 +606,7 @@ export class AgentRuntime {
 
     let lastDeliveredMemory: MemoryProvenance | undefined;
     let stepReplayHistoricalPixels = true;
+    let stepTail: ReturnType<typeof buildDynamicTail>;
     let stepMaxSeq = 0;
     let stepImages = (): Array<{ seq?: number; pixels?: Entry['pixels']; bytes: number; includesPixels: boolean }> => [];
 
@@ -659,9 +665,7 @@ export class AgentRuntime {
       const notes: string[] = [];
       let replayPast = true;
       let working = messages;
-      let memoryCharBudget = 128_000;
-
-      let tail = buildDynamicTail({
+      const renderTail = buildDynamicTail({
         project: p,
         prefs: this.preferences,
         memory: this.memory,
@@ -669,11 +673,10 @@ export class AgentRuntime {
         sessionId: j.sessionId,
         runId: j.id,
         authorizedSources,
-        memoryCharBudget,
         notes
       });
-
-      let est = estimateMessages([...working, tail.message], c, replayPast);
+      const measure = (chars?: number) => estimateMessages([...working, renderTail(chars).message], c, replayPast);
+      let est = measure();
 
       // Step 1: Fold older-run historical pixels first while preserving current turn's images.
       if (est > limit && c.profile.supportsVision) {
@@ -684,18 +687,7 @@ export class AgentRuntime {
         if (hasPastPixels) {
           replayPast = false;
           notes.push('因上下文预算紧张，较早轮次的历史图像已改为稳定引用（未重新送达像素）。');
-          tail = buildDynamicTail({
-            project: p,
-            prefs: this.preferences,
-            memory: this.memory,
-            input,
-            sessionId: j.sessionId,
-            runId: j.id,
-            authorizedSources,
-            memoryCharBudget,
-            notes
-          });
-          est = estimateMessages([...working, tail.message], c, replayPast);
+          est = measure();
         }
       }
 
@@ -712,57 +704,14 @@ export class AgentRuntime {
         });
         if (foldedCount > 0) {
           notes.push(`因上下文预算紧张，已将 ${foldedCount} 条较早的大块工具正文折叠为带范围引用（原记录完整保留）。`);
-          tail = buildDynamicTail({
-            project: p,
-            prefs: this.preferences,
-            memory: this.memory,
-            input,
-            sessionId: j.sessionId,
-            runId: j.id,
-            authorizedSources,
-            memoryCharBudget,
-            notes
-          });
-          est = estimateMessages([...working, tail.message], c, replayPast);
+          est = measure();
         }
       }
 
-      // Step 3: If project memory alone pushes over budget while explicit inputs fit, bound memory honestly.
-      if (est > limit) {
-        const memTotal = this.memory.get(p.info.id).content.length;
-        if (memTotal > 0) {
-          const zeroTail = buildDynamicTail({
-            project: p,
-            prefs: this.preferences,
-            memory: this.memory,
-            input,
-            sessionId: j.sessionId,
-            runId: j.id,
-            authorizedSources,
-            memoryCharBudget: 0,
-            notes
-          });
-          const baseEst = estimateMessages([...working, zeroTail.message], c, replayPast);
-          if (baseEst <= limit) {
-            const availChars = Math.max(0, (limit - baseEst) * 2 - 200);
-            memoryCharBudget = availChars >= 120 ? availChars : 0;
-            tail = buildDynamicTail({
-              project: p,
-              prefs: this.preferences,
-              memory: this.memory,
-              input,
-              sessionId: j.sessionId,
-              runId: j.id,
-              authorizedSources,
-              memoryCharBudget,
-              notes
-            });
-            est = estimateMessages([...working, tail.message], c, replayPast);
-          }
-        }
-      }
-
-      return { messages: [...working, tail.message], tail, replayPast, est, limit };
+      // Optional memory can yield before chat history needs an auxiliary request.
+      const compactAt = limit * 0.72;
+      if (est > compactAt) est = Math.min(est, measure(0));
+      return { messages: working, renderTail, replayPast, est, limit, needsCompaction: est > compactAt };
     };
 
     const checkBudget = (messages: Message[], c: ModelConnection, replayPast = true) => {
@@ -771,30 +720,16 @@ export class AgentRuntime {
       if (est > limit) throw budgetError(est, limit);
     };
 
-    let prior = await history();
-    const autoCompact = async (messages: Message[], session: SessionInfo, c: ModelConnection) => {
-      const est = estimateMessages(messages, c, true);
-      if (est <= inputBudget(c.profile) * 0.72) return false;
-      return this.compact(j, session, true);
-    };
-
     const session = sessionInfo(p.db, j.sessionId);
     const bareCheck = assembleStep([prefix, prompt], first);
     if (bareCheck.est > bareCheck.limit) throw budgetError(bareCheck.est, bareCheck.limit);
     convertToLlm(first.profile, { messages: [prompt] });
-    const preTail = buildDynamicTail({
-      project: p,
-      prefs: this.preferences,
-      memory: this.memory,
-      input,
-      sessionId: j.sessionId,
-      runId: j.id,
-      authorizedSources: effectiveAuthorizedSources(),
-      memoryCharBudget: 128_000
-    });
-    const initialMessages = [prefix, ...prior, prompt, preTail.message];
-    if (!inspect && await autoCompact(initialMessages, session, first)) prior = await history();
-    const admitted = assembleStep([prefix, ...prior, prompt], first);
+    let prior = await history();
+    let admitted = assembleStep([prefix, ...prior, prompt], first);
+    if (!inspect && admitted.needsCompaction && await this.compact(j, session, true)) {
+      prior = await history();
+      admitted = assembleStep([prefix, ...prior, prompt], first);
+    }
     if (admitted.est > admitted.limit) throw budgetError(admitted.est, admitted.limit);
 
     let steps = 0,
@@ -838,17 +773,8 @@ export class AgentRuntime {
               baseMessages[0]?.role === 'system' ? [prefix, ...baseMessages.slice(1)] : [prefix, ...baseMessages];
           }
 
-          const stepTail = buildDynamicTail({
-            project: p,
-            prefs: this.preferences,
-            memory: this.memory,
-            input,
-            sessionId: j.sessionId,
-            runId: j.id,
-            authorizedSources: effectiveAuthorizedSources(),
-            memoryCharBudget: 128_000
-          });
-          const compacted = steps > 1 && (await autoCompact([...baseMessages, stepTail.message], session, connection));
+          const compacted = steps > 1 && assembleStep(baseMessages, connection).needsCompaction &&
+            await this.compact(j, session, true);
           const messages = compacted ? [prefix, ...(await history())] : baseMessages;
           guard();
           return {
@@ -864,7 +790,7 @@ export class AgentRuntime {
       },
       transformContext: async (messages) => {
         const assembled = assembleStep(messages, connection);
-        lastDeliveredMemory = assembled.tail.memoryDelivery;
+        stepTail = assembled.renderTail;
         stepReplayHistoricalPixels = assembled.replayPast;
         let maxSeq = 0;
         for (const m of assembled.messages) {
@@ -942,7 +868,27 @@ export class AgentRuntime {
               return pixels?.length || bytes ? [{ seq: messageSeq.get(original) ?? past?.seq, pixels, bytes, includesPixels: bytes > 0 }] : [];
             });
           }
-          return convertToLlm(connection.profile, { messages: projected }).messages;
+          const effective = convertToLlm(connection.profile, { messages: projected }).messages;
+          const limit = inputBudget(connection.profile);
+          const measure = (tail: UserMessage) => estimate([...effective, tail]);
+          let tail = stepTail();
+          if (tail.memoryDelivery.totalChars && measure(tail.message) > limit) {
+            const total = tail.memoryDelivery.totalChars;
+            tail = stepTail(0);
+            if (measure(tail.message) <= limit) {
+              let low = 1, high = total - 1;
+              while (low <= high) {
+                const mid = Math.floor((low + high) / 2);
+                const candidate = stepTail(mid);
+                if (measure(candidate.message) <= limit) {
+                  tail = candidate;
+                  low = mid + 1;
+                } else high = mid - 1;
+              }
+            }
+          }
+          lastDeliveredMemory = tail.memoryDelivery;
+          return [...effective, tail.message];
         } catch (error) {
           const e = failure(error);
           this.stop(j, 'failed', e.code + ' · ' + e.message);
@@ -1031,7 +977,7 @@ export class AgentRuntime {
         budget: { estimatedTokens: estimate(projected), inputTokens: admitted.limit,
           maxExplicitImages: MAX_EXPLICIT_IMAGES, maxSingleImageBytes: MAX_SINGLE_IMAGE_BYTES, maxImageBytes,
           imageBytes: projected.reduce((total, message) => total + imageBytesOf(message), 0),
-          autoCompactionConsidered: estimateMessages(initialMessages, first, true) > admitted.limit * 0.72 }
+          autoCompactionConsidered: admitted.needsCompaction }
       });
     }
     const agent = new Agent(config);

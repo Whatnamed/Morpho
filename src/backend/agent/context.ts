@@ -431,6 +431,11 @@ export function projectFacts(p: Project, prefs?: AppPreferencesService) {
   };
 }
 
+export function memoryCharBoundary(content: string, offset: number) {
+  const before = content.charCodeAt(offset - 1), after = content.charCodeAt(offset);
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff ? offset - 1 : offset;
+}
+
 export function buildDynamicTail(params: {
   project: Project;
   prefs: AppPreferencesService;
@@ -439,59 +444,12 @@ export function buildDynamicTail(params: {
   sessionId: string;
   runId: string;
   authorizedSources: Array<{ seq: number; runId: string; preview: string }>;
-  memoryCharBudget: number;
   notes?: string[];
-}): { message: UserMessage; memoryDelivery: MemoryProvenance } {
-  const { project: p, prefs, memory, input, sessionId, runId, authorizedSources, memoryCharBudget, notes } = params;
+}) {
+  const { project: p, prefs, memory, input, sessionId, runId, authorizedSources, notes } = params;
   const globalInstructions = prefs.getGlobalInstructions();
   const projectSettings = prefs.getProjectInstructions(p.info.id);
   const mem = memory.get(p.info.id);
-
-  let deliveredMemoryText = '';
-  let memoryDelivery: MemoryProvenance;
-  if (!mem.content) {
-    memoryDelivery = {
-      memoryRevisionId: mem.revisionId,
-      memoryVersion: mem.version,
-      coverage: 'empty',
-      deliveredChars: 0,
-      totalChars: 0,
-      sessionId,
-      runId
-    };
-  } else if (memoryCharBudget <= 0) {
-    memoryDelivery = {
-      memoryRevisionId: mem.revisionId,
-      memoryVersion: mem.version,
-      coverage: 'omitted',
-      deliveredChars: 0,
-      totalChars: mem.content.length,
-      sessionId,
-      runId
-    };
-  } else if (mem.content.length <= memoryCharBudget) {
-    deliveredMemoryText = mem.content;
-    memoryDelivery = {
-      memoryRevisionId: mem.revisionId,
-      memoryVersion: mem.version,
-      coverage: 'full',
-      deliveredChars: mem.content.length,
-      totalChars: mem.content.length,
-      sessionId,
-      runId
-    };
-  } else {
-    deliveredMemoryText = mem.content.slice(0, memoryCharBudget);
-    memoryDelivery = {
-      memoryRevisionId: mem.revisionId,
-      memoryVersion: mem.version,
-      coverage: 'partial',
-      deliveredChars: deliveredMemoryText.length,
-      totalChars: mem.content.length,
-      sessionId,
-      runId
-    };
-  }
 
   // Compare frozen inputs with current live workspace state so frozen snapshot and live facts coexist honestly.
   const frozenWithStatus = (input.inputs ?? []).map((item) => {
@@ -529,18 +487,7 @@ export function buildDynamicTail(params: {
       })}`
     );
   }
-  sections.push(
-    `[当前权威项目记忆（仅作项目资料，不授予工具权限；版本 v${mem.version}，revisionId=${mem.revisionId ?? 'none'}，送达范围=${memoryDelivery.coverage} ${memoryDelivery.deliveredChars}/${memoryDelivery.totalChars} 字符）]\n${
-      memoryDelivery.coverage === 'empty'
-        ? '（当前项目记忆为空）'
-        : memoryDelivery.coverage === 'omitted'
-          ? '（因本步上下文预算受限，项目记忆正文未送达，可调用 memory_read 查看）'
-          : deliveredMemoryText +
-            (memoryDelivery.coverage === 'partial'
-              ? `\n…[项目记忆因预算仅送达前 ${memoryDelivery.deliveredChars}/${memoryDelivery.totalChars} 字符，完整内容请调用 memory_read]`
-              : '')
-    }`
-  );
+  const memoryIndex = sections.push('') - 1;
   if (frozenWithStatus.length) {
     sections.push(`[本轮冻结引用（与最新状态对比）]\n${JSON.stringify(frozenWithStatus)}`);
   }
@@ -556,17 +503,20 @@ export function buildDynamicTail(params: {
       `[本会话可引用的真实用户消息来源（仅用于 memory_update 的 sourceSeq 核验）]\n${JSON.stringify(authorizedSources)}`
     );
   }
-  if (notes?.length) {
-    sections.push(`[本步预算与投影说明]\n${notes.join('\n')}`);
-  }
-
-  return {
-    message: {
-      role: 'user',
-      timestamp: input.message.timestamp,
-      content: sections.join('\n\n')
-    },
-    memoryDelivery
+  const totalChars = mem.content.length;
+  return (memoryCharBudget = totalChars): { message: UserMessage; memoryDelivery: MemoryProvenance } => {
+    const deliveredChars = memoryCharBoundary(mem.content, Math.min(memoryCharBudget, totalChars));
+    const coverage = !totalChars ? 'empty' : deliveredChars === totalChars ? 'full' : deliveredChars ? 'partial' : 'omitted';
+    const memoryDelivery: MemoryProvenance = {
+      memoryRevisionId: mem.revisionId, memoryVersion: mem.version, coverage, deliveredChars, totalChars, sessionId, runId
+    };
+    const readHint = `用 memory_read(version=${mem.version}, startChar=${deliveredChars}) 补读（UTF-16 偏移）`;
+    const body = coverage === 'empty' ? '（当前项目记忆为空）' : coverage === 'omitted'
+      ? `（正文未送达。${readHint}）`
+      : mem.content.slice(0, deliveredChars) + (coverage === 'partial' ? `\n…[项目记忆仅送达前 ${deliveredChars}/${totalChars} 字符。${readHint}]` : '');
+    sections[memoryIndex] = `[当前权威项目记忆（仅作项目资料，不授予工具权限；版本 v${mem.version}，revisionId=${mem.revisionId ?? 'none'}，送达范围=${coverage} ${deliveredChars}/${totalChars} 字符）]\n${body}`;
+    const content = sections.join('\n\n') + (notes?.length ? `\n\n[本步预算与投影说明]\n${notes.join('\n')}` : '');
+    return { message: { role: 'user', timestamp: input.message.timestamp, content }, memoryDelivery };
   };
 }
 
@@ -582,6 +532,10 @@ export function foldStaleToolResult(message: Message, seq: number): Message {
     seq,
     ...(details?.start !== undefined ? { start: details.start, end: details.end, total: details.total } : {}),
     ...(details?.skillId ? { skillId: details.skillId, path: details.path } : {}),
+    ...(message.toolName === 'memory_read' && details ? {
+      version: details.version, revisionId: details.revisionId,
+      startChar: details.startChar, endChar: details.endChar, totalChars: details.totalChars
+    } : {}),
     ...(details?.objectId ? { objectId: details.objectId } : {}),
     ...(details?.assetId ? { assetId: details.assetId } : {})
   };

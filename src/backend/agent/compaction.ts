@@ -21,14 +21,14 @@ export async function compact(
   const prior = checkpoint(p.db, session.id);
   const history = entries(p.db, session.id, prior?.through);
 
-  const pending = new Set(
+  const writing = new Set(
     p.db
-      .prepare("SELECT id FROM runs WHERE sessionId=? AND status IN ('running','awaiting_approval')")
+      .prepare("SELECT id FROM runs WHERE sessionId=? AND status='running'")
       .all(session.id)
       .map((r) => String(r.id))
   );
-  const last = [...history].reverse().find((e) => !pending.has(e.runId))?.runId;
-  const boundary = history.findIndex((e) => e.runId === last || pending.has(e.runId));
+  const last = [...history].reverse().find((e) => !writing.has(e.runId))?.runId;
+  const boundary = history.findIndex((e) => e.runId === last || writing.has(e.runId));
   if (boundary < 1 && automatic) return false;
   if (boundary < 1) throw new ModelError('context', '没有可压缩的较早完整轮次。');
   const prefix = history.slice(0, boundary);

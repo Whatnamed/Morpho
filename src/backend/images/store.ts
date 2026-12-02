@@ -36,6 +36,22 @@ export function settledResults(db: DatabaseSync, operationId: string) {
   if (results.some((r) => r.objectId) && results.every((r) => r.cancelled || r.objectId || r.remote === 'failed'))
     return results;
 }
+export function unresolvedImageReferences(db: DatabaseSync, sessionId: string, through: number) {
+  return db.prepare(`
+    SELECT o.id AS operationId, o.status FROM image_operations o
+    WHERE o.sessionId=? AND EXISTS (
+      SELECT 1 FROM session_entries e WHERE e.sessionId=o.sessionId AND e.runId=o.runId AND e.seq<=?
+        AND json_extract(e.payload,'$.message.role')='toolResult'
+        AND json_extract(e.payload,'$.message.toolName')='propose_image'
+        AND json_extract(e.payload,'$.message.details.operationId')=o.id
+    ) AND (o.status='pending' OR (o.status='approved' AND EXISTS (
+      SELECT 1 FROM image_slots s
+      LEFT JOIN image_attempts a ON a.id=(SELECT id FROM image_attempts WHERE slotId=s.id ORDER BY rowid DESC LIMIT 1)
+      LEFT JOIN image_results r ON r.attemptId=a.id
+      WHERE s.operationId=o.id AND s.cancelled=0 AND r.attemptId IS NULL AND (a.id IS NULL OR a.remote!='failed')
+    ))) ORDER BY o.rowid
+  `).all(sessionId, through);
+}
 export function operation(db: DatabaseSync, projectId: string, id: string) {
   const row = db.prepare('SELECT * FROM image_operations WHERE id=? AND projectId=?').get(id, projectId);
   if (!row) throw new Error('找不到原项目中的生图任务。');

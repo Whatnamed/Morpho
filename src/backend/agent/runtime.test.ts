@@ -219,6 +219,89 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
   }finally{await images.pause(p());await grs.close();}
 });
 
+it.each(['pending', 'cancelled', 'approved'] as const)('F01: compacts past a durable %s image proposal', async (status) => {
+  const grs = await imageFixture();
+  const provider = config.change({ type: 'provider', provider: { protocol: 'grsai', name: 'Images', baseUrl: grs.origin } }).providers.at(-1)!;
+  const profileId = randomUUID();
+  config.change({ type: 'model', model: { kind: 'image', id: profileId, modelId: 'gpt-image-2.6', providerId: provider.id,
+    edits: true, maxReferences: 2, ratios: ['1:1'], resolutions: ['1K'], mask: null, outpaint: null } });
+  config.change({ type: 'defaults', defaults: { ...config.read().defaults, image: profileId } });
+  const images = new ImageService(projects, assets, service, () => {}, grs.origin, 30);
+  wire({ images });
+  try {
+    fixture.tool('propose_image', { prompt: '生成一张样图', refs: [], count: 1, review: false });
+    const runId = await send('image proposal');
+    expect(await settled()).toMatchObject({ status: 'awaiting_approval' });
+    const proposal = p().db.prepare('SELECT id FROM image_operations WHERE runId=?').get(runId)!;
+    const operationId = String(proposal.id);
+    const approve = async () => {
+      expect((await images.request({ type: 'approve', projectId, operationId,
+        parameters: { profileId, ratio: '1:1', resolution: '1K', count: 1 } })).kind).toBe('images');
+      await expect.poll(() => p().db.prepare('SELECT COUNT(*) AS n FROM image_results').get()?.n).toBe(1);
+    };
+    if (status === 'cancelled') await images.request({ type: 'cancel', projectId, operationId });
+    if (status === 'approved') await approve();
+    await send('older ordinary turn');
+    expect(await settled()).toMatchObject({ status: 'completed' });
+    fixture.tool('read_workspace', {});
+    const latest = await send('keep the latest complete tool pair');
+    expect(await settled()).toMatchObject({ status: 'completed' });
+    const raw = entries(p().db, sessionId);
+    const compactSession = () => req({ type: 'compact', projectId, sessionId });
+    await compactSession();
+    expect(checkpoint(p().db, sessionId)?.through).toBe(raw.filter(entry => entry.runId !== latest).at(-1)?.seq);
+    expect(entries(p().db, sessionId)).toEqual(raw);
+    expect((await view()).runs.find(run => run.id === runId)?.status).toBe('awaiting_approval');
+    expect(p().db.prepare('SELECT status FROM image_operations WHERE id=?').get(operationId)?.status).toBe(status);
+
+    const path = p().info.path;
+    expect((await runtime.close(projectId)).ok).toBe(true);
+    await projects.request({ type: 'open', path, expectedId: projectId });
+    await send('continue after reopen');
+    expect(await settled()).toMatchObject({ status: 'completed' });
+    const afterReopen = fixture.requests.at(-1)!.body!.input;
+    const projected = JSON.stringify(afterReopen);
+    expect(projected).toContain('前段会话摘要');
+    expect(projected).toContain('keep the latest complete tool pair');
+    expect(projected).not.toContain('older ordinary turn');
+    expect(afterReopen.find(item => item.type === 'function_call_output')?.call_id)
+      .toBe(afterReopen.find(item => item.type === 'function_call')?.call_id);
+    expect(afterReopen.some(item => item.type === 'function_call_output')).toBe(true);
+    if (status === 'pending') {
+      expect(projected).toContain(operationId);
+      const first = checkpoint(p().db, sessionId)!.through;
+      await send('older long turn ' + 'x'.repeat(6500));
+      expect(await settled()).toMatchObject({ status: 'completed' });
+      await send('recent long turn ' + 'y'.repeat(6500));
+      expect(await settled()).toMatchObject({ status: 'completed' });
+      config.change({ type: 'model', model: { ...profile, contextWindow: 12_000 } });
+      const requestCount = fixture.requests.length;
+      await send('continue after automatic compaction');
+      expect(await settled()).toMatchObject({ status: 'completed' });
+      expect(checkpoint(p().db, sessionId)!.through).toBeGreaterThan(first);
+      expect(fixture.requests.slice(requestCount)).toHaveLength(2);
+      expect(JSON.stringify(fixture.requests.at(-1)!.body!.input)).toContain(operationId);
+      config.change({ type: 'model', model: profile });
+      expect(grs.posts).toHaveLength(0);
+      await approve();
+    } else {
+      expect(projected).not.toContain(operationId);
+    }
+    if (status !== 'cancelled') {
+      const result = p().db.prepare('SELECT objectId FROM image_results').get()!;
+      fixture.tool('read_image', { objectId: result.objectId, mode: 'overview' });
+      await req({ type: 'reviewImages', projectId, sessionId, operationId });
+      expect(await settled()).toMatchObject({ status: 'completed' });
+      expect(entries(p().db, sessionId).some(entry => entry.imageObservation === operationId)).toBe(true);
+      expect(JSON.stringify(fixture.requests.at(-1)!.body!.input)).toContain('input_image');
+    }
+    expect(grs.posts).toHaveLength(status === 'cancelled' ? 0 : 1);
+  } finally {
+    await images.pause(p());
+    await grs.close();
+  }
+});
+
 it('routes native Pi calls through the configured proxy, streams before EOF, pairs real results and rejects truncated calls', async () => {
   const proxy = await httpProxy();
   try {
