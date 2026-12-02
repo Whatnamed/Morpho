@@ -7,8 +7,10 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 - `src/backend/projects/service.ts`：纯 Node `ProjectService(dataDirectory?)`，默认 `~/.morpho`；`request(ProjectRequest): Promise<ProjectResult>` 串行执行（PM-03 耗时资料请求使用独立通道），`subscribe` 返回 unsubscribe，`shutdown` 关闭全部连接。
 - `src/shared/projects.ts`：Zod 合同及同名 TS 类型。结果为 `{ok:true,value}` 或 `{ok:false,error}`，错误码有 `conflict / invalid / closed / corrupt / newer-schema / storage / identity / not-project`。
 - `classify` 将选择或拖入的目录分为有效项目与可初始化素材目录。`create` 接收父目录和名称，`open` 接收目录或入口文件。从列表打开携带 `expectedId`，系统入口及直接选择目录以真实库身份为准。原地初始化在新建 `.morpho` 前检查入口和外部布局占位。
-- `rename`、`setCover` 通过同一项目服务更新已打开项目或短时访问关闭项目的库。`catalogFlags` 只写置顶和归档。`remove` 重新检查确认路径、登记身份与连接，读取已关闭库的原任务回执，仅在安全关闭且可恢复结果已处理后允许移出或回收。实际回收由 Main 调用系统回收站。
+- `rename`、`setCover` 通过同一项目服务更新已打开项目或短时访问关闭项目的库。`catalogFlags` 只写置顶和归档。
+- `remove` 核对确认路径与连接。原库可用时读取实际图像账本，原路径缺失、为空目录或由其他项目占用时保留标记了未决付费结果的记录，其余失效记录可从列表移出。回收目录还需重新验证真实路径与项目身份，并检查登记路径和已打开连接，发现子项目则列出受影响项目。通过检查后由 Main 调用系统回收站。
 - `list` 返回前台 `opened` 与 `catalog`。目录读取失败时返回实际 `opened` 和 `catalogError`。后台图像发现需要可读目录，关闭和退出使用实际连接，包含尚未显示为标签的后台项目。
+- `ImageService` 在写入新提交意图前读取现有持久化登记，核对登记所指的真实目录和数据库身份。本地编辑、抢救及已有图像任务查询继续通过打开的原项目进行。
 - 目录保留暂时不可用的登记记录。`relocate` 匹配已登记 `projectId` 并保留列表属性。realpath（Windows 忽略大小写）复用相同目录连接。相同身份的第二个有效目录拒绝激活。坏索引仍显示真实错误，直接选择有效目录可进入工作台。
 - 每项目唯一写连接在 utilityProcess，Main 不导入 SQLite。关闭执行 `wal_checkpoint(TRUNCATE)`，busy 时保留打开状态并返回错误。退出等待全部关闭，超时沿用 PM-01 有界终止。
 - 可信工作台先 flush 聊天草稿和视口，再列出各项目剩余的未保存内容。宿主在暂停图像观察、停止会话前检查抢救数据、失败命令和 checkpoint。普通失败命令可逐条处理，或随关闭确认放弃已列出的命令。会话、记忆及图像抢救数据仍阻止关闭，已发布的磁盘文件留在原项目。抢救导出同时纳入宿主独立持有的失败命令。

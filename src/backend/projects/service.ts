@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { CatalogRecord, ProjectRequest, ProjectResult, WorkspaceCommand, type ProjectInfo, type CatalogItem, type Change, type ProjectValue, type FailedCommand } from '../../shared/projects';
 import { applicationId, check, consistentBackup, initialSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { WorkspaceService } from '../workspace/workspace';
-import { pathKey as key, projectDatabase, projectPath } from '../storage/project-paths';
+import { pathKey as key, projectDatabase, projectPath, within } from '../storage/project-paths';
 import { writeAtomicJson } from '../config/atomic-json';
 import { AppPreferencesService } from '../config/app-preferences';
 import { imageRecoveryPending } from '../images/store';
@@ -305,14 +305,36 @@ export class ProjectService {
       if (!checkOnly) throw new ProjectError('invalid', '请先安全关闭项目。');
     }
     const root = item.path, stat = lstatSync(root, { throwIfNoEntry: false });
+    let verified = false;
     if (stat) {
       if (!stat.isDirectory() || key(realpathSync(root)) !== key(root)) throw new ProjectError('identity', '项目路径已重定向，请重新定位。');
       const file = projectDatabase(root);
-      this.inspect(file, id);
-      const db = new DatabaseSync(file, { readOnly: true });
-      try { if (imageRecoveryPending(db, id, true)) recovery(); } finally { db.close(); }
-    } else if (item.recoveryPending) recovery();
-    if (trash && (!stat || !this.trashDirectory || key(parse(root).root) === key(root))) throw new ProjectError('invalid', '此目录无法移到系统回收站。');
+      try {
+        this.inspect(file, id, trash);
+        verified = true;
+      } catch (error) {
+        if (trash || !(error instanceof ProjectError) || !['not-project', 'identity'].includes(error.code)) throw error;
+      }
+      if (verified) {
+        const db = new DatabaseSync(file, { readOnly: true });
+        try { if (imageRecoveryPending(db, id, true)) recovery(); } finally { db.close(); }
+      }
+    }
+    if (!verified && item.recoveryPending) recovery();
+    if (trash) {
+      if (!verified || !this.trashDirectory || key(parse(root).root) === key(root)) throw new ProjectError('invalid', '此目录无法移到系统回收站。');
+      const nested = (path: string) => key(path) !== key(root) && within(path, root);
+      const affected = new Map<string, string>();
+      for (const project of [...records, ...this.connections().map(p => p.info)]) {
+        if (project.id === id) continue;
+        let inside = nested(project.path);
+        if (!inside) {
+          try { inside = nested(realpathSync(project.path)); } catch { /* An unavailable entry still has its recorded path. */ }
+        }
+        if (inside) affected.set(project.id, `「${project.name}」（${project.path}）`);
+      }
+      if (affected.size) throw new ProjectError('invalid', `目录包含其他项目：${[...affected.values()].join('、')}。请先移出这些项目目录，再删除当前项目。`);
+    }
     if (checkOnly) return {};
     if (trash && this.trashDirectory) await this.trashDirectory(root);
     try { this.saveCatalog(records.filter(record => record.id !== id)); }

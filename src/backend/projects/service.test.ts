@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, cpSync, existsSync, readdirSync, symlinkSync, rmdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, cpSync, existsSync, readdirSync, realpathSync, symlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectService } from './service';
@@ -280,10 +280,67 @@ it('P10: protects a closed project with a persisted paid receipt and permits rem
   const remove = { type: 'remove', projectId: id, expectedPath: projectPath, trash: false } as const;
   expect(await service.request(remove)).toMatchObject({ ok: false, error: { message: expect.stringContaining('继续查询') } });
   expect(await service.request({ ...remove, trash: true })).toMatchObject({ ok: false, error: { message: expect.stringContaining('继续查询') } });
+  const moved = join(root, 'moved-with-receipt');
+  renameSync(projectPath, moved); mkdirSync(projectPath);
+  expect(await service.request(remove)).toMatchObject({ ok: false, error: { message: expect.stringContaining('继续查询') } });
+  rmdirSync(projectPath); renameSync(moved, projectPath);
   const closed = new DatabaseSync(file()); closed.exec("UPDATE image_attempts SET remote='failed' WHERE taskId='old-task'"); closed.close();
   await ok(remove);
   expect(existsSync(file())).toBe(true);
   expect((await ok({ type: 'list' })).catalog).toEqual([]);
+});
+it('PM-10 only list removal can clear records whose original directory is empty or holds a different project', async () => {
+  await ok({ type: 'close', projectId: id });
+  const moved = join(realpathSync(root), 'moved-original');
+  renameSync(projectPath, moved); mkdirSync(projectPath);
+  const remove = { type: 'remove', projectId: id, expectedPath: projectPath, trash: false } as const;
+  expect(await service.request({ ...remove, trash: true })).toMatchObject({ ok: false, error: { code: 'not-project' } });
+  await ok({ ...remove, checkOnly: true });
+  await ok(remove);
+  expect(readdirSync(projectPath)).toEqual([]);
+  expect(existsSync(join(moved, '.morpho', 'project.sqlite'))).toBe(true);
+
+  await ok({ type: 'open', path: moved });
+  await ok({ type: 'close', projectId: id });
+  const other = (await ok({ type: 'create', parent: root, name: 'Other' })).project!;
+  await ok({ type: 'close', projectId: other.id });
+  const original = join(root, 'original');
+  renameSync(moved, original); renameSync(other.path, moved);
+  await ok({ type: 'relocate', projectId: other.id, path: moved });
+  const replacement = { ...remove, expectedPath: moved };
+  expect(await service.request({ ...replacement, trash: true })).toMatchObject({ ok: false, error: { code: 'identity' } });
+  await ok(replacement);
+  expect((await ok({ type: 'list' })).catalog).toMatchObject([{ id: other.id, path: moved }]);
+  expect((await ok({ type: 'workspace', projectId: other.id })).project?.id).toBe(other.id);
+  expect(existsSync(join(original, '.morpho', 'project.sqlite'))).toBe(true);
+});
+it('PM-10 protects registered and open nested projects before closing or trashing a parent', async () => {
+  const registered = (await ok({ type: 'create', parent: projectPath, name: 'Registered child' })).project!;
+  const open = (await ok({ type: 'create', parent: projectPath, name: 'Open child' })).project!;
+  const sibling = (await ok({ type: 'create', parent: root, name: 'Project sibling' })).project!;
+  await service.shutdown();
+  const index = join(root, 'app', 'projects.json');
+  const records = JSON.parse(readFileSync(index, 'utf8')) as { id: string; path: string }[];
+  const child = records.find(record => record.id === registered.id)!;
+  if (process.platform === 'win32') child.path = child.path.toUpperCase();
+  const trashed: string[] = [];
+  service = new ProjectService(join(root, 'app'), async path => { trashed.push(path); });
+  writeFileSync(index, '{broken index');
+  await ok({ type: 'open', path: open.path });
+  writeFileSync(index, JSON.stringify(records.filter(record => record.id !== open.id)));
+
+  const remove = { type: 'remove', projectId: id, expectedPath: projectPath, trash: true } as const;
+  for (const checkOnly of [true, false]) {
+    const result = await service.request({ ...remove, checkOnly });
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringMatching(/Registered child.+Open child/) } });
+    if (!result.ok) expect(result.error.message).not.toContain(sibling.name);
+  }
+  expect(trashed).toEqual([]);
+  await ok({ ...remove, trash: false });
+  expect(existsSync(file())).toBe(true);
+  expect(existsSync(join(registered.path, '.morpho', 'project.sqlite'))).toBe(true);
+  expect((await ok({ type: 'workspace', projectId: open.id })).project?.id).toBe(open.id);
+
 });
 it('V08/V10: COMMIT-time deferred FK failure rolls back all data and publishes nothing', async () => {
   const events: Change[] = []; service.subscribe(change => events.push(change));

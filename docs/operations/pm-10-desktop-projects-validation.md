@@ -16,6 +16,18 @@
 
 首轮 CI 的两个确认路径断言使用了 Runner 的 8.3 短路径，而程序显示真实长路径。夹具改为按磁盘解析临时目录，继续精确验证所显示的路径。[首轮运行](https://github.com/Whatnamed/Morpho/actions/runs/46933008395)
 
+## 网页端复审定点修复
+
+保留上表的验收证据。复审前提交 `a41c114` 的 Windows Quality CI 已通过。[原验收 CI](https://github.com/Whatnamed/Morpho/actions/runs/46933553735)
+
+| 修复 | 回归证据 |
+| --- | --- |
+| 新付费提交需要可恢复的项目登记 | `src/backend/images/service.test.ts` 使用真实 SQLite 和回环图像服务，验证坏索引、登记缺失和登记路径不匹配时，direct、approve、continue、regenerate 均不新增 attempt 或提交请求。坏索引下仍可查询并保存原任务，恢复登记后可继续原来未提交的槽位。 |
+| 父目录回收保护 | `src/backend/projects/service.test.ts` 验证已登记的子项目和从坏索引直接打开的子项目均阻止回收，反馈列出受影响项目。Windows 大小写别名仍受保护，同名前缀的同级目录不计入，父项目仍可仅移出列表。 |
+| 失效记录移出 | `src/backend/projects/service.test.ts` 验证原路径为空目录或被其他项目占用时可移出记录，两类路径仍拒绝实际删除，原库及替换项目保留。现有回执回归同时验证：原库移走、原路径换成空目录时，已知未决回执继续阻止移出。真实 Electron 在首页验证空目录占位时的拒绝回收及仅移出列表。 |
+
+本地通过 lint、typecheck、69 项项目／图像／Agent 服务测试、生产构建及 5 项 built Electron 回归。验证使用隔离项目和回环夹具，真实 Provider 付费调用为 0。[任务分支 Windows Quality CI](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-10-desktop-projects)
+
 ## Windows 文件关联人工验收
 
 打包版设置的「项目和文件 → 注册 .morpho 文件关联」会注册当前用户候选程序并打开 Windows 默认应用。保持打包可执行文件在固定位置。在 Windows 默认应用中为 `.morpho` 选择 Morpho，关闭应用后双击一个真实入口。应用运行时双击另一入口，再双击第一个，核对聚焦与标签行为。自动化运行了冷/热 Windows argv 与项目打开链。当前账户的候选注册、默认应用选择及资源管理器双击仍待人工验收。[Microsoft 默认应用入口](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-default-apps-settings)

@@ -19,7 +19,7 @@ export function projectDatabaseFiles(root: string) {
 }
 export function projectDatabase(root: string) { return projectDatabaseFiles(root)[0]; }
 
-function within(path: string, directory: string) {
+export function within(path: string, directory: string) {
   const rel = relative(pathKey(directory), pathKey(path));
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
