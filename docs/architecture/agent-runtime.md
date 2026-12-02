@@ -227,7 +227,7 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 
 ## 可观测性与轻量 Agent Lab
 
-保持“**一个 Runtime 内核同时驱动桌面工作台与无 UI Agent Lab**”，移除现行 Lab 对 Next loopback server、Playwright Cookie 登录与 Supabase 的耦合 [M-LAB]。
+PM-09 已通过最终复审。**桌面工作台与独立 Node Agent Lab 共用同一 Runtime**，沿用实际 Context、领域工具与权限。Lab 的外部 Responses 验证覆盖 Skill 结果送达、主题卡写入和回复。[PM-09 验收](../operations/pm-09-agent-lab-validation.md)
 
 - **轻量调试观测**：`ModelAdapter` 捕获实际 SDK `fetch` 的请求正文、HTTP 接受事实与已解析的终止事件。Runtime 关联实际送达、工具结果和 Run 终态。对话请求及辅助摘要共用脱敏和滚动写入器，连接诊断沿用已有增量界面。全局「调试记录」默认关闭，写入 `~/.morpho/debug-traces/`。
 - **Agent Lab 三种实用模式**：
@@ -237,18 +237,13 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 
 ## 实施验证
 
-以下事项尚未经真实运行验证，需在后续工程实施早期优先实测，不作为本文已证明结论：
-
-1. `pi-ai` 在 Morpho 实际使用的多家模型与 OpenAI-compatible 中转端点上的多模态 tool result、reasoning、usage 与 Anthropic 显式缓存兼容表现；
-2. PM-01 已在 Windows 开发与打包 utilityProcess 中实际导入 Pi 两包 1.6.1，并用 createModels/Agent 做最小离线构造，见[运行手册](../operations/runbook.md#pm-01-验证证据)；完整 Runtime、长时运行、应用恢复与文件/PDF 栅格化仍待对应任务实测；
-3. 专业工业设计能力效果（按既定分工，留待基础设施就绪后通过真实案例与 Skill/Prompt 迭代由负责人评判）。
+Windows 开发与打包宿主已验证 Pi Runtime、资料及 PDF 栅格读取、持久会话和图像恢复。AiJWS 的 Responses 多模态诊断见 PM-05，Lab 真实工具闭环见 PM-09。其他端点、Anthropic 显式缓存和专业工业设计效果仍以对应任务的实测为准。[运行手册](../operations/runbook.md) · [PM-09 验收](../operations/pm-09-agent-lab-validation.md)
 
 ## 引用依据
 
 [A-EV]: https://github.com/Whatnamed/Morpho-Notes/blob/667bee25b500c07276e6b669a7235e2164823562/drafts/2026-11-25-agent-harness-runtime-evidence-gpt-6-astra.md
 [M-TOOL]: https://github.com/Whatnamed/Morpho/blob/6edb1ddc0d98d533802cb91ebb65d19110267ddd/src/shared/agentReadTools.ts
 [M-READ]: https://github.com/Whatnamed/Morpho/blob/6edb1ddc0d98d533802cb91ebb65d19110267ddd/src/features/workspace/agentSourceReads.ts
-[M-LAB]: https://github.com/Whatnamed/Morpho/blob/6edb1ddc0d98d533802cb91ebb65d19110267ddd/scripts/agent-lab/run.ts
 [P1]: https://github.com/earendil-works/pi/blob/e4cd354e6f3ce317a9dd4a8ab1dd4fb6500ebc98/packages/agent/README.md
 [P2]: https://github.com/earendil-works/pi/blob/e4cd354e6f3ce317a9dd4a8ab1dd4fb6500ebc98/packages/agent/src/agent-loop.ts
 [P3]: https://github.com/earendil-works/pi/blob/e4cd354e6f3ce317a9dd4a8ab1dd4fb6500ebc98/packages/ai/src/api/openai-responses-shared.ts

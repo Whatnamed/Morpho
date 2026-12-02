@@ -2,7 +2,7 @@
 
 Morpho 面向产品与工业设计前期、概念设计和视觉迭代，以 Design Agent、工作画布及本地资料支持研究、方案比较和交付。
 
-当前根工程为 **Electron 桌面工程**。PM-01～PM-04 已通过网页端最终复审（accepted），**I0 本地使用闭环里程碑已达成**。PM-05 的全局模型设置、安全凭证、Responses 诊断与出站代理已完成离线验收及 V08 真实端点实测，并通过网页端最终复审（accepted）。PM-06 的 Pi Runtime、持久会话与基础聊天工作台已通过网页端最终复审（accepted）及 V01–V13 离线验收。PM-07 的三段式 Context、按需资料与像素读取、连续项目记忆及 Skill 读取已通过网页端最终复审（accepted）及 V01–V13 验收。PM-08 的统一 ImageService、画布快速生图、Agent 确认和任务恢复已通过网页端最终复审（accepted）及 V01–V12 验收，含 4 次真实 GrsAI 实测。**I1 仍待 PM-09 完成。**[图像生成与恢复验证](docs/operations/pm-08-image-validation.md) · [工作台验证](docs/operations/runbook.md#pm-04-工作台与主画布验证) · [模型接入验证](docs/operations/runbook.md#pm-05-模型接入验证) · [Runtime 与 Session 验收](docs/operations/runbook.md#pm-06-runtime-与-session-验证) · [Context、记忆与 Skill 验收](docs/operations/runbook.md#pm-07-context连续记忆与-skill-验证) · [Program Map](docs/operations/program-map.md)
+当前根工程为 **Electron 桌面工程**。M0 的 PM-01～PM-09 均已通过网页端最终复审（accepted），**I0 本地使用闭环与 I1 Agent 和图像闭环均已达成**。I1 覆盖模型接入、Pi Runtime、持久会话、真实资料读取、项目记忆、授权生图及同核 Agent Lab。PM-08 保留 4 次真实 GrsAI 图像实测，PM-09 完成 3 次真实 AiJWS Responses 请求，验证 Skill 读取、主题卡创建和回复。[Program Map](docs/operations/program-map.md) · [桌面运行手册](docs/operations/runbook.md) · [图像生成与恢复验收](docs/operations/pm-08-image-validation.md) · [Agent Lab 验收](docs/operations/pm-09-agent-lab-validation.md)
 
 ## 开发与验证
 
@@ -28,7 +28,7 @@ npm.cmd run test:e2e:package
 
 `package` 生成本机可运行的 `dist/win-unpacked/Morpho.exe`，不安装或覆盖已有程序。开发、打包、探针复现与验收证据见 [运行手册](docs/operations/runbook.md)。
 
-PM-09 的同核 Agent Lab 和桌面调试记录处于 validating。使用 `npm.cmd run agent:lab -- inspect` 检查实际 Context，或用 `npm.cmd run agent:lab -- scripted` 跑完六个离线场景。真实 Responses 回环和调试开关见 [运行与验证](docs/operations/pm-09-agent-lab-validation.md)。
+使用 `npm.cmd run agent:lab -- inspect` 检查实际 Context，或用 `npm.cmd run agent:lab -- scripted` 跑完六个离线场景。Responses 回环、授权实测和桌面调试开关见 [运行与验证](docs/operations/pm-09-agent-lab-validation.md)。
 
 ## 文档入口
 

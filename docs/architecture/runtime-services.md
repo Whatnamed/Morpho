@@ -1,6 +1,6 @@
 # 当前 Agent Runtime、Context、记忆与 Skill 服务
 
-PM-06（[`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69) / [CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089)）与 PM-07（[`27325d9`](https://github.com/Whatnamed/Morpho/commit/27325d981ba5929db570ff245f1c041414bdacdf) / [CI 46655938188](https://github.com/Whatnamed/Morpho/actions/runs/46655938188)）均已通过网页端最终复审（accepted）。PM-07 补齐三段式 Context、按需资料与像素读取、连续项目记忆及 Skill 读取。PM-08 已通过同一 Pi 1.6.1 Runtime 的 Tier 2 图像提案与确认验收。I1 仍待 PM-09 完成。[PM-08 验收](../operations/pm-08-image-validation.md)
+PM-06（[`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69) / [CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089)）与 PM-07（[`27325d9`](https://github.com/Whatnamed/Morpho/commit/27325d981ba5929db570ff245f1c041414bdacdf) / [CI 46655938188](https://github.com/Whatnamed/Morpho/actions/runs/46655938188)）均已通过网页端最终复审（accepted）。PM-07 补齐三段式 Context、按需资料与像素读取、连续项目记忆及 Skill 读取。PM-08 的 Tier 2 图像提案和确认、PM-09 的同核 Lab 和实际 Responses 调试入口均已验收。I1 已达成。[PM-08 验收](../operations/pm-08-image-validation.md) · [PM-09 验收](../operations/pm-09-agent-lab-validation.md)
 
 纯 Node 入口为 `src/backend/agent/runtime.ts` 的 `AgentRuntime(projects, assets, models, emit, options?)`，并通过 `options` 共享纯 Node `AppPreferencesService`、`MemoryService` 与 `SkillService`。PM-09 直接实例化该 Runtime、Workspace、Asset 和 ImageService。离线只注入 `streamFn` 与回环服务商，保留生产工具和权限。纯 Node `inspect` 复用输入准备与请求投影。
 

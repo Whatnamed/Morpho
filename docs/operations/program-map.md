@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-02 · 总体工程规划已确认。PM-01～PM-04 已 accepted，**I0 本地使用里程碑已达成**。PM-05～PM-08 均已 accepted，I1 仍待 PM-09 完成。后续任务按授权开展。
+> 2026-12-02 · 总体工程规划已确认。M0 的 PM-01～PM-09 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。后续任务按授权开展。
 > 检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)；两个本地 `main` 均干净且与远端一致。
 
 ## 使用与维护
@@ -20,7 +20,7 @@
 | 节点 | 任务归属与可用链路 | 工程推进方式 |
 | --- | --- | --- |
 | I0 · 本地闭环（已达成） | M0：PM-01～04 均已 accepted。创建项目 → 导入图片/PDF → 画布编辑 → 关闭重开，真实文件与内容均保留 | 已在开发态及 Windows 打包产物验收，PM-04 基线 [`3604bc2`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6) / [CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315) |
-| I1 · Agent 与图像闭环（M0） | PM-05～09 接入 I0。读取真实资料 → 主题卡 → 连续记忆 → 授权生图 → 保存与重开；Lab 调同一内核 | PM-06 一有可调用 Runtime 就接 Lab；ImageService 可先由基础直接生成入口接入，再接 Agent 确认 |
+| I1 · Agent 与图像闭环（已达成） | M0：PM-05～09 均已 accepted。读取真实资料 → 主题卡 → 连续记忆 → 授权生图 → 保存与重开；Lab 调同一内核 | [PM-08 图像生成与恢复验收](pm-08-image-validation.md) · [PM-09 同核 Lab 与真实 Responses 验收](pm-09-agent-lab-validation.md) |
 | I2 · 日常设计工作台（V1） | PM-10～23。多项目/多会话 → 阅读摘录 → 发散筛选 → 局部迭代/同步比较 → 成品图、文案、素材输出 → 备份恢复 | 每条链随所属任务合入即可使用；专业任务调试从 I1 开始，不等待所有 V1 UI |
 | I3 · 完整已确认产品（V2） | PM-24～30。演进追溯、矩阵补图、演示与完整交付、多窗口及低频管理补齐 | 直接消费 V1 的修订、资产、任务及公共组件；新增事实只在出现真实消费者时建模 |
 
@@ -106,7 +106,7 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **完成标准**：工具顺序执行；`beforeToolCall` 阻断停止/付费等待/保存失败后的同批副作用，`finishTurn` 结束 Run；重开不重放未知本地写；压缩保留原历史与 call/result 配对；双会话不串历史、共享写冲突不覆盖。
 
 ### PM-07｜有效 Context、连续记忆与 Skill 读取 — accepted
-- **当前状态**：已通过网页端最终复审（accepted）及 V01–V13 验收。复审核实了保存失败真实恢复、可变 PDF 页图历史保真、Skill 来源根目录边界授权、基于 HTTP 2xx 实际送达状态及请求级图像总字节预算五项定点修复。真实设计质量效果、真实端点 Prompt Cache 表现及 PM-09/13–17 分期功能按既定边界留待后续任务。服务接口与 Schema 5 边界见[当前 Runtime 服务](../architecture/runtime-services.md)。
+- **当前状态**：已通过网页端最终复审（accepted）及 V01–V13 验收。复审核实了保存失败真实恢复、可变 PDF 页图历史保真、Skill 来源根目录边界授权、基于 HTTP 2xx 实际送达状态及请求级图像总字节预算五项定点修复。真实设计质量、Prompt Cache 的进一步验证及 PM-13～17 分期功能按既定边界留待后续任务。服务接口与 Schema 5 边界见[当前 Runtime 服务](../architecture/runtime-services.md)。
 - **验收证据**：固定验收实现 [`27325d981ba5929db570ff245f1c041414bdacdf`](https://github.com/Whatnamed/Morpho/commit/27325d981ba5929db570ff245f1c041414bdacdf) / [Windows Quality CI 46655938188](https://github.com/Whatnamed/Morpho/actions/runs/46655938188)（初审基线 [`b632d93bad5564d53251e96acedaf09f58a5c8ac`](https://github.com/Whatnamed/Morpho/commit/b632d93bad5564d53251e96acedaf09f58a5c8ac) / [CI 46650571992](https://github.com/Whatnamed/Morpho/actions/runs/46650571992)）。[验收与修复记录](runbook.md#pm-07-context连续记忆与-skill-验证)
 - **目标/范围**：三段 Context 的实际装配、每步最新项目事实与冻结输入并存、真实资料/像素送达及预算反馈；连续记忆整体编辑/局部更新、来源修订与独立撤销；有效 Skill 目录、按需正文/参考读取、显式选用基础接口。
 - **主要依赖**：PM-03/06；全局/项目指令与有效 Skill 作用域先落实服务，管理页由 PM-17 接入。
@@ -123,7 +123,7 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **目标/范围**：直接 import 桌面后端的 `inspect/scripted/live`、隔离项目 fixture、可替换模型流及回环 Provider、可读结果与 Workspace 差异；默认关闭的脱敏真实请求记录及有限滚动保留。
 - **主要依赖**：PM-06 可调用即开始；随 PM-07/08 增加 Context、图像及恢复场景，共同完成 I1。
 - **完成标准**：无 Next、Cookie、Supabase 或第二套 Runner；离线覆盖付费挂起、OCC、按页读取、无视觉拦截、单图重试和保存失败停机；live 使用同一内核与权限，经实际授权运行，能追踪 Prompt/Skill/工具送达而不存密钥/Base64。
-- **当前状态**：validating，等待网页端最终复审。CLI 使用同一 Runtime、真实领域服务和权限，已完成离线场景、Responses 回环以及 V08 AiJWS 真实闭环。V08 共 3 次文本请求，验证 Skill 读取、主题卡创建和回复，图像请求为 0。[运行与验证](pm-09-agent-lab-validation.md)
+- **当前状态**：已通过「开发-2」网页端最终复审（accepted），V01～V09 全部通过。最终实现为 `0ca4422`，V08 证据提交为 `7c5b43a`。AiJWS 共 3 次真实文本请求、8,424 tokens，完成 Skill 读取、主题卡创建和回复，图像请求为 0。[验收记录](pm-09-agent-lab-validation.md) · [Windows Quality CI 46843454698](https://github.com/Whatnamed/Morpho/actions/runs/46843454698)
 
 ## V1：可用于真实工业设计项目的工作台
 
@@ -277,6 +277,6 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**首批进度** · PM-01～PM-08 均已 accepted，I0 本地使用里程碑已达成。PM-09 validating，I1 待复审。PM-23 的首个真实设计任务随功能推进。
+**首批进度** · M0 的 PM-01～PM-09 均已 accepted，I0 和 I1 均已达成。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。

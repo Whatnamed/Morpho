@@ -39,11 +39,11 @@ npm.cmd run dev
 
 2026-12-01 负责人明确确认：Vercel `jiajie-s-projects/morpho` 早已断开 Git 自动部署，涵盖 Production 与 Preview；保留现有线上 Web 部署、域名、环境及 Supabase，不删除项目或数据。负责人指示无可读连接时不再阻塞本次切换。
 
-当前环境没有可读取该项目配置的 CLI/连接，因此**未二次远端拉取项目配置**。此前只读核对：GitHub deployment `8170341193`（Production）记录 commit `e1d989fad51464ec1d0b9c9fe08fea47d9ff3159`，对应 [Vercel 部署记录](https://vercel.com/jiajie-s-projects/morpho/2nBaUWs91KbCNcHivSzNECxZwnko)；GitHub Preview deployment 为 `8170329449`。记录的部署地址返回 Vercel SSO 302，不能据此声称已验证线上应用页面或当前域名映射。
+GitHub 历史部署记录为 Production `8170341193`、Preview `8170329449`，均对应 commit `e1d989fad51464ec1d0b9c9fe08fea47d9ff3159`。此前访问部署地址返回 Vercel SSO 302。[历史 Vercel 部署](https://vercel.com/jiajie-s-projects/morpho/2nBaUWs91KbCNcHivSzNECxZwnko)
 
 此次未修改 Vercel、域名、Supabase、环境变量或线上数据；仓库 CI 只有质量与宿主测试，没有部署 hook。生产配置隔离结论来自负责人的确认，不将历史自动部署记录当作当前仍连接的证据。合入 main 前仍按任务边界确认隔离成立。
 
-2026-12-02 PM-08 收尾再次核对，GitHub Production / Preview 最新部署仍是上述历史记录，PM-08 沿用同一 Windows Quality 工作流。Vercel 的只读项目查询返回 404，Git 断连状态沿用负责人确认。
+2026-12-02，PM-08 和 PM-09 收尾均核对 GitHub Production / Preview 最新部署仍是上述历史记录，仓库工作流仍仅有 Windows Quality。Vercel 只读项目查询返回 404，Git 断连状态沿用负责人确认。
 
 ## PM-01 验证证据
 
@@ -242,7 +242,7 @@ PM-06 已通过网页端最终复审（accepted）及 V01–V13 离线验收。�
 | V03、V05、V09、V11 | `tests/model-access.spec.ts` 的 PM-06 场景在 built / packaged 工作台内通过本地 fixture 创建、编辑和移动主题卡，验证画布、SQLite、撤销重做、流式输出、草稿校验失败时停止、截断终态、后台会话及重开。`tests/workbench.spec.ts` 验证同次导出包含主题卡编辑和带显式引用的未落盘 AI 草稿。 |
 | V13 | Windows Quality CI 通过 `npm ci`、lint、typecheck、78 项 Vitest、dev E2E 1 项、生产构建、built E2E 11 项、Windows 打包及 packaged E2E 11 项。提交前执行 `git diff --check`。 |
 
-上表使用合成凭证与回环服务。PM-05 V08、PM-07 及 PM-08 的验收记录见本手册对应章节。I1 仍待 PM-09 完成。
+上表使用合成凭证与回环服务。PM-05 V08、PM-07 及 PM-08 的验收记录见本手册对应章节。
 
 ## PM-07 Context、连续记忆与 Skill 验证
 
@@ -267,7 +267,7 @@ PM-07 验收时的边界：当时未实施 PM-08 统一 ImageService 与真实�
 
 ## PM-08 快速生成与恢复
 
-PM-08 已通过网页端最终复审（accepted）及 V01–V12 验收。最终实现为 [`f64d29c`](https://github.com/Whatnamed/Morpho/commit/f64d29cbe7ed5bec3f632bda49743dcecd6d1eb0)，对应 [Windows Quality CI 46828848678](https://github.com/Whatnamed/Morpho/actions/runs/46828848678)。V11 沿用 4 次真实 GrsAI 实测。I1 仍待 PM-09 完成。
+PM-08 已通过网页端最终复审（accepted）及 V01–V12 验收。最终实现为 [`f64d29c`](https://github.com/Whatnamed/Morpho/commit/f64d29cbe7ed5bec3f632bda49743dcecd6d1eb0)，对应 [Windows Quality CI 46828848678](https://github.com/Whatnamed/Morpho/actions/runs/46828848678)。V11 沿用 4 次真实 GrsAI 实测。
 
 在模型设置中配置 GrsAI 并选择图像模型及默认参数。画布「文字生图」或单选图片后的「生图」直接授权。会话确认卡可调整模型、比例、分辨率和张数，点击生成后逐张执行。1–2 张在源实例或发起时的画布工作位置附近找空位，保持当前视口。3 张以上保留在批次卡，可显式放上画布。
 
@@ -277,4 +277,6 @@ PM-08 已通过网页端最终复审（accepted）及 V01–V12 验收。最终�
 
 ## PM-09 Agent Lab 与调试记录
 
-同核 CLI 提供无模型的 Context 检查、脚本场景及有界真实 Responses 运行。桌面从「模型设置 → 调试记录」切换和打开固定记录目录。复现命令、记录限制与验收状态见 [PM-09 运行与验证](pm-09-agent-lab-validation.md)。
+PM-09 已通过「开发-2」网页端最终复审（accepted），V01～V09 全部通过。M0 的 PM-01～PM-09 均已 accepted，I1 已达成。V08 使用 AiJWS `gpt-6-sol` 的 `low` 档位发送 3 次真实文本请求，完成 Skill 读取、主题卡创建和回复，共 8,424 tokens，图像请求为 0。[最终验收实现](https://github.com/Whatnamed/Morpho/commit/0ca4422ca416174d5530b51efd25caa2a65389b3) · [Windows Quality CI 46843454698](https://github.com/Whatnamed/Morpho/actions/runs/46843454698)
+
+同核 CLI 提供无模型的 Context 检查、脚本场景及有界真实 Responses 运行。桌面从「模型设置 → 调试记录」切换和打开固定记录目录。复现命令、记录限制与逐项证据见 [PM-09 运行与验收](pm-09-agent-lab-validation.md)。

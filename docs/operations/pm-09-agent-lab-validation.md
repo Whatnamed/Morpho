@@ -1,6 +1,6 @@
 # PM-09 Agent Lab 运行与验证
 
-状态为 validating，等待网页端复审。PM-08 的图像原始证据沿用其 [验收记录](pm-08-image-validation.md)。
+2026-12-02 通过「开发-2」网页端最终复审（accepted），V01～V09 全部通过。M0 的 PM-01～PM-09 均已 accepted，I1 已达成。纯文档收尾复用定点修复后的验收与 CI，V08 实测及 PM-08 的图像原始证据继续保留。[验收实现 0ca4422](https://github.com/Whatnamed/Morpho/commit/0ca4422ca416174d5530b51efd25caa2a65389b3) · [Windows Quality CI 46843454698](https://github.com/Whatnamed/Morpho/actions/runs/46843454698) · [V08 证据提交 7c5b43a](https://github.com/Whatnamed/Morpho/commit/7c5b43a370223c45b9728bd1df1a47f75bf4adcb) · [PM-08 验收记录](pm-08-image-validation.md)
 
 ## CLI 命令
 
@@ -49,7 +49,7 @@ npm.cmd run agent:lab -- live --allow-network --max-requests 3 --base-url https:
 | V04 | 回环 live 完成 Skill 读取、主题卡写入、回复及辅助摘要。4 次请求额度可在出站前拦截第 5 次，待确认图像不提交。 |
 | V05–V06 | Vitest 以 Responses fixture 验证 wire、用量、接受/失败/取消、跨片段凭证回显清洗、图片和签名 URL 省略。辅助摘要回归核对真实请求仍携带原始历史并写入 checkpoint，trace 与 Lab 输出清除序列化历史中的签名、密文、凭证及图像编码。验证有界保留、默认关闭、目录阻塞及工作台故障隔离。 |
 | V07 | 既有 Electron PM-06 场景覆盖真实开关、偏好文件、固定目录入口，以及真实回环请求的启停与落盘。 |
-| V08 | 实测通过，待网页端最终复审。AiJWS 完成 Skill 读取、主题卡创建和回复。真实 Responses 请求 3 次，辅助摘要与图像请求均为 0。见下节。 |
+| V08 | 实测与最终复审均通过。AiJWS 完成 Skill 读取、主题卡创建和回复。真实 Responses 请求 3 次，辅助摘要与图像请求均为 0。见下节。 |
 | V09 | Windows Quality 工作流运行 lint、typecheck、Vitest、dev E2E、build、built E2E、Windows package 与 packaged E2E。 |
 
 ### V08 真实 Responses smoke

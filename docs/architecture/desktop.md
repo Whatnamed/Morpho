@@ -138,7 +138,7 @@ Konva 负责单图内部的交互绘制：框选、标注、拖动变换、必�
 ## 构建、验证与分发
 
 - electron-vite 管 Main、Preload、Renderer 与 utilityProcess 独立入口，使用官方子进程入口构建能力；开发/生产使用同一运行边界。electron-builder 负责应用打包；实际版本决定配置格式。必要原生依赖按 Electron ABI 和打包目录处理；内置 Skill 等资源位于打包可读取位置，用户 Skill 与项目放在可写目录。
-- npm 提供 dev/build/package/test/typecheck/lint/test:e2e 及必要的开发/打包宿主检查命令；agent:lab 在 PM-09 有实际消费者时引入。按目标运行环境区分 TS 配置，不把 Node 类型与 Electron 权限混入 Renderer。
+- npm 提供 dev/build/package/test/typecheck/lint/test:e2e 及开发和打包宿主检查命令。PM-09 的 `agent:lab` 提供独立 Node 入口。按目标运行环境区分 TS 配置，Renderer 保持沙盒和窄 IPC。
 - 初期工程验证围绕实际使用链：目标 Electron 内置 Node/SQLite、Pi 导入与真实模型接口、沙盒 Preload/IPC、项目文件读写与高清图片加载、Konva 像素坐标与 Mask、PDF 解析/栅格化、打包后资源与原生依赖、后端退出/付费恢复。具体待验证项见 [Agent Runtime](agent-runtime.md)、[项目存储](project-storage.md)及[图像服务](image-service.md)。
 - Vitest 继续覆盖领域与存储行为，必要的 Electron E2E 走实际应用而非仅浏览器模拟；打包产物至少完成关键链路 smoke。按实际支持平台与发布需求安排 CI。不要现在提前安排自动更新服务、应用商店、复杂签名流水线或全面跨平台测试矩阵。
 - 如未来公开分发，届时明确许可证与第三方依赖合规、签名、更新和发布渠道；当前不把这些作为开发前置条件。
