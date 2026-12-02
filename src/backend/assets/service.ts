@@ -1,14 +1,14 @@
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { createReadStream } from 'node:fs';
-import { open, stat, mkdir, readdir, unlink, link, readFile } from 'node:fs/promises';
-import { basename, extname } from 'node:path';
+import { open, stat, lstat, mkdir, readdir, unlink, link, rename, readFile } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { ProjectService } from '../projects/service';
 import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath } from '../storage/project-paths';
 import { transaction } from '../storage/database';
-import { Asset } from '../../shared/projects';
+import { Asset, type WorkspaceAction } from '../../shared/projects';
 import { AssetRequest, AssetResult, ProjectFile, type Source, type AssetValue, Metadata } from '../../shared/assets';
 
 sharp.cache({files:0});
@@ -58,6 +58,10 @@ async function stableCopy(source: string, destination: string, expectedSha256?: 
   } finally { await input.close(); await output?.close(); }
 }
 class AssetSaveError extends Error { constructor(message: string, readonly publishedPath: string) { super(message); } }
+const statIfPresent = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
+  if (error.code !== 'ENOENT') throw error;
+  return null;
+});
 export class AssetService {
   private verified = new Map<string,{mtime:number;ctime:number}>();
   private frozen = new Map<string, { projectId: string; root: string; path: string; name: string }>();
@@ -182,29 +186,32 @@ export class AssetService {
     } finally { await unlink(temp).catch(() => {}); }
   }
   async publishResult(projectId:string, ids:{objectId:string;assetId:string;digest:string;format:string}, bytes:Buffer|undefined,
-    actions:()=>import('../../shared/projects').WorkspaceAction[], commit:()=>void) {
+    actions:()=>WorkspaceAction[], commit:()=>void) {
     const p=this.projects.context(projectId), root=p.info.path;
     if (!['png','jpeg','webp'].includes(ids.format) || !/^[a-f0-9-]{36}$/.test(ids.assetId)) throw new Error('无效的图像文件身份。');
     const path='generated/'+ids.assetId+'.'+ids.format, actual=materialPath(root,path);
-    await mkdir(projectPath(root,'generated'),{recursive:true});
-    await mkdir(projectPath(root,'.morpho/tmp'),{recursive:true});
-    const stage=temporaryPath(root,'.morpho/tmp/'+ids.assetId);
-    const info=await stat(actual).catch(error=>{ if(error.code!=='ENOENT') throw error; return null; });
+    const tmp=projectPath(root,'.morpho/tmp'), stage=join(tmp,ids.assetId);
+    const info=await statIfPresent(actual), staged=await statIfPresent(stage);
     if (!info) {
-      if (bytes) {
+      if (!staged?.isFile() || await hashFile(stage)!==ids.digest) {
+        if (!bytes) return false;
+        if (createHash('sha256').update(bytes).digest('hex')!==ids.digest) throw new Error('已保存的结果字节与原任务不符。');
+        await mkdir(tmp,{recursive:true});
         const temp=temporaryPath(root,'.morpho/tmp/'+randomUUID());
         const fd=await open(temp,'wx');
         try {
-          await fd.writeFile(bytes); await fd.sync(); await fd.close();
-          try { await link(temp,stage); } catch(error) { if ((error as NodeJS.ErrnoException).code!=='EEXIST') throw error; }
-        } finally { await fd.close(); await unlink(temp).catch(()=>{}); }
+          try { await fd.writeFile(bytes); await fd.sync(); } finally { await fd.close(); }
+          await rename(temp,stage);
+        } finally { await unlink(temp).catch(()=>{}); }
       }
-      if (await hashFile(stage)!==ids.digest) throw new Error('已保存的结果字节与原任务不符。');
+      await mkdir(projectPath(root,'generated'),{recursive:true});
       await link(stage,actual);
     }
-    const published=await stat(actual), staged=await stat(stage);
-    if (published.ino!==staged.ino || published.dev!==staged.dev || await hashFile(actual)!==ids.digest) throw new Error('结果路径已被其他文件占用。');
+    const published=await lstat(actual), proof=await statIfPresent(stage);
+    if (!published.isFile() || !proof?.isFile() || published.ino!==proof.ino || published.dev!==proof.dev || await hashFile(actual)!==ids.digest)
+      throw new Error('结果路径已被其他文件占用。');
     const meta=await metadata(actual,path);
+    if (meta.mime!=='image/'+ids.format) throw new Error('已保存的结果格式与原任务不符。');
     const asset:Asset={id:ids.assetId,path,mime:meta.mime,bytes:published.size,sha256:ids.digest,ownership:'morpho_output'};
     if(this.projects.context(projectId)!==p) throw new Error('项目已关闭。');
     const file=ProjectFile.parse({id:p.db.prepare('SELECT id FROM project_files WHERE path=?').get(path)?.id??randomUUID(),
@@ -215,6 +222,7 @@ export class AssetService {
     const paths=this.publishedAt.get(projectId)??new Map<string,number>();
     paths.set(path,gen); this.publishedAt.set(projectId,paths);
     await unlink(stage).catch(()=>{});
+    return true;
   }
   private async dispatch(r: AssetRequest): Promise<AssetValue> {
     const p = this.projects.context(r.projectId), root = p.info.path;

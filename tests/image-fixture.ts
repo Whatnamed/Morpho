@@ -21,12 +21,15 @@ export async function imageFixture(port = 0) {
     downloads: (string | undefined)[] = [];
   const outcomes = new Map<string, 'running' | 'failed' | 'succeeded' | 'missing'>();
   let next: 'running' | 'failed' | 'succeeded' | 'lost' = 'succeeded',
-    downloadable = true;
+    downloadable = true,
+    downloadVersion = 0,
+    downloadBytes = bytes;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, origin);
     if (url.pathname === '/image.png') {
       downloads.push(req.headers.authorization);
-      if (downloadable) res.writeHead(200, { 'Content-Type': 'image/png' }).end(bytes);
+      if (downloadable && url.searchParams.get('v') === String(downloadVersion))
+        res.writeHead(200, { 'Content-Type': 'image/png' }).end(downloadBytes);
       else res.writeHead(410).end();
       return;
     }
@@ -60,7 +63,7 @@ export async function imageFixture(port = 0) {
         JSON.stringify({
           id,
           status,
-          ...(status === 'succeeded' && { results: [{ url: origin + '/image.png' }], usage: { credits: 600 } })
+          ...(status === 'succeeded' && { results: [{ url: origin + '/image.png?v=' + downloadVersion }], usage: { credits: 600 } })
         })
       );
       return;
@@ -82,6 +85,10 @@ export async function imageFixture(port = 0) {
     },
     setDownloadable(value: boolean) {
       downloadable = value;
+    },
+    rotateDownload(value = bytes) {
+      downloadVersion++;
+      downloadBytes = value;
     },
     async close() {
       server.closeAllConnections();

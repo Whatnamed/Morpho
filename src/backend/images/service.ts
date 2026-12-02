@@ -1,5 +1,4 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -17,7 +16,6 @@ import type { AssetService } from '../assets/service';
 import type { ProjectService } from '../projects/service';
 import type { ModelService } from '../models/service';
 import { ProjectError, transaction } from '../storage/database';
-import { temporaryPath } from '../storage/project-paths';
 import { attempt, cards, insertPlan, operation, slot } from './store';
 import { GrsProvider, namespace, parameters, raster, type Receipt } from './provider';
 
@@ -400,7 +398,8 @@ export class ImageService {
     if (!a.taskId || p.imageRescue.has(id)) return;
     let message = '查询失败。可查询原任务，最终结果可能已超过两小时有效期。';
     try {
-      if (a.remote !== 'succeeded' || !a.locator || (!a.digest && a.error?.startsWith('结果下载'))) {
+      if (a.remote === 'succeeded' && a.digest && a.format && await this.materialize(p, op, s, a, recoveredBytes)) return;
+      if (a.remote !== 'succeeded' || !a.locator || a.digest || a.error) {
         const c = await this.models.imageConnection(op.plan.parameters.profileId);
         if (namespace(c) !== a.identity) {
           message = '请恢复原服务商、模型与凭证后查询。';
@@ -418,19 +417,19 @@ export class ImageService {
         a = attempt(p.db, id);
       }
       if (a.remote !== 'succeeded' || !a.locator) return;
-      let bytes = recoveredBytes;
-      const stage = temporaryPath(p.info.path, '.morpho/tmp/' + a.assetId);
-      if (!bytes && (!a.digest || !existsSync(stage))) {
-        message = '结果下载未完成。请恢复原结果，过期后可能无法找回。';
-        const result = await this.provider.download(a.locator, signal);
-        bytes = result.bytes;
-        const sha = digest(bytes);
-        if (a.digest && a.digest !== sha) throw new Error();
+      message = '结果下载未完成。请恢复原结果，过期后可能无法找回。';
+      const { bytes, format } = await this.provider.download(a.locator, signal);
+      const sha = digest(bytes);
+      if (a.digest && (a.digest !== sha || a.format !== format)) {
+        message = '下载结果与原任务记录的摘要或格式不符，未保存。';
+        throw new Error();
+      }
+      if (!a.digest) {
         this.write(
           p,
           id,
-          { sha, format: result.format },
-          () => p.db.prepare('UPDATE image_attempts SET digest=?,format=? WHERE id=?').run(sha, result.format, id),
+          { sha, format },
+          () => p.db.prepare('UPDATE image_attempts SET digest=?,format=? WHERE id=?').run(sha, format, id),
           bytes
         );
         a = attempt(p.db, id);
@@ -474,7 +473,7 @@ export class ImageService {
       }
     ];
     try {
-      await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! }, bytes, () => {
+      return await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! }, bytes, () => {
         const current = p.db
           .prepare('SELECT id FROM image_attempts WHERE slotId=? ORDER BY rowid DESC LIMIT 1')
           .get(s.id)?.id;

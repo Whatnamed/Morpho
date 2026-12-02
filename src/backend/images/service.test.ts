@@ -1,9 +1,10 @@
 import { beforeEach, afterEach, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, readdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import sharp from 'sharp';
 import { ProjectService } from '../projects/service';
 import { AssetService } from '../assets/service';
 import { ModelConfigService } from '../config/model-config';
@@ -231,7 +232,56 @@ it('V06 reopens a published file after process loss before result commit without
   await results(1);
   expect(rows('image_results')[0]).toMatchObject({ attemptId: a.id, objectId: a.objectId, assetId: a.assetId });
   expect(fixture.downloads).toHaveLength(1);
+  expect(fixture.queries).toHaveLength(1);
   expect(fixture.posts).toHaveLength(1);
+});
+it.each(['missing', 'damaged'])('V06 refreshes the original locator with a durable digest and %s stage bytes', async (stageState) => {
+  p().db.exec("CREATE TRIGGER crash_window BEFORE INSERT ON image_results BEGIN SELECT RAISE(FAIL,'fixture'); END");
+  await direct();
+  await expect.poll(() => p().imageRescue.size).toBe(1);
+  const a = rows('image_attempts')[0];
+  expect(a).toMatchObject({ remote: 'succeeded', digest: expect.stringMatching(/^[a-f0-9]{64}$/), format: 'png' });
+  p().db.exec('DROP TRIGGER crash_window');
+  await expect(images.pause(p())).rejects.toThrow();
+  const path = p().info.path, name = a.assetId + '.png', id = String(a.id), taskId = String(a.taskId);
+  const stage = join(path, '.morpho', 'tmp', String(a.assetId));
+  await projects.shutdown();
+  await unlink(join(path, 'generated', name));
+  if (stageState === 'missing') await unlink(stage);
+  else await writeFile(stage, 'broken');
+  projects = new ProjectService(join(root, 'catalog'));
+  wire();
+  expect(await projects.request({ type: 'open', path, expectedId: projectId })).toMatchObject({ ok: true });
+  const posts = fixture.posts.length;
+  fixture.rotateDownload();
+  expect((await fetch(String(a.locator))).status).toBe(410);
+
+  if (stageState === 'missing') {
+    fixture.outcomes.set(taskId, 'missing');
+    await recover(id);
+    await expect.poll(() => rows('image_attempts')[0].error).toContain('两小时');
+    expect(rows('image_results')).toEqual([]);
+    fixture.outcomes.set(taskId, 'succeeded');
+  } else {
+    fixture.rotateDownload(await sharp(fixture.bytes).negate().png().toBuffer());
+    await recover(id);
+    await expect.poll(() => rows('image_attempts')[0].error).toContain('摘要');
+    expect(rows('image_results')).toEqual([]);
+    fixture.rotateDownload();
+  }
+  const queries = fixture.queries.length;
+  await Promise.all([recover(id), recover(id)]);
+  await results(1);
+  expect(fixture.queries.slice(queries)).toEqual([taskId]);
+  expect(fixture.posts).toHaveLength(posts);
+  expect(rows('image_attempts')).toEqual([expect.objectContaining({ id, taskId, digest: a.digest, error: null })]);
+  expect(rows('image_attempts')[0].locator).not.toBe(a.locator);
+  expect(rows('image_results')).toEqual([expect.objectContaining({ attemptId: id, objectId: a.objectId, assetId: a.assetId })]);
+  expect(rows('objects')).toHaveLength(1);
+  expect(rows('instances')).toHaveLength(1);
+  expect(rows('assets')).toHaveLength(1);
+  expect(await readdir(join(path, 'generated'))).toEqual([name]);
+  expect(await readFile(join(path, 'generated', name))).toEqual(fixture.bytes);
 });
 it('V04/V06 retains an uncommitted provider ID and blocks further payment until the local receipt is saved', async () => {
   p().db.exec(
