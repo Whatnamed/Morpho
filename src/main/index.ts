@@ -7,7 +7,7 @@ import { MemoryRequest, type MemoryChangeEvent } from '../shared/memory';
 import { SkillRequest } from '../shared/skills';
 import { z } from 'zod';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, net } from 'electron';
-import { statSync } from 'node:fs';
+import { lstatSync, statSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -19,11 +19,13 @@ import { Change, ProjectRequest } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult } from '../shared/model-config';
 import { Credentials } from './credentials';
 import { openCredentialWindow } from './credential-window';
+import { traceDirectory } from '../backend/models/debug-traces';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'morpho-asset', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true
 } }]);
-const credentials = new Credentials(process.env.MORPHO_DATA_DIRECTORY ?? join(homedir(), '.morpho'), {
+const dataDirectory = process.env.MORPHO_DATA_DIRECTORY ?? join(homedir(), '.morpho');
+const credentials = new Credentials(dataDirectory, {
   available: () => safeStorage.isEncryptionAvailable() &&
     (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
   encrypt: value => safeStorage.encryptString(value),
@@ -264,8 +266,16 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle(channels.session,(event,input:unknown) => {
       trusted(event); return backend.session(SessionRequest.parse(input));
     });
-    ipcMain.handle(channels.preferences, (event, input: unknown) => {
-      trusted(event); return backend.preferences(PreferencesRequest.parse(input));
+    ipcMain.handle(channels.preferences, async (event, input: unknown) => {
+      trusted(event);
+      const request = PreferencesRequest.parse(input);
+      if (request.type !== 'openDebugTraces') return backend.preferences(request);
+      const path = join(dataDirectory, traceDirectory);
+      try {
+        const directory = lstatSync(path);
+        if (directory.isDirectory() && !directory.isSymbolicLink() && !await shell.openPath(path)) return { ok: true, value: {} };
+      } catch { /* The fixed directory first appears after a successful write. */ }
+      return { ok: false, error: { code: 'storage', message: '无法打开调试目录。首次成功记录后会创建此目录。' } };
     });
     ipcMain.handle(channels.memory, (event, input: unknown) => {
       trusted(event);

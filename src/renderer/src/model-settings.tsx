@@ -222,6 +222,41 @@ function GlobalInstructionsForm({ ready }: { ready: boolean }) {
   </section>;
 }
 
+function DebugTraceSettings({ ready }: { ready: boolean }) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    void window.morpho.preferences({ type: 'getGlobal' }).then(result => {
+      if (!active) return;
+      if (result.ok) { setEnabled(result.value.debugTraces ?? false); setError(result.value.debugTraceError ?? ''); }
+      else setError(result.error.message);
+    }).catch(() => { if (active) setError('无法读取调试记录设置。'); });
+    return () => { active = false; };
+  }, [ready]);
+  return <section><h3>调试记录</h3>
+    <p className="m-muted">记录可能包含项目正文。关闭后停止记录后续请求，已开始的记录会完成保存。</p>
+    <label><input type="checkbox" checked={enabled ?? false} disabled={!ready || enabled === null || busy}
+      onChange={event => {
+        const checked = event.target.checked;
+        setBusy(true);
+        setEnabled(checked);
+        void window.morpho.preferences({ type: 'setDebugTraces', enabled: checked }).then(result => {
+          if (result.ok) { setEnabled(result.value.debugTraces ?? false); setError(result.value.debugTraceError ?? ''); }
+          else { setEnabled(enabled); setError(result.error.message); }
+        }).catch(() => { setEnabled(enabled); setError('无法保存调试记录设置。'); }).finally(() => setBusy(false));
+      }} /> 启用调试记录</label>
+    {' '}<button type="button" disabled={!ready} onClick={() => {
+      void window.morpho.preferences({ type: 'openDebugTraces' }).then(result => {
+        if (!result.ok) setError(result.error.message);
+      }).catch(() => setError('无法打开调试目录。'));
+    }}>打开调试目录</button>
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}
+
 function formatUsage(usage: UsageReport | null) {
   if (!usage) return '用量未知';
   const fields = { input: '输入', output: '输出', total: '合计', cacheRead: '缓存读取', cacheWrite: '缓存写入', reasoning: '思考' } as const;
@@ -407,6 +442,7 @@ export function ModelSettings({ value, ready, onUpdate, onClose }: {
         <DefaultRoles key={JSON.stringify([config.models, config.defaults])} config={config} request={request} />
         <NetworkForm key={JSON.stringify(config.network)} network={config.network} request={request} />
         <GlobalInstructionsForm ready={ready} />
+        <DebugTraceSettings ready={ready} />
         <SkillsPanel ready={ready} />
       </fieldset>
       <Diagnostics config={config} request={request} ready={ready} />

@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "lib": ["ES2022", "DOM"], "types": ["node"] },
-  "include": ["tests/**/*.ts", "src/renderer/env.d.ts"]
+  "include": ["tests/**/*.ts", "scripts/agent-lab/**/*.ts", "src/renderer/env.d.ts"]
 }

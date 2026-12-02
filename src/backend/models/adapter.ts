@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { Thinking, type ModelProfile, type NetworkProfile, type Provider, type UsageReport } from '../../shared/model-config';
 import { ModelError } from '../config/model-config';
 import type { OutboundNetwork } from '../network/outbound';
+import type { DebugTrace, DebugTraces, TraceScope } from './debug-traces';
 
 export type ReasoningProfile = Extract<ModelProfile, { kind: 'reasoning' }>;
 export type ModelConnection = { provider: Provider; profile: ReasoningProfile; network: NetworkProfile; key: string };
@@ -102,7 +103,8 @@ async function readProviderErrorCode(response: Response) {
 }
 
 type AdapterOptions = {
-  signal: AbortSignal; thinking?: z.infer<typeof Thinking>; maxTokens?: number; onDelta?: StreamDelta; sessionId?: string; onEvent?: (event: AssistantMessageEvent) => void; onDispatched?: () => void
+  signal: AbortSignal; thinking?: z.infer<typeof Thinking>; maxTokens?: number; onDelta?: StreamDelta; sessionId?: string; onEvent?: (event: AssistantMessageEvent) => void; onDispatched?: () => void;
+  trace?: DebugTrace; traceScope?: TraceScope
 };
 
 export interface ModelCompletion {
@@ -145,7 +147,12 @@ export function transcriptAssistant(m: AssistantMessage,key: string): AssistantM
 }
 
 export class ModelAdapter {
-  constructor(private readonly outbound: OutboundNetwork) {}
+  constructor(private readonly outbound: OutboundNetwork, private readonly traces?: DebugTraces) {}
+
+  trace({ profile, provider, key }: ModelConnection, scope: TraceScope) {
+    return this.traces?.begin(scope, { profileId: profile.id, modelId: profile.modelId,
+      providerId: provider.id, protocol: provider.protocol, baseUrl: provider.baseUrl }, key);
+  }
 
   model(connection: ModelConnection) { return piModel(connection); }
 
@@ -175,6 +182,21 @@ export class ModelAdapter {
   }
 
   async run(connection: ModelConnection, context: Context, options: AdapterOptions): Promise<ModelCompletion> {
+    const trace = options.trace ?? (options.traceScope && this.trace(connection, options.traceScope));
+    try {
+      const result = await this.request(connection, context, options, trace);
+      trace?.put('outcome', { state: 'completed', finish: result.message.stopReason });
+      return result;
+    } catch (error) {
+      trace?.put('outcome', { state: options.signal.aborted ? 'cancelled' : 'failed',
+        code: error instanceof ModelError ? error.code : 'network' });
+      throw error;
+    } finally {
+      if (!options.trace) trace?.finish();
+    }
+  }
+
+  private async request(connection: ModelConnection, context: Context, options: AdapterOptions, trace?: DebugTrace): Promise<ModelCompletion> {
     const { profile, provider, key, network } = connection;
     const projected = convertToLlm(profile, context);
     if (options.thinking && !profile.thinkingLevels.includes(options.thinking)) {
@@ -189,6 +211,7 @@ export class ModelAdapter {
       let code: string | undefined;
       let usage: UsageReport | null = null;
       let terminal: string | undefined;
+      let partial: AssistantMessage | undefined;
       const apiOptions: OpenAIResponsesOptions = {
         apiKey: key, signal: options.signal, maxRetries: 0,
         maxTokens: Math.min(options.maxTokens ?? profile.maxOutputTokens, profile.maxOutputTokens),
@@ -198,8 +221,14 @@ export class ModelAdapter {
           try {
             const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
             if (url !== provider.baseUrl + '/responses') throw new ModelError('protocol', 'SDK 请求目标与已配置的 Responses 端点不一致。');
+            if (trace) {
+              try { trace.put('wire', typeof init?.body === 'string' ? JSON.parse(init.body) : '[请求正文不可读]'); }
+              catch { trace.put('wire', '[请求正文不可读]'); }
+              trace.put('http', { prepared: true, accepted: false });
+            }
             const response = await fetch(input, init);
             status = response.status;
+            trace?.put('http', { prepared: true, status, accepted: response.ok });
             if (response.ok) options.onDispatched?.();
             if (status === 400 || status === 422) code = await readProviderErrorCode(response);
             return response;
@@ -225,13 +254,25 @@ export class ModelAdapter {
         }
       };
       const output = stream(model, normalizeContext(projected), apiOptions);
-      for await (const event of output) {
-        options.onEvent?.(event);
-        if (event.type === 'text_delta') options.onDelta?.('text', event.delta);
-        if (event.type === 'thinking_delta') options.onDelta?.('reasoning', event.delta);
+      let message: AssistantMessage | undefined;
+      try {
+        for await (const event of output) {
+          if (trace && 'partial' in event) partial = event.partial;
+          options.onEvent?.(event);
+          if (event.type === 'text_delta') options.onDelta?.('text', event.delta);
+          if (event.type === 'thinking_delta') options.onDelta?.('reasoning', event.delta);
+        }
+        message = await output.result();
+      } finally {
+        if (trace) {
+          const counts = usage as UsageReport | null;
+          const cacheReadRatio = counts?.input && counts.cacheRead !== undefined && counts.cacheRead <= counts.input
+            ? counts.cacheRead / counts.input : undefined;
+          trace.put('response', { terminal: terminal ?? null, usage, cacheReadRatio,
+            content: message?.content.length ? message.content : partial?.content });
+        }
       }
       options.signal.throwIfAborted();
-      const message = await output.result();
       if (transportError) throw transportError;
       if (!['stop','length','toolUse'].includes(message.stopReason) ||
           (terminal !== 'response.completed' && !(terminal === 'response.incomplete' && message.stopReason === 'length'))) {

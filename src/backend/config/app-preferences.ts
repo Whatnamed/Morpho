@@ -13,7 +13,7 @@ import type { ProjectService } from '../projects/service';
 import { writeAtomicJson } from './atomic-json';
 
 function defaultPreferences(): AppPreferences {
-  return { version: 1, globalInstructions: '', skills: { mountedDirs: [], states: {} } };
+  return { version: 1, debugTraces: false, globalInstructions: '', skills: { mountedDirs: [], states: {} } };
 }
 
 export class AppPreferencesService {
@@ -148,10 +148,15 @@ export class AppPreferencesService {
     return this.getProjectInstructions(projectId);
   }
 
-  request(raw: PreferencesRequest): PreferencesResult {
+  request(raw: PreferencesRequest, debugTraceError: string | null = null): PreferencesResult {
     try {
       const r = PreferencesRequest.parse(raw);
-      if (r.type === 'getGlobal') return { ok: true, value: { globalInstructions: this.getGlobalInstructions() } };
+      if (r.type === 'getGlobal' || r.type === 'setDebugTraces') {
+        const config = r.type === 'getGlobal' ? this.readGlobal() :
+          this.updateGlobal(current => ({ ...current, debugTraces: r.enabled }));
+        return { ok: true, value: { globalInstructions: config.globalInstructions, debugTraces: config.debugTraces, debugTraceError } };
+      }
+      if (r.type === 'openDebugTraces') return { ok: false, error: { code: 'invalid', message: '请从桌面设置打开调试目录。' } };
       if (r.type === 'setGlobalInstructions') {
         return { ok: true, value: { globalInstructions: this.setGlobalInstructions(r.instructions) } };
       }

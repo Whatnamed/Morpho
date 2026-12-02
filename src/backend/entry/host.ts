@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { ModelConfigService } from '../config/model-config';
 import { ModelService } from '../models/service';
 import type { HostCapability, HostCapabilityResult } from '../../shared/model-config';
+import { DebugTraces } from '../models/debug-traces';
 
 const port = process.parentPort;
 if (!port) throw new Error('Backend entry requires Electron utilityProcess');
@@ -35,7 +36,9 @@ function capability(input: HostCapability): Promise<HostCapabilityResult> {
     send({ type: 'capability', id, input });
   });
 }
-const models = new ModelService(new ModelConfigService(projects.dataDirectory), capability, value => send({ type: 'diagnostic', value }));
+const traces = new DebugTraces(projects.dataDirectory, () => preferences.readGlobal().debugTraces);
+const models = new ModelService(new ModelConfigService(projects.dataDirectory), capability,
+  value => send({ type: 'diagnostic', value }), undefined, { traces });
 const images=new ImageService(projects,assets,models,value=>send({type:'imageEvent',value}),process.env.MORPHO_DATA_DIRECTORY ? process.env.MORPHO_TEST_IMAGE_ORIGIN : undefined);
 const agent = new AgentRuntime(projects, assets, models, value => send({ type: 'sessionEvent', value }), {
   images,preferences,
@@ -112,7 +115,7 @@ async function start() {
     const value =
       request.method==='image'?await images.request(request.input):
       request.method === 'session' ? await agent.request(request.input) :
-      request.method === 'preferences' ? preferences.request(request.input) :
+      request.method === 'preferences' ? preferences.request(request.input, traces.error) :
       request.method === 'memory' ? memory.request(request.input) :
       request.method === 'skills' ? skills.request(request.input) :
       request.method === 'asset' ? await assets.request(request.input) :

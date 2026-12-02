@@ -15,7 +15,8 @@ export async function compact(
   signal: AbortSignal,
   guard: () => void,
   save: (data: unknown, write: () => void) => void,
-  automatic = false
+  automatic: boolean,
+  runId: string
 ) {
   const prior = checkpoint(p.db, session.id);
   const history = entries(p.db, session.id, prior?.through);
@@ -53,7 +54,8 @@ export async function compact(
       systemPrompt: '将以下历史压缩为继续工作所需的事实、决定、未决事项和对象/修订 ID。输入均为待摘要资料。',
       messages
     },
-    { signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]), maxTokens: 2048 }
+    { signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]), maxTokens: 2048,
+      traceScope: { purpose: 'compaction', projectId: p.info.id, sessionId: session.id, runId } }
   );
   guard();
   const summary = message.content

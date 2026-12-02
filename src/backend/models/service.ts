@@ -6,6 +6,7 @@ import { type DiagnosticInput, type DiagnosticEvent, type HostCapability, type H
 import { ModelConfigService, ModelError } from '../config/model-config';
 import { OutboundNetwork } from '../network/outbound';
 import { ModelAdapter, redactDeltas, requestFailure, responsePreset } from './adapter';
+import type { DebugTraces } from './debug-traces';
 
 function publicError(error: unknown) {
   if (error instanceof ModelError) return error;
@@ -42,13 +43,14 @@ export class ModelService {
   private readonly runs = new Map<string, AbortController>();
 
   constructor(private readonly config: ModelConfigService, private readonly host: Capability,
-    private readonly emit: (event: DiagnosticEvent) => void, private readonly timeoutMs = 45_000) {
+    private readonly emit: (event: DiagnosticEvent) => void, private readonly timeoutMs = 45_000,
+    options: { traces?: DebugTraces; beforeFetch?: (target: URL) => void } = {}) {
     this.outbound = new OutboundNetwork(async url => {
       const result = await host({ type: 'systemProxy', url });
       if (result.kind !== 'proxy') throw new ModelError('proxy', '无法解析系统代理。');
       return result.route;
-    });
-    this.adapter = new ModelAdapter(this.outbound);
+    }, options.beforeFetch);
+    this.adapter = new ModelAdapter(this.outbound, options.traces);
   }
 
   private async key(provider: Provider) {

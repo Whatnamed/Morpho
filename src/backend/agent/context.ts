@@ -208,7 +208,8 @@ export async function freezeInputs(
   vision: boolean,
   guard: () => void,
   skillService?: SkillService,
-  selectedSkillIds: string[] = []
+  selectedSkillIds: string[] = [],
+  inspect = false
 ): Promise<{ inputs: FrozenInput[]; pixels: Pixel[]; skills: FrozenSkill[] }> {
   const inputs: FrozenInput[] = [];
   const pixels: Pixel[] = [];
@@ -300,6 +301,9 @@ export async function freezeInputs(
       const frozen = (await assetRequest(assets, { type: 'freeze', projectId, source })).source!;
       try {
         guard();
+        if (inspect && frozen.kind !== 'asset') {
+          throw new ModelError('context', '检查需要项目内已有的固定资料资产。');
+        }
         const persisted = await assetRequest(assets, { type: 'persist', projectId, source: frozen, reason: 'attachment' });
         const asset = persisted.asset!;
         input.assetId = asset.id;

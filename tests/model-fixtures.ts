@@ -25,7 +25,7 @@ export async function responseFixture() {
   const requests: FixtureResponse[] = [];
   const releases: Array<() => void> = [];
   const fixtureImage = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#2862d8' } }).png().toBuffer();
-  let mode: 'normal' | 'gate' | 'hang' | 'auth' | 'broken' | 'abrupt' | 'context' | 'rate' | 'tool' | 'echo' | 'redirect' | 'length' = 'normal';
+  let mode: 'normal' | 'gate' | 'hang' | 'auth' | 'broken' | 'abrupt' | 'context' | 'rate' | 'tool' | 'echo' | 'trace-secrets' | 'redirect' | 'length' = 'normal';
   let usage: Record<string, unknown> | undefined = {
     input_tokens: 12, output_tokens: 5, total_tokens: 17,
     input_tokens_details: { cached_tokens: 3 }, output_tokens_details: { reasoning_tokens: 0 }
@@ -87,11 +87,15 @@ export async function responseFixture() {
     emit(reply, 'response.output_item.added', { output_index: 0, item: thinking });
     emit(reply, 'response.reasoning_summary_text.delta', { output_index: 0, delta: 'fixture reasoning' });
     emit(reply, 'response.output_item.done', { output_index: 0, item: {
-      ...thinking, summary: [{ type: 'summary_text', text: 'fixture reasoning' }]
+      ...thinking, summary: [{ type: 'summary_text', text: 'fixture reasoning' }],
+      ...(behavior === 'trace-secrets' && { encrypted_content: 'fixture-opaque-secret' })
     } });
     const message = { type: 'message', id: 'msg_fixture', role: 'assistant', content: [] };
-    const first = behavior === 'echo' ? canary.slice(0, 14) : 'fixture ';
-    const second = behavior === 'echo' ? canary.slice(14) : behavior === 'length' ? 'cut off at' : 'completed';
+    const echo = behavior === 'echo' || behavior === 'trace-secrets';
+    const first = echo ? canary.slice(0, 14) : 'fixture ';
+    const second = behavior === 'trace-secrets' ? canary.slice(14) +
+      ' https://fixture.example/image.png?token=fixture-url-secret#private data:image/png;base64,' + fixtureImage.toString('base64') :
+      echo ? canary.slice(14) : behavior === 'length' ? 'cut off at' : 'completed';
     emit(reply, 'response.output_item.added', { output_index: 1, item: message });
     emit(reply, 'response.output_text.delta', { output_index: 1, delta: first });
     if (behavior === 'hang') return;

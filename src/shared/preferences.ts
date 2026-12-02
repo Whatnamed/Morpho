@@ -16,6 +16,7 @@ export type SkillGlobalState = z.infer<typeof SkillGlobalState>;
 
 export const AppPreferences = z.strictObject({
   version: z.literal(1),
+  debugTraces: z.boolean().default(false),
   globalInstructions: InstructionText.default(''),
   skills: z.strictObject({
     mountedDirs: z.array(MountedSkillDir).max(32).default([]),
@@ -36,6 +37,8 @@ export type ProjectInstructions = z.infer<typeof ProjectInstructions>;
 
 export const PreferencesRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('getGlobal') }),
+  z.strictObject({ type: z.literal('setDebugTraces'), enabled: z.boolean() }),
+  z.strictObject({ type: z.literal('openDebugTraces') }),
   z.strictObject({ type: z.literal('setGlobalInstructions'), instructions: InstructionText }),
   z.strictObject({ type: z.literal('getProject'), projectId: Id }),
   z.strictObject({
@@ -54,6 +57,8 @@ export const PreferencesResult = z.discriminatedUnion('ok', [
     ok: z.literal(true),
     value: z.strictObject({
       globalInstructions: InstructionText.optional(),
+      debugTraces: z.boolean().optional(),
+      debugTraceError: z.string().nullable().optional(),
       project: ProjectInstructions.optional()
     })
   }),

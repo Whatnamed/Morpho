@@ -281,8 +281,10 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     const model=randomUUID();
     config.change({type:'model',model:{id:model,providerId:provider.id,kind:'reasoning',modelId,contextWindow:32000,maxOutputTokens:1024,supportsVision:true,supportsReasoning:true,thinkingLevels:['low'],supportsToolResultImages:false,promptCacheMode:'implicit'}});
     config.change({type:'defaults',defaults:{...config.read().defaults,chat:model}});config.change({type:'network',network:{mode:'direct'}});
-    app=await electron.launch({...(packaged?{executablePath:resolve('dist/win-unpacked/Morpho.exe')}:{}),args:[...(packaged?[]:['.']),'--user-data-dir='+profile],
+    await writeFile(join(data,'preferences.json'), JSON.stringify({ version: 1 }));
+    const launch = () => electron.launch({...(packaged?{executablePath:resolve('dist/win-unpacked/Morpho.exe')}:{}),args:[...(packaged?[]:['.']),'--user-data-dir='+profile],
       env:{...process.env,MORPHO_DATA_DIRECTORY:data,ELECTRON_RENDERER_URL:''}});
+    app=await launch();
     const page=await app.firstWindow();const button=(name:string)=>page.getByRole('button',{name,exact:true});
     await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
     await app.evaluate(({dialog},directory)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[directory]});},profile);
@@ -290,7 +292,9 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     await page.getByRole('button',{name:/^问 AI \(/}).click();
     const input=page.getByLabel('问 AI 输入',{exact:true}),current=page.getByLabel('当前会话'),history=page.getByLabel('消息历史');
     await input.fill('Create the target topic');await expect(button('发送（未接入模型）')).toBeDisabled();
-    await button('配置模型').click();await enterKey(app,page,true);await button('关闭设置').click();
+    await button('配置模型').click();await enterKey(app,page,true);
+    await expect(page.getByRole('checkbox', { name: '启用调试记录' })).not.toBeChecked();
+    await button('关闭设置').click();
     await expect(input).toHaveValue('Create the target topic');
     fixture.tool('create_topic',{title:'Workbench topic',text:'through Responses',x:120,y:140});fixture.setMode('gate');
     await button('发送').click();await expect(page.getByTestId('chat-live')).toContainText('fixture ');
@@ -301,6 +305,12 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     await current.selectOption(first);await expect(page.getByTestId('chat-live')).toContainText('fixture');
     await input.fill('continue at the next boundary');await button('补充').click();await expect(input).toHaveValue('');fixture.setMode('normal');fixture.release();
     await expect(history).toContainText('已完成');expect(JSON.stringify(fixture.requests.at(-1)?.body)).toContain('continue at the next boundary');
+    const traces = join(data, 'debug-traces');
+    await expect(readdir(traces)).rejects.toMatchObject({ code: 'ENOENT' });
+    let traceSettings = await openSettings(page);
+    await traceSettings.getByRole('checkbox', { name: '启用调试记录' }).check();
+    await expect.poll(async () => JSON.parse(await readFile(join(data, 'preferences.json'), 'utf8')).debugTraces).toBe(true);
+    await button('关闭设置').click();
     const node=page.getByTestId('canvas-node'),objectId=(await node.getAttribute('data-object-id'))!,instanceId=(await node.getAttribute('data-instance-id'))!;
     const db=new DatabaseSync(join(profile,'Agent Studio','.morpho','project.sqlite'),{readOnly:true});
     try {
@@ -338,6 +348,37 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     await button('关闭项目').click();await expect(page.getByTestId('home-view')).toBeVisible();await button('Agent Studio').click();
     await page.getByRole('button',{name:/^问 AI \(/}).click();await expect(current).toHaveValue(second);await expect(input).toHaveValue('unsent independent draft');
     await current.selectOption(first);await expect(history).toContainText('Edited by Agent');await expect(history).toContainText('已停止');
+    const traceFiles = await readdir(traces);
+    const recorded = await Promise.all(traceFiles.map(async name => JSON.parse(await readFile(join(traces, name), 'utf8'))));
+    expect(recorded.some(r => r.http.accepted && r.response.usage?.source === 'provider' &&
+      r.wire.input.some((i: { type?: string }) => i.type === 'function_call_output') &&
+      JSON.stringify(r.wire).includes('Edit and move the card'))).toBe(true);
+    expect(recorded.some(r => r.outcome.state === 'cancelled' && r.runOutcome.status === 'stopped')).toBe(true);
+    await app.evaluate(({ shell }, expected) => {
+      shell.openPath = async path => path === expected ? '' : 'unexpected path';
+    }, traces);
+    traceSettings = await openSettings(page);
+    const checkbox = traceSettings.getByRole('checkbox', { name: '启用调试记录' });
+    await expect(checkbox).toBeChecked();
+    await traceSettings.getByRole('button', { name: '打开调试目录' }).click();
+    await expect(await page.evaluate(() => window.morpho.preferences({ type: 'openDebugTraces' }))).toEqual({ ok: true, value: {} });
+    expect(await page.evaluate(async () => window.morpho.preferences(
+      { type: 'openDebugTraces', path: 'C:\\' } as Parameters<typeof window.morpho.preferences>[0]
+    ).then(() => true, () => false))).toBe(false);
+    await checkbox.uncheck();
+    await expect.poll(async () => JSON.parse(await readFile(join(data, 'preferences.json'), 'utf8')).debugTraces).toBe(false);
+    await button('关闭设置').click();
+    fixture.setMode('normal');
+    await input.fill('Trace switched off');
+    await button('发送').click();
+    await expect(history.locator('section').filter({ hasText: 'Trace switched off' })).toContainText('已完成');
+    expect(await readdir(traces)).toEqual(traceFiles);
+    await noKeyInFiles(traces);
     await noKeyInFiles(join(profile,'Agent Studio'));
+    await app.close();
+    app = await launch();
+    const restarted = await openSettings(await app.firstWindow());
+    await expect(restarted.getByRole('checkbox', { name: '启用调试记录' })).not.toBeChecked();
+    expect(await readdir(traces)).toEqual(traceFiles);
   } finally {await app?.close();await fixture.close();await rm(profile,{recursive:true,force:true});}
 });

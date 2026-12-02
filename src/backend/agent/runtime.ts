@@ -1,7 +1,7 @@
 import { operation, settledResults } from '../images/store';
 import { randomUUID } from 'node:crypto';
-import { Agent, type StreamFn } from '@earendil-works/pi-agent-core';
-import { createInitialSystemMessage, toToolDeclaration, type Message, type UserMessage } from '@earendil-works/pi-ai';
+import { Agent, type AgentOptions, type StreamFn } from '@earendil-works/pi-agent-core';
+import { createInitialSystemMessage, normalizeContext, toToolDeclaration, type Message, type UserMessage } from '@earendil-works/pi-ai';
 import {
   SessionRequest,
   RunInfo,
@@ -44,11 +44,14 @@ import {
   freezeInputs,
   imageBytesOf,
   materialize,
+  MAX_EXPLICIT_IMAGES,
+  MAX_SINGLE_IMAGE_BYTES,
   MAX_STEP_IMAGE_BYTES,
   type Project
 } from './context';
 import { workspaceTools, type RuntimeTool, type ToolHost } from './tools';
 import { compact, inputBudget } from './compaction';
+import type { DebugTrace } from '../models/debug-traces';
 
 const emptyDraft: ChatDraft = { text: '', refs: [] };
 const saveWarning = '会话保存失败。请重试本地保存或导出抢救副本。';
@@ -64,6 +67,7 @@ type Job = {
   steers: WeakMap<UserMessage, string>;
   agent?: Agent;
   batch?: boolean;
+  trace?: DebugTrace;
   live: {
     runId: string;
     version: number;
@@ -247,7 +251,8 @@ export class AgentRuntime {
         this.save(j, { checkpoint: data }, write);
         this.guard(j);
       },
-      automatic
+      automatic,
+      j.id
     );
   }
   private view(p: Project, id: string): SessionResult {
@@ -450,38 +455,60 @@ export class AgentRuntime {
       this.closing.delete(projectId);
     }
   }
-  private async start(p: Project, s: SessionInfo, draft: ChatDraft, workPoint?: CanvasPoint, observation?:{id:string;eligible:()=>boolean}): Promise<SessionResult> {
-    if (!draft.text.trim() && !draft.refs.length) throw new ModelError('invalid', '请输入消息或带入对象。');
+  async inspect(projectId: string, sessionId: string, draft: ChatDraft) {
+    const p = this.projects.context(projectId);
+    const s = sessionInfo(p.db, sessionId);
     const j = this.reserve(p, s.id);
     try {
-      this.guard(j);
-      const connection = await this.models.connection(s.modelId);
-      this.validateThinking(s, connection);
-      const frozen = await freezeInputs(
-        p,
-        this.assets,
-        draft.refs,
-        connection.profile.supportsVision,
-        () => this.guard(j),
-        this.skills,
-        draft.skills ?? []
+      const { connection, input, prompt } = await this.prepareInput(j, s, draft, undefined, true);
+      let projection: unknown;
+      await this.agent(j, input, connection, prompt, new WeakMap(), undefined, value => { projection = value; });
+      return { status: 'inspected', projection, usage: null, providerDelivery: null };
+    } catch (error) {
+      const e = failure(error);
+      return { status: 'rejected', code: e.code, reason: e.message, usage: null, providerDelivery: null };
+    } finally { j.release(); }
+  }
+
+  private async prepareInput(j: Job, s: SessionInfo, draft: ChatDraft, imageObservation?: string, inspect = false) {
+    if (!draft.text.trim() && !draft.refs.length) throw new ModelError('invalid', '请输入消息或带入对象。');
+    const p = j.project;
+    this.guard(j);
+    const connection = await this.models.connection(s.modelId);
+    this.validateThinking(s, connection);
+    const frozen = await freezeInputs(
+      p,
+      this.assets,
+      draft.refs,
+      connection.profile.supportsVision,
+      () => this.guard(j),
+      this.skills,
+      draft.skills ?? [],
+      inspect
+    );
+    const input: Entry = {
+      message: { role: 'user', timestamp: Date.now(), content: draft.text },
+      ...(imageObservation && { imageObservation }),
+      inputs: frozen.inputs,
+      pixels: frozen.pixels,
+      ...(frozen.skills.length ? { skills: frozen.skills } : {})
+    };
+    const prompt = await materialize(this.assets, p.info.id, input);
+    const maxImageBytes = this.options.maxStepImageBytes ?? MAX_STEP_IMAGE_BYTES;
+    const promptImageBytes = imageBytesOf(prompt);
+    if (promptImageBytes > maxImageBytes) {
+      throw new ModelError(
+        'context',
+        `本轮显式图片总字节超出请求上限（${(promptImageBytes / 1_000_000).toFixed(2)} MB > ${(maxImageBytes / 1_000_000).toFixed(2)} MB），请减少带入图片数量或分批发送。`
       );
-      const input: Entry = {
-        message: { role: 'user', timestamp: Date.now(), content: draft.text },
-        ...(observation && {imageObservation:observation.id}),
-        inputs: frozen.inputs,
-        pixels: frozen.pixels,
-        ...(frozen.skills.length ? { skills: frozen.skills } : {})
-      };
-      const prompt = await materialize(this.assets, p.info.id, input);
-      const maxImageBytes = this.options.maxStepImageBytes ?? MAX_STEP_IMAGE_BYTES;
-      const promptImageBytes = imageBytesOf(prompt);
-      if (promptImageBytes > maxImageBytes) {
-        throw new ModelError(
-          'context',
-          `本轮显式图片总字节超出请求上限（${(promptImageBytes / 1_000_000).toFixed(2)} MB > ${(maxImageBytes / 1_000_000).toFixed(2)} MB），请减少带入图片数量或分批发送。`
-        );
-      }
+    }
+    return { connection, input, prompt };
+  }
+
+  private async start(p: Project, s: SessionInfo, draft: ChatDraft, workPoint?: CanvasPoint, observation?:{id:string;eligible:()=>boolean}): Promise<SessionResult> {
+    const j = this.reserve(p, s.id);
+    try {
+      const { connection, input, prompt } = await this.prepareInput(j, s, draft, observation?.id);
       const messageSeq = new WeakMap<Message, number>();
       const agent = await this.agent(j, input, connection, prompt, messageSeq, workPoint);
       this.guard(j);
@@ -500,7 +527,7 @@ export class AgentRuntime {
             )
             .run(
               Date.now(),
-              (draft.text.trim() || frozen.inputs[0]?.title || '会话').slice(0, 40),
+              (draft.text.trim() || input.inputs?.[0]?.title || '会话').slice(0, 40),
               JSON.stringify(emptyDraft),
               s.id
             );
@@ -521,6 +548,8 @@ export class AgentRuntime {
           this.save(j, { status, reason }, () =>
             finish(p.db, s.id, j.id, j.status === 'failed' ? 'failed' : status, j.reason ?? reason)
           );
+          j.trace?.put('runOutcome', { status: j.status === 'failed' ? 'failed' : status, reason: j.reason ?? reason });
+          j.trace?.finish();
           j.release();
           if(status==='awaiting_approval')this.options.images?.planReady(p,j.id);
           this.event(j);
@@ -542,7 +571,8 @@ export class AgentRuntime {
     first: ModelConnection,
     prompt: Message,
     messageSeq: WeakMap<Message, number>,
-    workPoint?: CanvasPoint
+    workPoint?: CanvasPoint,
+    inspect?: (projection: unknown) => void
   ) {
     const p = j.project,
       guard = () => this.guard(j);
@@ -565,6 +595,7 @@ export class AgentRuntime {
     let lastDeliveredMemory: MemoryProvenance | undefined;
     let stepReplayHistoricalPixels = true;
     let stepMaxSeq = 0;
+    let stepImages = (): Array<{ seq?: number; pixels?: Entry['pixels']; bytes: number; includesPixels: boolean }> => [];
 
     const host: ToolHost = {
       project: p,
@@ -754,7 +785,8 @@ export class AgentRuntime {
       authorizedSources: effectiveAuthorizedSources(),
       memoryCharBudget: 128_000
     });
-    if (await autoCompact([prefix, ...prior, prompt, preTail.message], session, first)) prior = await history();
+    const initialMessages = [prefix, ...prior, prompt, preTail.message];
+    if (!inspect && await autoCompact(initialMessages, session, first)) prior = await history();
     const admitted = assembleStep([prefix, ...prior, prompt], first);
     if (admitted.est > admitted.limit) throw budgetError(admitted.est, admitted.limit);
 
@@ -768,7 +800,7 @@ export class AgentRuntime {
     };
     let delta = redactDeltas(first.key, emitDelta);
     let thinking = sessionInfo(p.db, j.sessionId).thinking;
-    const agent = new Agent({
+    const config = {
       initialState: { systemPrompt: currentSystemPromptText, tools, messages: prior, model: this.models.adapter.model(first) },
       toolExecution: 'sequential',
       sessionId: j.sessionId,
@@ -894,6 +926,15 @@ export class AgentRuntime {
               projected.push(message);
             }
           }
+          if (inspect || !this.options.streamFn) {
+            stepImages = () => projected.flatMap((message, i) => {
+              const original = messages[i], past = historical.get(original);
+              const pixels = original === prompt ? input.pixels : past?.entry.pixels ??
+                (original.role === 'toolResult' ? host.observations.get(original.toolCallId) : undefined);
+              const bytes = imageBytesOf(message);
+              return pixels?.length || bytes ? [{ seq: messageSeq.get(original) ?? past?.seq, pixels, bytes, includesPixels: bytes > 0 }] : [];
+            });
+          }
           return convertToLlm(connection.profile, { messages: projected }).messages;
         } catch (error) {
           const e = failure(error);
@@ -926,10 +967,22 @@ export class AgentRuntime {
           if (!signal.aborted && j.status === 'running') commitDelivery();
           return stream;
         }
+        j.trace?.finish();
+        j.trace = this.models.adapter.trace(connection, { projectId: p.info.id, sessionId: j.sessionId, runId: j.id, step: steps, purpose: 'chat' });
+        const trace = j.trace;
+        trace?.put('projection', { candidateThroughSeq: deliveredSeq, memory: deliveredMem,
+          images: stepImages(), frozenInputs: input.inputs, explicitSkills: input.skills?.map(({ id, name, path, startChar, endChar, totalChars }) =>
+            ({ id, name, path, startChar, endChar, totalChars })) });
         return this.models.adapter.stream(
           connection,
           context,
-          { signal, thinking: thinking ?? undefined, maxTokens: 4096, sessionId: j.sessionId, onDispatched: commitDelivery },
+          { signal, thinking: thinking ?? undefined, maxTokens: 4096, sessionId: j.sessionId, trace, onDispatched: () => {
+            commitDelivery();
+            if (trace) {
+              try { trace.put('delivery', readDelivery(p.db, j.id)); }
+              catch { trace.put('delivery', null); }
+            }
+          } },
           (value) => {
             usage = value;
           },
@@ -957,7 +1010,25 @@ export class AgentRuntime {
           this.stop(j, 'failed', 'length · 已达到模型输出 Token 上限，回复未完整生成。');
         return j.status !== 'running' ? { action: 'end' } : undefined;
       }
-    });
+    } satisfies AgentOptions;
+    if (inspect) {
+      const projected = await config.convertToLlm(await config.transformContext([prefix, ...prior, prompt]));
+      checkBudget(projected, first, false);
+      const messages = normalizeContext({ messages: projected }).messages;
+      inspect({
+        profile: first.profile, thinking: session.thinking, stable: messages[0],
+        historyAndInput: messages.slice(1, -1), dynamic: messages.at(-1),
+        skills: this.skills.effectiveSkills(p.info.id).map(({ id, name, description }) => ({ id, name, description })),
+        frozen: { inputs: input.inputs, skills: input.skills, pixels: input.pixels },
+        memory: lastDeliveredMemory, images: stepImages(),
+        budget: { estimatedTokens: estimate(projected), inputTokens: admitted.limit,
+          maxExplicitImages: MAX_EXPLICIT_IMAGES, maxSingleImageBytes: MAX_SINGLE_IMAGE_BYTES, maxImageBytes,
+          imageBytes: projected.reduce((total, message) => total + imageBytesOf(message), 0),
+          autoCompactionConsidered: estimateMessages(initialMessages, first, true) > admitted.limit * 0.72 }
+      });
+    }
+    const agent = new Agent(config);
+    if (inspect) return agent;
     let initial = true;
     agent.subscribe((event) => {
       if (event.type === 'tool_execution_start') {
@@ -1003,6 +1074,8 @@ export class AgentRuntime {
           message: { ...message, content: message.content.filter((c) => c.type === 'text') },
           pixels: host.observations.get(message.toolCallId)
         };
+        j.trace?.tool({ callId: message.toolCallId, tool: message.toolName, error: message.isError,
+          content: entry.message.content, pixels: entry.pixels });
         j.live.tool = '';
         j.live.readingObjectIds = undefined;
         j.live.readingLabel = undefined;

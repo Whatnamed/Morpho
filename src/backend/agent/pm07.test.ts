@@ -4,13 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import {
-  createAssistantMessageEventStream,
-  type AssistantMessage,
-  type ToolCall,
-  type TranscriptContext
-} from '@earendil-works/pi-ai';
-import type { StreamFn } from '@earendil-works/pi-agent-core';
+import type { TranscriptContext } from '@earendil-works/pi-ai';
+import { call, scripted } from '../../../tests/scripted-agent';
 import sharp from 'sharp';
 import { pdfFixture } from '../../../tests/material-fixtures';
 import { canary, responseFixture } from '../../../tests/model-fixtures';
@@ -79,39 +74,6 @@ async function view(id = sessionId) {
 async function settled(id = sessionId) {
   await expect.poll(async () => (await view(id)).live, { timeout: 10000, interval: 15 }).toBeNull();
   return (await view(id)).runs.at(-1)!;
-}
-function assistantMessage(content: AssistantMessage['content']): AssistantMessage {
-  return {
-    role: 'assistant',
-    api: 'openai-responses',
-    provider: 'test',
-    model: 'fixture',
-    timestamp: Date.now(),
-    content,
-    stopReason: content.some((part) => part.type === 'toolCall') ? 'toolUse' : 'stop',
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
-    }
-  };
-}
-function call(name: string, args: ToolCall['arguments']): ToolCall {
-  return { type: 'toolCall', id: randomUUID(), name, arguments: args };
-}
-function scripted(
-  next: (context: TranscriptContext) => Promise<AssistantMessage['content']> | AssistantMessage['content']
-): StreamFn {
-  return async (_model, ctx) => {
-    const output = createAssistantMessageEventStream();
-    const m = assistantMessage(await next(ctx));
-    output.push({ type: 'start', partial: { ...m, content: [] } });
-    output.push({ type: 'done', reason: m.stopReason as 'stop' | 'toolUse', message: m });
-    return output;
-  };
 }
 function wire(options: ConstructorParameters<typeof AgentRuntime>[4] = {}) {
   runtime = new AgentRuntime(projects, assets, service, (e) => events.push(e), {

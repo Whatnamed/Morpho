@@ -18,7 +18,7 @@ function systemRoute(result: string): Route {
 }
 
 export class OutboundNetwork {
-  constructor(private readonly resolveProxy: ResolveProxy) {}
+  constructor(private readonly resolveProxy: ResolveProxy, private readonly beforeFetch?: (target: URL) => void) {}
 
   async withRoute<T>(profile: NetworkProfile, signal: AbortSignal, run: (fetch: typeof globalThis.fetch) => Promise<T>): Promise<T> {
     const agents = new Map<string, Dispatcher>();
@@ -49,6 +49,7 @@ export class OutboundNetwork {
           throw new ModelError('proxy', '带凭证的本机 HTTP 请求只允许直连或本机代理。');
         }
       }
+      this.beforeFetch?.(target);
       try {
         let dispatcher = agents.get(address);
         if (!dispatcher) {
