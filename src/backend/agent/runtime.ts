@@ -1,3 +1,4 @@
+import { operation, settledResults } from '../images/store';
 import { randomUUID } from 'node:crypto';
 import { Agent, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createInitialSystemMessage, toToolDeclaration, type Message, type UserMessage } from '@earendil-works/pi-ai';
@@ -74,6 +75,7 @@ type Job = {
   };
 };
 type Options = {
+  images?:import('../images/service').ImageService;
   streamFn?: StreamFn;
   tools?: (host: ToolHost) => RuntimeTool[];
   maxSteps?: number;
@@ -103,9 +105,31 @@ export class AgentRuntime {
     private emit: (event: SessionEvent) => void,
     private options: Options = {}
   ) {
+    if(options.images) options.images.onSettled=async (p,op)=>{
+      if(op.plan.review && op.sessionId) await this.reviewImages(p,op,op.sessionId,false);
+    };
     this.preferences = options.preferences ?? new AppPreferencesService(projects.dataDirectory, projects);
     this.memory = options.memory ?? new MemoryService(projects);
     this.skills = options.skills ?? new SkillService(projects.dataDirectory, projects, this.preferences);
+  }
+  private async reviewImages(p:Project,op:ReturnType<typeof operation>,sessionId:string,manual:boolean):Promise<SessionResult> {
+    if(op.sessionId!==sessionId || p.background || this.closing.has(p.info.id))throw new ModelError('inactive','请打开原项目与会话。');
+    const results=settledResults(p.db,op.id);
+    const eligible=()=>{
+      const s=sessionInfo(p.db,sessionId);
+      if(s.draft.text || s.draft.refs.length || s.draft.skills?.length)return false;
+      const observed=p.db.prepare('SELECT observed FROM image_operations WHERE id=?').get(op.id)?.observed;
+      if(manual)return observed!==1;
+      const latest=p.db.prepare('SELECT id,status FROM runs WHERE sessionId=? ORDER BY rowid DESC LIMIT 1').get(sessionId);
+      return observed===0 && latest?.id===op.runId && latest.status==='awaiting_approval';
+    };
+    if(!results || !eligible() || this.jobs.has(p.info.id+'/'+sessionId)){
+      if(manual)throw new ModelError('inactive','请等待结果保存并完成当前会话中的工作。');
+      return {kind:'saved'};
+    }
+    const started=await this.start(p,sessionInfo(p.db,sessionId),{refs:[],text:'图像任务结果观察（系统）：'+JSON.stringify(results)}, {id:op.id,eligible});
+    if(op.runId)this.options.images?.planReady(p,op.runId);
+    return started;
   }
   private event(j: Job, type: 'changed' | 'text' | 'reasoning' | 'tool' = 'changed', value?: string) {
     this.emit({
@@ -305,6 +329,7 @@ export class AgentRuntime {
       }
       const s = sessionInfo(db, r.sessionId),
         job = this.jobs.get(p.info.id + '/' + s.id);
+      if(r.type==='reviewImages')return await this.reviewImages(p,operation(db,p.info.id,r.operationId),s.id,true);
       if (r.type === 'get') return this.view(p, s.id);
       if (r.type === 'select') {
         transaction(db, () => selectSession(db, s.id));
@@ -351,6 +376,11 @@ export class AgentRuntime {
           j.release();
         }
         return this.view(p, s.id);
+      }
+      if(r.type==='stop' && db.prepare("SELECT id FROM runs WHERE sessionId=? AND id=? AND status='awaiting_approval'").get(s.id,r.runId)){
+        db.prepare('UPDATE image_operations SET observed=-1 WHERE runId=? AND observed=0').run(r.runId);
+        this.options.images?.planReady(p,r.runId);
+        return {kind:'saved'};
       }
       if (!('runId' in r) || !job?.agent || job.id !== r.runId) throw new ModelError('inactive', '该运行已结束。');
       if (r.type === 'stop') {
@@ -420,7 +450,7 @@ export class AgentRuntime {
       this.closing.delete(projectId);
     }
   }
-  private async start(p: Project, s: SessionInfo, draft: ChatDraft): Promise<SessionResult> {
+  private async start(p: Project, s: SessionInfo, draft: ChatDraft, observation?:{id:string;eligible:()=>boolean}): Promise<SessionResult> {
     if (!draft.text.trim() && !draft.refs.length) throw new ModelError('invalid', '请输入消息或带入对象。');
     const j = this.reserve(p, s.id);
     try {
@@ -438,6 +468,7 @@ export class AgentRuntime {
       );
       const input: Entry = {
         message: { role: 'user', timestamp: Date.now(), content: draft.text },
+        ...(observation && {imageObservation:observation.id}),
         inputs: frozen.inputs,
         pixels: frozen.pixels,
         ...(frozen.skills.length ? { skills: frozen.skills } : {})
@@ -454,8 +485,10 @@ export class AgentRuntime {
       const messageSeq = new WeakMap<Message, number>();
       const agent = await this.agent(j, input, connection, prompt, messageSeq);
       this.guard(j);
+      if(observation && !observation.eligible())throw new ModelError('inactive','原会话已有新工作。');
       try {
         transaction(p.db, () => {
+          if(observation)p.db.prepare('UPDATE image_operations SET observed=1 WHERE id=?').run(observation.id);
           p.db
             .prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,?,'running')")
             .run(j.id, s.id, Date.now());
@@ -489,6 +522,7 @@ export class AgentRuntime {
             finish(p.db, s.id, j.id, j.status === 'failed' ? 'failed' : status, j.reason ?? reason)
           );
           j.release();
+          if(status==='awaiting_approval')this.options.images?.planReady(p,j.id);
           this.event(j);
         });
       this.event(j);
@@ -534,6 +568,7 @@ export class AgentRuntime {
     const host: ToolHost = {
       project: p,
       assets: this.assets,
+      images:input.imageObservation?undefined:this.options.images,
       prefs: this.preferences,
       memory: this.memory,
       skills: this.skills,
@@ -905,7 +940,7 @@ export class AgentRuntime {
       beforeToolCall: async ({ toolCall }) => {
         if (++toolCount > 48 && j.status === 'running') this.stop(j, 'failed', '达到工具调用预算。');
         const targetTool = tools.find((t) => t.name === toolCall.name);
-        if (j.status === 'running' && targetTool?.tier === 2)
+        if (j.status === 'running' && targetTool?.tier === 2 && !(targetTool.name==='propose_image' && host.images && !this.options.tools))
           this.stop(j, 'awaiting_approval', '等待用户确认，未提交。');
         if (j.status !== 'running') return { block: true, reason: '未执行。' + j.reason };
         guard();
@@ -974,6 +1009,7 @@ export class AgentRuntime {
         const seq = append(p.db, j.sessionId, j.id, entry);
         messageSeq.set(message, seq);
       });
+      if(message.role==='toolResult'&&message.toolName==='propose_image'&&!message.isError&&j.status==='running')this.stop(j,'awaiting_approval','等待用户确认图像计划。');
       this.event(j);
     });
     return agent;

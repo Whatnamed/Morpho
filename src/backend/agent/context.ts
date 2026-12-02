@@ -594,7 +594,7 @@ export function foldStaleToolResult(message: Message, seq: number): Message {
 
 export function collectAuthorizedUserSources(history: Stored[]): Array<{ seq: number; runId: string; preview: string }> {
   return history
-    .filter((entry) => !entry.queued && entry.message.role === 'user')
+    .filter((entry) => !entry.queued && !entry.imageObservation && entry.message.role === 'user')
     .slice(-12)
     .map((entry) => {
       const raw =

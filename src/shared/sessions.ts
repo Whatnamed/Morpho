@@ -19,6 +19,7 @@ export const SessionRequest = z.discriminatedUnion('type', [
   ),
   z.strictObject({ type: z.literal('draft'), ...session, draft: ChatDraft }),
   z.strictObject({ type: z.literal('settings'), ...session, modelId: Id.nullable(), thinking: Thinking.nullable() }),
+  z.strictObject({type:z.literal('reviewImages'),...session,operationId:Id}),
   z.strictObject({ type: z.literal('send'), ...session, draft: ChatDraft }),
   z.strictObject({ type: z.literal('steer'), ...session, runId: Id, text: z.string().trim().min(1).max(64000) }),
   z.strictObject({ type: z.literal('stop'), ...session, runId: Id })
@@ -47,7 +48,7 @@ export type SessionInfo = z.infer<typeof SessionInfo>;
 const EntryView = z.object({
   seq: z.number(),
   runId: Id,
-  role: z.enum(['user', 'assistant', 'toolResult', 'queued']),
+  role: z.enum(['user', 'assistant', 'toolResult', 'queued', 'observation']),
   text: z.string(),
   reasoning: z.string().optional(),
   tool: z.string().optional(),

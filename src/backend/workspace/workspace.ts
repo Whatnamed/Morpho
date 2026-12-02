@@ -259,7 +259,7 @@ export class WorkspaceService {
     this.write(action.type === 'layout' ? { ...before, geometry: action.geometry } : { ...before, removed: true }, 'instances', before.rowVersion);
     changes.push({ table: 'instances', before, after: this.instance(before.id), expected: before.rowVersion + 1 });
   }
-  execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown; file?: ProjectFile }>()): { change: Change; undoToken?: string } {
+  execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown; file?: ProjectFile }>(), generated?: { objectId:string; register:()=>void }): { change: Change; undoToken?: string } {
     this.assertOpen();
     const command = WorkspaceCommand.parse(raw);
     const assets: string[] = [];
@@ -299,6 +299,7 @@ export class WorkspaceService {
         const object = change.table === 'objects' ? current as WorkspaceObject : this.object((current as CanvasInstance).objectId);
         if (!object.active && this.db.prepare('SELECT id FROM instances WHERE object_id=? AND removed=0 LIMIT 1').get(object.id)) throw new ProjectError('conflict', 'Active placement requires an active object', change.before.rowVersion, current);
       }
+      generated?.register();
     }); } catch (error) {
       if (error instanceof ProjectError && error.code === 'conflict') {
         const entity = error.current as Entity;
@@ -313,6 +314,8 @@ export class WorkspaceService {
       // One entity can be changed several times in a batch; undo restores its first state.
       const merged = new Map<string, Saved>();
       for (const item of changes) {
+        // A paid result stays available in its batch after the user undoes its canvas placement.
+        if(item.table==='objects' && item.after.id===generated?.objectId)continue;
         const key = `${item.table}:${item.after.id}`, prior = merged.get(key);
         merged.set(key, prior ? { ...item, before: prior.before } : item);
       }

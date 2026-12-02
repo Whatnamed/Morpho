@@ -1,3 +1,4 @@
+import { ImageRequest, ImageResult, ImageEvent } from './images';
 import { SessionRequest, SessionResult, SessionEvent } from './sessions';
 import { AssetRequest, AssetResult } from './assets';
 import { PreferencesRequest, PreferencesResult } from './preferences';
@@ -36,6 +37,7 @@ export const HostRequest = z.union([
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('preferences'), input: PreferencesRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('memory'), input: MemoryRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('skills'), input: SkillRequest }),
+  z.strictObject({ type:z.literal('request'), id:z.string(), method:z.literal('image'), input:ImageRequest }),
   z.strictObject({ type: z.literal('capability-result'), id: z.uuid(), value: HostCapabilityResult })
 ]);
 export const HostMessage = z.discriminatedUnion('type', [
@@ -44,9 +46,10 @@ export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('result'),
     id: z.string(),
-    value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult, SessionResult, PreferencesResult, MemoryResult, SkillResult])
+    value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult, ImageResult, SessionResult, PreferencesResult, MemoryResult, SkillResult])
   }),
   z.strictObject({ type: z.literal('capability'), id: z.uuid(), input: HostCapability }),
+  z.strictObject({ type:z.literal('imageEvent'), value:ImageEvent }),
   z.strictObject({ type: z.literal('sessionEvent'), value: SessionEvent }),
   z.strictObject({ type: z.literal('memoryEvent'), value: MemoryChangeEvent }),
   z.strictObject({ type: z.literal('diagnostic'), value: DiagnosticEvent }),
@@ -67,6 +70,7 @@ export const channels = {
   state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
   project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory',
   flush: 'app:flush', flushed: 'app:flushed',
+  image:'image:request', imageEvent:'image:event',
   session: 'session:request', sessionEvent: 'session:event',
   model: 'model:request', credential: 'model:credential', diagnostic: 'model:diagnostic',
   preferences: 'preferences:request',
@@ -75,6 +79,8 @@ export const channels = {
 } as const;
 export interface DesktopApi {
   onFlush(listener: () => Promise<void>): () => void;
+  image(request:ImageRequest):Promise<ImageResult>;
+  onImage(listener:(event:ImageEvent)=>void):()=>void;
   session(request: SessionRequest): Promise<SessionResult>;
   onSession(listener: (event: SessionEvent) => void): () => void;
   preferences(request: PreferencesRequest): Promise<PreferencesResult>;

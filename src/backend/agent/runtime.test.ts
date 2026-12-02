@@ -21,6 +21,8 @@ import { ProjectService } from '../projects/service';
 import { AssetService } from '../assets/service';
 import { ModelService } from '../models/service';
 import { ModelConfigService } from '../config/model-config';
+import { imageFixture } from '../../../tests/image-fixture';
+import { ImageService } from '../images/service';
 import { AgentRuntime } from './runtime';
 import { entries, checkpoint, append } from './store';
 import { workspaceTools } from './tools';
@@ -147,6 +149,61 @@ afterEach(async () => {
   await projects.shutdown();
   await fixture.close();
   await rm(root, { recursive: true, force: true });
+});
+
+
+it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable proposal and conditional Pi continuation: %s',async mode=>{
+  const grs=await imageFixture();
+  const imageModel=config.change({type:'provider',provider:{protocol:'grsai',name:'Images',baseUrl:grs.origin}}).providers.at(-1)!;
+  const id=randomUUID(),alt=randomUUID();
+  const model={kind:'image' as const,id,modelId:'gpt-image-2.6',providerId:imageModel.id,edits:true,maxReferences:2,ratios:['1:1','16:9'],resolutions:['1K'],mask:null,outpaint:null};
+  config.change({type:'model',model});config.change({type:'model',model:{...model,id:alt,modelId:'nano-banana-2.1',resolutions:['2K']}});
+  config.change({type:'defaults',defaults:{...config.read().defaults,image:id,ratio:'1:1',resolution:'1K'}});
+  const images=new ImageService(projects,assets,service,()=>{},grs.origin,30);
+  let steps=0;
+  const explicit:ExplicitAiRef[]=[];
+  if(mode==='generate-only'){
+    const file=join(p().info.path,'mutable.png');await writeFile(file,grs.bytes);
+    const item=(await assets.scan(projectId))[0],objectId=randomUUID(),revisionId=randomUUID();
+    p().workspace.execute({type:'batch',actions:[{type:'create',objectId,revisionId,kind:'image',content:{version:1,title:'水壶',text:''},assets:[],inputs:[],files:[{fileId:item.id,role:'original'}]}]});
+    explicit.push({key:objectId,objectId,revisionId,kind:'image',title:'水壶',purpose:'主体',fileId:item.id,isFixedRevision:false});
+  }
+  const imageArgs={prompt:'检查生成外壳',refs:explicit.map(({objectId,revisionId})=>({objectId,revisionId,purpose:'主体'})),count:1,review:mode!=='generate-only'};
+  wire({images,streamFn:scripted(ctx=>{
+    steps++;
+    if(steps===1)return [call('propose_image',imageArgs),call('create_topic',create)];
+    if(mode==='review'&&steps===2){
+      const object=p().db.prepare('SELECT objectId FROM image_results').get();
+      expect(object).toBeTruthy();expect(JSON.stringify(ctx.messages.at(0))).not.toContain('propose_image');
+      return [call('read_image',{objectId:String(object!.objectId),mode:'overview'})];
+    }
+    return reply;
+  })});
+  try{
+    const runId=await send('按我的指令生成',explicit);expect((await settled()).status).toBe('awaiting_approval');
+    const op=p().db.prepare('SELECT * FROM image_operations').get()!;
+    const history=entries(p().db,sessionId);
+    expect(history.some(e=>e.message.role==='toolResult'&&e.message.toolName==='propose_image'&&!e.message.isError)).toBe(true);
+    expect(p().workspace.state().objects).toHaveLength(explicit.length);expect(grs.posts).toHaveLength(0);
+    if(mode==='generate-only'){
+      await writeFile(join(p().info.path,'mutable.png'),'changed');const path=p().info.path;
+      await images.pause(p());await runtime.close(projectId);await projects.request({type:'open',path,expectedId:projectId});images.resume(p());
+    }
+    if(mode==='stop')await req({type:'stop',sessionId,projectId,runId});
+    if(mode==='new-task'){await send('新的任务');await settled();}
+    const approved={type:'approve' as const,projectId,operationId:String(op.id),parameters:{profileId:alt,count:1,ratio:'16:9',resolution:'2K'}};
+    const responses=await Promise.all([images.request(approved),images.request(approved)]);
+    expect(responses.every(r=>r.kind==='images')).toBe(true);
+    await expect.poll(()=>p().db.prepare('SELECT COUNT(*) AS n FROM image_results').get()?.n).toBe(1);
+    expect(grs.posts).toHaveLength(1);expect(grs.posts[0]).toMatchObject({model:'nano-banana-2.1',aspectRatio:'16:9',imageSize:'2K'});
+    if(mode==='generate-only')expect(grs.posts[0].images).toEqual(['data:image/png;base64,'+grs.bytes.toString('base64')]);
+    expect(p().workspace.state().revisions.find(r=>r.memoryRef)?.memoryRef).toMatchObject({sessionId,runId});
+    if(mode==='review'){
+      await expect.poll(()=>steps).toBe(3);await settled();
+      expect(entries(p().db,sessionId).some(e=>e.imageObservation===op.id)).toBe(true);
+      expect(entries(p().db,sessionId).some(e=>e.message.role==='toolResult'&&e.message.toolName==='read_image'&&e.pixels?.length)).toBe(true);
+    }else expect(steps).toBe(mode==='new-task'?2:1);
+  }finally{await images.pause(p());await grs.close();}
 });
 
 it('routes native Pi calls through the configured proxy, streams before EOF, pairs real results and rejects truncated calls', async () => {
@@ -611,7 +668,7 @@ it('migrates a populated schema 3 fixture and recovers a real unpaired call with
   db.exec('COMMIT');
   db.close();
   const opened = await projects.request({ type: 'open', path: old });
-  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 5 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 6 } } });
   const migrated = projects.context(id);
   expect(migrated.workspace.revision(rev)).toMatchObject({
     assets: [{ assetId: asset }],

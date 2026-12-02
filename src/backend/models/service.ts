@@ -1,3 +1,4 @@
+import { imagePreset } from '../images/provider';
 import type { Context } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 import sharp from 'sharp';
@@ -36,7 +37,7 @@ async function diagnosticContext(input: DiagnosticInput): Promise<Context> {
 }
 
 export class ModelService {
-  private readonly outbound: OutboundNetwork;
+  readonly outbound: OutboundNetwork;
   readonly adapter: ModelAdapter;
   private readonly runs = new Map<string, AbortController>();
 
@@ -61,6 +62,16 @@ export class ModelService {
     return result.key;
   }
 
+  imageConfig() { return this.config.read(); }
+
+  async imageConnection(profileId: string) {
+    const config = this.config.read();
+    const profile = config.models.find(model => model.id === profileId);
+    const provider = config.providers.find(provider => provider.id === profile?.providerId);
+    if (profile?.kind !== 'image' || provider?.protocol !== 'grsai') throw new ModelError('model-unavailable', '请配置 GrsAI 图像模型。');
+    return { profile, provider, network: config.network, key: await this.key(provider) };
+  }
+
   async connection(modelId: string | null, auxiliary = false) {
     const config = this.config.read();
     const id = (auxiliary && config.defaults.auxiliary) || modelId || config.defaults.chat;
@@ -76,7 +87,7 @@ export class ModelService {
         case 'get': return { kind: 'config', config: this.config.read() };
         case 'catalog': {
           const provider = this.config.read().providers.find(provider => provider.id === request.providerId);
-          return { kind: 'preset', model: provider?.protocol === 'openai-responses' ? responsePreset(provider.id, request.modelId) : null };
+          return { kind: 'preset', model: provider?.protocol === 'openai-responses' ? responsePreset(provider.id, request.modelId) : provider ? imagePreset(provider,request.modelId) : null };
         }
         case 'listModels': return { kind: 'modelIds', ids: await this.list(request.providerId) };
         case 'diagnose': {

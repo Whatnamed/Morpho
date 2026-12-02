@@ -111,7 +111,7 @@ export class AssetService {
     });
     return context.db.prepare('SELECT * FROM project_files ORDER BY path').all().filter(f => !isInternalMaterial(root, projectPath(root, String(f.path)), protectedPaths)).map(f => ProjectFile.parse(f));
   }
-  private async source(projectId: string, source: Source): Promise<{path:string;name:string;asset?:Asset}> {
+  async source(projectId: string, source: Source): Promise<{path:string;name:string;asset?:Asset}> {
     const p = this.projects.context(projectId), root = p.info.path;
     if (source.kind === 'frozen') {
       const f = this.frozen.get(source.id); if (!f || f.projectId !== projectId) throw new Error('Frozen input is unavailable');
@@ -180,6 +180,41 @@ export class AssetService {
       }
       return {asset,metadata:meta,...(file ? {file} : {})};
     } finally { await unlink(temp).catch(() => {}); }
+  }
+  async publishResult(projectId:string, ids:{objectId:string;assetId:string;digest:string;format:string}, bytes:Buffer|undefined,
+    actions:import('../../shared/projects').WorkspaceAction[], commit:()=>void) {
+    const p=this.projects.context(projectId), root=p.info.path;
+    if (!['png','jpeg','webp'].includes(ids.format) || !/^[a-f0-9-]{36}$/.test(ids.assetId)) throw new Error('无效的图像文件身份。');
+    const path='generated/'+ids.assetId+'.'+ids.format, actual=materialPath(root,path);
+    await mkdir(projectPath(root,'generated'),{recursive:true});
+    await mkdir(projectPath(root,'.morpho/tmp'),{recursive:true});
+    const stage=temporaryPath(root,'.morpho/tmp/'+ids.assetId);
+    const info=await stat(actual).catch(error=>{ if(error.code!=='ENOENT') throw error; return null; });
+    if (!info) {
+      if (bytes) {
+        const temp=temporaryPath(root,'.morpho/tmp/'+randomUUID());
+        const fd=await open(temp,'wx');
+        try {
+          await fd.writeFile(bytes); await fd.sync(); await fd.close();
+          try { await link(temp,stage); } catch(error) { if ((error as NodeJS.ErrnoException).code!=='EEXIST') throw error; }
+        } finally { await fd.close(); await unlink(temp).catch(()=>{}); }
+      }
+      if (await hashFile(stage)!==ids.digest) throw new Error('已保存的结果字节与原任务不符。');
+      await link(stage,actual);
+    }
+    const published=await stat(actual), staged=await stat(stage);
+    if (published.ino!==staged.ino || published.dev!==staged.dev || await hashFile(actual)!==ids.digest) throw new Error('结果路径已被其他文件占用。');
+    const meta=await metadata(actual,path);
+    const asset:Asset={id:ids.assetId,path,mime:meta.mime,bytes:published.size,sha256:ids.digest,ownership:'morpho_output'};
+    if(this.projects.context(projectId)!==p) throw new Error('项目已关闭。');
+    const file=ProjectFile.parse({id:p.db.prepare('SELECT id FROM project_files WHERE path=?').get(path)?.id??randomUUID(),
+      path,name:basename(path),type:ids.format,bytes:published.size,mtime:published.mtimeMs,status:'available',assetId:ids.assetId});
+    p.workspace.execute({type:'batch',actions:[{type:'asset',asset},...actions]},new Map([[asset.id,{asset,mtime:published.mtimeMs,ctime:published.ctimeMs,metadata:meta,file}]]),{objectId:ids.objectId,register:commit});
+    const gen=(this.publishGeneration.get(projectId)??0)+1;
+    this.publishGeneration.set(projectId,gen);
+    const paths=this.publishedAt.get(projectId)??new Map<string,number>();
+    paths.set(path,gen); this.publishedAt.set(projectId,paths);
+    await unlink(stage).catch(()=>{});
   }
   private async dispatch(r: AssetRequest): Promise<AssetValue> {
     const p = this.projects.context(r.projectId), root = p.info.path;

@@ -1,3 +1,4 @@
+import { ImageRequest, ImageResult } from '../shared/images';
 import { SessionRequest, SessionResult } from '../shared/sessions';
 import { AssetRequest, AssetResult } from '../shared/assets';
 import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
@@ -66,6 +67,7 @@ export class Backend extends EventEmitter {
             fail(message.error);
           } else if (message.type === 'change') {
             this.emit('project-change', message.value);
+          } else if (message.type === 'imageEvent') { this.emit('imageEvent',message.value);
           } else if (message.type === 'sessionEvent') {
             this.emit('sessionEvent', message.value);
           } else if (message.type === 'memoryEvent') {
@@ -103,6 +105,7 @@ export class Backend extends EventEmitter {
   }
 
   prepareShutdown() { return this.request('prepareShutdown',{}).then(value=>ProjectResult.parse(value)); }
+  image(input:ImageRequest) { return this.request('image',ImageRequest.parse(input)).then(value=>ImageResult.parse(value)); }
   session(input:SessionRequest) { return this.request('session',SessionRequest.parse(input)).then(value=>SessionResult.parse(value)); }
   preferences(input: PreferencesRequest) { return this.request('preferences', PreferencesRequest.parse(input)).then(value => PreferencesResult.parse(value)); }
   memory(input: MemoryRequest) { return this.request('memory', MemoryRequest.parse(input)).then(value => MemoryResult.parse(value)); }
@@ -111,14 +114,14 @@ export class Backend extends EventEmitter {
   runtime(): Promise<RuntimeInfo> { return this.request('runtime', {}).then(value => RuntimeInfo.parse(value)); }
   project(input: ProjectRequest): Promise<ProjectResult> { return this.request('project', ProjectRequest.parse(input)).then(value => ProjectResult.parse(value)); }
   model(input: ModelRequest): Promise<ModelResult> { return this.request('model', ModelRequest.parse(input)).then(value => ModelResult.parse(value)); }
-  private request(method: 'prepareShutdown' | 'runtime' | 'project' | 'asset' | 'model' | 'session' | 'preferences' | 'memory' | 'skills', input: unknown): Promise<unknown> {
+  private request(method: 'prepareShutdown' | 'runtime' | 'project' | 'asset' | 'model' | 'image' | 'session' | 'preferences' | 'memory' | 'skills', input: unknown): Promise<unknown> {
     if (this.stopping || this.state.status !== 'ready' || !this.child) return Promise.reject(new Error('Backend unavailable'));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Backend request timed out'));
-      }, method === 'prepareShutdown' || method === 'asset' || method === 'session' || method === 'project' && (input as ProjectRequest).type === 'close' ? 300_000 : method === 'model' && (input as ModelRequest).type === 'listModels' ? 30_000 : 5_000);
+      }, method === 'prepareShutdown' || method === 'asset' || method==='image' || method === 'session' || method === 'project' && (input as ProjectRequest).type === 'close' ? 300_000 : method === 'model' && (input as ModelRequest).type === 'listModels' ? 30_000 : 5_000);
       this.pending.set(id, { resolve, reject, timer });
       try { this.child!.postMessage(HostRequest.parse({ type: 'request', id, method, input })); }
       catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }

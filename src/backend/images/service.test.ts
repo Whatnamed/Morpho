@@ -1,0 +1,312 @@
+import { beforeEach, afterEach, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { ProjectService } from '../projects/service';
+import { AssetService } from '../assets/service';
+import { ModelConfigService } from '../config/model-config';
+import { ModelService } from '../models/service';
+import { ImageService } from './service';
+import { imageFixture } from '../../../tests/image-fixture';
+import { canary, httpProxy } from '../../../tests/model-fixtures';
+import { ImageRequest, type ImageParameters } from '../../shared/images';
+
+let root: string,
+  projects: ProjectService,
+  assets: AssetService,
+  models: ModelService,
+  config: ModelConfigService,
+  projectId: string,
+  images: ImageService,
+  fixture: Awaited<ReturnType<typeof imageFixture>>,
+  params: ImageParameters,
+  key: string;
+const p = () => projects.context(projectId);
+const rows = (table: string) =>
+  p()
+    .db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid')
+    .all();
+const request = async (r: ImageRequest) => {
+  const v = await images.request(r);
+  if (v.kind === 'imageError') throw new Error(v.message);
+  return v;
+};
+const direct = (count = 1, operationId: string = randomUUID(), instanceId?: string) =>
+  request({ type: 'direct', projectId, operationId, prompt: '青色外壳', instanceId, parameters: { ...params, count } });
+const results = async (n: number) =>
+  expect.poll(() => rows('image_results').length, { timeout: 8000, interval: 25 }).toBe(n);
+const recover = (id: string) => request({ type: 'recover', projectId, attemptId: id });
+function wire() {
+  assets = new AssetService(projects);
+  images = new ImageService(projects, assets, models, () => {}, fixture.origin, 30);
+}
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'morpho-paid-test-'));
+  projects = new ProjectService(join(root, 'catalog'));
+  const opened = await projects.request({ type: 'create', parent: root, name: 'Studio' });
+  if (!opened.ok) throw new Error();
+  projectId = opened.value.project!.id;
+  fixture = await imageFixture();
+  key = canary;
+  config = new ModelConfigService(projects.dataDirectory);
+  const provider = config.change({
+    type: 'provider',
+    provider: { name: 'Fixture', protocol: 'grsai', baseUrl: fixture.origin }
+  }).providers[0];
+  const profile = {
+    id: randomUUID(),
+    providerId: provider.id,
+    modelId: 'gpt-image-2.6',
+    kind: 'image' as const,
+    edits: true,
+    maxReferences: 2,
+    ratios: ['1:1', '16:9'],
+    resolutions: ['1K'],
+    mask: null,
+    outpaint: null
+  };
+  config.change({ type: 'model', model: profile });
+  config.change({ type: 'network', network: { mode: 'direct' } });
+  models = new ModelService(
+    config,
+    async () => ({ kind: 'credential', key, status: 'temporary' }),
+    () => {}
+  );
+  params = { profileId: profile.id, ratio: '1:1', resolution: '1K', count: 1 };
+  wire();
+});
+afterEach(async () => {
+  await Promise.allSettled(projects.connections().map((p) => images.pause(p)));
+  await projects.shutdown();
+  await fixture.close();
+  await rm(root, { recursive: true, force: true });
+});
+it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
+  const path = p().info.path;
+  await projects.request({ type: 'close', projectId });
+  const old = new DatabaseSync(join(path, '.morpho', 'project.sqlite'));
+  old.exec(
+    'DROP TABLE image_results; DROP TABLE image_attempts; DROP TABLE image_slots; DROP TABLE image_operation_refs; DROP TABLE image_operations; PRAGMA user_version=5'
+  );
+  old.close();
+  expect(await projects.request({ type: 'open', path, expectedId: projectId })).toMatchObject({
+    ok: true,
+    value: { project: { schemaVersion: 6 } }
+  });
+  expect(rows('image_operations')).toEqual([]);
+  expect(
+    ImageRequest.safeParse({ type: 'approve', projectId, operationId: randomUUID(), parameters: params, key: 'no' })
+      .success
+  ).toBe(false);
+});
+it('V02/V03/V05/V09 sends approved singles once, saves equal bytes independently, undo/redo and places candidates locally', async () => {
+  const proxy = await httpProxy();
+  try {
+    config.change({ type: 'network', network: { mode: 'http', address: proxy.address } });
+    const id = randomUUID();
+    await Promise.all([direct(2, id), direct(2, id)]);
+    await results(2);
+    expect(fixture.posts).toHaveLength(2);
+    expect(fixture.posts[0]).toMatchObject({
+      model: 'gpt-image-2.6',
+      aspectRatio: '1024x1024',
+      replyType: 'async',
+      images: []
+    });
+    expect(proxy.targets.length).toBeGreaterThan(0);
+    expect(fixture.downloads).toEqual([undefined, undefined]);
+    expect(rows('instances')).toHaveLength(2);
+    expect(rows('assets')).toHaveLength(2);
+    await projects.request({ type: 'command', projectId, command: { type: 'undo' } });
+    await recover(String(rows('image_attempts')[1].id));
+    expect(rows('instances').filter((i) => !i.removed)).toHaveLength(1);
+    await projects.request({ type: 'command', projectId, command: { type: 'redo' } });
+    const old = config.read().models[0];
+    if (old.kind !== 'image') throw new Error();
+    const banana = { ...old, id: randomUUID(), modelId: 'nano-banana-2.1', resolutions: ['2K'] };
+    config.change({ type: 'model', model: banana });
+    params = { profileId: banana.id, resolution: '2K', ratio: '16:9', count: 3 };
+    await direct(3, randomUUID(), String(rows('instances')[0].id));
+    await results(5);
+    expect(fixture.posts[2]).toMatchObject({
+      model: 'nano-banana-2.1',
+      aspectRatio: '16:9',
+      imageSize: '2K',
+      images: ['data:image/png;base64,' + fixture.bytes.toString('base64')]
+    });
+    expect(rows('instances')).toHaveLength(2);
+    expect(rows('revision_inputs')).toHaveLength(3);
+    const a = String(rows('image_attempts')[2].id);
+    await request({ type: 'place', attemptId: a, projectId });
+    await request({ type: 'place', attemptId: a, projectId });
+    expect(rows('instances')).toHaveLength(3);
+    expect(fixture.posts).toHaveLength(5);
+  } finally {
+    await proxy.close();
+  }
+});
+it('V04 intent failure sends nothing and response loss requires an explicit new attempt', async () => {
+  p().db.exec("CREATE TRIGGER disk_full BEFORE INSERT ON image_attempts BEGIN SELECT RAISE(FAIL,'fixture'); END");
+  await direct();
+  await expect.poll(() => p().info.saveError).toBeTruthy();
+  expect(fixture.posts).toHaveLength(0);
+  p().db.exec('DROP TRIGGER disk_full');
+  fixture.setNext('lost');
+  await request({ type: 'continue', projectId, slotId: String(rows('image_slots')[0].id) });
+  await expect.poll(() => rows('image_attempts')[0]?.remote).toBe('unknown');
+  const id = String(rows('image_attempts')[0].id);
+  await recover(id);
+  expect(fixture.posts).toHaveLength(1);
+  fixture.setNext('succeeded');
+  await request({ type: 'regenerate', projectId, attemptId: id });
+  await results(1);
+  expect(rows('image_attempts')).toHaveLength(2);
+  expect(fixture.posts).toHaveLength(2);
+});
+it('V06 retains published bytes, rescue and result IDs across a failed Workspace commit', async () => {
+  p().db.exec("CREATE TRIGGER fail_result BEFORE INSERT ON image_results BEGIN SELECT RAISE(FAIL,'commit'); END");
+  await direct();
+  await expect.poll(() => p().imageRescue.size).toBe(1);
+  const a = rows('image_attempts')[0],
+    name = a.assetId + '.png';
+  expect(await readFile(join(p().info.path, 'generated', name))).toEqual(fixture.bytes);
+  expect(rows('objects')).toHaveLength(0);
+  expect(rows('assets')).toHaveLength(0);
+  const rescue = await projects.request({ type: 'rescue', projectId, directory: root });
+  if (!rescue.ok) throw new Error();
+  expect(await readFile(join(rescue.value.exportPath!, a.id + '.image'))).toEqual(fixture.bytes);
+  p().db.exec('DROP TRIGGER fail_result');
+  fixture.setDownloadable(false);
+  await Promise.all([recover(String(a.id)), recover(String(a.id))]);
+  await results(1);
+  expect(rows('objects')[0].id).toBe(a.objectId);
+  expect(rows('assets')[0].id).toBe(a.assetId);
+  expect(await readdir(join(p().info.path, 'generated'))).toEqual([name]);
+  expect(p().info.saveError).toBeNull();
+  expect(fixture.downloads).toHaveLength(1);
+  expect(fixture.posts).toHaveLength(1);
+});
+it('V06 reopens a published file after process loss before result commit without another download', async () => {
+  p().db.exec("CREATE TRIGGER crash_window BEFORE INSERT ON image_results BEGIN SELECT RAISE(FAIL,'fixture'); END");
+  await direct();
+  await expect.poll(() => p().imageRescue.size).toBe(1);
+  const a = rows('image_attempts')[0];
+  p().db.exec('DROP TRIGGER crash_window');
+  await expect(images.pause(p())).rejects.toThrow();
+  await projects.shutdown();
+  projects = new ProjectService(join(root, 'catalog'));
+  wire();
+  await projects.openPendingImages();
+  fixture.setDownloadable(false);
+  images.resume(p());
+  await results(1);
+  expect(rows('image_results')[0]).toMatchObject({ attemptId: a.id, objectId: a.objectId, assetId: a.assetId });
+  expect(fixture.downloads).toHaveLength(1);
+  expect(fixture.posts).toHaveLength(1);
+});
+it('V04/V06 retains an uncommitted provider ID and blocks further payment until the local receipt is saved', async () => {
+  p().db.exec(
+    "CREATE TRIGGER reject_id BEFORE UPDATE OF taskId ON image_attempts BEGIN SELECT RAISE(FAIL,'receipt'); END"
+  );
+  await direct();
+  await expect.poll(() => p().imageRescue.size).toBe(1);
+  const a = rows('image_attempts')[0];
+  expect(a.remote).toBe('intent');
+  expect(a.taskId).toBeNull();
+  expect(fixture.posts).toHaveLength(1);
+  expect(fixture.queries).toHaveLength(0);
+  await expect(direct()).rejects.toThrow();
+  await expect(images.pause(p())).rejects.toThrow();
+  p().db.exec('DROP TRIGGER reject_id');
+  await recover(String(a.id));
+  await results(1);
+  expect(rows('image_attempts')[0].taskId).toBe([...fixture.outcomes.keys()][0]);
+  expect(fixture.posts).toHaveLength(1);
+});
+it('V04/V07 does not replay interrupted intent or unsubmitted slots and allows partial cancellation', async () => {
+  fixture.setNext('running');
+  await direct(2);
+  await expect.poll(() => rows('image_attempts').filter((a) => a.taskId).length).toBe(2);
+  await images.pause(p());
+  const path = p().info.path,
+    opId = String(rows('image_operations')[0].id),
+    a = rows('image_attempts')[0],
+    unused = randomUUID();
+  p().db.prepare("UPDATE image_attempts SET taskId=NULL,remote='intent' WHERE id=?").run(a.id);
+  p().db.prepare('INSERT INTO image_slots(id,operationId,position) VALUES(?,?,2)').run(unused, opId);
+  await projects.request({ type: 'close', projectId });
+  await projects.request({ type: 'open', path, expectedId: projectId });
+  images.resume(p());
+  expect(rows('image_attempts')[0].remote).toBe('unknown');
+  await request({ type: 'cancel', projectId, operationId: opId });
+  expect(rows('image_slots').map((s) => s.cancelled)).toEqual([0, 0, 1]);
+  expect(fixture.posts).toHaveLength(2);
+});
+it('V03/V05 rejects incompatible references before paying and retries only the failed slot', async () => {
+  await direct();
+  await results(1);
+  const instanceId = String(rows('instances')[0].id),
+    model = config.read().models[0];
+  if (model.kind !== 'image') throw new Error();
+  config.change({ type: 'model', model: { ...model, maxReferences: null } });
+  await expect(direct(1, randomUUID(), instanceId)).rejects.toThrow();
+  expect(fixture.posts).toHaveLength(1);
+  fixture.setNext('failed');
+  await direct();
+  await expect.poll(() => rows('image_attempts')[1]?.remote).toBe('failed');
+  fixture.setNext('succeeded');
+  const id = String(rows('image_attempts')[1].id);
+  await Promise.all([1, 2].map(() => request({ type: 'regenerate', projectId, attemptId: id })));
+  await results(2);
+  expect(fixture.posts).toHaveLength(3);
+});
+it('V07 restores a known ID in its registered background project, checks credential identity and never pays on reopen', async () => {
+  fixture.setNext('running');
+  await direct();
+  await expect.poll(() => fixture.queries.length).toBeGreaterThan(0);
+  const a = rows('image_attempts')[0];
+  await request({ type: 'cancel', projectId, operationId: String(rows('image_operations')[0].id) });
+  expect(rows('image_attempts')[0].remote).toBe('submitted');
+  await images.pause(p());
+  await projects.shutdown();
+  const n = fixture.queries.length;
+  key = 'changed-account';
+  projects = new ProjectService(join(root, 'catalog'));
+  wire();
+  expect(await projects.openPendingImages()).toEqual([projectId]);
+  images.resume(p());
+  await expect.poll(() => rows('image_attempts')[0].error).toBeTruthy();
+  expect(fixture.queries).toHaveLength(n);
+  expect(await projects.request({ type: 'list' })).toMatchObject({ ok: true, value: { opened: [] } });
+  await projects.request({ type: 'open', path: p().info.path, expectedId: projectId });
+  key = canary;
+  fixture.outcomes.set(String(a.taskId), 'succeeded');
+  await recover(String(a.id));
+  await results(1);
+  expect(fixture.posts).toHaveLength(1);
+  expect(rows('objects')[0].id).toBe(a.objectId);
+});
+it('V05/V06 recovers failed downloads and preserves a late prior attempt as a separate result', async () => {
+  fixture.setNext('running');
+  await direct();
+  await expect.poll(() => fixture.queries.length).toBeGreaterThan(0);
+  const old = rows('image_attempts')[0];
+  fixture.outcomes.set(String(old.taskId), 'missing');
+  await expect.poll(() => rows('image_attempts')[0].remote).toBe('unknown');
+  fixture.setNext('succeeded');
+  fixture.setDownloadable(false);
+  await request({ type: 'regenerate', projectId, attemptId: String(old.id) });
+  await expect.poll(() => fixture.downloads.length).toBe(1);
+  expect(rows('image_attempts')[1].remote).toBe('succeeded');
+  fixture.setDownloadable(true);
+  await recover(String(rows('image_attempts')[1].id));
+  await results(1);
+  fixture.outcomes.set(String(old.taskId), 'succeeded');
+  await recover(String(old.id));
+  await results(2);
+  expect(rows('instances')).toHaveLength(1);
+  expect(rows('instances')[0].object_id).not.toBe(old.objectId);
+  expect(fixture.posts).toHaveLength(2);
+});

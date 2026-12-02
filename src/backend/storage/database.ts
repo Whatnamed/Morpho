@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 5;
+export const schemaVersion = 6;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -119,11 +119,40 @@ CREATE TABLE run_deliveries (
  total_chars INTEGER NOT NULL DEFAULT 0 CHECK(total_chars >= 0)
 ) STRICT;
 `;
+export const imageSchema = `
+CREATE TABLE image_operations (
+ id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES project(id), sessionId TEXT, runId TEXT,
+ status TEXT NOT NULL CHECK(status IN ('pending','approved','cancelled')), plan TEXT NOT NULL CHECK(json_valid(plan)),
+ approved TEXT CHECK(json_valid(approved)), identity TEXT, authorizedAt INTEGER, observed INTEGER NOT NULL DEFAULT 0,
+ FOREIGN KEY(sessionId,runId) REFERENCES runs(sessionId,id)
+) STRICT;
+CREATE TABLE image_operation_refs (
+ operationId TEXT NOT NULL REFERENCES image_operations(id), position INTEGER NOT NULL, assetId TEXT NOT NULL REFERENCES assets(id),
+ objectId TEXT NOT NULL, revisionId TEXT NOT NULL, purpose TEXT NOT NULL, PRIMARY KEY(operationId,position),
+ FOREIGN KEY(objectId,revisionId) REFERENCES revisions(object_id,id)
+) STRICT;
+CREATE TABLE image_slots (
+ id TEXT PRIMARY KEY, operationId TEXT NOT NULL REFERENCES image_operations(id), position INTEGER NOT NULL,
+ cancelled INTEGER NOT NULL DEFAULT 0,error TEXT, UNIQUE(operationId,position)
+) STRICT;
+CREATE TABLE image_attempts (
+ id TEXT PRIMARY KEY, slotId TEXT NOT NULL REFERENCES image_slots(id), identity TEXT NOT NULL, taskId TEXT,
+ remote TEXT NOT NULL CHECK(remote IN ('intent','submitted','unknown','failed','succeeded')),
+ locator TEXT, credits INTEGER, error TEXT, assetId TEXT NOT NULL UNIQUE, objectId TEXT NOT NULL UNIQUE,
+ revisionId TEXT NOT NULL UNIQUE, instanceId TEXT NOT NULL UNIQUE, digest TEXT, format TEXT
+) STRICT;
+CREATE TABLE image_results (
+ attemptId TEXT NOT NULL REFERENCES image_attempts(id), resultIndex INTEGER NOT NULL CHECK(resultIndex=0),
+ assetId TEXT NOT NULL UNIQUE REFERENCES assets(id), objectId TEXT NOT NULL UNIQUE REFERENCES objects(id),
+ revisionId TEXT NOT NULL UNIQUE REFERENCES revisions(id), PRIMARY KEY(attemptId,resultIndex)
+) STRICT;
+`;
 export const projectMigrations: Migration[] = [
   { version: 2, irreversible: false, sql: fileSchema },
   { version: 3, irreversible: false, sql: workbenchSchema },
   { version: 4, irreversible: false, sql: sessionSchema },
-  { version: 5, irreversible: false, sql: contextMemorySchema }
+  { version: 5, irreversible: false, sql: contextMemorySchema },
+  { version: 6, irreversible: false, sql: imageSchema }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

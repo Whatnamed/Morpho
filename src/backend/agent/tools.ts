@@ -1,3 +1,5 @@
+import type { ImageService } from '../images/service';
+import { ImagePrompt, ImageReference } from '../../shared/images';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
@@ -11,11 +13,12 @@ import { ProjectError } from '../storage/database';
 import { assetRequest, projectFacts, renderImageObservation, type Project } from './context';
 import type { FrozenInput, Pixel } from './store';
 
-export type VerifiedSource = { revisionId: string; assetId?: string };
+export type VerifiedSource = { revisionId: string; assetId?: string; fileId?:string; fileSha256?:string; region?:Pixel['region'] };
 
 export interface ToolHost {
   project: Project;
   assets: AssetService;
+  images?: ImageService;
   prefs?: AppPreferencesService;
   memory: MemoryService;
   skills: SkillService;
@@ -225,7 +228,25 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
     }
   }
 
+  const defaults=host.images?.defaults();
   return [
+    ...(defaults && host.images ? [tool('propose_image','提出待用户确认的图像生成计划。仅当原任务要求生成后评阅或比较才设 review。引用须为本轮已读取的图片，保留用户指定用途。',
+      z.strictObject({prompt:ImagePrompt,refs:z.array(ImageReference).max(8),count:z.number().int().min(1).max(16),review:z.boolean()}),host,async args=>{
+        const refs:import('../../shared/images').FrozenReference[]=[];
+        for(const ref of args.refs) {
+          const verified=host.verifiedSources.get(ref.revisionId), revision=ws.revision(ref.revisionId);
+          if(revision.objectId!==ref.objectId || (!verified?.assetId && !verified?.fileId) || ws.object(ref.objectId).kind!=='image') throw new ProjectError('invalid','请先读取所引用的图像版本。');
+          const explicit=host.inputs.find(input=>input.revisionId===ref.revisionId);
+          if(explicit?.purpose && explicit.purpose!==ref.purpose) throw new ProjectError('invalid','参考用途须与用户指定用途一致。');
+          if(refs.some(r=>r.revisionId===ref.revisionId))throw new ProjectError('invalid','参考图重复。');
+          const frozen=await host.assets.request({type:'persist',reason:'paid-input',projectId:p.info.id,source:verified.assetId?{kind:'asset',id:verified.assetId}:{kind:'file',id:verified.fileId!}});
+          if(!frozen.ok||!frozen.value.asset)throw new ProjectError('invalid','参考图无法冻结。');
+          if(verified.fileSha256 && frozen.value.asset.sha256!==verified.fileSha256)throw new ProjectError('invalid','文件在读取后已改变，请重新读取。');
+          refs.push({...ref,region:verified.region,title:revision.content.title,assetId:frozen.value.asset.id});
+        }
+        const operationId=await host.images!.propose(p,{prompt:args.prompt,refs,parameters:{...defaults,count:args.count},review:args.review,memory:host.currentMemoryDelivery()},host.sessionId,host.runId,host.guard);
+        return result('等待用户确认图像计划。',{operationId});
+      },2)] : []),
     tool(
       'list_workspace',
       '分页发现本项目内的全部活动对象、摆放与项目文件（用于超出最近 20 项的资料发现）。',
@@ -501,8 +522,8 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           host.observations.set(callId, [pixel]);
           if (resolved.revisionId) {
             host.verifiedSources.set(resolved.revisionId, {
-              revisionId: resolved.revisionId,
-              assetId: resolved.assetId
+              revisionId: resolved.revisionId, fileId:resolved.fileId,fileSha256,region:args.region,
+              assetId: resolved.source.kind==='asset'?resolved.source.id:undefined
             });
           }
           const modeLabel = args.mode === 'overview' ? '概览缩略图（非原图细节）' : args.mode === 'region' ? '原图区域裁切' : '高清细节';

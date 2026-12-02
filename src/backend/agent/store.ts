@@ -48,6 +48,7 @@ export type FrozenSkill = {
   truncated: boolean;
 };
 export type Entry = {
+  imageObservation?:string;
   message: Exclude<Message, { role: 'system' }>;
   queued?: boolean;
   steerId?: string;
@@ -196,7 +197,7 @@ function summarizeReadingRange(details: Record<string, unknown> | null): string 
 }
 
 export function entryView(
-  { seq, runId, message, inputs, skills, pixels, queued, usage, memoryDelivery }: Stored,
+  { seq, runId, message, inputs, skills, pixels, queued, usage, memoryDelivery, imageObservation }: Stored,
   deliveredThroughSeq = 0
 ): SessionView['entries'][number] {
   const text =
@@ -260,7 +261,7 @@ export function entryView(
   return {
     seq,
     runId,
-    role: queued ? 'queued' : message.role,
+    role: imageObservation ? 'observation' : queued ? 'queued' : message.role,
     text: [text, references, pixels?.length ? '图像观察 × ' + pixels.length : ''].filter(Boolean).join('\n'),
     reasoning:
       message.role === 'assistant'

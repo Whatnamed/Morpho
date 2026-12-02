@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ImageRequest, type ImageEvent } from '../shared/images';
 import { SessionRequest, type SessionEvent } from '../shared/sessions';
 import { AssetRequest, type AssetResult } from '../shared/assets';
 import { PreferencesRequest } from '../shared/preferences';
@@ -259,6 +260,7 @@ if (!app.requestSingleInstanceLock()) {
       }
       return result;
     });
+    ipcMain.handle(channels.image,(event,input:unknown)=>{ trusted(event);return backend.image(ImageRequest.parse(input)); });
     ipcMain.handle(channels.session,(event,input:unknown) => {
       trusted(event); return backend.session(SessionRequest.parse(input));
     });
@@ -297,6 +299,9 @@ if (!app.requestSingleInstanceLock()) {
       if (!directory) return null;
       directories.add(directory);
       return backend.skills({ type: 'mount', path: directory, ...(projectId ? { projectId } : {}) });
+    });
+    backend.on('imageEvent',(event:ImageEvent)=>{
+      if(window && !window.isDestroyed() && window.webContents.mainFrame.url===entry)window.webContents.send(channels.imageEvent,event);
     });
     backend.on('sessionEvent',(event:SessionEvent) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.sessionEvent,event);

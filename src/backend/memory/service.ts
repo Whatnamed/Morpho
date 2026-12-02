@@ -390,7 +390,7 @@ export class MemoryService {
     if (parsed.queued) {
       throw new ProjectError('invalid', '未在步边界取用的补充消息不能作为项目记忆授权来源。');
     }
-    if (parsed.message.role !== 'user') {
+    if (parsed.imageObservation || parsed.message.role !== 'user') {
       throw new ProjectError('invalid', '只有真实用户消息（含已取用的补充）可以授权 Agent 写入项目记忆，助手或工具消息不可冒充来源。');
     }
     const excerpt = messageText(parsed);

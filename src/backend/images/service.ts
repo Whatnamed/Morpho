@@ -1,0 +1,524 @@
+import { randomUUID, createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  resultGeometry,
+  ImagePlan,
+  ImageRequest,
+  type ImageEvent,
+  type ImageParameters,
+  type ImageResult,
+  type FrozenReference
+} from '../../shared/images';
+import type { WorkspaceAction } from '../../shared/projects';
+import type { AssetService } from '../assets/service';
+import type { ProjectService } from '../projects/service';
+import type { ModelService } from '../models/service';
+import { ProjectError, transaction } from '../storage/database';
+import { temporaryPath } from '../storage/project-paths';
+import { attempt, cards, insertPlan, operation, slot } from './store';
+import { GrsProvider, namespace, parameters, raster, type Receipt } from './provider';
+
+type Project = ReturnType<ProjectService['context']>;
+type Op = ReturnType<typeof operation>;
+const unresolved = '任务状态待确认。GrsAI 的最终结果仅保留两小时，重新生成可能重复扣费。';
+const saveError = '图像保存失败。请重试保存或导出抢救副本。';
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+export class ImageService {
+  private provider: GrsProvider;
+  private jobs = new Map<Project, Map<string, Promise<void>>>();
+  private submissions = new WeakMap<Project, Promise<void>>();
+  private controllers = new Map<Project, AbortController>();
+  private writes = new Map<Project, Map<string, () => void>>();
+  private closing = new Set<string>();
+  private requests = new Map<string, Set<Promise<ImageResult>>>();
+  onSettled?: (project: Project, op: Op) => Promise<void>;
+  constructor(
+    private projects: ProjectService,
+    private assets: AssetService,
+    private models: ModelService,
+    private emit: (e: ImageEvent) => void,
+    fixtureOrigin?: string,
+    private pollMs = 2000
+  ) {
+    this.provider = new GrsProvider(models, fixtureOrigin);
+  }
+  planReady(p: Project, runId: string) {
+    const op = p.db.prepare('SELECT id FROM image_operations WHERE runId=?').get(runId);
+    if (op) this.notify(p, String(op.id));
+  }
+  private notify(p: Project, id: string) {
+    this.emit({ projectId: p.info.id, operationId: id });
+  }
+  private guard(p: Project) {
+    if (this.closing.has(p.info.id) || this.projects.context(p.info.id) !== p) throw new Error('项目正在关闭。');
+    if (p.info.saveError) throw new ProjectError('storage', p.info.saveError);
+  }
+  defaults(): ImageParameters | undefined {
+    const { defaults, models } = this.models.imageConfig();
+    const profile = models.find((m) => m.id === defaults.image);
+    if (profile?.kind !== 'image') return;
+    const ratio = defaults.ratio ?? profile.ratios[0],
+      resolution = defaults.resolution ?? profile.resolutions[0];
+    if (ratio && resolution) return { profileId: profile.id, ratio, resolution, count: 1 };
+  }
+  private async references(p: Project, refs: FrozenReference[]) {
+    const images: string[] = [];
+    let total = 0;
+    for (const ref of refs) {
+      const s = await this.assets.source(p.info.id, { kind: 'asset', id: ref.assetId });
+      if ((await stat(s.path)).size > 16 * 1024 * 1024) throw new Error('单张参考图超过 16 MiB。');
+      const bytes = await readFile(s.path);
+      if ((total += bytes.length) > 32 * 1024 * 1024 || digest(bytes) !== s.asset?.sha256)
+        throw new Error('参考图已改变或总大小超过 32 MiB。');
+      const meta = await raster(bytes);
+      images.push('data:image/' + meta.format + ';base64,' + bytes.toString('base64'));
+    }
+    return images;
+  }
+  async propose(p: Project, raw: ImagePlan, sessionId: string, runId: string, guard: () => void) {
+    const plan = ImagePlan.parse(raw);
+    const config = this.models.imageConfig(),
+      profile = config.models.find((m) => m.id === plan.parameters.profileId);
+    const provider = config.providers.find((p) => p.id === profile?.providerId);
+    if (profile?.kind !== 'image' || !provider) throw new Error('图像模型不可用。');
+    parameters(profile, plan.parameters, plan.refs.length, provider);
+    await this.references(p, plan.refs);
+    guard();
+    this.guard(p);
+    const id = randomUUID();
+    try {
+      transaction(p.db, () => insertPlan(p.db, id, p.info.id, plan, sessionId, runId));
+    } catch {
+      throw new ProjectError('storage', saveError);
+    }
+    return id;
+  }
+  request(raw: ImageRequest): Promise<ImageResult> {
+    const requests = this.requests.get(raw.projectId) ?? new Set<Promise<ImageResult>>();
+    this.requests.set(raw.projectId, requests);
+    const work = this.dispatch(raw)
+      .catch(
+        (e: unknown): ImageResult => ({
+          kind: 'imageError',
+          message: e instanceof Error ? e.message : '图像操作未完成。'
+        })
+      )
+      .finally(() => {
+        requests.delete(work);
+        if (!requests.size) this.requests.delete(raw.projectId);
+      });
+    requests.add(work);
+    return work;
+  }
+  private async dispatch(raw: ImageRequest): Promise<ImageResult> {
+    const r = ImageRequest.parse(raw),
+      p = this.projects.context(r.projectId),
+      db = p.db;
+    if (p.background) throw new Error('请先打开原项目。');
+    if (this.closing.has(r.projectId)) throw new Error('项目正在关闭。');
+    if (r.type === 'retryApproval') {
+      const fact = p.imageRescue.get(r.operationId)?.fact;
+      if (!fact || typeof fact !== 'object' || !('plan' in fact)) throw new Error('没有待保存的授权计划。');
+      this.retryWrite(p, r.operationId);
+      this.notify(p, r.operationId);
+    } else if (r.type === 'direct' || r.type === 'approve') {
+      this.guard(p);
+      const existing = db
+        .prepare('SELECT status FROM image_operations WHERE id=? AND projectId=?')
+        .get(r.operationId, r.projectId);
+      if (!existing || (r.type === 'approve' && existing.status === 'pending')) {
+        let plan: ImagePlan;
+        if (r.type === 'direct') {
+          const refs: FrozenReference[] = [];
+          const node = r.instanceId ? p.workspace.canvas().nodes.find((n) => n.instanceId === r.instanceId) : undefined;
+          if (r.instanceId) {
+            if (node?.kind !== 'image' || (r.revisionId && node.revisionId !== r.revisionId))
+              throw new Error('请选择画布上可用的图片。');
+            const asset = node.primaryAsset,
+              file = node.primaryFile;
+            const source =
+              asset && (asset.ownership !== 'user_file' || node.fixedRevisionId || !file)
+                ? { kind: 'asset' as const, id: asset.id }
+                : file
+                  ? { kind: 'file' as const, id: file.id }
+                  : null;
+            if (node.fixedRevisionId && !asset) throw new Error('固定修订缺少可验证的原图资产。');
+            if (!source) throw new Error('图片没有可读取的来源。');
+            const result = await this.assets.request({
+              type: 'persist',
+              reason: 'paid-input',
+              projectId: r.projectId,
+              source
+            });
+            if (!result.ok || !result.value.asset) throw new Error('无法冻结参考图片。');
+            refs.push({
+              objectId: node.objectId,
+              revisionId: node.revisionId,
+              assetId: result.value.asset.id,
+              purpose: '主体',
+              title: node.content.title
+            });
+          }
+          plan = { prompt: r.prompt, parameters: r.parameters, refs, anchor: node?.geometry, review: false };
+        } else {
+          const op = operation(db, r.projectId, r.operationId);
+          // A tool plan is payable only after its matching result and suspended run are durable.
+          if (
+            !db
+              .prepare(
+                `SELECT 1 FROM runs r JOIN session_entries e ON e.runId=r.id WHERE r.id=? AND r.status='awaiting_approval'
+            AND json_extract(e.payload,'$.message.role')='toolResult' AND json_extract(e.payload,'$.message.toolName')='propose_image'
+            AND json_extract(e.payload,'$.message.details.operationId')=?`
+              )
+              .get(op.runId, r.operationId)
+          )
+            throw new Error('生图计划尚未完成会话保存。');
+          plan = { ...op.plan, parameters: r.parameters };
+        }
+        if (r.type === 'direct') await this.generate(p, r.operationId, plan);
+        else await this.authorize(p, r.operationId, plan, false);
+      }
+    } else if (r.type === 'cancel') {
+      operation(db, r.projectId, r.operationId);
+      transaction(db, () => {
+        if (!r.slotId)
+          db.prepare("UPDATE image_operations SET status='cancelled' WHERE id=? AND status='pending'").run(
+            r.operationId
+          );
+        db.prepare(
+          'UPDATE image_slots SET cancelled=1 WHERE operationId=? AND (? IS NULL OR id=?) AND NOT EXISTS(SELECT 1 FROM image_attempts WHERE slotId=image_slots.id)'
+        ).run(r.operationId, r.slotId ?? null, r.slotId ?? null);
+      });
+      this.notify(p, r.operationId);
+    } else if (r.type === 'continue') {
+      slot(db, r.slotId);
+      this.retryWrite(p, r.slotId);
+      this.guard(p);
+      this.submit(p, r.slotId);
+    } else if ('attemptId' in r) {
+      const a = attempt(db, r.attemptId),
+        s = slot(db, a.slotId),
+        op = operation(db, r.projectId, s.operationId);
+      if (r.type === 'recover') {
+        this.track(p, a.id, op.id, async (signal) => {
+          const bytes = p.imageRescue.get(a.id)?.bytes;
+          this.retryWrite(p, a.id);
+          await this.observe(p, a.id, signal, bytes);
+        });
+      } else if (r.type === 'regenerate') {
+        this.guard(p);
+        if (!['unknown', 'failed'].includes(a.remote)) throw new Error('请先查询或恢复原结果。');
+        this.submit(p, s.id, a.id);
+      } else if (r.type === 'place') {
+        this.guard(p);
+        if (!a.saved) throw new Error('结果尚未保存。');
+        if (!db.prepare('SELECT 1 FROM instances WHERE object_id=? AND removed=0').get(a.objectId))
+          p.workspace.execute({ type: 'batch', actions: [this.placement(op, s.position, a.objectId, randomUUID())] });
+      }
+    }
+    return {
+      kind: 'images',
+      cards: cards(db, r.projectId),
+      saveError: p.imageRescue.size ? p.info.saveError : null,
+      unsavedApprovals: [...p.imageRescue]
+        .filter(([, v]) => v.fact && typeof v.fact === 'object' && 'plan' in v.fact)
+        .map(([id]) => id)
+    };
+  }
+  // Host-only compiled plan. The renderer authorizes through the validated direct/approve requests.
+  generate(p: Project, operationId: string, plan: ImagePlan) {
+    return this.authorize(p, operationId, plan, true);
+  }
+  private async authorize(p: Project, operationId: string, raw: ImagePlan, direct: boolean) {
+    const plan = ImagePlan.parse(raw);
+    this.guard(p);
+    const db = p.db;
+    const c = await this.models.imageConnection(plan.parameters.profileId);
+    parameters(c.profile, plan.parameters, plan.refs.length, c.provider);
+    await this.references(p, plan.refs);
+    this.guard(p);
+    const identity = namespace(c);
+    const saveApproval = () =>
+      transaction(db, () => {
+        if (direct) insertPlan(db, operationId, p.info.id, plan);
+        const update = db
+          .prepare(
+            "UPDATE image_operations SET approved=?,identity=?,authorizedAt=?,status='approved' WHERE id=? AND projectId=? AND status='pending' AND (sessionId IS NULL)=?"
+          )
+          .run(JSON.stringify(plan), identity, Date.now(), operationId, p.info.id, Number(direct));
+        if (!update.changes) return [];
+        return Array.from({ length: plan.parameters.count }, (_, i) => {
+          const id = randomUUID();
+          db.prepare('INSERT INTO image_slots(id,operationId,position) VALUES(?,?,?)').run(id, operationId, i);
+          return id;
+        });
+      });
+    let ids: string[];
+    try {
+      ids = saveApproval();
+    } catch {
+      this.hold(p, operationId, { plan, identity }, saveApproval);
+      this.notify(p, operationId);
+      throw new ProjectError('storage', saveError);
+    }
+    this.notify(p, operationId);
+    for (const id of ids) this.submit(p, id);
+  }
+  private track(p: Project, key: string, opId: string, fn: (signal: AbortSignal) => Promise<void>) {
+    const jobs = this.jobs.get(p) ?? new Map<string, Promise<void>>();
+    if (jobs.has(key) || this.closing.has(p.info.id)) return;
+    const controller = this.controllers.get(p) ?? new AbortController();
+    this.controllers.set(p, controller);
+    this.jobs.set(p, jobs);
+    const job = Promise.resolve()
+      .then(() => fn(controller.signal))
+      .catch(() => {
+        if (!controller.signal.aborted) this.notify(p, opId);
+      })
+      .finally(() => {
+        jobs.delete(key);
+      });
+    jobs.set(key, job);
+    return job;
+  }
+  private submit(p: Project, slotId: string, previous?: string) {
+    const s = slot(p.db, slotId),
+      op = operation(p.db, p.info.id, s.operationId);
+    const prior = this.submissions.get(p);
+    const work = this.track(p, slotId, op.id, async (signal) => {
+      await prior;
+      signal.throwIfAborted();
+      const plan = op.plan,
+        params = plan.parameters;
+      const latest = () =>
+        p.db.prepare('SELECT id FROM image_attempts WHERE slotId=? ORDER BY rowid DESC LIMIT 1').get(slotId)?.id;
+      if (latest() !== previous || slot(p.db, slotId).cancelled || op.status !== 'approved') return;
+      let id: string | undefined;
+      try {
+        const c = await this.models.imageConnection(params.profileId);
+        if (namespace(c) !== op.identity) throw new Error('请恢复原服务商、模型与凭证。');
+        const fields = parameters(c.profile, params, plan.refs.length, c.provider);
+        const images = await this.references(p, plan.refs);
+        const prompt = [
+          plan.prompt,
+          ...plan.refs.map(
+            (ref, i) =>
+              '参考图 ' +
+              (i + 1) +
+              '：' +
+              ref.purpose +
+              (ref.region ? '，原图像素区域 ' + JSON.stringify(ref.region) : '')
+          )
+        ].join('\n');
+        this.guard(p);
+        signal.throwIfAborted();
+        if (latest() !== previous || slot(p.db, slotId).cancelled) return;
+        const next = randomUUID();
+        transaction(p.db, () => {
+          p.db.prepare('UPDATE image_slots SET error=NULL WHERE id=?').run(slotId);
+          p.db
+            .prepare(
+              "INSERT INTO image_attempts(id,slotId,identity,remote,assetId,objectId,revisionId,instanceId) VALUES(?,?,?,'intent',?,?,?,?)"
+            )
+            .run(next, slotId, op.identity, randomUUID(), randomUUID(), randomUUID(), randomUUID());
+        });
+        id = next;
+        const receipt = await this.provider.request(c, signal, {
+          body: { model: c.profile.modelId, prompt, images, ...fields, replyType: 'async' }
+        });
+        this.receipt(p, id, receipt);
+      } catch (e) {
+        if (id && !p.imageRescue.has(id))
+          this.write(p, id, { remote: 'unknown' }, () =>
+            p.db.prepare("UPDATE image_attempts SET remote='unknown',error=? WHERE id=?").run(unresolved, id!)
+          );
+        if (!id && !signal.aborted) {
+          const message = e instanceof Error && !('code' in e && e.code === 'ERR_SQLITE_ERROR') ? e.message : saveError;
+          this.write(p, slotId, { message }, () =>
+            p.db.prepare('UPDATE image_slots SET error=? WHERE id=?').run(message, slotId)
+          );
+          if (message === saveError)
+            this.hold(p, slotId, { message }, () => {
+              p.db.prepare('UPDATE image_slots SET error=NULL WHERE id=?').run(slotId);
+            });
+        }
+      }
+      this.notify(p, op.id);
+      if (id && !p.imageRescue.has(id) && !signal.aborted) this.track(p, id, op.id, (sig) => this.observe(p, id!, sig));
+    });
+    if (work) this.submissions.set(p, work);
+  }
+  private hold(p: Project, id: string, fact: unknown, retry: () => void, bytes?: Buffer) {
+    p.imageRescue.set(id, { fact, bytes });
+    p.failures.set('image:' + id, saveError);
+    p.info.saveError = saveError;
+    const writes = this.writes.get(p) ?? new Map();
+    writes.set(id, retry);
+    this.writes.set(p, writes);
+  }
+  private write(p: Project, id: string, fact: unknown, fn: () => void, bytes?: Buffer) {
+    try {
+      fn();
+    } catch {
+      this.hold(p, id, fact, fn, bytes);
+      throw new ProjectError('storage', saveError);
+    }
+  }
+  private retryWrite(p: Project, id: string) {
+    const retry = this.writes.get(p)?.get(id);
+    if (retry) {
+      retry();
+      this.writes.get(p)!.delete(id);
+    }
+    if (p.imageRescue.delete(id)) {
+      p.failures.delete('image:' + id);
+      p.info.saveError = [...p.failures.values()].at(-1) ?? null;
+    }
+  }
+  private receipt(p: Project, id: string, r: Receipt) {
+    this.write(p, id, r, () =>
+      p.db
+        .prepare('UPDATE image_attempts SET remote=?,taskId=?,locator=?,credits=coalesce(?,credits),error=? WHERE id=?')
+        .run(r.remote, r.taskId, r.locator, r.credits, r.error, id)
+    );
+  }
+  private placement(op: Op, pos: number, objectId: string, instanceId: string): WorkspaceAction {
+    return { type: 'place', instanceId, objectId, geometry: resultGeometry(op.plan, pos) };
+  }
+  private async observe(p: Project, id: string, signal: AbortSignal, recoveredBytes?: Buffer) {
+    let a = attempt(p.db, id);
+    const s = slot(p.db, a.slotId),
+      op = operation(p.db, p.info.id, s.operationId);
+    if (a.saved || a.remote === 'failed') {
+      await this.onSettled?.(p, op);
+      return;
+    }
+    if (!a.taskId || p.imageRescue.has(id)) return;
+    let message = '查询失败。可查询原任务，最终结果可能已超过两小时有效期。';
+    try {
+      if (a.remote !== 'succeeded' || !a.locator || (!a.digest && a.error?.startsWith('结果下载'))) {
+        const c = await this.models.imageConnection(op.plan.parameters.profileId);
+        if (namespace(c) !== a.identity) {
+          message = '请恢复原服务商、模型与凭证后查询。';
+          throw new Error();
+        }
+        for (let i = 0; i < 120; i++) {
+          signal.throwIfAborted();
+          const receipt = await this.provider.request(c, signal, { id: a.taskId! });
+          if (a.remote === 'succeeded' && receipt.remote !== 'succeeded') throw new Error();
+          this.receipt(p, id, receipt);
+          this.notify(p, op.id);
+          if (receipt.remote !== 'submitted') break;
+          await delay(this.pollMs, undefined, { signal });
+        }
+        a = attempt(p.db, id);
+      }
+      if (a.remote !== 'succeeded' || !a.locator) return;
+      let bytes = recoveredBytes;
+      const stage = temporaryPath(p.info.path, '.morpho/tmp/' + a.assetId);
+      if (!bytes && (!a.digest || !existsSync(stage))) {
+        message = '结果下载未完成。请恢复原结果，过期后可能无法找回。';
+        const result = await this.provider.download(a.locator, signal);
+        bytes = result.bytes;
+        const sha = digest(bytes);
+        if (a.digest && a.digest !== sha) throw new Error();
+        this.write(
+          p,
+          id,
+          { sha, format: result.format },
+          () => p.db.prepare('UPDATE image_attempts SET digest=?,format=? WHERE id=?').run(sha, result.format, id),
+          bytes
+        );
+        a = attempt(p.db, id);
+      }
+      await this.materialize(p, op, s, a, bytes);
+    } catch {
+      if (!signal.aborted && !p.imageRescue.has(id))
+        this.write(p, id, { message }, () =>
+          p.db
+            .prepare(
+              "UPDATE image_attempts SET error=?,remote=CASE WHEN remote='submitted' THEN 'unknown' ELSE remote END WHERE id=?"
+            )
+            .run(message, id)
+        );
+    } finally {
+      this.notify(p, op.id);
+      if (!signal.aborted && !p.info.saveError) await this.onSettled?.(p, op);
+    }
+  }
+  private async materialize(
+    p: Project,
+    op: Op,
+    s: ReturnType<typeof slot>,
+    a: ReturnType<typeof attempt>,
+    bytes?: Buffer
+  ) {
+    const actions: WorkspaceAction[] = [
+      {
+        type: 'create',
+        kind: 'image',
+        objectId: a.objectId,
+        revisionId: a.revisionId,
+        content: { version: 1, title: op.plan.prompt.slice(0, 80), text: op.plan.prompt },
+        assets: [{ assetId: a.assetId, role: 'original' }],
+        inputs: op.plan.refs.map((ref) => ({
+          revisionId: ref.revisionId,
+          purpose: ref.purpose,
+          intent: 'directed_edit'
+        })),
+        memoryRef: op.plan.memory
+      }
+    ];
+    const current = p.db
+      .prepare('SELECT id FROM image_attempts WHERE slotId=? ORDER BY rowid DESC LIMIT 1')
+      .get(s.id)?.id;
+    if (current === a.id && op.plan.parameters.count <= 2)
+      actions.push(this.placement(op, s.position, a.objectId, a.instanceId));
+    try {
+      await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! }, bytes, actions, () => {
+        p.db.prepare('INSERT INTO image_results VALUES(?,0,?,?,?)').run(a.id, a.assetId, a.objectId, a.revisionId);
+        p.db.prepare('UPDATE image_attempts SET error=NULL WHERE id=?').run(a.id);
+      });
+    } catch {
+      this.hold(p, a.id, { assetId: a.assetId, digest: a.digest, format: a.format, taskId: a.taskId }, () => {}, bytes);
+      try {
+        p.db.prepare('UPDATE image_attempts SET error=? WHERE id=?').run(saveError, a.id);
+      } catch {
+        /* rescue retains the known result */
+      }
+      throw new Error(saveError);
+    }
+  }
+  resume(p: Project) {
+    this.closing.delete(p.info.id);
+    for (const row of p.db
+      .prepare(
+        `SELECT a.*,s.operationId FROM image_attempts a JOIN image_slots s ON a.slotId=s.id
+      JOIN image_operations o ON o.id=s.operationId LEFT JOIN image_results r ON r.attemptId=a.id
+      WHERE o.projectId=? AND r.attemptId IS NULL AND a.remote!='failed'`
+      )
+      .all(p.info.id)) {
+      const id = String(row.id);
+      if (this.jobs.get(p)?.has(String(row.slotId)) || p.imageRescue.has(id)) continue;
+      if (row.remote === 'intent' && !row.taskId)
+        this.write(p, id, { remote: 'unknown' }, () =>
+          p.db.prepare("UPDATE image_attempts SET remote='unknown',error=? WHERE id=?").run(unresolved, id)
+        );
+      if (row.taskId) this.track(p, id, String(row.operationId), (signal) => this.observe(p, id, signal));
+    }
+  }
+  async pause(p: Project) {
+    this.closing.add(p.info.id);
+    this.controllers.get(p)?.abort();
+    await Promise.allSettled([...(this.requests.get(p.info.id) ?? []), ...(this.jobs.get(p)?.values() ?? [])]);
+    this.controllers.delete(p);
+    this.jobs.delete(p);
+    if (p.imageRescue.size) {
+      this.closing.delete(p.info.id);
+      throw new Error(saveError);
+    }
+    this.writes.delete(p);
+  }
+}

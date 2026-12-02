@@ -1,3 +1,4 @@
+import { ImageRequest,ImageResult,ImageEvent } from '../shared/images';
 import { SessionRequest, SessionResult, SessionEvent } from '../shared/sessions';
 import { AssetRequest, AssetResult } from '../shared/assets';
 import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
@@ -29,6 +30,8 @@ const api: DesktopApi = {
     ipcRenderer.on(channels.flush,receive);
     return () => { ipcRenderer.removeListener(channels.flush,receive); };
   },
+  image:async input=>ImageResult.parse(await ipcRenderer.invoke(channels.image,ImageRequest.parse(input))),
+  onImage:listener=>{ const receive=(_event:unknown,value:unknown)=>listener(ImageEvent.parse(value));ipcRenderer.on(channels.imageEvent,receive);return ()=>{ipcRenderer.removeListener(channels.imageEvent,receive);}; },
   session: async input => SessionResult.parse(await ipcRenderer.invoke(channels.session,SessionRequest.parse(input))),
   onSession(listener) {
     const receive = (_event:unknown,value:unknown) => listener(SessionEvent.parse(value));

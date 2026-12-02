@@ -6,11 +6,11 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { z } from 'zod';
 import { ProjectRequest, ProjectResult, type ProjectInfo, type CatalogItem, type Change, type ProjectValue } from '../../shared/projects';
-import { applicationId, check, consistentBackup, initialSchema, fileSchema, workbenchSchema, sessionSchema, contextMemorySchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
+import { applicationId, check, consistentBackup, initialSchema, fileSchema, workbenchSchema, sessionSchema, contextMemorySchema, imageSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath } from '../storage/project-paths';
 
-type OpenProject = { info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: Map<string, string> };
+type OpenProject = { background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: Map<string, string> };
 const Catalog = z.array(z.strictObject({ id: z.uuid(), name: z.string(), path: z.string(), lastOpened: z.string() }));
 const Entry = z.strictObject({ format: z.literal('morpho-project'), version: z.literal(1) });
 function safeName(name: string) {
@@ -66,7 +66,7 @@ export class ProjectService {
       catch (error) { availability = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unavailable'; }
       return { ...item, availability };
     });
-    return { opened: [...this.opened.values()].map(p => ({ ...p.info })), catalog };
+    return { opened: [...this.opened.values()].filter(p=>!p.background).map(p => ({ ...p.info })), catalog };
   }
   private entry(root: string, name: string) {
     const path = projectPath(root, `${safeName(name)}.morpho`);
@@ -93,7 +93,7 @@ export class ProjectService {
     try {
       db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
       transaction(db, () => {
-        db.exec(initialSchema + fileSchema + workbenchSchema + sessionSchema + contextMemorySchema);
+        db.exec(initialSchema + fileSchema + workbenchSchema + sessionSchema + contextMemorySchema + imageSchema);
         db.prepare('INSERT INTO project VALUES (?,?)').run(randomUUID(), name);
         db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=${schemaVersion}`);
       });
@@ -102,13 +102,13 @@ export class ProjectService {
     for (const directory of ['sources', 'generated', 'deliverables']) mkdirSync(join(root, directory), { recursive: true });
     this.entry(root, name);
   }
-  private async open(path: string, expectedId?: string): Promise<ProjectInfo> {
+  private async open(path: string, expectedId?: string, background=false): Promise<ProjectInfo> {
     const root = this.resolveEntry(path);
     const file = projectDatabase(root);
     for (const project of this.opened.values()) if (key(project.info.path) === key(root)) {
       this.get(project.info.id);
       if (expectedId && expectedId !== project.info.id) throw new ProjectError('identity', 'Relocated project identity does not match');
-      this.register(project.info); return { ...project.info };
+      if (!background) { project.background=false; this.register(project.info); } return { ...project.info };
     }
     if (!existsSync(file)) throw new ProjectError('not-project', 'No project database; initialize this directory explicitly');
     let inspection: DatabaseSync | undefined;
@@ -130,18 +130,45 @@ export class ProjectService {
       if (row.length !== 1) throw new ProjectError('corrupt', 'Project identity is invalid');
       const id = z.uuid().parse(row[0].id), name = z.string().parse(row[0].name);
       if (expectedId && expectedId !== id) throw new ProjectError('identity', 'Relocated project identity does not match');
+      const registered=this.catalog().find(item=>item.id===id);
+      if(registered && key(root)!==key(registered.path) && existsSync(registered.path)) {
+        let original:DatabaseSync|undefined;
+        try {original=new DatabaseSync(projectDatabase(registered.path),{readOnly:true});}
+        catch { /* A replaced directory may no longer contain this project. */ }
+        if(original)try {
+          if(original.prepare('SELECT id FROM project').get()?.id===id)throw new ProjectError('identity','另一个已登记目录保有同一项目身份。');
+        } finally {original.close();}
+      }
       if (this.opened.has(id)) throw new ProjectError('identity', 'Same projectId is already open in another directory');
       await migrate(db, projectMigrations, projectPath(root, `.morpho/pre-upgrade-${randomUUID()}.sqlite`));
       if (Number(db.prepare('PRAGMA user_version').get()!.user_version) !== schemaVersion) throw new ProjectError('corrupt', 'No supported migration to current schema');
       recover(db);
       const info: ProjectInfo = { id, name, path: root, schemaVersion, saveError: null };
       this.entry(root, name);
-      this.register(info);
+      if (!background) this.register(info);
       const workspace = new WorkspaceService(db, id, root);
       const unsubscribe = workspace.subscribe(change => { for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error(error); } } });
-      this.opened.set(id, { info, file, db, workspace, unsubscribe, sessionRescue: new Map(), memoryRescue: [], failures: new Map() });
+      this.opened.set(id, { background,imageRescue:new Map(),info, file, db, workspace, unsubscribe, sessionRescue: new Map(), memoryRescue: [], failures: new Map() });
       return { ...info };
     } catch (error) { db.close(); throw error; }
+  }
+  connections() { return [...this.opened.values()]; }
+  async openPendingImages() {
+    for (const item of this.catalog()) {
+      try {
+        const file=projectDatabase(this.resolveEntry(item.path));
+        const db=new DatabaseSync(file,{readOnly:true});
+        let pending=false;
+        try {
+          pending=db.prepare('PRAGMA user_version').get()?.user_version===schemaVersion &&
+            !!db.prepare(`SELECT 1 FROM image_attempts a JOIN image_slots s ON s.id=a.slotId
+              JOIN image_operations o ON o.id=s.operationId LEFT JOIN image_results r ON r.attemptId=a.id
+              WHERE o.projectId=? AND r.attemptId IS NULL AND a.remote!='failed' LIMIT 1`).get(item.id);
+        } finally { db.close(); }
+        if(pending) await this.open(item.path,item.id,true);
+      } catch { /* Missing or inaccessible catalog projects can recover on explicit reopen. */ }
+    }
+    return [...this.opened.keys()];
   }
   recordAssetFailure(id: string, path: string, message: string) {
     const p = this.get(id);
@@ -191,6 +218,14 @@ export class ProjectService {
         if (!p) throw new ProjectError('closed', 'Project is not open');
         const destination = join(realpathSync(request.directory), `morpho-rescue-${randomUUID()}`); mkdirSync(destination);
         const missing: string[] = [];
+        if (p.imageRescue.size) {
+          const facts=[];
+          for (const [id,entry] of p.imageRescue) {
+            facts.push({id,fact:entry.fact});
+            if(entry.bytes) writeFileSync(join(destination,id+'.image'),entry.bytes,{flag:'wx'});
+          }
+          writeFileSync(join(destination,'images.json'),JSON.stringify(facts,null,2),{flag:'wx'});
+        }
         if (p.sessionRescue.size) writeFileSync(join(destination, 'sessions.json'), JSON.stringify({ projectId: p.info.id, sessions: Object.fromEntries(p.sessionRescue) }, null, 2));
         if (p.memoryRescue.length) writeFileSync(join(destination, 'memory.json'), JSON.stringify({ projectId: p.info.id, unsaved: p.memoryRescue }, null, 2));
         if (request.uncommitted) writeFileSync(join(destination, 'uncommitted.json'), JSON.stringify({ status: 'uncommitted', ...request.uncommitted }, null, 2), { flag: 'wx' });
