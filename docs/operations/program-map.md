@@ -123,7 +123,7 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **目标/范围**：直接 import 桌面后端的 `inspect/scripted/live`、隔离项目 fixture、可替换模型流及回环 Provider、可读结果与 Workspace 差异；默认关闭的脱敏真实请求记录及有限滚动保留。
 - **主要依赖**：PM-06 可调用即开始；随 PM-07/08 增加 Context、图像及恢复场景，共同完成 I1。
 - **完成标准**：无 Next、Cookie、Supabase 或第二套 Runner；离线覆盖付费挂起、OCC、按页读取、无视觉拦截、单图重试和保存失败停机；live 使用同一内核与权限，经实际授权运行，能追踪 Prompt/Skill/工具送达而不存密钥/Base64。
-- **当前状态**：validating，等待网页端复审。CLI 使用同一 Runtime、真实领域服务和权限，已完成离线场景与实际 Responses 回环闭环。V08 真实外部端点 smoke 待授权。[运行与验证](pm-09-agent-lab-validation.md)
+- **当前状态**：validating，等待网页端最终复审。CLI 使用同一 Runtime、真实领域服务和权限，已完成离线场景、Responses 回环以及 V08 AiJWS 真实闭环。V08 共 3 次文本请求，验证 Skill 读取、主题卡创建和回复，图像请求为 0。[运行与验证](pm-09-agent-lab-validation.md)
 
 ## V1：可用于真实工业设计项目的工作台
 

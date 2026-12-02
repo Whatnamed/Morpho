@@ -23,7 +23,7 @@ npm.cmd run agent:lab -- live --loopback --allow-network --max-requests 5 --comp
 
 ### 外部 live
 
-每次按实际授权选择端点、模型、档案、思考档位、代理和总请求数。下例在 V08 获授权后使用。先通过安全输入将凭证放入当前进程环境变量 `MORPHO_LAB_API_KEY`，Lab 不读取旧配置和本地 dotenv。示例最多三次文本或辅助请求，输出上限 1024 tokens。图像提案保持待确认。
+每次按实际授权选择端点、模型、档案、思考档位、代理和总请求数。先通过安全输入将凭证放入当前进程环境变量 `MORPHO_LAB_API_KEY`，Lab 不读取旧配置和本地 dotenv。下例使用直连，最多三次文本或辅助请求，输出上限 1024 tokens。图像提案保持待确认。
 
 ```powershell
 npm.cmd run agent:lab -- live --allow-network --max-requests 3 --base-url https://api.aijws.com/v1 --model gpt-6-sol --profile aijws-sol --thinking low --network direct --prompt "先读取设计定义 Skill，再建立一张关于可拆卸外壳的主题卡，最后简短回复。"
@@ -49,5 +49,20 @@ npm.cmd run agent:lab -- live --allow-network --max-requests 3 --base-url https:
 | V04 | 回环 live 完成 Skill 读取、主题卡写入、回复及辅助摘要。4 次请求额度可在出站前拦截第 5 次，待确认图像不提交。 |
 | V05–V06 | Vitest 以 Responses fixture 验证 wire、用量、接受/失败/取消、跨片段凭证回显清洗、图片和签名 URL 省略。辅助摘要回归核对真实请求仍携带原始历史并写入 checkpoint，trace 与 Lab 输出清除序列化历史中的签名、密文、凭证及图像编码。验证有界保留、默认关闭、目录阻塞及工作台故障隔离。 |
 | V07 | 既有 Electron PM-06 场景覆盖真实开关、偏好文件、固定目录入口，以及真实回环请求的启停与落盘。 |
-| V08 | pending。实际外部模型请求 0，实际生图请求 0。 |
+| V08 | 实测通过，待网页端最终复审。AiJWS 完成 Skill 读取、主题卡创建和回复。真实 Responses 请求 3 次，辅助摘要与图像请求均为 0。见下节。 |
 | V09 | Windows Quality 工作流运行 lint、typecheck、Vitest、dev E2E、build、built E2E、Windows package 与 packaged E2E。 |
+
+### V08 真实 Responses smoke
+
+2026-12-02，标识 `V08-ENV-LOCAL-0ca4422`。正式 Agent Lab CLI 在隔离合成项目使用 `https://api.aijws.com/v1/responses`、`gpt-6-sol`、`low`，经本机已配置的 HTTP CONNECT 代理 `127.0.0.1:7988` 出站。凭证仅在启动进程内注入。首次本地启动因 PDF Worker 继承启动参数结束，核对该现场未创建会话、未发送请求。调整启动方式后的正式运行用满 3 次授权额度，均为对话请求，辅助摘要 0 次，图像请求 0 次。功能实现及质量门禁沿用 [0ca4422](https://github.com/Whatnamed/Morpho/commit/0ca4422ca416174d5530b51efd25caa2a65389b3) 与 [Windows Quality CI 46843454698](https://github.com/Whatnamed/Morpho/actions/runs/46843454698)。
+
+| 请求 | 工具送达及完成状态 | Provider 输入 / 输出 / 合计 tokens |
+| --- | --- | --- |
+| 1 | HTTP 200 / `response.completed` / `toolUse`。调用 `skill_read`，读取内置 `builtin:design-definition/SKILL.md` 正文 320 字符。 | 2,413 / 39 / 2,452 |
+| 2 | HTTP 200 / `response.completed` / `toolUse`。按调用 ID 核对 Skill 正文送达，调用 `create_topic`。 | 2,741 / 102 / 2,843 |
+| 3 | HTTP 200 / `response.completed` / `stop`。按调用 ID 核对主题卡创建结果送达，回复已创建主题卡并确认位置。 | 3,097 / 32 / 3,129 |
+| 合计 | Run `completed`，两个工具结果均为 `sent`。三次 Provider 均报告缓存读取、缓存写入和 reasoning tokens 为 0。 | 8,251 / 173 / 8,424 |
+
+Workspace 差异为新增一张「可拆卸外壳 Brief」主题卡、一个修订和一个摆放，坐标 `(40, 220)`。卡片包含设计目标、已确认约束及开放问题。重新以只读方式打开 SQLite，确认该卡的实际 head 修订和零图像操作。素材、来源和 Memory 差异均为空。
+
+本地证据保留在 `temp/agent-lab/V08-ENV-LOCAL-0ca4422/live/external-responses-dob24U/`，含 `result.json`、隔离 SQLite 和 3 条脱敏 trace。已按请求核对模型、思考档位、HTTP 接受、终态、usage 和工具输出配对。产物检查未发现实际凭证明文及其常见编码，trace 结构无鉴权头、Cookie、opaque 签名和原始图像编码。Git 仅收录以上验收摘要。
