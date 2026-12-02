@@ -35,7 +35,7 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 
 1. 从实际文件句柄分块读取到同卷 `.morpho/tmp/<uuid>`，复制时计算 SHA-256；前后核对大小、mtime、ctime 和文件身份。
 2. 完成实际格式/尺寸校验，flush/close。
-3. NTFS hard link 原子发布完整文件到唯一可读名称；重名加编号，绝不覆盖。移除本次临时链接。
+3. 为重名候选加编号，同时避开已登记的资产路径和磁盘目标。Windows 按不区分大小写比较资产路径。用 NTFS hard link 原子发布完整文件，再移除本次临时链接。旧文件即使缺失，原路径仍归历史资产。
 4. 回查项目仍是同一打开实例；通过 Workspace 的 batch asset action 短事务提交资产、元数据及公开文件索引/assetId 绑定，保留已有文件身份；COMMIT 后通知并返回同一提交结果。内部 snapshot 不创建 ProjectFile。
 5. 发布不触发全项目扫描；独立补扫失败不改变已提交发布结果。DB 失败整笔回滚，返回 saveFailed 与实际 publishedPath，明确文件已发布但未登记；保留未引用文件，不做后台 GC。
 

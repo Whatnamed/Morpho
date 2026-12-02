@@ -6,7 +6,7 @@ import { basename, extname, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { ProjectService } from '../projects/service';
-import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath } from '../storage/project-paths';
+import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath, pathKey } from '../storage/project-paths';
 import { transaction } from '../storage/database';
 import { Asset, type WorkspaceAction } from '../../shared/projects';
 import { AssetRequest, AssetResult, ProjectFile, type Source, type AssetValue, Metadata } from '../../shared/assets';
@@ -161,8 +161,15 @@ export class AssetService {
       }
       const id = randomUUID(), directory = folder === '.morpho/snapshots' ? `${folder}/${id}` : folder;
       await mkdir(projectPath(root, directory), { recursive: true });
-      let path = `${directory}/${name}`;
-      for (let i = 1;; i++) { try { await link(temp, materialPath(root, path, true)); break; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; path = `${directory}/${basename(name, extname(name))} (${i})${extname(name)}`; } }
+      const occupied = new Set(p.db.prepare('SELECT path FROM assets WHERE path LIKE ?').all(`${directory}/%`).map(row => pathKey(String(row.path))));
+      const ext = extname(name), stem = basename(name, ext);
+      let path: string;
+      for (let i = 0;; i++) {
+        path = `${directory}/${i ? `${stem} (${i})${ext}` : name}`;
+        if (occupied.has(pathKey(path))) continue;
+        try { await link(temp, materialPath(root, path, true)); break; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      }
       await unlink(temp);
       const actual = materialPath(root, path, true), info = await stat(actual);
       if (this.projects.context(projectId) !== p) throw new Error('Project closed before registration');

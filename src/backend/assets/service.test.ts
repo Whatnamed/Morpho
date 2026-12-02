@@ -28,6 +28,33 @@ it('does not commit a late asset after close during asynchronous preparation',as
  const preparing=assets.request({type:'import',projectId:id,path:input});await projects.request({type:'close',projectId:id});expect(await preparing).toMatchObject({ok:false});
  const db=new DatabaseSync(join(path,'.morpho/project.sqlite'));try{expect(db.prepare('SELECT count(*) n FROM assets').get()!.n).toBe(0);}finally{db.close();}
 });
+it('reimports a missing historical name without overwriting its reference or the next file on disk', async () => {
+  const input = join(root, 'input.md');
+  await writeFile(input, '# Historical bytes');
+  const before = await assets.publish(id, input, 'Ébauche.md', 'sources');
+  const objectId = randomUUID(), revisionId = randomUUID();
+  expect(await projects.request({ type: 'command', projectId: id, command: { type: 'batch', actions: [{
+    type: 'create', kind: 'document', objectId, revisionId, content: { version: 1, title: 'Historical reference', text: '' },
+    assets: [{ assetId: before.asset.id, role: 'original' }], inputs: []
+  }] } })).toMatchObject({ ok: true });
+  await rm(join(path, before.asset.path));
+  const name = process.platform === 'win32' ? 'éBAUCHE.md' : 'Ébauche.md';
+  const occupied = join(path, `sources/${name.slice(0, -3)} (1).md`);
+  await writeFile(occupied, 'Unrelated file');
+  await writeFile(input, '# New bytes');
+  const after = await assets.publish(id, input, name, 'sources');
+  expect(after.asset.id).not.toBe(before.asset.id);
+  expect(after.asset.path).toBe(`sources/${name.slice(0, -3)} (2).md`);
+  expect(await readFile(join(path, after.asset.path), 'utf8')).toBe('# New bytes');
+  expect(await readFile(occupied, 'utf8')).toBe('Unrelated file');
+  await expect(readFile(join(path, before.asset.path))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await projects.request({ type: 'revision', projectId: id, revisionId })).toMatchObject({
+    ok: true, value: { revision: { assets: [{ assetId: before.asset.id }] } }
+  });
+  const project = projects.context(id);
+  expect(project.db.prepare('SELECT path FROM assets WHERE id=?').get(before.asset.id)?.path).toBe(before.asset.path);
+  expect(project.info.saveError).toBeNull();
+});
 it('rolls back metadata and assets together when SQLite COMMIT fails',async()=>{
  const input=join(root,'input.md');await writeFile(input,'# Actual bytes');const p=projects.context(id);
  p.db.exec("CREATE TABLE delayed (id TEXT REFERENCES assets(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER fail_commit AFTER INSERT ON assets BEGIN INSERT INTO delayed VALUES ('missing'); END");
