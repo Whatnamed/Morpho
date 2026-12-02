@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, readdir, unlink, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,7 +13,7 @@ import { ModelService } from '../models/service';
 import { ImageService } from './service';
 import { imageFixture } from '../../../tests/image-fixture';
 import { canary, httpProxy } from '../../../tests/model-fixtures';
-import { ImageRequest, type ImageParameters } from '../../shared/images';
+import { ImageRequest, type ImageEvent, type ImageParameters } from '../../shared/images';
 import type { CanvasPoint } from '../../shared/projects';
 
 let root: string,
@@ -40,9 +41,9 @@ const direct = (count = 1, operationId: string = randomUUID(), instanceId?: stri
 const results = async (n: number) =>
   expect.poll(() => rows('image_results').length, { timeout: 8000, interval: 25 }).toBe(n);
 const recover = (id: string) => request({ type: 'recover', projectId, attemptId: id });
-function wire() {
+function wire(emit: (event: ImageEvent) => void = () => {}) {
   assets = new AssetService(projects);
-  images = new ImageService(projects, assets, models, () => {}, fixture.origin, 30);
+  images = new ImageService(projects, assets, models, emit, fixture.origin, 30);
 }
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'morpho-paid-test-'));
@@ -339,6 +340,42 @@ it('V03/V05 rejects incompatible references before paying and retries only the f
   await results(2);
   expect(fixture.posts).toHaveLength(3);
 });
+it('F01/F02 ends observation at 120 running receipts and recovers the same attempt once', async () => {
+  let notified: ImageEvent | undefined;
+  wire((event) => {
+    if (rows('image_attempts')[0]?.error) notified = event;
+  });
+  const operationId = randomUUID();
+  fixture.setNext('running');
+  await direct(1, operationId);
+  await expect.poll(() => fixture.queries.length).toBeGreaterThan(0);
+  const original = rows('image_attempts')[0], taskId = String(original.taskId), id = String(original.id);
+  const stopped = '本轮查询已结束，服务商最后报告仍在生成。';
+  const list = () => request({ type: 'list', projectId });
+  await expect.poll(list, { timeout: 10000 }).toMatchObject({ cards: [{ id: operationId, status: 'approved', slots: [{
+    id: original.slotId, cancelled: false, attempts: [{ id, remote: 'submitted', saved: false, error: stopped }]
+  }] }] });
+  expect(notified).toEqual({ projectId, operationId });
+  expect(rows('image_attempts')).toEqual([{ ...original, error: stopped }]);
+  expect(rows('image_results')).toHaveLength(0);
+  await expect(request({ type: 'regenerate', projectId, attemptId: id })).rejects.toThrow('请先查询或恢复原结果');
+
+  fixture.outcomes.set(taskId, 'succeeded');
+  await delay(100);
+  expect(fixture.queries).toEqual(Array(120).fill(taskId));
+  expect(fixture.posts).toHaveLength(1);
+  await Promise.all([recover(id), recover(id)]);
+  await results(1);
+  await recover(id);
+  expect(await list()).toMatchObject({ cards: [{ id: operationId, slots: [{ id: original.slotId, attempts: [{
+    id, remote: 'succeeded', saved: true, error: null, assetId: original.assetId, objectId: original.objectId
+  }] }] }] });
+  expect(rows('image_attempts')).toHaveLength(1);
+  expect(rows('image_results')).toMatchObject([{ attemptId: id, assetId: original.assetId, objectId: original.objectId, revisionId: original.revisionId }]);
+  expect(fixture.queries.slice(120)).toEqual([taskId]);
+  expect(fixture.posts).toHaveLength(1);
+  expect(fixture.downloads).toHaveLength(1);
+}, 15000);
 it('V07 restores a known ID in its registered background project, checks credential identity and never pays on reopen', async () => {
   fixture.setNext('running');
   await direct();
@@ -347,6 +384,7 @@ it('V07 restores a known ID in its registered background project, checks credent
   await request({ type: 'cancel', projectId, operationId: String(rows('image_operations')[0].id) });
   expect(rows('image_attempts')[0].remote).toBe('submitted');
   await images.pause(p());
+  expect(rows('image_attempts')[0]).toMatchObject({ remote: 'submitted', error: null });
   await projects.shutdown();
   const n = fixture.queries.length;
   key = 'changed-account';

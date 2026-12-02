@@ -42,7 +42,9 @@ function capability(input: HostCapability): Promise<HostCapabilityResult> {
 const traces = new DebugTraces(projects.dataDirectory, () => preferences.readGlobal().debugTraces);
 const models = new ModelService(new ModelConfigService(projects.dataDirectory), capability,
   value => send({ type: 'diagnostic', value }), undefined, { traces });
-const images=new ImageService(projects,assets,models,value=>send({type:'imageEvent',value}),process.env.MORPHO_DATA_DIRECTORY ? process.env.MORPHO_TEST_IMAGE_ORIGIN : undefined);
+const imageFixtureOrigin = process.env.MORPHO_DATA_DIRECTORY ? process.env.MORPHO_TEST_IMAGE_ORIGIN : undefined;
+const images = new ImageService(projects, assets, models, value => send({ type: 'imageEvent', value }),
+  imageFixtureOrigin, imageFixtureOrigin ? 30 : undefined);
 const agent = new AgentRuntime(projects, assets, models, value => send({ type: 'sessionEvent', value }), {
   images,preferences,
   memory,

@@ -1,4 +1,4 @@
-import { expect, type ElectronApplication, type Page } from '@playwright/test';
+import { expect, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -82,6 +82,17 @@ export async function imageDesktop(
     await page.reload();
     await page.getByRole('button', { name: 'Image Studio', exact: true }).click();
     const canvas = page.getByTestId('canvas-host');
+    const stopped = '本轮查询已结束，服务商最后报告仍在生成。';
+    const recoverAfterObservation = async (slot: Locator, postIndex: number) => {
+      await expect(slot).toContainText(stopped, { timeout: 15000 });
+      await expect(slot).not.toContainText(/生成失败|已取消/);
+      await expect(slot.getByRole('button', { name: /重新生成/ })).toHaveCount(0);
+      const taskId = [...fixture.outcomes.keys()][postIndex];
+      expect(fixture.queries.filter(id => id === taskId)).toHaveLength(120);
+      fixture.outcomes.set(taskId, 'succeeded');
+      await slot.getByRole('button', { name: '继续查询原任务' }).click();
+      return taskId;
+    };
     const state = async () => {
       const result = await page.evaluate(id => window.morpho.project({ type: 'canvas', projectId: id }), projectId);
       if (!result.ok || !result.value.canvas) throw new Error('Canvas projection unavailable');
@@ -103,14 +114,19 @@ export async function imageDesktop(
     await page.getByRole('button', { name: '选择 (V)', exact: true }).click();
     const { transform, point } = await workLocation();
     expect(transform).not.toBe(beforePan.transform);
+    fixture.setNext('running');
     await page.getByRole('button', { name: '文字生图', exact: true }).click();
     await page.getByLabel('生成指令').fill('生成一把蓝色水壶');
     await page.getByRole('button', { name: '生成', exact: true }).click();
+    const quickTask = await recoverAfterObservation(canvas.locator('.m-image-placeholder'), 0);
     await expect(page.getByTestId('canvas-node')).toHaveCount(1);
+    expect(fixture.posts).toHaveLength(1);
+    expect(fixture.queries.filter(id => id === quickTask)).toHaveLength(121);
     const original = (await state()).nodes[0];
     expect(original.geometry).toMatchObject({ x: point.x - 120, y: point.y - 120 });
     expect((await workLocation()).transform).toBe(transform);
     await page.getByTestId('canvas-node').click();
+    fixture.setNext('succeeded');
     await page.getByRole('button', { name: '生图', exact: true }).click();
     await page.getByLabel('生成指令').fill('将水壶改为银色');
     await page.getByRole('button', { name: '生成', exact: true }).click();
@@ -130,13 +146,18 @@ export async function imageDesktop(
     await expect(card).toContainText('绿色外壳');
     expect(fixture.posts).toHaveLength(2);
     const store = new DatabaseSync(join(result.value.project!.path, '.morpho', 'project.sqlite'));
+    fixture.setNext('running');
     try {
       store.exec(
         "CREATE TRIGGER pm08_fixture BEFORE INSERT ON image_results BEGIN SELECT RAISE(FAIL,'fixture storage failure'); END"
       );
       await card.getByRole('button', { name: '生成', exact: true }).click();
+      const agentTask = await recoverAfterObservation(card, 2);
       await expect(page.getByTestId('save-failure')).toContainText('图像保存失败');
+      await expect(card).toContainText('生成成功，等待保存');
+      await expect(card).not.toContainText(stopped);
       expect(store.prepare('SELECT count(*) n FROM image_results').get()?.n).toBe(2);
+      expect(fixture.queries.filter(id => id === agentTask)).toHaveLength(121);
       store.exec('DROP TRIGGER pm08_fixture');
       await card.getByRole('button', { name: '查询 / 恢复保存' }).click();
     } finally {

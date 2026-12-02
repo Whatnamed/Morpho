@@ -23,6 +23,7 @@ type Project = ReturnType<ProjectService['context']>;
 type Op = ReturnType<typeof operation>;
 const unresolved = '任务状态待确认。GrsAI 的最终结果仅保留两小时，重新生成可能重复扣费。';
 const saveError = '图像保存失败。请重试保存或导出抢救副本。';
+const maxQueries = 120;
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 export class ImageService {
   private provider: GrsProvider;
@@ -405,13 +406,18 @@ export class ImageService {
           message = '请恢复原服务商、模型与凭证后查询。';
           throw new Error();
         }
-        for (let i = 0; i < 120; i++) {
+        for (let query = 1; query <= maxQueries; query++) {
           signal.throwIfAborted();
           const receipt = await this.provider.request(c, signal, { id: a.taskId! });
           if (a.remote === 'succeeded' && receipt.remote !== 'succeeded') throw new Error();
+          const running = receipt.remote === 'submitted';
+          if (running && query === maxQueries) {
+            signal.throwIfAborted();
+            receipt.error = '本轮查询已结束，服务商最后报告仍在生成。';
+          }
           this.receipt(p, id, receipt);
           this.notify(p, op.id);
-          if (receipt.remote !== 'submitted') break;
+          if (!running || query === maxQueries) break;
           await delay(this.pollMs, undefined, { signal });
         }
         a = attempt(p.db, id);

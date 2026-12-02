@@ -177,10 +177,10 @@ export function QuickImage({
 }
 const states = {
   intent: '提交中',
-  submitted: '已提交，等待结果',
+  submitted: '已提交',
   unknown: '状态待确认',
   failed: '生成失败',
-  succeeded: '等待保存'
+  succeeded: '生成成功，等待保存'
 };
 function useImageAction() {
   const [busy, setBusy] = useState(false),
@@ -240,7 +240,7 @@ export function SlotActions({
             {a.error && <small>{a.error}</small>}
             {!a.saved && a.remote !== 'failed' && (
               <button disabled={busy} onClick={() => void act({ type: 'recover', projectId, attemptId: a.id })}>
-                查询 / 恢复保存
+                {a.remote === 'submitted' ? '继续查询原任务' : '查询 / 恢复保存'}
               </button>
             )}
             {i === s.attempts.length - 1 && ['failed', 'unknown'].includes(a.remote) && (
