@@ -67,14 +67,18 @@ npm.cmd run dev
 
 ## M0-Fix-03 验证
 
-状态为 validating，等待网页端复审。验证使用隔离项目、合成凭证与回环服务。真实付费文本与图像请求均为零。
+2026-12-02 通过网页端最终复审（accepted），F01～F04 全部通过。纯文档收尾复用最终验收实现的质量门禁和 Electron 结果。验证使用隔离项目、合成凭证与回环服务，真实付费文本与图像请求均为零。[最终验收实现 `eb87443`](https://github.com/Whatnamed/Morpho/commit/eb87443ce9413b08ed0f70e6b766216a180a6fad)
 
 | 验收 | 验证入口与证据 |
 | --- | --- |
 | F01 | 基线用例在第 120 次 `running` 后仍读到空说明。修复后 `images/service.test.ts` 核对 `list`、项目及操作事件、原账本身份和恰好 120 次同 ID 的 GET。真实 Electron 的画布占位卡和 AI 会话任务卡均显示已提交、查询结束及最后远端状态。两处均未出现重新生成按钮。 |
 | F02 | 夹具将同一 task ID 切为 `succeeded`，点击 `继续查询原任务` 后各发一次原 ID 的 GET。Service 并发及重复恢复保持原 attempt、对象、资产和修订，仅下载并登记一次，清除旧说明，新增 POST 为零。 |
 | F03 | ImageService 与 Runtime 回归覆盖正常生成、查询异常、服务商确认失败、关闭重开、迟到结果及保存失败。Agent Lab 的 6 个 scripted 场景通过，含 `payment-recovery`、`slot-retry`、`save-failure`。Electron 使用真实 SQLite trigger 验证生成成功待保存、重试恢复与重开后的结果。 |
-| F04 | 本地通过 lint、typecheck、Vitest 127 项、开发态 Electron 1 项、生产构建及 `git diff --check`。首次并行 Vitest 有一个既有 Runtime 用例超时，按 CI 串行方式复跑后全部通过。远端构建态与打包态 Electron 见 [任务分支 Windows Quality CI](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fm0-fix-03-image-observation)。 |
+| F04 | 本地通过 lint、typecheck、Vitest 127 项、开发态 Electron 1 项、生产构建及 `git diff --check`。首次并行 Vitest 有一个既有 Runtime 用例超时，按 CI 串行方式复跑后全部通过。最终验收 SHA 的 Windows Quality CI 首次运行全部成功，构建态与打包态 Electron 各通过 14 项。[Windows Quality CI 46892842433](https://github.com/Whatnamed/Morpho/actions/runs/46892842433/attempts/1) |
+
+## M0 工程整改批次集成验收
+
+2026-12-02，负责人确认 M0 工程整改批次的集成验收通过，Fix-01～03 全部收尾。集成基线 `eb87443` 的 Windows Quality CI 覆盖本地保存、关闭退出与资产路径、会话压缩与项目记忆预算，以及图像任务观察结束与原任务恢复。原 M0 验收与 I0、I1 里程碑仍有效。后续事项按 [Program Map 的 V1 任务](program-map.md#v1可用于真实工业设计项目的工作台)实施。[集成验证 CI](https://github.com/Whatnamed/Morpho/actions/runs/46892842433/attempts/1)
 
 ## 旧 Web 保留与隔离（V01）
 
@@ -84,7 +88,7 @@ GitHub 历史部署记录为 Production `8170341193`、Preview `8170329449`，�
 
 此次未修改 Vercel、域名、Supabase、环境变量或线上数据；仓库 CI 只有质量与宿主测试，没有部署 hook。生产配置隔离结论来自负责人的确认，不将历史自动部署记录当作当前仍连接的证据。合入 main 前仍按任务边界确认隔离成立。
 
-2026-12-02，PM-08、PM-09、M0-Fix-01 和 M0-Fix-02 收尾均核对 GitHub Production / Preview 最新部署仍是上述历史记录，待合入的仓库树仅有 Windows Quality 工作流。此前 Vercel 只读项目查询返回 404，Git 断连状态沿用负责人确认。
+2026-12-02，PM-08、PM-09 和 M0-Fix-01～03 收尾均核对 GitHub Production / Preview 最新部署仍是上述历史记录，待合入的仓库树仅有 Windows Quality 工作流。此前 Vercel 只读项目查询返回 404，Git 断连状态沿用负责人确认。
 
 ## PM-01 验证证据
 

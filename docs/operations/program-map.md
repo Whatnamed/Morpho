@@ -135,10 +135,12 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **当前状态**：2026-12-02 通过网页端最终复审，F01～F05 全部通过。整改解除历史图像提案对会话压缩的阻塞，按最终模型输入估算裁剪长记忆，为 `memory_read` 增加版本与范围补读。
 - **验收证据**：[最终实现 `305450b`](https://github.com/Whatnamed/Morpho/commit/305450ba1824703a44295ee5ccaeded26c5cd930) · [Windows Quality CI 46886395953 第 2 次运行](https://github.com/Whatnamed/Morpho/actions/runs/46886395953/attempts/2) · [F01～F05 逐项验证](runbook.md#m0-fix-02-验证)
 
-### M0-Fix-03｜图像任务观察结束与原任务恢复 — validating
+### M0-Fix-03｜图像任务观察结束与原任务恢复 — accepted
 
-- **当前状态**：轮询到上限时保留已提交回执，并提示本轮查询已结束及服务商最后报告。画布和 AI 会话可继续查询原任务。等待网页端复审。
-- **验证证据**：[F01～F04 逐项验证](runbook.md#m0-fix-03-验证)
+- **当前状态**：2026-12-02 通过网页端最终复审，F01～F04 全部通过。轮询到上限时保留已提交回执，显示本轮查询已结束及服务商最后报告。画布和 AI 会话可继续查询原任务。
+- **验收证据**：[最终实现 `eb87443`](https://github.com/Whatnamed/Morpho/commit/eb87443ce9413b08ed0f70e6b766216a180a6fad) · [Windows Quality CI 46892842433](https://github.com/Whatnamed/Morpho/actions/runs/46892842433/attempts/1) · [F01～F04 逐项验证](runbook.md#m0-fix-03-验证)
+
+**M0 工程整改批次已完成**。Fix-01～03 均已 accepted，负责人确认批次集成验收通过。后续事项按 V1 对应任务实施。[集成验收记录](runbook.md#m0-工程整改批次集成验收)
 
 ## V1：可用于真实工业设计项目的工作台
 
