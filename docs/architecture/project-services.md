@@ -7,14 +7,15 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 - `src/backend/projects/service.ts`：纯 Node `ProjectService(dataDirectory?)`，默认 `~/.morpho`；`request(ProjectRequest): Promise<ProjectResult>` 串行执行（PM-03 耗时资料请求使用独立通道），`subscribe` 返回 unsubscribe，`shutdown` 关闭全部连接。
 - `src/shared/projects.ts`：Zod 合同及同名 TS 类型。结果为 `{ok:true,value}` 或 `{ok:false,error}`，错误码有 `conflict / invalid / closed / corrupt / newer-schema / storage / identity / not-project`。
 - 请求支持 `list/create/open/initialize/relocate/close/workspace/revision/command/discardFailedCommand/rescue/rescueRaw`。创建输入为 parent/name；open 支持目录或入口文件，从目录索引打开必须携带 expectedId，直接选择目录可省略。`resolveEntry(path)` 可供 PM-10 系统打开适配。入口只标明格式，DB 决定身份。
-- list 返回实际 opened 和 catalog，缺失记录保留。relocate 必须匹配已登记 projectId；realpath（Windows 忽略大小写）复用相同目录连接，同 ID 的另一目录拒绝激活。名称来自 DB，不据此移动根目录。
+- list 返回前台 opened 和 catalog；仅为原图像任务恢复打开的后台连接，在用户打开项目前不显示为标签。服务关闭先停止本地观察并核对未保存的回执与图片。
+- 目录保留暂时不可用的登记记录。relocate 必须匹配已登记 projectId；realpath（Windows 忽略大小写）复用相同目录连接，同 ID 的另一目录拒绝激活。名称来自 DB，不据此移动根目录。
 - 每项目唯一写连接在 utilityProcess，Main 不导入 SQLite。关闭执行 `wal_checkpoint(TRUNCATE)`，busy 时保留打开状态并返回错误。退出等待全部关闭，超时沿用 PM-01 有界终止。
 - `MORPHO_DATA_DIRECTORY` 是宿主侧隔离目录覆盖；测试不使用真实用户索引，Renderer 无法更改。
 - 内部路径通过 `storage/project-paths.ts` 核对 realpath；数据库、SQLite sidecar、入口文件及原始抢救源不得经 junction/symlink 越出已授权项目根目录。已打开项目再次访问也检查内部路径；合法的项目内链接与根目录别名仍可使用。
 
 ## Schema 与迁移
 
-当前版本 `PRAGMA user_version=5`；PM-02 accepted 基线为 1，PM-03 accepted 基线为 2，PM-04 accepted 基线为 3，PM-06 accepted 基线为 4，PM-07 accepted 基线为 5，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前版本 `PRAGMA user_version=6`（PM-08 增量图像账本）；PM-02 accepted 基线为 1，PM-03 accepted 基线为 2，PM-04 accepted 基线为 3，PM-06 accepted 基线为 4，PM-07 accepted 基线为 5，`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |
@@ -56,7 +57,7 @@ kind 为 `image/document/topic/link/deliverable`。当前 Content 为 `{version:
 - `{type:'saveViewState',projectId,viewState}` 低频写入 `view_settings`，不推进对象/摆放 `rowVersion`，不进入撤销栈，不广播内容变更事件。
 - 后续复用边界：
   - **PM-06（Runtime）**：通过同一 `command` 提交画布变更、借助 `onProjectChange` 驱动工作台刷新，直接消费 `ExplicitAiRef`（显式带入的 `objectId/revisionId/isFixedRevision/assetId/fileId`），经后端核验后冻结。
-  - **PM-08（ImageService）**：复用 `AssetService.publish(..., 'generated')` 与同一 `create/place` batch 落点及 `placement.ts` 几何辅助，不另建图片存储。
+  - **PM-08（ImageService）**：由 `AssetService.publishResult` 发布到 attempt 预分配的路径。资产、对象、可选摆放和物化记录在同一 Workspace 事务内提交。
   - **PM-10/11**：扩展现有 `main.tsx` 应用壳、`home.tsx`、`workbench.tsx`、`canvas/CanvasView.tsx` 与 `canvas/nodes.tsx`，沿用 `instanceId` 节点身份、视口持久化及焦点作用域规则。
 
 冲突返回 `error={code:'conflict',message,baseline,current}`，current 为冲突时实体；整笔事务回滚，不是部分成功。对象与布局分别 OCC，无关对象互不冲突。成功返回 change 及适用的 undoToken；COMMIT 后发送 Change，仅含 projectId、受影响 objects/instances 的 id/rowVersion 和 assets ID，消费者按需查询。
@@ -71,7 +72,7 @@ Asset 为 `{id,path,ownership,mime,bytes,sha256}`；ownership 为 `user_file/mor
 
 修订 assets 为 `[{assetId,role}]`，inputs 为 `[{revisionId,purpose,intent}]`，intent 支持 `directed_edit/variation/derived_from/cropped_from/sourced_from`。引用须已存在或在 batch 前序 action 建立。普通 copy 共享不可变字节，副本编辑单独追加修订。
 
-文件导入、扫描、冻结、真实读取和协议现由 [PM-03 资产服务](asset-services.md) 实现，已通过网页端最终复审（accepted）。PM-06/07 已接入真实 Session、Memory 与 Skill；ImageOperation 由 PM-08 接入。
+文件导入、扫描、冻结、真实读取和协议现由 [PM-03 资产服务](asset-services.md) 实现，已通过网页端最终复审（accepted）。PM-06/07 已接入真实 Session、Memory 与 Skill；PM-08 已接入独立图像账本和结果恢复。
 
 ## IPC、失败与抢救
 

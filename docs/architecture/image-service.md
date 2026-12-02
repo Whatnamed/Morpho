@@ -1,6 +1,6 @@
 # 统一 ImageService
 
-> 已确认的桌面端目标架构，尚未实施。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)；探针结论仅适用于原验证环境。
+> PM-08 已实施画布快速生图、Pi 确认、GrsAI 异步执行、逐槽物化与恢复，等待网页端复审。编辑器、矩阵、样品盘与交付入口按各自阶段实施。[真实端点与恢复验证](../operations/pm-08-image-validation.md)。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)；探针结论仅适用于原验证环境。
 
 ## 视觉生成、编辑与防重扣费
 
@@ -61,6 +61,14 @@ sequenceDiagram
 - **远端状态与本地落盘分离**：严格区分 Provider 执行结果与本地落盘成功——远端已成功但本地写盘失败时，绝不把槽位改回失败后重新扣费生图，而是保留已收到字节或原结果下载地址供重试/抢救导出。
 - **确定性结果路径与去重**：attempt 预先分配 `resultAssetId` 对应 `generated/` 或交付成品 `deliverables/` 的唯一落盘路径，并用 `(attemptId, resultIndex)` 唯一约束防止重复轮询创建两份对象；文件已发布但 DB 提交中断时，重启可按该路径找回已下载文件直接完成入库，**绝不二次调用付费接口**。
 - **副本与备份防二次扣费**：无论是「复制项目」还是从备份恢复创建的新项目，均须中和活动 Run 并将原项目未决的外部 `ImageAttempt` 降为仅保留历史的静态记录，**绝不在副本打开时自动续跑、自动轮询或重发原项目的付费任务**。
+
+## PM-08 桌面运行边界
+
+`src/backend/images/service.ts` 与 ProjectService、ModelService、AssetService 共用 utilityProcess。Schema 6 在原项目中登记计划、冻结资产的外键引用、逐槽 attempts 和结果关联。提交使用授权时选定的端点、模型和凭证身份；已知服务商 ID、下载地址与本地发布状态分别保存。
+
+`AssetService.publishResult` 把完整文件同步到项目临时目录，再以硬链接发布到预分配路径。恢复时核验暂存文件身份与 SHA-256。Workspace 在同一事务内登记资产、修订、可选摆放和结果关联。撤销生成图的摆放后，批次中仍可找到原对象。持久化失败时未保存回执和可用字节进入项目抢救导出。
+
+已提交任务随原项目恢复。应用启动从登记目录筛选未决任务，后台连接由前台打开时复用。关闭项目或退出先停止本地观察；重开只查询已有 ID，未提交的槽位由用户显式继续。具体样图、回执和验证入口见 [PM-08 记录](../operations/pm-08-image-validation.md)。
 
 ## 实施验证
 

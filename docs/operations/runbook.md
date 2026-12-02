@@ -259,4 +259,12 @@ PM-06 已通过网页端最终复审（accepted）及 V01–V13 离线验收。�
 | V12 | 真实 SQLite trigger 注入 `memory_revisions` 与 `project_settings` 写失败，验证 fatal-stop 阻断同批 `create_topic`、导出 `memory.json`/`sessions.json`/`uncommitted.json`（含 `draft`/`chatDraft`/`memoryDraft`），并通过生产 `discardFailure` / `save` / `setProjectInstructions` 逐项解除对应故障后继续运行及正常关闭；PM-06 回归全保留。 |
 | V13 | 本地及 [Windows Quality CI 46655938188](https://github.com/Whatnamed/Morpho/actions/runs/46655938188) 通过 `npm ci`、`lint`、`typecheck`、91 项 Vitest（含网页端复审 5 项定点修复回归：保存失败真实恢复、可变 PDF 页图 SHA-256 历史保真、Skill 根目录 junction 授权、HTTP 2xx 实际送达与请求级图像总字节预算）、dev E2E 1 项、`build`、built E2E 12 项、`package`、packaged E2E 12 项及 `git diff --check`。 |
 
-既有边界与剩余限制：未实施 PM-08 统一 ImageService 与真实付费生图/Tier 2 提交、PM-09 Agent Lab 抓包入口、PM-13–17 完整阅读器/全文搜索/完整设置与 Skill 管理页，**I1 尚未达成**；本轮未调用真实外部推理端点，真实工业设计产出效果及真实端点 Prompt Cache 命中/缓存表现留待 PM-09/23 实测验证。
+PM-07 验收时的边界：当时未实施 PM-08 统一 ImageService 与真实付费生图/Tier 2 提交、PM-09 Agent Lab 抓包入口、PM-13–17 完整阅读器/全文搜索/完整设置与 Skill 管理页，**I1 尚未达成**；本轮未调用真实外部推理端点，真实工业设计产出效果及真实端点 Prompt Cache 命中/缓存表现留待 PM-09/23 实测验证。
+
+## PM-08 快速生成与恢复
+
+在模型设置中配置 GrsAI、录入凭证，选择图像模型与默认参数。画布「文字生图」或单选图片后的「生图」直接授权。会话中的图像计划可以调整模型、比例、分辨率和张数，点击生成后逐张执行。3 张以上可在批次卡中查看并放上画布。
+
+查询或恢复保存沿用已有 attempt。若状态待确认，优先查询原任务；只有明确点击重新生成才创建新 attempt。保存故障通过工作台告警重试或抢救导出。进程重启会核验登记项目与原凭证身份，再查询已知任务。
+
+离线测试、三种 Electron 宿主的入口和四张真实样图见 [PM-08 验证记录](pm-08-image-validation.md)。

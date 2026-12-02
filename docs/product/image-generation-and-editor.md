@@ -1,6 +1,6 @@
 # 图像生成与编辑
 
-> 桌面端目标规格（已确认，尚未实施）。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
+> 桌面端目标规格。PM-08 已接入基础快速生图与异步结果卡，完整编辑器交互留待 PM-18。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
 
 ## 快速生图
 

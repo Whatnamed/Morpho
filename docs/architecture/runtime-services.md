@@ -29,6 +29,7 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 
 `workspaceTools` 固定顺序注册 11 个工具：`list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（链接附未联网说明）、`read_material`（项目内 PDF 页/扫描页图与 Markdown 段落，支持 `assetId/fileId/objectId`，本轮冻结引用优先，普通可变 PDF 页图记录观察时 SHA-256 防源文件变更后冒充历史，文本读取不强制建永久快照，未接入格式如实拒读）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
 
+- **Tier 2 图像提案**：生产工具 `propose_image` 仅持久化计划。Pi 的工具结果和 Run 挂起均已保存后，Renderer 才可授权；回执、轮询与落盘由独立 [ImageService](image-service.md) 负责。按需评阅使用原会话 Pi 内核，结果观察单列展示，不构成记忆授权来源。
 - **Tier 1 记忆授权**：`beforeToolCall` 仅放行 `memory_update`，未知 Tier 1 仍拒；后端核验 `sourceSeq` 为当前项目、当前会话中真实且非 `queued` 的 `role='user'` 消息（含已取用 `steer`），拒绝助手、工具、未取用补充、伪造或跨会话来源。`memory_update` 遇 SQLite 存储故障立即触发 fatal-stop 阻断同批后续副作用，未落盘内容随 `memory.json`、`sessions.json` 与 `uncommitted.json.memoryDraft` 一并抢救。
 - **PM-08 / PM-09 消费面**：
   - `ExplicitAiRef.purpose` / `FrozenInput.purpose`：多图用途标签随输入冻结。

@@ -17,7 +17,7 @@ PM-05 交付全局设置、BYOK、OpenAI-compatible Responses 调用和出站传
 | PM-06 | `ModelAdapter.stream` 为 Pi 提供实时原生事件；与诊断共用下方 Responses 调用、终止校验及出站配置。详见[当前 Runtime 服务](runtime-services.md)。 |
 | PM-06 / PM-07 | `ModelConfigService.read()` 读取有效档案。`ModelAdapter.run(connection, context, options)` 使用冻结的配置、凭证、`AbortSignal` 和 pi-ai `Context`，提供实时文本/思考增量及最终 `AssistantMessage`。 |
 | PM-06 / PM-07 | `convertToLlm(profile, context)` 校验图片输入。在不支持原生工具结果图像的视觉端点上，工具结果留下文本和 call ID，图像作为紧随其后的只读观察消息发送。后端负责从真实资产物化像素。 |
-| PM-08 / PM-16 | 消费对应全局配置及 `OutboundNetwork.withRoute(network, signal, run)`。在回调中发起请求并消费响应体，回调退出后关闭本次出站连接。模型、列表、普通图片下载和搜索请求形态已通过同一传输验证，实际图像与搜索业务客户端在所属任务接入。 |
+| PM-08 / PM-16 | 消费对应全局配置及 `OutboundNetwork.withRoute(network, signal, run)`。在回调中发起请求并消费响应体，回调退出后关闭本次出站连接。模型、列表、普通图片下载和搜索请求形态已通过同一传输验证，PM-08 图像客户端已接入同一网络策略，搜索客户端归 PM-16。 |
 | PM-09 | 复用纯 Node `ModelAdapter` 和 `OutboundNetwork`。系统代理解析及凭证查询由调用宿主注入。 |
 
 Responses 使用 pi-ai 1.6.1 的公开适配器，提供真实 SSE 语义与原有工具调用结构。档案没有声明所选思考档位时提前拒绝。若服务商报告用量，以 `ModelCompletion.usage` 为准，字段缺失时保持未知，包括缓存或推理计数。pi-ai 消息里的标准化默认值不用于对外报告。本任务没有估算计费。当前只对接 Responses 的隐式缓存路径。
