@@ -130,10 +130,10 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **当前状态**：2026-12-02 通过网页端最终复审，F01～F05 全部通过。整改覆盖本地关闭与退出、目录故障、后台图像抢救定位及同名重导。
 - **验收证据**：[最终实现 `8f36191`](https://github.com/Whatnamed/Morpho/commit/8f3619179f0b50426f144be711de0604d883c71b) · [Windows Quality CI 46880777614](https://github.com/Whatnamed/Morpho/actions/runs/46880777614) · [F01～F05 逐项验证](runbook.md#m0-fix-01-验证)
 
-### M0-Fix-02｜会话压缩与项目记忆预算定点整改 — validating
+### M0-Fix-02｜会话压缩与项目记忆预算定点整改 — accepted
 
-- **实施范围**：解除历史图像提案对会话压缩的阻塞，按最终模型输入估算裁剪长记忆，为 `memory_read` 增加版本与范围补读。
-- **验收证据**：任务分支 `codex/m0-fix-02-agent-continuity`，等待网页端复审。[F01～F05 逐项验证](runbook.md#m0-fix-02-验证)
+- **当前状态**：2026-12-02 通过网页端最终复审，F01～F05 全部通过。整改解除历史图像提案对会话压缩的阻塞，按最终模型输入估算裁剪长记忆，为 `memory_read` 增加版本与范围补读。
+- **验收证据**：[最终实现 `305450b`](https://github.com/Whatnamed/Morpho/commit/305450ba1824703a44295ee5ccaeded26c5cd930) · [Windows Quality CI 46886395953 第 2 次运行](https://github.com/Whatnamed/Morpho/actions/runs/46886395953/attempts/2) · [F01～F05 逐项验证](runbook.md#m0-fix-02-验证)
 
 ## V1：可用于真实工业设计项目的工作台
 

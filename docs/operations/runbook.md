@@ -53,7 +53,7 @@ npm.cmd run dev
 
 ## M0-Fix-02 验证
 
-2026-12-02，任务分支 `codex/m0-fix-02-agent-continuity`，等待网页端复审。测试使用隔离项目、SQLite、合成凭证和本地 Responses／图像回环，真实付费请求为零。
+2026-12-02 通过网页端最终复审（accepted），F01～F05 全部通过。纯文档收尾复用最终实现的质量门禁与 Electron 验收结果。测试使用隔离项目、SQLite、合成凭证和本地 Responses／图像回环，真实付费请求为零。[最终验收实现 `305450b`](https://github.com/Whatnamed/Morpho/commit/305450ba1824703a44295ee5ccaeded26c5cd930)
 
 | 验收 | 验证入口与证据 |
 | --- | --- |
@@ -61,7 +61,9 @@ npm.cmd run dev
 | F02 | `pm07.test.ts` 使用 12,000 context / 1,024 输出预留和约 40,000 字符，验证中文、ASCII、混合字符实际出站，预算最多 10,976。短历史连续对话无辅助摘要；紧预算下正文省略，完整用户输入和冻结材料仍送达。`inspect` 无网络、Run 或送达写入。 |
 | F03 | 同一回环下一次请求捕获 `memory_read` 后段原文、版本和范围，动态尾部为工具结果缩小前缀。覆盖短文无参数、长文默认分页、Unicode 边界、旧版重读、历史折叠保留范围及原文不变。 |
 | F04 | Runtime、Context／Memory、ImageService、Lab 回归通过，覆盖摘要失败后 checkpoint 不动、历史视觉与引用、真实用户来源与 OCC、付费批准与恢复、实际送达、trace 脱敏和 `inspect`。 |
-| F05 | 本地 lint、typecheck、Vitest 126 项、开发态 Electron 1 项、生产构建及 `git diff --check` 通过。Windows 工作流包含构建、打包及 built/packaged Electron。[任务分支 Windows Quality CI](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fm0-fix-02-agent-continuity) |
+| F05 | 本地 lint、typecheck、Vitest 126 项、开发态 Electron 1 项、生产构建及 `git diff --check` 通过。最终验收 SHA 的 Windows Quality CI 第 2 次运行全部成功，含构建、打包及 built/packaged Electron。[Windows Quality CI 46886395953 第 2 次运行](https://github.com/Whatnamed/Morpho/actions/runs/46886395953/attempts/2) |
+
+首轮 CI 的 packaged Electron 中，PM-05 模型保存用例在等待 `编辑 offline-responses` 按钮时超时，确切原因未确定。同一 SHA 第 2 次运行全部通过。[首轮 CI](https://github.com/Whatnamed/Morpho/actions/runs/46886395953/attempts/1)
 
 ## 旧 Web 保留与隔离（V01）
 
@@ -71,7 +73,7 @@ GitHub 历史部署记录为 Production `8170341193`、Preview `8170329449`，�
 
 此次未修改 Vercel、域名、Supabase、环境变量或线上数据；仓库 CI 只有质量与宿主测试，没有部署 hook。生产配置隔离结论来自负责人的确认，不将历史自动部署记录当作当前仍连接的证据。合入 main 前仍按任务边界确认隔离成立。
 
-2026-12-02，PM-08、PM-09 和 M0-Fix-01 收尾均核对 GitHub Production / Preview 最新部署仍是上述历史记录，仓库工作流仍仅有 Windows Quality。Vercel 只读项目查询返回 404，Git 断连状态沿用负责人确认。
+2026-12-02，PM-08、PM-09、M0-Fix-01 和 M0-Fix-02 收尾均核对 GitHub Production / Preview 最新部署仍是上述历史记录，待合入的仓库树仅有 Windows Quality 工作流。此前 Vercel 只读项目查询返回 404，Git 断连状态沿用负责人确认。
 
 ## PM-01 验证证据
 
