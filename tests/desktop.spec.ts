@@ -1,3 +1,5 @@
+import { imageFixture } from './image-fixture';
+import { imageDesktop } from './image-desktop';
 import { test, expect, _electron as electron, chromium, type ElectronApplication, type Page } from '@playwright/test';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm, writeFile, readFile, mkdir, rename, symlink, readdir } from 'node:fs/promises';
@@ -108,11 +110,13 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
   const profile = await mkdtemp(join(tmpdir(), 'morpho-e2e-'));
   const packaged = testInfo.project.name === 'packaged';
   const dev = testInfo.project.name === 'dev';
+  test.setTimeout(120000);
+  const images=await imageFixture(dev?Number(process.env.MORPHO_DEV_IMAGE_PORT):0);
   const browser = dev ? await chromium.connectOverCDP(process.env.MORPHO_CDP_URL!) : undefined;
   const app = dev ? undefined : await electron.launch({
     ...(packaged ? { executablePath: resolve('dist/win-unpacked/Morpho.exe') } : {}),
     args: [...(packaged ? [] : ['.']), '--compatibility-probe', `--user-data-dir=${profile}`],
-    env: { ...process.env, MORPHO_DATA_DIRECTORY: join(profile, 'catalog'), ELECTRON_RENDERER_URL: dev ? process.env.ELECTRON_RENDERER_URL ?? '' : '' }
+    env: { ...process.env, MORPHO_DATA_DIRECTORY: join(profile, 'catalog'), MORPHO_TEST_IMAGE_ORIGIN:images.origin, ELECTRON_RENDERER_URL: dev ? process.env.ELECTRON_RENDERER_URL ?? '' : '' }
   });
   app?.process().stderr?.on('data', (data) => console.log(String(data)));
   let backendPid: number | undefined;
@@ -154,8 +158,8 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
 
     expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({
       node: 'undefined', process: 'undefined', ipc: 'undefined',
-      keys: ['asset', 'chooseDirectory', 'credential', 'exportMemoryMarkdown', 'getRuntime', 'getState', 'importDroppedFiles', 'importFiles',
-        'memory', 'model', 'mountSkillDirectory', 'onDiagnostic', 'onFlush', 'onMemoryChange', 'onProjectChange', 'onSession', 'onState', 'openExternal', 'pasteClipboard', 'preferences', 'project', 'reconnect', 'session', 'skills']
+      keys: ['asset', 'chooseDirectory', 'credential', 'exportMemoryMarkdown', 'getRuntime', 'getState', 'image', 'importDroppedFiles', 'importFiles',
+        'memory', 'model', 'mountSkillDirectory', 'onDiagnostic', 'onFlush', 'onImage', 'onMemoryChange', 'onProjectChange', 'onSession', 'onState', 'openExternal', 'pasteClipboard', 'preferences', 'project', 'reconnect', 'session', 'skills']
     });
     const privateFile = join(profile, 'private-fixture.txt');
     await writeFile(privateFile, 'must-not-be-readable-from-renderer');
@@ -214,8 +218,10 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
       expect((await page.evaluate(() => window.morpho.getRuntime())).pid).toBe(next.pid);
       await page.screenshot({ path: testInfo.outputPath('desktop.png') });
     }
+    await imageDesktop(page,app,dev?process.env.MORPHO_DEV_TEST_PROFILE!:profile,images);
     if (dev) await page.evaluate(() => window.close());
   } finally {
+    await images.close();
     await app?.close();
     await browser?.close();
     if (backendPid) await expect.poll(() => { try { process.kill(backendPid!, 0); return true; } catch { return false; } }).toBe(false);

@@ -1,0 +1,296 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ImageCard, ImageParameters, ImageRequest } from '../../shared/images';
+import type { ModelSettings } from '../../shared/model-config';
+
+export function useImages(projectId: string, ready: boolean) {
+  const [cards, setCards] = useState<ImageCard[]>([]);
+  const [unsavedApprovals, setUnsaved] = useState<string[]>([]);
+  const [warning, setWarning] = useState<string | null>(null);
+  useEffect(() => {
+    if (!ready) return;
+    let current = true,
+      version = 0;
+    const refresh = async () => {
+      const seq = ++version;
+      try {
+        const result = await window.morpho.image({ type: 'list', projectId });
+        if (current && version === seq && result.kind === 'images') {
+          setUnsaved(result.unsavedApprovals);
+          setCards(result.cards);
+          setWarning(result.saveError);
+        }
+      } catch {
+        /* Backend reconnect reloads the committed cards. */
+      }
+    };
+    void refresh();
+    const off = window.morpho.onImage((event) => {
+      if (event.projectId === projectId) void refresh();
+    });
+    return () => {
+      current = false;
+      off();
+    };
+  }, [projectId, ready]);
+  return { cards, warning, unsavedApprovals };
+}
+type Settings = ModelSettings | null;
+async function perform(request: ImageRequest) {
+  const result = await window.morpho.image(request);
+  if (result.kind === 'imageError') throw new Error(result.message);
+}
+function starting(settings: Settings) {
+  const config = settings?.config,
+    m = config?.models.find((m) => m.id === config.defaults.image);
+  return {
+    profileId: m?.id ?? '',
+    ratio: config?.defaults.ratio ?? (m?.kind === 'image' ? m.ratios[0] : '') ?? '',
+    resolution: config?.defaults.resolution ?? (m?.kind === 'image' ? m.resolutions[0] : '') ?? '',
+    count: 1
+  };
+}
+function Params({
+  settings,
+  value,
+  change
+}: {
+  settings: Settings;
+  value: ImageParameters;
+  change: (v: ImageParameters) => void;
+}) {
+  const models = settings?.config.models.filter((m) => m.kind === 'image') ?? [],
+    profile = models.find((m) => m.id === value.profileId);
+  return (
+    <div className="m-image-params">
+      <label>
+        图像模型
+        <select
+          value={value.profileId}
+          onChange={(e) => {
+            const m = models.find((m) => m.id === e.target.value);
+            if (m)
+              change({
+                ...value,
+                profileId: m.id,
+                ratio: m.ratios.includes(value.ratio) ? value.ratio : (m.ratios[0] ?? ''),
+                resolution: m.resolutions.includes(value.resolution) ? value.resolution : (m.resolutions[0] ?? '')
+              });
+          }}
+        >
+          <option value="">选择模型</option>
+          {models.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name ?? m.modelId}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        比例
+        <select value={value.ratio} onChange={(e) => change({ ...value, ratio: e.target.value })}>
+          {profile?.ratios.map((r) => (
+            <option key={r}>{r}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        分辨率
+        <select value={value.resolution} onChange={(e) => change({ ...value, resolution: e.target.value })}>
+          {profile?.resolutions.map((r) => (
+            <option key={r}>{r}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        张数
+        <input
+          type="number"
+          min={1}
+          max={16}
+          value={value.count}
+          onChange={(e) => change({ ...value, count: Number(e.target.value) })}
+        />
+      </label>
+    </div>
+  );
+}
+export function QuickImage({
+  projectId,
+  instanceId,
+  revisionId,
+  settings,
+  close
+}: {
+  projectId: string;
+  instanceId?: string;
+  revisionId?: string;
+  settings: Settings;
+  close: () => void;
+}) {
+  const [value, change] = useState(() => starting(settings)),
+    [prompt, setPrompt] = useState(''),
+    [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  const [operationId] = useState(() => crypto.randomUUID());
+  return (
+    <form
+      className="m-image-form"
+      aria-label="快速生图"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (busy) return;
+        setBusy(true);
+        setError('');
+        try {
+          await perform({ type: 'direct', projectId, instanceId, revisionId, operationId, prompt, parameters: value });
+          close();
+        } catch (e) {
+          setError(String(e));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <textarea
+        autoFocus
+        aria-label="生成指令"
+        placeholder="描述想生成的图片"
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        required
+      />
+      <details>
+        <summary>生成参数</summary>
+        <Params settings={settings} value={value} change={change} />
+      </details>
+      {!value.profileId && <small>请在模型设置中选择图像模型。</small>}
+      {error && <small role="alert">{error}</small>}
+      <button disabled={busy || !prompt.trim() || !value.profileId}>生成</button>
+      <button type="button" onClick={close}>
+        收起
+      </button>
+    </form>
+  );
+}
+const states = {
+  intent: '提交中',
+  submitted: '已提交，等待结果',
+  unknown: '状态待确认',
+  failed: '生成失败',
+  succeeded: '等待保存'
+};
+function useImageAction() {
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
+  const lock = useRef(false);
+  const act = async (request: ImageRequest) => {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await perform(request);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
+
+  return { act, busy, error };
+}
+export function SlotActions({
+  projectId,
+  card,
+  slot: s
+}: {
+  projectId: string;
+  card: ImageCard;
+  slot: ImageCard['slots'][number];
+}) {
+  const { act, busy, error } = useImageAction();
+  return (
+    <>
+      <div>
+        第 {s.position + 1} 张 {s.cancelled ? '已取消' : ''}
+        {!s.cancelled && !s.attempts.length && (
+          <>
+            {s.error ?? '等待提交'}
+            <button disabled={busy} onClick={() => void act({ type: 'continue', projectId, slotId: s.id })}>
+              继续提交
+            </button>
+            <button onClick={() => void act({ type: 'cancel', projectId, slotId: s.id, operationId: card.id })}>
+              取消此张
+            </button>
+          </>
+        )}
+        {s.attempts.map((a, i) => (
+          <div key={a.id}>
+            {i < s.attempts.length - 1 ? '先前提交 · ' : ''}
+            {a.saved ? '已保存' : states[a.remote]}
+            {a.assetId && (
+              <img alt={'生成结果 ' + (s.position + 1)} src={'morpho-asset://thumb/' + projectId + '/' + a.assetId} />
+            )}
+            {a.error && <small>{a.error}</small>}
+            {!a.saved && a.remote !== 'failed' && (
+              <button disabled={busy} onClick={() => void act({ type: 'recover', projectId, attemptId: a.id })}>
+                查询 / 恢复保存
+              </button>
+            )}
+            {i === s.attempts.length - 1 && ['failed', 'unknown'].includes(a.remote) && (
+              <button disabled={busy} onClick={() => void act({ type: 'regenerate', projectId, attemptId: a.id })}>
+                {a.remote === 'unknown' ? '确认重新生成（可能重复扣费）' : '重新生成此张'}
+              </button>
+            )}
+            {a.saved && (
+              <button onClick={() => void act({ type: 'place', projectId, attemptId: a.id })}>放上画布</button>
+            )}
+          </div>
+        ))}
+      </div>
+      {error && <small role="alert">{error}</small>}
+    </>
+  );
+}
+export function ImageOperationCard({
+  projectId,
+  card,
+  settings
+}: {
+  projectId: string;
+  card: ImageCard;
+  settings: Settings;
+}) {
+  const [value, change] = useState(card.plan.parameters);
+  const { act, busy, error } = useImageAction();
+  return (
+    <article className="m-image-card" aria-label="图像任务">
+      <strong>{card.plan.prompt}</strong>
+      {card.plan.refs.map((r) => (
+        <small key={r.revisionId}>
+          {r.title} · {r.purpose} · {r.revisionId.slice(0, 8)}
+        </small>
+      ))}
+      {card.status === 'pending' && (
+        <>
+          <Params settings={settings} value={value} change={change} />
+          <button
+            disabled={busy}
+            onClick={() => void act({ type: 'approve', projectId, operationId: card.id, parameters: value })}
+          >
+            生成
+          </button>
+          <button disabled={busy} onClick={() => void act({ type: 'cancel', projectId, operationId: card.id })}>
+            取消计划
+          </button>
+        </>
+      )}
+      {card.status === 'cancelled' && <small>已取消</small>}
+      {card.slots.map((slot) => (
+        <SlotActions key={slot.id} projectId={projectId} card={card} slot={slot} />
+      ))}
+      {error && <p role="alert">{error}</p>}
+    </article>
+  );
+}

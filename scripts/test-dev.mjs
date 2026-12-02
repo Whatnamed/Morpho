@@ -11,7 +11,9 @@ socket.listen(0, '127.0.0.1');
 await once(socket, 'listening');
 const port = socket.address().port;
 await new Promise(resolve => socket.close(resolve));
-const dev = spawn(process.execPath, [process.env.npm_execpath, 'run', 'dev', '--', '--remoteDebuggingPort', String(port), '--', '--compatibility-probe', '--user-data-dir=' + profile], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, MORPHO_DATA_DIRECTORY: join(profile, 'catalog') } });
+const imageSocket=createServer();imageSocket.listen(0,'127.0.0.1');await once(imageSocket,'listening');
+const imagePort=imageSocket.address().port;await new Promise(resolve=>imageSocket.close(resolve));
+const dev = spawn(process.execPath, [process.env.npm_execpath, 'run', 'dev', '--', '--remoteDebuggingPort', String(port), '--', '--compatibility-probe', '--user-data-dir=' + profile], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, MORPHO_DATA_DIRECTORY: join(profile, 'catalog'), MORPHO_TEST_IMAGE_ORIGIN:'http://127.0.0.1:'+imagePort } });
 const endpoint = new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(new Error('Dev Electron did not start')), 30_000);
   dev.once('exit', code => { clearTimeout(timer); reject(new Error('Dev exited: ' + code)); });
@@ -26,7 +28,7 @@ const endpoint = new Promise((resolve, reject) => {
 try {
   const url = await endpoint;
   const tests = spawn(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--project=dev', '--grep=real utilityProcess'], {
-    stdio: 'inherit', windowsHide: true, env: { ...process.env, MORPHO_CDP_URL: url }
+    stdio: 'inherit', windowsHide: true, env: { ...process.env, MORPHO_CDP_URL: url, MORPHO_DEV_TEST_PROFILE:profile, MORPHO_DEV_IMAGE_PORT:String(imagePort) }
   });
   const [code] = await once(tests, 'exit');
   process.exitCode = code ?? 1;

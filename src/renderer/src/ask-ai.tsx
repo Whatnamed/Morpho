@@ -3,6 +3,8 @@ import type { ModelSettings } from '../../shared/model-config';
 import type { MemoryState } from '../../shared/memory';
 import type { SkillCatalog } from '../../shared/skills';
 import type { Chat } from './use-chat';
+import { ImageOperationCard } from './image-generation';
+import type { ImageCard } from '../../shared/images';
 import { MemoryPanel, type UnsavedMemoryDraft } from './memory-panel';
 
 const labels = {
@@ -16,7 +18,7 @@ const labels = {
 const purposeOptions = ['', '主体', '参考材质', '参考结构', '参考局部', '参考风格', '参考环境'];
 
 export function AskAiPanel({
-  open,
+  open,imageCards,
   chat,
   settings,
   skillCatalog,
@@ -27,6 +29,7 @@ export function AskAiPanel({
   onSettings,
   onLocate
 }: {
+  imageCards:ImageCard[];
   open: boolean;
   chat: Chat;
   settings: ModelSettings | null;
@@ -248,7 +251,7 @@ export function AskAiPanel({
                           ? item.status === 'running'
                             ? '补充已排队'
                             : '补充未被本轮采用'
-                          : '你'}
+                          : e.role==='observation'?'图像结果':'你'}
                   </strong>
                   {e.deliveryStatus && (
                     <span className="m-badge" data-testid="tool-delivery-status">
@@ -309,6 +312,10 @@ export function AskAiPanel({
                   )}
                 </article>
               ))}
+            {imageCards.filter(c=>c.runId===item.id && c.sessionId===session?.id).map(card=><ImageOperationCard key={card.id} projectId={projectId} card={card} settings={settings}/>)}
+            {item.status==='awaiting_approval'&&imageCards.some(c=>c.runId===item.id&&c.plan.review&&c.reviewState==='available')&&<button onClick={()=>void action({...id,type:'stop',runId:item.id})}>停止后续评阅</button>}
+            {imageCards.filter(c=>c.runId===item.id && c.plan.review && c.reviewState!=='started' && c.slots.some(s=>s.attempts.some(a=>a.saved))).map(c=>
+              <button key={c.id} disabled={busy||active} onClick={()=>void action({...id,type:'reviewImages',operationId:c.id})}>继续评阅结果</button>)}
             <small>
               {labels[item.status]} {item.reason}
             </small>

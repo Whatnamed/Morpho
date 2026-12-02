@@ -14,6 +14,7 @@ import { useChat } from './use-chat';
 import type { ChatDraft } from '../../shared/sessions';
 import type { ModelSettings } from '../../shared/model-config';
 import type { SkillCatalog } from '../../shared/skills';
+import { ImageOperationCard,useImages } from './image-generation';
 import { AskAiPanel } from './ask-ai';
 import type { UnsavedMemoryDraft } from './memory-panel';
 import { ProjectSettingsPanel } from './project-settings-panel';
@@ -569,7 +570,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     void performClose();
   }, [hasUnsavedWork, confirmClose, performClose]);
 
-  const alertMessage = chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
+  const images=useImages(project.id,ready);
+  const alertMessage = images.warning || chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
 
   return (
     <section className="m-workbench" aria-label={`项目工作台：${project.name}`} data-testid="project-workbench" data-project-id={project.id}>
@@ -603,6 +605,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           >
             问 AI ({chat.draft.refs.length})
           </button>
+          {images.cards.some(c=>!c.sessionId)&&<details className="m-image-results"><summary>生图结果</summary><div>{images.cards.filter(c=>!c.sessionId).map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings}/>)}</div></details>}
           <button type="button" disabled={busy} onClick={() => void flushBeforeLeave().then(onGoHome)}>主页</button>
           <button type="button" disabled={!ready || busy} onClick={handleCloseClick}>关闭项目</button>
         </div>
@@ -624,6 +627,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             <strong>保存失败：</strong>{alertMessage}
           </div>
           <div className="actions">
+            {images.unsavedApprovals.map(operationId=><button key={operationId} onClick={()=>void window.morpho.image({type:'retryApproval',projectId:project.id,operationId})}>重试保存图像计划</button>)}
             {unresolved.map((item, index) => (
               <span key={index} className="m-failed-item">
                 未保存操作 {index + 1}
@@ -661,6 +665,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           {projection ? (
             <ReactFlowProvider key={project.id}>
               <CanvasView
+                imageSettings={props.modelSettings} imageCards={images.cards}
                 projectId={project.id}
                 projection={projection}
                 disabled={!ready || busy}
@@ -708,6 +713,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         />
 
         <AskAiPanel
+          imageCards={images.cards}
           open={aiOpen}
           chat={chat}
           settings={props.modelSettings}

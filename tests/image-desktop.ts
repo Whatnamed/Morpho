@@ -1,0 +1,128 @@
+import { expect, type ElectronApplication, type Page } from '@playwright/test';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { ProjectService } from '../src/backend/projects/service';
+import { ModelConfigService } from '../src/backend/config/model-config';
+import type { imageFixture } from './image-fixture';
+import { canary, responseFixture } from './model-fixtures';
+
+export async function imageDesktop(
+  page: Page,
+  app: ElectronApplication | undefined,
+  profile: string,
+  fixture: Awaited<ReturnType<typeof imageFixture>>
+) {
+  const data = join(profile, 'catalog'),
+    projects = new ProjectService(data),
+    config = new ModelConfigService(data);
+  const result = await projects.request({ type: 'create', name: 'Image Studio', parent: profile });
+  if (!result.ok) throw new Error(result.error.message);
+  const projectId = result.value.project!.id;
+  await projects.shutdown();
+  const text = await responseFixture();
+  try {
+    const grs = config.change({
+      type: 'provider',
+      provider: { protocol: 'grsai', name: 'Test images', baseUrl: fixture.origin }
+    }).providers[0];
+    const llm = config
+      .change({
+        type: 'provider',
+        provider: { protocol: 'openai-responses', name: 'Test text', baseUrl: text.baseUrl }
+      })
+      .providers.at(-1)!;
+    const profileId = randomUUID(),
+      chat = randomUUID();
+    config.change({
+      type: 'model',
+      model: {
+        kind: 'image',
+        id: profileId,
+        modelId: 'gpt-image-2.6',
+        providerId: grs.id,
+        edits: true,
+        maxReferences: 2,
+        ratios: ['1:1'],
+        resolutions: ['1K'],
+        mask: null,
+        outpaint: null
+      }
+    });
+    config.change({
+      type: 'model',
+      model: {
+        kind: 'reasoning',
+        id: chat,
+        modelId: 'offline-responses',
+        providerId: llm.id,
+        contextWindow: 64000,
+        maxOutputTokens: 8192,
+        supportsVision: true,
+        supportsToolResultImages: true,
+        supportsReasoning: false,
+        thinkingLevels: [],
+        promptCacheMode: 'unknown'
+      }
+    });
+    config.change({
+      type: 'defaults',
+      defaults: { image: profileId, ratio: '1:1', resolution: '1K', chat, auxiliary: null }
+    });
+    config.change({ type: 'network', network: { mode: 'direct' } });
+    for (const provider of [grs, llm]) {
+      const popup = app ? app.waitForEvent('window') : page.context().waitForEvent('page');
+      const saved = page.evaluate((id) => window.morpho.credential({ providerId: id, action: 'enter' }), provider.id);
+      const form = await popup;
+      await form.getByLabel('API Key', { exact: true }).fill(canary);
+      await form.getByLabel('仅当次使用').check();
+      await form.getByRole('button', { name: '保存凭证' }).click();
+      await saved;
+    }
+    await page.reload();
+    await page.getByRole('button', { name: 'Image Studio', exact: true }).click();
+    await page.getByRole('button', { name: '文字生图', exact: true }).click();
+    await page.getByLabel('生成指令').fill('生成一把蓝色水壶');
+    await page.getByRole('button', { name: '生成', exact: true }).click();
+    await expect(page.getByTestId('canvas-node')).toHaveCount(1);
+    await page.getByTestId('canvas-node').click();
+    await page.getByRole('button', { name: '生图', exact: true }).click();
+    await page.getByLabel('生成指令').fill('将水壶改为银色');
+    await page.getByRole('button', { name: '生成', exact: true }).click();
+    await expect(page.getByTestId('canvas-node')).toHaveCount(2);
+    expect(fixture.posts[1].images).toHaveLength(1);
+    await page.getByRole('button', { name: /^问 AI \(/ }).click();
+    text.tool('propose_image', { prompt: '绿色外壳', refs: [], count: 1, review: false });
+    await page.getByLabel('问 AI 输入').fill('生成绿色外壳');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    const card = page.getByTestId('ask-ai-panel').getByRole('article', { name: '图像任务' });
+    await expect(card).toContainText('绿色外壳');
+    expect(fixture.posts).toHaveLength(2);
+    const store = new DatabaseSync(join(result.value.project!.path, '.morpho', 'project.sqlite'));
+    try {
+      store.exec(
+        "CREATE TRIGGER pm08_fixture BEFORE INSERT ON image_results BEGIN SELECT RAISE(FAIL,'fixture storage failure'); END"
+      );
+      await card.getByRole('button', { name: '生成', exact: true }).click();
+      await expect(page.getByTestId('save-failure')).toContainText('图像保存失败');
+      expect(store.prepare('SELECT count(*) n FROM image_results').get()?.n).toBe(2);
+      store.exec('DROP TRIGGER pm08_fixture');
+      await card.getByRole('button', { name: '查询 / 恢复保存' }).click();
+    } finally {
+      store.close();
+    }
+    await expect(card).toContainText('已保存');
+    await expect(card.getByRole('img')).toBeVisible();
+    expect(text.requests.filter((r) => r.url === '/v1/responses')).toHaveLength(1);
+    await page.getByRole('button', { name: '关闭项目', exact: true }).click();
+    await page.getByRole('button', { name: 'Image Studio', exact: true }).click();
+    await expect(page.getByTestId('canvas-node')).toHaveCount(3);
+    expect(
+      await page.evaluate((projectId) => window.morpho.image({ type: 'list', projectId }), projectId)
+    ).toMatchObject({ kind: 'images', cards: [{}, {}, { status: 'approved' }] });
+    expect(fixture.posts).toHaveLength(3);
+    expect(fixture.downloads).toEqual([undefined, undefined, undefined]);
+  } finally {
+    await text.close();
+  }
+}

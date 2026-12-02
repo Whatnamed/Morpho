@@ -1,6 +1,9 @@
+import { resultGeometry,type ImageCard } from '../../../shared/images';
+import { QuickImage,SlotActions } from '../image-generation';
+import type { ModelSettings } from '../../../shared/model-config';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Background,
+  Background,ViewportPortal,
   ReactFlow,
   SelectionMode,
   useReactFlow,
@@ -45,6 +48,8 @@ export interface EditingTopic {
 }
 
 interface CanvasViewProps {
+  imageSettings:ModelSettings|null;
+  imageCards:ImageCard[];
   projectId: string;
   projection: CanvasProjection;
   disabled: boolean;
@@ -109,6 +114,7 @@ export function CanvasView(props: CanvasViewProps) {
     onPasteClipboard, onAskAi, onOpenDocument, onOpenExternal, onSaveViewState, registerViewportBridge
   } = props;
 
+  const [quick,setQuick]=useState<{instanceId?:string;revisionId?:string;x:number;y:number}|null>(null);
   const rf = useReactFlow<MorphoFlowNode>();
   const containerRef = useRef<HTMLDivElement>(null);
   const initialViewport = useMemo(() => projection.viewState?.viewport ?? DEFAULT_VIEWPORT, [projectId]);
@@ -451,6 +457,7 @@ export function CanvasView(props: CanvasViewProps) {
           defaultViewport={initialViewport}
           onNodesChange={onNodesChange}
           onNodeDragStart={onNodeDragStart}
+          onNodeContextMenu={(e,n)=>{if(n.type==='image'){e.preventDefault();setQuick({instanceId:n.id,revisionId:n.data.projection.revisionId,x:e.clientX,y:e.clientY});}}}
           onNodeDragStop={onNodeDragStop}
           onMove={(_event, vp) => setZoomPercent(Math.round(vp.zoom * 100))}
           onMoveEnd={(_event, vp) => scheduleViewportSave(vp)}
@@ -472,6 +479,13 @@ export function CanvasView(props: CanvasViewProps) {
           onlyRenderVisibleElements
           proOptions={{ hideAttribution: true }}
         >
+          <ViewportPortal>{props.imageCards.filter(c=>c.status==='approved'&&c.plan.parameters.count<=2).flatMap(c=>c.slots.map(s=>{
+            const latest=s.attempts.at(-1);
+            if(s.cancelled||latest?.saved)return null;
+            const {x,y,width,height}=resultGeometry(c.plan,s.position);
+            return <div key={s.id} className="m-image-placeholder nodrag nopan" style={{left:x,top:y,width,height}}>
+              <small>{c.plan.prompt.slice(0,72)}</small><SlotActions projectId={projectId} card={c} slot={s}/></div>;
+          }))}</ViewportPortal>
           <Background gap={24} size={1} color="#d6d8d2" />
         </ReactFlow>
       </CanvasNodeActionsContext.Provider>
@@ -482,6 +496,8 @@ export function CanvasView(props: CanvasViewProps) {
         </div>
       )}
 
+      {quick&&<div className="m-quick-image" style={{left:Math.max(8,Math.min(quick.x,window.innerWidth-310)),top:Math.max(8,Math.min(quick.y,window.innerHeight-270))}}>
+        <QuickImage key={quick.instanceId??'text'} projectId={projectId} instanceId={quick.instanceId} revisionId={quick.revisionId} settings={props.imageSettings} close={()=>setQuick(null)}/></div>}
       {selectedProjections.length > 0 && (
         <div className="m-selection-bar" role="toolbar" aria-label="选中操作" data-testid="selection-bar">
           <span className="m-meta">已选 {selectedProjections.length} 项</span>
@@ -492,6 +508,8 @@ export function CanvasView(props: CanvasViewProps) {
           >
             问 AI
           </button>
+          {selectedProjections.length===1&&selectedProjections[0].kind==='image'&&<button disabled={disabled} onClick={()=>{
+            const n=selectedProjections[0],point=rf.flowToScreenPosition({x:n.geometry.x+n.geometry.width,y:n.geometry.y});setQuick({...point,instanceId:n.instanceId,revisionId:n.revisionId});}}>生图</button>}
           {selectedProjections.length === 1 && selectedProjections[0].kind === 'topic' && selectedProjections[0].fixedRevisionId === null && (
             <button type="button" className="m-btn-sm" onClick={() => onStartEdit(selectedProjections[0])}>编辑</button>
           )}
@@ -517,6 +535,7 @@ export function CanvasView(props: CanvasViewProps) {
         >
           主题卡 (T)
         </button>
+        <button type="button" disabled={disabled} onClick={e=>setQuick({x:e.clientX,y:e.clientY-200})}>文字生图</button>
         <button type="button" disabled={disabled} onClick={() => void createTopicAt(getViewportCenter())}>新建主题卡</button>
         <span className="m-sep" />
         <button type="button" disabled={disabled} onClick={() => void onImportFiles(getViewportCenter())}>导入</button>

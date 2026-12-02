@@ -66,10 +66,10 @@ function ModelForm({ provider, profile, request, close }: { provider: Provider; 
     setError('');
     void request({ type: 'catalog', providerId: provider.id, modelId }).then(result => {
       if (result?.kind !== 'preset' || modelIdRef.current !== modelId) return;
-      if (!result.model) { setPresetMessage('pi-ai 目录没有此档案，请手填能力。'); return; }
+      if (!result.model) { setPresetMessage(reasoningProtocol?'pi-ai 目录没有此档案，请手填能力。':'此端点与模型没有实测档案。'); return; }
       setPreset(result.model);
       setFieldVersion(version => version + 1);
-      setPresetMessage('已套用 pi-ai 目录参考值，请按实际端点核对。');
+      setPresetMessage(reasoningProtocol?'已套用 pi-ai 目录参考值，请按实际端点核对。':'已套用 PM-08 实测参数。参考图上限未知，默认仅发送实测张数以内的参考。');
     });
   }
   function getIds() {
@@ -112,6 +112,7 @@ function ModelForm({ provider, profile, request, close }: { provider: Provider; 
       </select></Field>}
       <button type="button" onClick={applyPreset}>套用目录能力</button>
     </div>}
+    {!reasoningProtocol&&<button type="button" onClick={applyPreset}>套用实测图像档案</button>}
     {presetMessage && <p>{presetMessage}</p>}
     <Field title="模型显示名（可选）"><input name="displayName" defaultValue={profile?.name} maxLength={300} /></Field>
     <div key={fieldVersion} className="m-model-fields">

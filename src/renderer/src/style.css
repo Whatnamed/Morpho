@@ -1,5 +1,16 @@
 @import '@xyflow/react/dist/style.css';
 
+.m-image-placeholder {position:absolute;pointer-events:auto;background:#f3f4efed;border:1px dashed #929c90;border-radius:8px;padding:12px;overflow:auto;}
+.m-quick-image,.m-image-results>div { z-index:30; background:white; border:1px solid #c8cdc7; border-radius:8px; padding:10px; box-shadow:0 4px 20px #19201c22; }
+.m-quick-image { position:fixed; width:290px; }
+.m-image-form textarea {width:100%;min-height:60px;}
+.m-image-params {display:grid;grid-template-columns:1fr 1fr;gap:4px;}
+.m-image-params label,.m-image-card small,.m-image-card img {display:block;}
+.m-image-params select,.m-image-params input {width:100%;}
+.m-image-results {position:relative;}
+.m-image-results>div {position:absolute;right:0;top:100%;width:320px;max-height:60vh;overflow:auto;}
+.m-image-card {padding:8px;border-bottom:1px solid #ddd;overflow-wrap:anywhere;}
+.m-image-card img {width:96px;max-height:96px;object-fit:contain;}
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body { color: #1f2320; background: #f5f5f2; font: 14px/1.5 system-ui, -apple-system, sans-serif; }
