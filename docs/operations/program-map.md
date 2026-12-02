@@ -125,9 +125,10 @@ PM-01 已将根 npm 工程切为桌面单一运行线，建立 `main/preload/ren
 - **完成标准**：无 Next、Cookie、Supabase 或第二套 Runner；离线覆盖付费挂起、OCC、按页读取、无视觉拦截、单图重试和保存失败停机；live 使用同一内核与权限，经实际授权运行，能追踪 Prompt/Skill/工具送达而不存密钥/Base64。
 - **当前状态**：已通过「开发-2」网页端最终复审（accepted），V01～V09 全部通过。最终实现为 `0ca4422`，V08 证据提交为 `7c5b43a`。AiJWS 共 3 次真实文本请求、8,424 tokens，完成 Skill 读取、主题卡创建和回复，图像请求为 0。[验收记录](pm-09-agent-lab-validation.md) · [Windows Quality CI 46843454698](https://github.com/Whatnamed/Morpho/actions/runs/46843454698)
 
-### M0-Fix-01｜本地保存、退出与资产路径定点整改
+### M0-Fix-01｜本地保存、退出与资产路径定点整改 — accepted
 
-任务分支完成本地关闭与退出、目录故障、后台图像抢救定位及同名重导整改，待网页端复审。M0 的 PM-01～PM-09 验收及 I0/I1 状态沿用已确认记录。[F01～F05 验证](runbook.md#m0-fix-01-验证)
+- **当前状态**：2026-12-02 通过网页端最终复审，F01～F05 全部通过。整改覆盖本地关闭与退出、目录故障、后台图像抢救定位及同名重导。
+- **验收证据**：[最终实现 `8f36191`](https://github.com/Whatnamed/Morpho/commit/8f3619179f0b50426f144be711de0604d883c71b) · [Windows Quality CI 46880777614](https://github.com/Whatnamed/Morpho/actions/runs/46880777614) · [F01～F05 逐项验证](runbook.md#m0-fix-01-验证)
 
 ## V1：可用于真实工业设计项目的工作台
 

@@ -37,6 +37,8 @@ npm.cmd run dev
 
 ## M0-Fix-01 验证
 
+2026-12-02 通过网页端最终复审（accepted），F01～F05 全部通过。纯文档收尾复用该实现已有的质量门禁和 Electron 验收结果。[最终验收实现 `8f36191`](https://github.com/Whatnamed/Morpho/commit/8f3619179f0b50426f144be711de0604d883c71b)
+
 关闭项目和窗口时，工作台先等待聊天草稿与画布视口保存结果。项目关闭只检查所选项目，退出会汇总各项目保留的未保存工作。目录读取失败会在主页显示，已打开项目仍可关闭。若后台图像需要抢救，退出提示给出项目名称、路径以及从主页重新打开的处理入口。
 
 | 验收 | 验证入口与证据 |
@@ -45,7 +47,7 @@ npm.cmd run dev
 | F02 | `runtime.test.ts` 以真实 SQLite trigger 拒绝普通命令保存，验证退出预检拒绝、抢救内容、重试及明确放弃。Electron 以离线图像回执和真实写入失败验证后台抢救对退出的阻塞与项目定位。 |
 | F03 | Electron 验证坏目录冷启动、模型设置及原始数据库抢救、创建和初始化拒绝、已打开项目正常关闭，以及退出时清理实际后台项目的临时冻结文件。故障索引逐字核对。 |
 | F04 | `assets/service.test.ts` 在 Windows 大小写路径下重导缺失的同名资产，核对新 ID、历史修订、已存在文件和持久登记。 |
-| F05 | 本地 lint、typecheck、Vitest、开发态 Electron、生产构建及定点 built E2E。打包与完整 built/packaged E2E 见 [任务分支 Windows Quality](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fm0-fix-01-local-reliability)。 |
+| F05 | 本地 lint、typecheck、Vitest 117 项、开发态 Electron、生产构建、定点 built E2E 及 `git diff --check` 均通过。最终验收实现的 Windows CI 全部成功，覆盖打包与完整 built/packaged E2E。[Windows Quality CI 46880777614](https://github.com/Whatnamed/Morpho/actions/runs/46880777614) |
 
 本轮真实付费请求为零。
 
@@ -57,7 +59,7 @@ GitHub 历史部署记录为 Production `8170341193`、Preview `8170329449`，�
 
 此次未修改 Vercel、域名、Supabase、环境变量或线上数据；仓库 CI 只有质量与宿主测试，没有部署 hook。生产配置隔离结论来自负责人的确认，不将历史自动部署记录当作当前仍连接的证据。合入 main 前仍按任务边界确认隔离成立。
 
-2026-12-02，PM-08 和 PM-09 收尾均核对 GitHub Production / Preview 最新部署仍是上述历史记录，仓库工作流仍仅有 Windows Quality。Vercel 只读项目查询返回 404，Git 断连状态沿用负责人确认。
+2026-12-02，PM-08、PM-09 和 M0-Fix-01 收尾均核对 GitHub Production / Preview 最新部署仍是上述历史记录，仓库工作流仍仅有 Windows Quality。Vercel 只读项目查询返回 404，Git 断连状态沿用负责人确认。
 
 ## PM-01 验证证据
 
