@@ -13,10 +13,13 @@ import { ModelConfigService } from '../config/model-config';
 import { ModelService } from '../models/service';
 import type { HostCapability, HostCapabilityResult } from '../../shared/model-config';
 import { DebugTraces } from '../models/debug-traces';
+import { ProjectError } from '../storage/database';
+import type { CommandDiscards, ProjectRequest, ProjectResult } from '../../shared/projects';
 
 const port = process.parentPort;
 if (!port) throw new Error('Backend entry requires Electron utilityProcess');
 let closing = false;
+let shutdownDiscards: CommandDiscards | undefined;
 const projects = new ProjectService(process.env.MORPHO_DATA_DIRECTORY);
 const assets = new AssetService(projects);
 const preferences = new AppPreferencesService(projects.dataDirectory, projects);
@@ -46,30 +49,56 @@ const agent = new AgentRuntime(projects, assets, models, value => send({ type: '
   skills
 });
 let lifecycle:Promise<unknown>=Promise.resolve();
-function projectRequest(input:import('../../shared/projects').ProjectRequest) {
+type Project = ReturnType<ProjectService['context']>;
+function closeFailure(error: unknown): ProjectResult {
+  return { ok: false, error: { code: 'storage', message: error instanceof Error ? error.message : String(error) } };
+}
+async function imageCloseError(blocked: Project[]) {
+  const list = await projects.request({ type: 'list' });
+  const catalogError = list.ok ? list.value.catalogError : list.error.message;
+  const names = blocked.map(({ info }) => `「${info.name}」（${info.path}）`).join('、');
+  return new ProjectError('storage', `项目${names}的图像数据尚未保存。请从主页打开对应项目，重试保存或导出抢救副本。${catalogError ? ` ${catalogError}` : ''}`);
+}
+async function checkImages(connections: Project[]) {
+  const blocked = connections.filter(p => p.imageRescue.size);
+  if (blocked.length) throw await imageCloseError(blocked);
+}
+async function pauseImages(connections: Project[]) {
+  const results = await Promise.allSettled(connections.map(p => images.pause(p)));
+  const blocked = connections.filter((_p, i) => results[i].status === 'rejected');
+  if (blocked.length) throw await imageCloseError(blocked);
+}
+function projectRequest(input: ProjectRequest) {
   if(!['open','create','initialize','relocate','close'].includes(input.type))return projects.request(input);
   const run=lifecycle.then(async ()=>{
     if(input.type==='close'){
+      await projects.settleRequests();
       const p=projects.context(input.projectId);
-      await images.pause(p);
-      const result=await agent.close(input.projectId);
-      if(!result.ok)images.resume(p);
-      return result;
+      agent.checkClose(p, input.discard);
+      await checkImages([p]);
+      try {
+        await pauseImages([p]);
+        const result = await agent.close(input.projectId, input.discard);
+        if (!result.ok) images.resume(p);
+        return result;
+      } catch (error) {
+        images.resume(p);
+        throw error;
+      }
     }
     const result=await projects.request(input);
     if(result.ok && result.value.project)images.resume(projects.context(result.value.project.id));
     return result;
-  }).catch(()=>({ok:false as const,error:{code:'storage' as const,message:'项目操作未完成，请检查图像保存状态。'}}));
+  }).catch(closeFailure);
   lifecycle=run;return run;
-}
-async function pauseImages(){
-  await lifecycle;
-  const sessions=await Promise.allSettled(projects.connections().map(p=>images.pause(p)));
-  if(sessions.some(r=>r.status==='rejected'))throw new Error('图像数据尚未保存。');
 }
 async function start() {
   if (process.argv.includes('--compatibility-probe')) probe = await runCompatibilityProbe();
-  const recoveryProjects=await projects.openPendingImages();
+  const recoveryProjects = await projects.openPendingImages().catch(error => {
+    if (!(error instanceof ProjectError) || error.code !== 'storage') throw error;
+    console.error(error.message);
+    return [] as string[];
+  });
   projects.subscribe(value => send({ type: 'change', value }));
   port!.on('message', async ({ data }) => {
     const parsed = HostRequest.safeParse(data);
@@ -89,20 +118,35 @@ async function start() {
     }
     if (request.method === 'prepareShutdown') {
       closing = true;
-      let value;
-      try { await pauseImages();value=await agent.prepareShutdown(); }
-      catch { value={ok:false,error:{code:'storage',message:'图像数据尚未落盘，请重试保存或抢救导出。'}}; }
-      if (!value.ok) { closing = false;for(const p of projects.connections())images.resume(p); }
+      const { discard } = request.input;
+      let value: ProjectResult;
+      let paused: Project[] = [];
+      try {
+        await lifecycle;
+        await projects.settleRequests();
+        const connections = projects.connections();
+        for (const p of connections) agent.checkClose(p, discard.find(item => item.projectId === p.info.id)?.commands);
+        await checkImages(connections);
+        paused = connections;
+        await pauseImages(paused);
+        value = await agent.prepareShutdown(discard);
+      } catch (error) { value = closeFailure(error); }
+      if (value.ok) shutdownDiscards = discard;
+      else { closing = false; for (const p of paused) images.resume(p); }
       send({ type: 'result', id: request.id, value });
       return;
     }
     if (request.method === 'shutdown') {
       closing = true;
       try {
-        await pauseImages();
+        await lifecycle;
+        const connections = projects.connections();
+        if (!shutdownDiscards) await pauseImages(connections);
         skills.shutdown();
-        const opened = await projects.request({ type: 'list' });
-        if (opened.ok) for (const p of opened.value.opened ?? []) await agent.close(p.id);
+        for (const { info: { id } } of connections) {
+          const result = await agent.close(id, shutdownDiscards?.find(item => item.projectId === id)?.commands);
+          if (!result.ok) console.error(result.error.message);
+        }
         await projects.shutdown();
       } catch (error) {
         console.error(error);

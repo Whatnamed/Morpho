@@ -14,7 +14,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame } from './security';
-import { channels, ConnectionState, EmptyRequest, PasteResult, RuntimeInfo } from '../shared/contracts';
+import { channels, ConnectionState, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
 import { Change, ProjectRequest } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult } from '../shared/model-config';
 import { Credentials } from './credentials';
@@ -38,20 +38,23 @@ let window: BrowserWindow | undefined;
 let quitting = false;
 let preparingQuit = false;
 async function flushWindow() {
-  if (!window || window.isDestroyed()) return;
+  if (!window || window.isDestroyed()) return { risks: [], discard: [] };
   const contents=window.webContents;
-  if (!contents || contents.isDestroyed() || contents.mainFrame.url!==entry) return;
+  if (contents.isDestroyed() || contents.isCrashed() || contents.mainFrame.url!==entry) return { risks: [], discard: [] };
   const id=randomUUID();
-  await new Promise<void>((resolve,reject)=>{
-    const finish=(ok:boolean)=>{
+  return new Promise<FlushResult>((resolve,reject)=>{
+    const finish=(value: unknown)=>{
       clearTimeout(timer);ipcMain.off(channels.flushed,receive);
-      if(ok) resolve();else reject(new Error('工作台尚有未保存内容，请检查保存状态或抢救导出。'));
+      const result = FlushResult.safeParse(value);
+      if (result.success) resolve(result.data);
+      else reject(new Error('未能确认工作台的保存状态，请返回检查后重试。'));
     };
-    const receive=(event:Electron.IpcMainEvent,reply:unknown,ok:unknown)=>{
-      if(reply===id && isTrustedFrame(event.sender.id,contents.id,event.senderFrame,entry)) finish(ok===true);
+    const receive=(event:Electron.IpcMainEvent,reply:unknown,value:unknown)=>{
+      if(reply===id && isTrustedFrame(event.sender.id,contents.id,event.senderFrame,entry)) finish(value);
     };
-    const timer=setTimeout(()=>finish(false),10000);
-    ipcMain.on(channels.flushed,receive);contents.send(channels.flush,id);
+    const timer=setTimeout(()=>finish(null),10000);
+    ipcMain.on(channels.flushed,receive);
+    try { contents.send(channels.flush,id); } catch { finish(null); }
   });
 }
 const entry = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
@@ -338,16 +341,22 @@ if (!app.requestSingleInstanceLock()) {
     if (preparingQuit) return;
     preparingQuit=true;
     void (async()=>{
+      const { risks, discard } = await flushWindow();
+      if (risks.length && window && !window.isDestroyed()) {
+        const { response } = await dialog.showMessageBox(window, {
+          type: 'warning', title: '退出 Morpho', message: '以下项目有未保存的工作',
+          detail: risks.join('\n'), buttons: ['取消退出', '放弃未保存工作并退出'], defaultId: 0, cancelId: 0, noLink: true
+        });
+        if (response !== 1) return;
+      }
       if (backend.state.status==='ready') {
-        await flushWindow();
-        const result=await backend.prepareShutdown();
+        const result=await backend.prepareShutdown(discard);
         if(!result.ok) throw new Error(result.error.message);
       }
       await backend.stop();
       quitting=true;app.quit();
     })().catch(error=>{
-      preparingQuit=false;
       dialog.showErrorBox('退出未完成',error instanceof Error ? error.message : '请检查工作台的保存状态。');
-    });
+    }).finally(() => { preparingQuit = false; });
   });
 }

@@ -11,7 +11,7 @@ import {
   type SessionResult,
   type SessionInfo
 } from '../../shared/sessions';
-import type { CanvasPoint, MemoryProvenance } from '../../shared/projects';
+import type { CanvasPoint, CommandDiscards, MemoryProvenance, WorkspaceCommand } from '../../shared/projects';
 import type { UsageReport } from '../../shared/model-config';
 import { ModelError } from '../config/model-config';
 import { AppPreferencesService } from '../config/app-preferences';
@@ -411,38 +411,45 @@ export class AgentRuntime {
       return { kind: 'sessionError', code: e.code, message: e.message };
     }
   }
-  async prepareShutdown() {
-    const list = await this.projects.request({ type: 'list' });
-    if (!list.ok) return list;
-    const opened = list.value.opened ?? [];
+  checkClose(p: Project, discard?: WorkspaceCommand[]) {
+    if (p.sessionRescue.size || p.memoryRescue.length) {
+      throw new ProjectError('storage', `项目「${p.info.name}」的会话或记忆尚未保存。请打开该项目重试本地保存或导出抢救副本。`);
+    }
+    this.projects.checkFailedCommands(p, discard);
+    this.projects.checkpoint(p);
+  }
+  async prepareShutdown(discard: CommandDiscards = []) {
+    const opened = this.projects.connections();
     try {
-      for (const { id } of opened) this.closing.add(id);
+      for (const { info: { id } } of opened) this.closing.add(id);
+      for (const p of opened) {
+        this.projects.context(p.info.id);
+        this.checkClose(p, discard.find(item => item.projectId === p.info.id)?.commands);
+      }
       const jobs = [...this.jobs.values()];
       for (const job of jobs) this.stop(job, 'stopped', '应用退出，已停止。');
       await Promise.all(jobs.map((j) => j.done));
-      for (const { id } of opened) {
-        const project = this.projects.context(id);
-        if (project.sessionRescue.size || project.memoryRescue.length) throw new ProjectError('storage', saveWarning);
-        if (project.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy)
-          throw new ProjectError('storage', '项目仍有读取者，请稍后重试退出。');
+      for (const p of opened) {
+        this.checkClose(p, discard.find(item => item.projectId === p.info.id)?.commands);
       }
       return { ok: true as const, value: {} };
     } catch (error) {
-      for (const { id } of opened) this.closing.delete(id);
+      for (const p of opened) this.closing.delete(p.info.id);
       return { ok: false as const, error: { code: 'storage' as const, message: failure(error).message } };
     }
   }
-  async close(projectId: string) {
+  async close(projectId: string, discard?: WorkspaceCommand[]) {
     this.closing.add(projectId);
     try {
+      const p = this.projects.context(projectId);
+      this.checkClose(p, discard);
       const jobs = [...this.jobs.values()].filter((j) => j.project.info.id === projectId);
       for (const job of jobs) this.stop(job, 'stopped', '关闭项目，已停止。');
       await Promise.all(jobs.map((j) => j.done));
-      const p = this.projects.context(projectId);
-      if (p.sessionRescue.size || p.memoryRescue.length) throw new ProjectError('storage', saveWarning);
-      this.skills.closeProject(projectId);
-      const result = await this.projects.request({ type: 'close', projectId });
+      this.checkClose(p, discard);
+      const result = await this.projects.request({ type: 'close', projectId, discard });
       if (result.ok) {
+        this.skills.closeProject(projectId);
         this.retries.delete(p);
         this.memory.clearProject(projectId);
         await this.assets.releaseProject(projectId);

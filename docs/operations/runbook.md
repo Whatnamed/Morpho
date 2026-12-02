@@ -35,6 +35,20 @@ npm.cmd run dev
 - `--compatibility-probe` 是显式离线诊断参数：在真实 utilityProcess 中导入 Pi、创建临时 SQLite 文件库、验证后删除；报告位于 `getRuntime().probe`，日常启动没有该字段。例：`npm.cmd run dev -- -- --compatibility-probe`，或 `.\dist\win-unpacked\Morpho.exe --compatibility-probe`。零 Provider 请求。
 - 测试只使用隔离 profile、临时数据库；故障控制、临时 test preload 和 Main 调试注入均留在测试侧，不进入发布 IPC。
 
+## M0-Fix-01 验证
+
+关闭项目和窗口时，工作台先等待聊天草稿与画布视口保存结果。项目关闭只检查所选项目，退出会汇总各项目保留的未保存工作。目录读取失败会在主页显示，已打开项目仍可关闭。若后台图像需要抢救，退出提示给出项目名称、路径以及从主页重新打开的处理入口。
+
+| 验收 | 验证入口与证据 |
+| --- | --- |
+| F01 | `local-reliability.spec.ts` 在 Electron 中覆盖工作台及主页关闭、活动与后台项目草稿、有效聊天草稿保存、实际宿主断连、窗口关闭取消及显式放弃。 |
+| F02 | `runtime.test.ts` 以真实 SQLite trigger 拒绝普通命令保存，验证退出预检拒绝、抢救内容、重试及明确放弃。Electron 以离线图像回执和真实写入失败验证后台抢救对退出的阻塞与项目定位。 |
+| F03 | Electron 验证坏目录冷启动、模型设置及原始数据库抢救、创建和初始化拒绝、已打开项目正常关闭，以及退出时清理实际后台项目的临时冻结文件。故障索引逐字核对。 |
+| F04 | `assets/service.test.ts` 在 Windows 大小写路径下重导缺失的同名资产，核对新 ID、历史修订、已存在文件和持久登记。 |
+| F05 | 本地 lint、typecheck、Vitest、开发态 Electron、生产构建及定点 built E2E。打包与完整 built/packaged E2E 见 [任务分支 Windows Quality](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fm0-fix-01-local-reliability)。 |
+
+本轮真实付费请求为零。
+
 ## 旧 Web 保留与隔离（V01）
 
 2026-12-01 负责人明确确认：Vercel `jiajie-s-projects/morpho` 早已断开 Git 自动部署，涵盖 Production 与 Preview；保留现有线上 Web 部署、域名、环境及 Supabase，不删除项目或数据。负责人指示无可读连接时不再阻塞本次切换。

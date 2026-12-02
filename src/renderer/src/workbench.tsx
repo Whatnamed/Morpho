@@ -5,6 +5,7 @@ import type {
   CanvasNodeProjection,
   CanvasProjection,
   CanvasViewState,
+  FailedCommand,
   ProjectInfo,
   WorkspaceAction,
   WorkspaceCommand,
@@ -31,12 +32,11 @@ import {
 } from './canvas/placement';
 import { ResourcesPanel } from './resources';
 
-export type FailedCommand = { projectId: string; command: WorkspaceCommand; message: string };
-
 export interface ProjectUiState {
   editing: EditingTopic | null;
   unsavedChat: { sessionId: string; draft: ChatDraft } | null;
   unsavedMemory: UnsavedMemoryDraft | null;
+  unsavedView: CanvasViewState | null;
   aiOpen: boolean;
   settingsOpen: boolean;
   resourcesOpen: boolean;
@@ -50,6 +50,7 @@ export function defaultProjectUiState(): ProjectUiState {
     editing: null,
     unsavedChat: null,
     unsavedMemory: null,
+    unsavedView: null,
     aiOpen: false,
     settingsOpen: false,
     resourcesOpen: false,
@@ -66,22 +67,23 @@ interface ProjectWorkbenchProps {
   uiState: ProjectUiState;
   onUpdateUiState: (projectId: string, updater: (prev: ProjectUiState) => ProjectUiState) => void;
   unresolved: FailedCommand[];
+  onFailedCommands: (commands: FailedCommand[]) => void;
   extraFailure?: string;
   onExecuteCommand: (projectId: string, command: WorkspaceCommand, retry?: boolean) => Promise<boolean>;
   onDiscardFailed: (projectId: string, command: WorkspaceCommand) => Promise<void>;
   onRescue: (projectId: string) => Promise<void>;
   onSaveFailure: (projectId: string, message: string) => void;
-  onCloseProject: (projectId: string) => Promise<boolean>;
+  onCloseProject: (projectId: string) => Promise<void>;
   onGoHome: () => Promise<void>;
   onMessage: (message: string) => void;
-  registerBeforeLeave: (fn: () => Promise<void>) => void;
+  registerBeforeLeave: (projectId: string, fn: () => Promise<void>) => () => void;
   modelSettings: ModelSettings|null;
   onModelSettings: () => void;
 }
 
 export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const {
-    project, ready, busy, uiState, onUpdateUiState, unresolved, extraFailure,
+    project, ready, busy, uiState, onUpdateUiState, unresolved, onFailedCommands, extraFailure,
     onExecuteCommand, onDiscardFailed, onRescue, onSaveFailure, onCloseProject, onGoHome, onMessage, registerBeforeLeave
   } = props;
 
@@ -94,11 +96,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [fileError, setFileError] = useState('');
   const [readerSource, setReaderSource] = useState<Source | null>(null);
   const [mediaNonce, setMediaNonce] = useState(0);
-  const [confirmClose, setConfirmClose] = useState(false);
 
   const requestSeqRef = useRef(0);
   const scanSeqRef = useRef(0);
   const initializedRef = useRef<string | null>(null);
+  const initialUnsavedView = useRef(uiState.unsavedView);
   const resourcesTouchedRef = useRef(resourcesTouched);
   resourcesTouchedRef.current = resourcesTouched;
   const activeProjectIdRef = useRef(project.id);
@@ -116,7 +118,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const rememberChat = useCallback((local:ProjectUiState['unsavedChat'])=>updateUi(prev=>({...prev,unsavedChat:local})),[updateUi]);
   const chat = useChat(project.id,uiState.unsavedChat,rememberChat);
   const flushChat = chat.flush;
-  const loadCanvas = useCallback(async (isInitial = false) => {
+  const loadCanvas = useCallback(async () => {
     const seq = ++requestSeqRef.current;
     const targetId = project.id;
     const res = await window.morpho.project({ type: 'canvas', projectId: targetId });
@@ -125,17 +127,19 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       onMessage(`${res.error.code}: ${res.error.message}`);
       return;
     }
+    if (res.value.failedCommands?.length) onFailedCommands(res.value.failedCommands);
     if (res.value.canvas) {
-      setProjection(res.value.canvas);
-      if (isInitial && initializedRef.current !== targetId) {
+      const canvas = res.value.canvas;
+      if (initializedRef.current !== targetId) {
         initializedRef.current = targetId;
-        const saved = res.value.canvas.viewState;
+        const saved = initialUnsavedView.current ?? canvas.viewState;
+        setProjection({ ...canvas, viewState: saved });
         if (saved && !resourcesTouchedRef.current) {
           updateUi(prev => (prev.resourcesTouched ? prev : { ...prev, tool: saved.tool, resourcesOpen: saved.resourcesOpen }));
         }
-      }
+      } else setProjection(canvas);
     }
-  }, [project.id, onMessage, updateUi]);
+  }, [project.id, onFailedCommands, onMessage, updateUi]);
 
   const scanFiles = useCallback(async (bumpMedia = false) => {
     const seq = ++scanSeqRef.current;
@@ -152,7 +156,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       }
       setFiles(res.value.files ?? []);
       if (bumpMedia) setMediaNonce(v => v + 1);
-      await loadCanvas(false);
+      await loadCanvas();
     } catch (err) {
       if (seq === scanSeqRef.current && activeProjectIdRef.current === targetId) setFileError(String(err));
     } finally {
@@ -162,7 +166,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   useEffect(() => {
     if (!ready) return;
-    void loadCanvas(true);
+    void loadCanvas();
     void scanFiles(false);
     void window.morpho.skills({ type: 'list', projectId: project.id }).then(res => {
       if (res.ok && activeProjectIdRef.current === project.id) setSkillCatalog(res.value);
@@ -174,7 +178,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       }).catch(() => undefined);
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      requestSeqRef.current++;
+      scanSeqRef.current++;
+    };
   }, [project.id, ready, loadCanvas, scanFiles]);
 
   // Project-scoped commit subscription: reflects changes from UI and any other domain caller (e.g. future Agent tools).
@@ -182,44 +190,32 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if (!ready) return;
     return window.morpho.onProjectChange(change => {
       if (change.projectId === project.id) {
-        void loadCanvas(false);
+        void loadCanvas();
       }
     });
   }, [project.id, ready, loadCanvas]);
 
   const saveViewState = useCallback(async (viewState: CanvasViewState) => {
     if (!ready || activeProjectIdRef.current !== project.id) return;
+    updateUi(prev => ({ ...prev, unsavedView: viewState }));
     try {
       const res = await window.morpho.project({ type: 'saveViewState', projectId: project.id, viewState });
-      if (!res.ok && res.error.code === 'storage') {
-        onSaveFailure(project.id, res.error.message);
-      }
+      if (res.ok) updateUi(prev => prev.unsavedView === viewState ? { ...prev, unsavedView: null } : prev);
+      else onSaveFailure(project.id, res.error.message);
     } catch {
       // Ignore transient view state errors if disconnected during shutdown.
     }
-  }, [project.id, ready, onSaveFailure]);
+  }, [project.id, ready, onSaveFailure, updateUi]);
 
   const flushBeforeLeave = useCallback(async () => {
-    await flushChat();
-    if (viewportBridgeRef.current) {
-      await viewportBridgeRef.current.flush();
-    }
+    await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush()]);
   }, [flushChat]);
 
-  useEffect(() => {
-    registerBeforeLeave(flushBeforeLeave);
-  }, [registerBeforeLeave, flushBeforeLeave]);
-
-  // Best-effort flush on window unload (e.g. closing Electron app directly).
-  useEffect(() => {
-    const onBeforeUnload = () => { void viewportBridgeRef.current?.flush(); };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, []);
+  useEffect(() => registerBeforeLeave(project.id, flushBeforeLeave), [project.id, registerBeforeLeave, flushBeforeLeave]);
 
   const runCommand = useCallback(async (command: WorkspaceCommand): Promise<boolean> => {
     const ok = await onExecuteCommand(project.id, command);
-    if (ok) await loadCanvas(false);
+    if (ok) await loadCanvas();
     return ok;
   }, [project.id, onExecuteCommand, loadCanvas]);
 
@@ -550,26 +546,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     void window.morpho.openExternal(url).catch(err => onMessage(`打开链接失败：${String(err)}`));
   }, [onMessage]);
 
-  const hasUnsavedWork = Boolean(
-    (editing && (editing.title !== editing.originalTitle || editing.text !== editing.originalText)) ||
-    unsavedMemory !== null ||
-    unresolved.length > 0
-  );
-
-  const performClose = useCallback(async () => {
-    setConfirmClose(false);
-    await flushBeforeLeave();
-    await onCloseProject(project.id);
-  }, [flushBeforeLeave, onCloseProject, project.id]);
-
-  const handleCloseClick = useCallback(() => {
-    if (hasUnsavedWork && !confirmClose) {
-      setConfirmClose(true);
-      return;
-    }
-    void performClose();
-  }, [hasUnsavedWork, confirmClose, performClose]);
-
   const images=useImages(project.id,ready);
   const alertMessage = images.warning || chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
 
@@ -606,20 +582,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             问 AI ({chat.draft.refs.length})
           </button>
           {images.cards.some(c=>!c.sessionId)&&<details className="m-image-results"><summary>生图结果</summary><div>{images.cards.filter(c=>!c.sessionId).map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings} getWorkPoint={()=>viewportBridgeRef.current?.center()}/>)}</div></details>}
-          <button type="button" disabled={busy} onClick={() => void flushBeforeLeave().then(onGoHome)}>主页</button>
-          <button type="button" disabled={!ready || busy} onClick={handleCloseClick}>关闭项目</button>
+          <button type="button" disabled={busy} onClick={() => void onGoHome()}>主页</button>
+          <button type="button" disabled={!ready || busy} onClick={() => void onCloseProject(project.id)}>关闭项目</button>
         </div>
       </header>
-
-      {confirmClose && (
-        <div className="m-close-confirm" role="alert" data-testid="unsaved-close-confirm">
-          <span>当前项目有未保存的编辑或失败命令，关闭项目不会自动保存未提交内容。</span>
-          <div className="actions">
-            <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy} onClick={() => void performClose()}>确认仍关闭</button>
-            <button type="button" className="m-btn-sm" onClick={() => setConfirmClose(false)}>取消关闭</button>
-          </div>
-        </div>
-      )}
 
       {alertMessage && (
         <div className="m-save-alert" role="alert" data-testid="save-failure">
@@ -631,7 +597,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             {unresolved.map((item, index) => (
               <span key={index} className="m-failed-item">
                 未保存操作 {index + 1}
-                <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onExecuteCommand(project.id, item.command, true).then(ok => { if (ok) void loadCanvas(false); })}>重试保存</button>
+                <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onExecuteCommand(project.id, item.command, true).then(ok => { if (ok) void loadCanvas(); })}>重试保存</button>
                 <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onDiscardFailed(project.id, item.command)}>放弃此未保存操作</button>
               </span>
             ))}

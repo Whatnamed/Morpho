@@ -4,7 +4,8 @@ import type { CatalogItem, ProjectInfo, ProjectRequest } from '../../shared/proj
 interface HomeViewProps {
   ready: boolean;
   busy: boolean;
-  catalog: CatalogItem[];
+  catalog?: CatalogItem[];
+  catalogError?: string;
   opened: ProjectInfo[];
   rawPath?: string;
   onRawPath: (path: string) => void;
@@ -15,7 +16,7 @@ interface HomeViewProps {
 }
 
 export function HomeView(props: HomeViewProps) {
-  const { ready, busy, catalog, opened, rawPath, onRawPath, onRun, onOpenActive, onRefresh, onChooseDirectory } = props;
+  const { ready, busy, catalog, catalogError, opened, rawPath, onRawPath, onRun, onOpenActive, onRefresh, onChooseDirectory } = props;
   const [name, setName] = useState('新项目');
 
   return (
@@ -69,7 +70,9 @@ export function HomeView(props: HomeViewProps) {
 
       <fieldset className="m-home-card" disabled={!ready || busy}>
         <legend>已登记项目目录</legend>
-        {catalog.length === 0 ? (
+        {catalogError ? (
+          <p className="m-banner-alert" role="alert">{catalogError}</p>
+        ) : !catalog ? null : catalog.length === 0 ? (
           <p className="m-muted">暂无已登记项目。</p>
         ) : (
           <ul className="m-catalog-list" data-testid="project-catalog">

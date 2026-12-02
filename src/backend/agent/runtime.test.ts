@@ -26,6 +26,7 @@ import { ImageService } from '../images/service';
 import { AgentRuntime } from './runtime';
 import { entries, checkpoint, append } from './store';
 import { workspaceTools } from './tools';
+import type { WorkspaceCommand } from '../../shared/projects';
 
 let root: string,
   projects: ProjectService,
@@ -712,7 +713,7 @@ it('migrates a populated schema 3 fixture and recovers a real unpaired call with
   expect(p().workspace.canvas().nodes).toHaveLength(0);
 });
 
-it('drains an active run on project close, retains the workbench on checkpoint failure and preserves the independent draft', async () => {
+it('leaves the active run and independent draft intact when close is rejected, then drains the run on close', async () => {
   const path = p().info.path;
   fixture.setMode('hang');
   await send('running');
@@ -725,13 +726,14 @@ it('drains an active run on project close, retains the workbench on checkpoint f
     reader.exec('BEGIN');
     reader.prepare('SELECT * FROM runs').all();
     expect(await runtime.close(projectId)).toMatchObject({ ok: false, error: { code: 'storage' } });
-    expect((await view()).runs[0].status).toBe('stopped');
+    expect((await view()).runs[0].status).toBe('running');
     expect((await view(other)).session.draft).toEqual(draft);
   } finally {
     reader.close();
   }
   expect((await runtime.close(projectId)).ok).toBe(true);
   await projects.request({ type: 'open', path });
+  expect((await view()).runs[0].status).toBe('stopped');
   expect(await req({ type: 'list', projectId })).toMatchObject({ selected: other });
   expect((await view(other)).session.draft).toEqual(draft);
   expect(fixture.requests).toHaveLength(1);
@@ -845,5 +847,28 @@ it('retains a failed draft during quit preparation, then saves it locally withou
   db.exec('DROP TRIGGER fail_draft');
   await req({ type: 'retrySave', projectId, sessionId });
   expect((await view()).session.draft).toEqual(draft);
+  expect(fixture.requests).toHaveLength(0);
+});
+
+it('protects backend-only failed commands on quit and project close until retried or explicitly discarded', async () => {
+  const db = p().db;
+  const command = (title: string): WorkspaceCommand => ({ type: 'batch', actions: [{
+    type: 'create', kind: 'topic', objectId: randomUUID(), revisionId: randomUUID(), content: { version: 1, title, text: '' }, assets: [], inputs: []
+  }] });
+  const retry = command('Retry me'), discard = command('Discard me');
+  db.exec("CREATE TRIGGER fail_command BEFORE INSERT ON revisions BEGIN SELECT RAISE(FAIL,'fixture command'); END");
+  for (const item of [retry, discard]) {
+    expect(await projects.request({ type: 'command', projectId, command: item })).toMatchObject({ ok: false, error: { code: 'storage' } });
+  }
+  const consent = [{ projectId, commands: [discard] }];
+  expect(await runtime.prepareShutdown(consent)).toMatchObject({ ok: false, error: { message: expect.stringContaining('Studio') } });
+  expect(await runtime.close(projectId, [discard])).toMatchObject({ ok: false });
+  const rescue = await projects.request({ type: 'rescue', projectId, directory: root });
+  if (!rescue.ok) throw new Error(rescue.error.message);
+  expect(JSON.parse(await readFile(join(rescue.value.exportPath!, 'uncommitted.json'), 'utf8')).commands).toEqual([retry, discard]);
+  db.exec('DROP TRIGGER fail_command');
+  expect(await projects.request({ type: 'command', projectId, command: retry, retry: true })).toMatchObject({ ok: true });
+  expect(await runtime.prepareShutdown(consent)).toMatchObject({ ok: true });
+  expect(await runtime.close(projectId, [discard])).toMatchObject({ ok: true, value: { opened: [] } });
   expect(fixture.requests).toHaveLength(0);
 });

@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, fsyncSync, re
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { z } from 'zod';
-import { ProjectRequest, ProjectResult, type ProjectInfo, type CatalogItem, type Change, type ProjectValue } from '../../shared/projects';
+import { ProjectRequest, ProjectResult, WorkspaceCommand, type ProjectInfo, type CatalogItem, type Change, type ProjectValue, type FailedCommand } from '../../shared/projects';
 import { applicationId, check, consistentBackup, initialSchema, fileSchema, workbenchSchema, sessionSchema, contextMemorySchema, imageSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath } from '../storage/project-paths';
@@ -47,8 +47,11 @@ export class ProjectService {
   }
   private catalog() {
     const path = join(this.dataDirectory, 'projects.json');
-    try { return existsSync(path) ? Catalog.parse(JSON.parse(readFileSync(path, 'utf8'))) : []; }
-    catch (error) { throw new ProjectError('storage', `Cannot read project catalog: ${String(error)}`); }
+    try { return Catalog.parse(JSON.parse(readFileSync(path, 'utf8'))); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw new ProjectError('storage', `无法读取项目目录（projects.json）：${String(error)}`);
+    }
   }
   private register(info: ProjectInfo) {
     const records = this.catalog().filter(item => item.id !== info.id);
@@ -59,14 +62,19 @@ export class ProjectService {
     try { writeFileSync(fd, JSON.stringify(records, null, 2)); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(temporary, join(this.dataDirectory, 'projects.json'));
   }
+  private foreground() { return this.connections().filter(p => !p.background).map(p => ({ ...p.info })); }
   private list(): ProjectValue {
-    const catalog: CatalogItem[] = this.catalog().map(item => {
+    const opened = this.foreground();
+    let records;
+    try { records = this.catalog(); }
+    catch (error) { if (!(error instanceof ProjectError)) throw error; return { opened, catalogError: error.message }; }
+    const catalog: CatalogItem[] = records.map(item => {
       let availability: CatalogItem['availability'];
       try { availability = statSync(item.path).isDirectory() ? 'available' : 'missing'; }
       catch (error) { availability = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unavailable'; }
       return { ...item, availability };
     });
-    return { opened: [...this.opened.values()].filter(p=>!p.background).map(p => ({ ...p.info })), catalog };
+    return { opened, catalog };
   }
   private entry(root: string, name: string) {
     const path = projectPath(root, `${safeName(name)}.morpho`);
@@ -103,12 +111,13 @@ export class ProjectService {
     this.entry(root, name);
   }
   private async open(path: string, expectedId?: string, background=false): Promise<ProjectInfo> {
+    const catalog = this.catalog();
     const root = this.resolveEntry(path);
     const file = projectDatabase(root);
     for (const project of this.opened.values()) if (key(project.info.path) === key(root)) {
       this.get(project.info.id);
       if (expectedId && expectedId !== project.info.id) throw new ProjectError('identity', 'Relocated project identity does not match');
-      if (!background) { project.background=false; this.register(project.info); } return { ...project.info };
+      if (!background) { this.register(project.info); project.background=false; } return { ...project.info };
     }
     if (!existsSync(file)) throw new ProjectError('not-project', 'No project database; initialize this directory explicitly');
     let inspection: DatabaseSync | undefined;
@@ -130,7 +139,7 @@ export class ProjectService {
       if (row.length !== 1) throw new ProjectError('corrupt', 'Project identity is invalid');
       const id = z.uuid().parse(row[0].id), name = z.string().parse(row[0].name);
       if (expectedId && expectedId !== id) throw new ProjectError('identity', 'Relocated project identity does not match');
-      const registered=this.catalog().find(item=>item.id===id);
+      const registered=catalog.find(item=>item.id===id);
       if(registered && key(root)!==key(registered.path) && existsSync(registered.path)) {
         let original:DatabaseSync|undefined;
         try {original=new DatabaseSync(projectDatabase(registered.path),{readOnly:true});}
@@ -153,6 +162,7 @@ export class ProjectService {
     } catch (error) { db.close(); throw error; }
   }
   connections() { return [...this.opened.values()]; }
+  async settleRequests() { await this.tail; }
   async openPendingImages() {
     for (const item of this.catalog()) {
       try {
@@ -184,27 +194,48 @@ export class ProjectService {
   private resolveFailure(project: OpenProject, command: unknown) {
     if (project.failures.delete(JSON.stringify(command))) project.info.saveError = [...project.failures.values()].at(-1) ?? null;
   }
+  private failedCommands(p: OpenProject): FailedCommand[] {
+    return [...p.failures].filter(([key]) => key.startsWith('{')).map(([key, message]) => ({
+      projectId: p.info.id, command: JSON.parse(key) as WorkspaceCommand, message
+    }));
+  }
+  checkFailedCommands(p: OpenProject, discard: WorkspaceCommand[] = []) {
+    const confirmed = new Set(discard.map(command => JSON.stringify(WorkspaceCommand.parse(command))));
+    if ([...p.failures.keys()].some(key => key.startsWith('{') && !confirmed.has(key))) {
+      throw new ProjectError('storage', `项目「${p.info.name}」（${p.info.path}）仍有未保存命令。请打开该项目重试保存、明确放弃或抢救导出。`);
+    }
+  }
+  checkpoint(p: OpenProject) {
+    if (p.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()!.busy !== 0) {
+      throw new ProjectError('storage', `项目「${p.info.name}」仍有读取者，请稍后重试。`);
+    }
+  }
   private close(id: string) {
     const p = this.get(id);
-    if (p.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()!.busy !== 0) throw new ProjectError('storage', 'Project checkpoint is busy; close readers and retry');
+    this.checkpoint(p);
     p.db.close(); p.workspace.close(); p.unsubscribe(); this.opened.delete(id);
   }
   private async dispatch(request: ProjectRequest): Promise<ProjectValue> {
     switch (request.type) {
       case 'list': return this.list();
       case 'create': {
+        this.catalog();
         const root = resolve(realpathSync(request.parent), safeName(request.name));
         mkdirSync(root); this.initialize(root, request.name); return { project: await this.open(root) };
       }
-      case 'initialize': { const root = realpathSync(request.path); this.initialize(root, request.name); return { project: await this.open(root) }; }
+      case 'initialize': { this.catalog(); const root = realpathSync(request.path); this.initialize(root, request.name); return { project: await this.open(root) }; }
       case 'open': return { project: await this.open(request.path, request.expectedId) };
       case 'relocate': {
         if (!this.catalog().some(p => p.id === request.projectId)) throw new ProjectError('identity', 'Unknown catalog identity');
         return { project: await this.open(request.path, request.projectId) };
       }
-      case 'close': this.close(request.projectId); return this.list();
+      case 'close': {
+        this.checkFailedCommands(this.get(request.projectId), request.discard);
+        this.close(request.projectId);
+        return { opened: this.foreground() };
+      }
       case 'workspace': { const p = this.get(request.projectId); return { project: { ...p.info }, workspace: p.workspace.state() }; }
-      case 'canvas': { const p = this.get(request.projectId); return { project: { ...p.info }, canvas: p.workspace.canvas() }; }
+      case 'canvas': { const p = this.get(request.projectId); return { project: { ...p.info }, canvas: p.workspace.canvas(), failedCommands: this.failedCommands(p) }; }
       case 'saveViewState': { const p = this.get(request.projectId); return { project: { ...p.info }, viewState: p.workspace.saveViewState(request.viewState) }; }
       case 'revision': return { revision: this.get(request.projectId).workspace.revision(request.revisionId) };
       case 'command': {
@@ -228,7 +259,9 @@ export class ProjectService {
         }
         if (p.sessionRescue.size) writeFileSync(join(destination, 'sessions.json'), JSON.stringify({ projectId: p.info.id, sessions: Object.fromEntries(p.sessionRescue) }, null, 2));
         if (p.memoryRescue.length) writeFileSync(join(destination, 'memory.json'), JSON.stringify({ projectId: p.info.id, unsaved: p.memoryRescue }, null, 2));
-        if (request.uncommitted) writeFileSync(join(destination, 'uncommitted.json'), JSON.stringify({ status: 'uncommitted', ...request.uncommitted }, null, 2), { flag: 'wx' });
+        const commands = new Map(this.failedCommands(p).map(({ command }) => [JSON.stringify(command), command]));
+        for (const command of request.uncommitted?.commands ?? []) commands.set(JSON.stringify(command), command);
+        if (request.uncommitted || commands.size) writeFileSync(join(destination, 'uncommitted.json'), JSON.stringify({ status: 'uncommitted', ...request.uncommitted, commands: [...commands.values()] }, null, 2), { flag: 'wx' });
         try { writeFileSync(join(destination, 'workspace.json'), JSON.stringify(this.get(request.projectId).workspace.state(), null, 2), { flag: 'wx' }); } catch (error) { missing.push(`Workspace unreadable: ${String(error)}`); }
         try { await consistentBackup(this.get(request.projectId).db, join(destination, 'project.sqlite')); } catch (error) { missing.push(`SQLite backup failed: ${String(error)}`); }
         writeFileSync(join(destination, 'report.json'), JSON.stringify({ project: p.info, missing, saveFailures: [...p.failures.values()], assets: 'Asset files remain in the original project; this is a data rescue export, not a complete project backup.' }, null, 2));

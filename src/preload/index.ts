@@ -5,7 +5,7 @@ import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
 import { SkillRequest, SkillResult } from '../shared/skills';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { channels, ConnectionState, EmptyRequest, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
+import { channels, ConnectionState, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
 import { Change, ProjectRequest, ProjectResult } from '../shared/projects';
 import { CredentialRequest, DiagnosticEvent, ModelRequest, ModelResult } from '../shared/model-config';
@@ -24,8 +24,8 @@ const api: DesktopApi = {
   onFlush(listener) {
     const receive = async (_event:unknown,id:unknown) => {
       if (!z.uuid().safeParse(id).success) return;
-      try { await listener();ipcRenderer.send(channels.flushed,id,true); }
-      catch { ipcRenderer.send(channels.flushed,id,false); }
+      try { ipcRenderer.send(channels.flushed, id, FlushResult.parse(await listener())); }
+      catch { ipcRenderer.send(channels.flushed, id, null); }
     };
     ipcRenderer.on(channels.flush,receive);
     return () => { ipcRenderer.removeListener(channels.flush,receive); };

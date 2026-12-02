@@ -614,7 +614,7 @@ test('PM-04 review fixes: fixed-revision read-only, close failure & per-project 
       dbA.prepare('SELECT count(*) FROM objects').get();
       await page.getByRole('button', { name: '确认仍关闭', exact: true }).click();
       // Close MUST fail, keep ReviewA open & active, and preserve its unsaved draft for rescue!
-      await expect(page.getByTestId('save-failure')).toContainText('checkpoint is busy');
+      await expect(page.getByTestId('save-failure')).toContainText('仍有读取者');
       await expect(page.getByTestId('project-workbench')).toContainText('ReviewA');
       await expect(page.getByLabel('主题卡正文', { exact: true })).toHaveValue('Draft based on stale rowVersion');
 

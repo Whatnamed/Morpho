@@ -5,7 +5,7 @@ import { PreferencesRequest, PreferencesResult } from './preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from './memory';
 import { SkillRequest, SkillResult } from './skills';
 import { z } from 'zod';
-import { Change, ProjectRequest, ProjectResult } from './projects';
+import { Change, CommandDiscards, ProjectRequest, ProjectResult } from './projects';
 import { type CredentialRequest, DiagnosticEvent, HostCapability, HostCapabilityResult, ModelRequest, ModelResult } from './model-config';
 
 export const ConnectionState = z.strictObject({
@@ -25,11 +25,14 @@ export const RuntimeInfo = z.strictObject({
 });
 export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
 export const EmptyRequest = z.strictObject({});
+export const FlushResult = z.strictObject({ risks: z.array(z.string()), discard: CommandDiscards });
+export type FlushResult = z.infer<typeof FlushResult>;
 export const HostRequest = z.union([
   z.strictObject({
     type: z.literal('request'), id: z.string().min(1),
-    method: z.enum(['runtime', 'shutdown', 'prepareShutdown']), input: EmptyRequest
+    method: z.enum(['runtime', 'shutdown']), input: EmptyRequest
   }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('prepareShutdown'), input: z.strictObject({ discard: CommandDiscards }) }),
   z.strictObject({ type: z.literal('request'), id: z.string().min(1), method: z.literal('project'), input: ProjectRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('asset'), input: AssetRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('model'), input: ModelRequest }),
@@ -78,7 +81,7 @@ export const channels = {
   skills: 'skills:request', mountSkillDir: 'skills:mount-directory'
 } as const;
 export interface DesktopApi {
-  onFlush(listener: () => Promise<void>): () => void;
+  onFlush(listener: () => Promise<FlushResult>): () => void;
   image(request:ImageRequest):Promise<ImageResult>;
   onImage(listener:(event:ImageEvent)=>void):()=>void;
   session(request: SessionRequest): Promise<SessionResult>;

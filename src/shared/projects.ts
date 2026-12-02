@@ -130,6 +130,10 @@ export const Uncommitted = z.strictObject({
   }).optional()
 });
 export const ProjectInfo = z.strictObject({ id: Id, name: z.string(), path: z.string(), schemaVersion: Version, saveError: z.string().nullable() });
+export const FailedCommand = z.strictObject({ projectId: Id, command: WorkspaceCommand, message: z.string() });
+export type FailedCommand = z.infer<typeof FailedCommand>;
+export const CommandDiscards = z.array(z.strictObject({ projectId: Id, commands: z.array(WorkspaceCommand) }));
+export type CommandDiscards = z.infer<typeof CommandDiscards>;
 export const CatalogItem = z.strictObject({ id: Id, name: z.string(), path: z.string(), lastOpened: z.string(), availability: z.enum(['available', 'missing', 'unavailable']) });
 export const Change = z.strictObject({ projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id) });
 export const ProjectRequest = z.discriminatedUnion('type', [
@@ -138,7 +142,7 @@ export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('open'), path: z.string().min(1), expectedId: Id.optional() }),
   z.strictObject({ type: z.literal('initialize'), path: z.string().min(1), name: z.string().min(1).max(200) }),
   z.strictObject({ type: z.literal('relocate'), path: z.string().min(1), projectId: Id }),
-  z.strictObject({ type: z.literal('close'), projectId: Id }),
+  z.strictObject({ type: z.literal('close'), projectId: Id, discard: z.array(WorkspaceCommand).optional() }),
   z.strictObject({ type: z.literal('workspace'), projectId: Id }),
   z.strictObject({ type: z.literal('canvas'), projectId: Id }),
   z.strictObject({ type: z.literal('saveViewState'), projectId: Id, viewState: CanvasViewState }),
@@ -150,6 +154,7 @@ export const ProjectRequest = z.discriminatedUnion('type', [
 ]);
 export const ProjectValue = z.strictObject({
   project: ProjectInfo.optional(), opened: z.array(ProjectInfo).optional(), catalog: z.array(CatalogItem).optional(),
+  catalogError: z.string().optional(), failedCommands: z.array(FailedCommand).optional(),
   workspace: Workspace.optional(), canvas: CanvasProjection.optional(), viewState: CanvasViewState.nullable().optional(),
   revision: Revision.optional(), change: Change.optional(), undoToken: Id.optional(), exportPath: z.string().optional()
 });

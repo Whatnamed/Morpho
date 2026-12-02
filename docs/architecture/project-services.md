@@ -7,9 +7,10 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 - `src/backend/projects/service.ts`：纯 Node `ProjectService(dataDirectory?)`，默认 `~/.morpho`；`request(ProjectRequest): Promise<ProjectResult>` 串行执行（PM-03 耗时资料请求使用独立通道），`subscribe` 返回 unsubscribe，`shutdown` 关闭全部连接。
 - `src/shared/projects.ts`：Zod 合同及同名 TS 类型。结果为 `{ok:true,value}` 或 `{ok:false,error}`，错误码有 `conflict / invalid / closed / corrupt / newer-schema / storage / identity / not-project`。
 - 请求支持 `list/create/open/initialize/relocate/close/workspace/revision/command/discardFailedCommand/rescue/rescueRaw`。创建输入为 parent/name；open 支持目录或入口文件，从目录索引打开必须携带 expectedId，直接选择目录可省略。`resolveEntry(path)` 可供 PM-10 系统打开适配。入口只标明格式，DB 决定身份。
-- list 返回前台 opened 和 catalog；仅为原图像任务恢复打开的后台连接，在用户打开项目前不显示为标签。服务关闭先停止本地观察并核对未保存的回执与图片。
+- `list` 返回前台 `opened` 与 `catalog`。目录读取失败时返回实际 `opened` 和 `catalogError`。后台图像发现需要可读目录，关闭和退出使用实际连接，包含尚未显示为标签的后台项目。
 - 目录保留暂时不可用的登记记录。relocate 必须匹配已登记 projectId；realpath（Windows 忽略大小写）复用相同目录连接，同 ID 的另一目录拒绝激活。名称来自 DB，不据此移动根目录。
 - 每项目唯一写连接在 utilityProcess，Main 不导入 SQLite。关闭执行 `wal_checkpoint(TRUNCATE)`，busy 时保留打开状态并返回错误。退出等待全部关闭，超时沿用 PM-01 有界终止。
+- 可信工作台先 flush 聊天草稿和视口，再列出各项目剩余的未保存内容。宿主在暂停图像观察、停止会话前检查抢救数据、失败命令和 checkpoint。普通失败命令可逐条处理，或随关闭确认放弃已列出的命令。会话、记忆及图像抢救数据仍阻止关闭，已发布的磁盘文件留在原项目。抢救导出同时纳入宿主独立持有的失败命令。
 - `MORPHO_DATA_DIRECTORY` 是宿主侧隔离目录覆盖；测试不使用真实用户索引，Renderer 无法更改。
 - 内部路径通过 `storage/project-paths.ts` 核对 realpath；数据库、SQLite sidecar、入口文件及原始抢救源不得经 junction/symlink 越出已授权项目根目录。已打开项目再次访问也检查内部路径；合法的项目内链接与根目录别名仍可使用。
 

@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { utilityProcess, type UtilityProcess } from 'electron';
 import hostPath from '../backend/entry/host?modulePath';
 import { ConnectionState, HostMessage, HostRequest, RuntimeInfo } from '../shared/contracts';
-import { ProjectRequest, ProjectResult } from '../shared/projects';
+import { ProjectRequest, ProjectResult, type CommandDiscards } from '../shared/projects';
 import { type HostCapability, type HostCapabilityResult, ModelRequest, ModelResult } from '../shared/model-config';
 
 export class Backend extends EventEmitter {
@@ -104,7 +104,7 @@ export class Backend extends EventEmitter {
     }
   }
 
-  prepareShutdown() { return this.request('prepareShutdown',{}).then(value=>ProjectResult.parse(value)); }
+  prepareShutdown(discard: CommandDiscards) { return this.request('prepareShutdown', { discard }).then(value=>ProjectResult.parse(value)); }
   image(input:ImageRequest) { return this.request('image',ImageRequest.parse(input)).then(value=>ImageResult.parse(value)); }
   session(input:SessionRequest) { return this.request('session',SessionRequest.parse(input)).then(value=>SessionResult.parse(value)); }
   preferences(input: PreferencesRequest) { return this.request('preferences', PreferencesRequest.parse(input)).then(value => PreferencesResult.parse(value)); }

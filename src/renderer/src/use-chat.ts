@@ -18,6 +18,7 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     seq = useRef(0),
     locked = useRef(false);
+  const saving = useRef<{ local: LocalDraft; work: Promise<void> } | null>(null);
   const call = useCallback(async (request: SessionRequest) => {
     const result = await window.morpho.session(request);
     if (result.kind === 'sessionError') throw new Error(result.message);
@@ -27,16 +28,19 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
     clearTimeout(timer.current);
     const local = dirty.current;
     if (!local) return;
-    try {
-      await call({ type: 'draft', projectId, sessionId: local.sessionId, draft: local.draft });
+    if (saving.current?.local === local) return saving.current.work;
+    const work = call({ type: 'draft', projectId, sessionId: local.sessionId, draft: local.draft }).then(result => {
+      if (result.kind !== 'saved') throw new Error('未能确认会话草稿已保存。');
       if (dirty.current === local) {
         dirty.current = null;
         remember(null);
       }
-    } catch (e) {
+    }).catch(e => {
       setError(String(e));
       throw e;
-    }
+    }).finally(() => { if (saving.current?.local === local) saving.current = null; });
+    saving.current = { local, work };
+    return work;
   }, [projectId, call, remember]);
   const change = (next: ChatDraft) => {
     if (!selected.current || locked.current) return;
@@ -117,18 +121,13 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
             : prev
         );
     });
-    const unload = () => {
-      void flush().catch(() => undefined);
-    };
-    window.addEventListener('beforeunload', unload);
     return () => {
       active = false;
       selected.current = '';
       unsubscribe();
-      window.removeEventListener('beforeunload', unload);
-      unload();
+      clearTimeout(timer.current);
     };
-  }, [projectId, call, refresh, flush]);
+  }, [projectId, call, refresh]);
   const action = async (request: SessionRequest) => {
     if (request.type === 'stop') {
       try {
