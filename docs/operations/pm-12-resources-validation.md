@@ -27,13 +27,20 @@
   - `npm test -- --maxWorkers=2`：15/15 测试文件、145/145 用例通过（含 `src/backend/assets/pm12.test.ts` 5 项）
   - `npm run build`：通过
 - **Windows Quality CI 完整宿主验收**：
-  - 实现提交 [`6a0d0e391939813456f5a9a8b3cfa383f570974b`](https://github.com/Whatnamed/Morpho/commit/6a0d0e391939813456f5a9a8b3cfa383f570974b) 的 [Windows Quality CI Run 47112765583（第 2 次运行）](https://github.com/Whatnamed/Morpho/actions/runs/47112765583/attempts/2) 全部通过（总耗时 7m11s）：
+  - 最终实现提交 [`3f93afd7d55cbf3da813cb3b520c1adaecc7ba8f`](https://github.com/Whatnamed/Morpho/commit/3f93afd7d55cbf3da813cb3b520c1adaecc7ba8f) 的 [Windows Quality CI Run 47117130553](https://github.com/Whatnamed/Morpho/actions/runs/47117130553) 首次运行即全部通过（总耗时 8m20s）：
     - `npm ci`、`npm run lint`、`npm run typecheck`、`npm run build`、`npm run package`、`upload-artifact`：全部通过
-    - `npm test`：15/15 测试文件、145/145 用例通过（`pm12.test.ts` 5 项 4.52s）
-    - `npm run test:e2e:dev`：1/1 通过（14.2s）
-    - `npm run test:e2e`（built）：20/20 通过（1.7m；`tests/pm12-resources.spec.ts` 5.7s）
-    - `npm run test:e2e:package`（packaged）：20/20 通过（1.8m；`tests/pm12-resources.spec.ts` 5.9s）
-  - 说明：同一 SHA 的第 1 次运行（[attempt 1](https://github.com/Whatnamed/Morpho/actions/runs/47112765583/attempts/1)）在 `npm test` 并发 I/O 期间于未改动用例 `src/backend/projects/service.test.ts:555` 偶发触发 Vitest 默认 5000ms 超时；复跑同一 SHA 第 2 次全部通过。此前迭代中还修复了 `window.morpho` 白名单、文件扩展名匹配、`fs.watch` 句柄 `unref()` 与关闭前停表、编辑后 `useLayoutEffect` 焦点同步恢复及标签右键菜单 `busy` 态处理。
+    - `npm test`：15/15 测试文件、145/145 用例通过（`pm12.test.ts` 5 项 6.04s）
+    - `npm run test:e2e:dev`：1/1 通过（15.2s）
+    - `npm run test:e2e`（built）：20/20 通过（2.4m；`tests/pm12-resources.spec.ts` 7.5s）
+    - `npm run test:e2e:package`（packaged）：20/20 通过（2.1m；`tests/pm12-resources.spec.ts` 5.9s）
+  - 迭代排障与返工记录：
+    - 补齐 `tests/desktop.spec.ts` 中严格 `window.morpho` 白名单（`fileAction`/`relinkExternalFile`/`onAssetChange`）。
+    - 修正 `workbench.tsx` 中 `ProjectFile.type` 扩展名判断（`png`/`jpg` 等而非字面 `'image'`）。
+    - 为 `AssetService.startWatch` 调用 `watcher.unref()` 并在 `host.ts` 关闭项目前先 `stopWatch`，消除关闭竞态。
+    - 修正标签右键菜单在短时 `busy` 态被静默吞掉的竞态（`main.tsx` + `project-dialog.tsx` `disabled={busy}`）。
+    - 定位并根治 `CanvasView.tsx` 编辑后两阶段渲染导致的焦点竞态：原先在 `Run 47112765583 #2`（`6a0d0e3`）通过后，于文档提交 `Run 47115074040` 再次复现 `workbench.spec.ts:553`，确认因 `TopicNode` 编辑器卸载在 `nodes` 更新后的下一轮提交；改为在 `useLayoutEffect` 跟踪 `nodes.some(n => n.data.editing)` 后，`3f93afd` 在 `Run 47117130553` 一次全绿。
+    - 另记录 `Run 47112765583 #1` 曾于未改动用例 `src/backend/projects/service.test.ts:555` 偶发 5000ms I/O 超时，同 SHA 第 2 次通过。
+  - 收尾仅更新验收文档（`program-map.md` 与本文），无代码变更，沿用最终实现提交 `3f93afd` 的完整验证结果。
 
 ## 当前范围与已知限制
 

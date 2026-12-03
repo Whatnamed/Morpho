@@ -117,7 +117,7 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：复制独立编辑但共享不变资产，分区含隐藏成员且 Alt 只移框，叠卡不表达采纳；详情与菜单按对象适用，输入/浮层不误操作背景；HTML 预览使用隔离 session、无工作台 Preload、仅访问本交付附件。
 
 ### PM-12｜资源、文件变更、隐藏与回收站 — 待网页复审
-- **验收证据**：[PM-12 实施与验收记录](pm-12-resources-validation.md) · 分支 `gemini/pm-12-resources`（共同基线 [`642ece8`](https://github.com/Whatnamed/Morpho/commit/642ece8358a2a4805b2f55481be34766e195d99f)）· [实现提交 `6a0d0e3`](https://github.com/Whatnamed/Morpho/commit/6a0d0e391939813456f5a9a8b3cfa383f570974b) · [Windows CI 47112765583 第 2 次通过](https://github.com/Whatnamed/Morpho/actions/runs/47112765583/attempts/2)
+- **验收证据**：[PM-12 实施与验收记录](pm-12-resources-validation.md) · 分支 `gemini/pm-12-resources`（共同基线 [`642ece8`](https://github.com/Whatnamed/Morpho/commit/642ece8358a2a4805b2f55481be34766e195d99f)）· [最终实现 `3f93afd`](https://github.com/Whatnamed/Morpho/commit/3f93afd7d55cbf3da813cb3b520c1adaecc7ba8f) · [最终 Windows CI 47117130553](https://github.com/Whatnamed/Morpho/actions/runs/47117130553)
 - **目标/范围**：内容/真实文件两页、筛选排序拖放、基础文件操作、外部新增/修改/缺失的补扫和采用新版/重新关联；隐藏原位恢复，文件/非文件回收站、恢复和显式永久清理。
 - **实施时处理**：DB 提交层通过打开实例扫描序号与路径变更代次防止旧扫描覆写较新状态。
 - **主要依赖**：PM-03/11；引用保护接 PM-08，随后对 PM-19/21/22/26 的实际引用扩展。
