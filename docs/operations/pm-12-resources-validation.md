@@ -1,6 +1,6 @@
 # PM-12 资源、文件变更与回收站验证
 
-候选分支 `codex/pm-12-resources`，共同基线 `642ece8358a2a4805b2f55481be34766e195d99f`。双实现网页复审已选定此分支，本轮补齐文件版本语义后待最终复审。验收以候选 SHA 的 [Windows Quality](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-12-resources) 为准。
+状态：**accepted**。网页端最终复审确认 `codex/pm-12-resources` 的 `f26de879d021c30302c49f512d96e50ab8b4e9a8` 为验收实现，共同基线为 `642ece8358a2a4805b2f55481be34766e195d99f`。收尾仅更新文档，复用该实现提交的 Windows Quality 结果。
 
 | 验收组 | 自动化证据 |
 | --- | --- |
@@ -17,6 +17,16 @@
 - `resources.spec.ts` 在 Windows built 和 packaged Electron 使用不同像素宽度的实际 PNG 和三版 Markdown，核对文件页与内容页的放置和复制、采用对话框的绑定状态和保留版本、网格缩略图、画布图像和两个阅读入口。Agent 引用在桌面组装，固定字节在后端 fixture 验证。
 - 首次复跑在 built Electron 发现普通文件更换后 Chromium 复用旧缩略图，固定采用版已能正确读取。后续回归同时检查可变媒体地址更新和新缩略图的实际像素宽度。[首次复跑](https://github.com/Whatnamed/Morpho/actions/runs/47127889502)
 - 上一候选 `485cc7f177c1a3ec8dbd12a7ac68bd9cce9e47f5` 的完整门禁与证据继续保留。[上一候选 Windows Quality](https://github.com/Whatnamed/Morpho/actions/runs/47120836621)
+
+## 最终 Windows Quality 验收
+
+以下三次运行均对应同一实现 SHA，期间没有改动实现：
+
+| 尝试 | 结果 |
+| --- | --- |
+| [第 1 次](https://github.com/Whatnamed/Morpho/actions/runs/47131435251/attempts/1) | built 全过；packaged 的 PM-07 工作台用例等待文本断言超时（10 秒）。 |
+| [第 2 次](https://github.com/Whatnamed/Morpho/actions/runs/47131435251/attempts/2) | built 的 PM-03 材料用例在创建保存失败注入触发器时遇到 SQLite `database is locked`，未进入 packaged 验收。 |
+| [第 3 次](https://github.com/Whatnamed/Morpho/actions/runs/47131435251/attempts/3) | 完整通过：依赖安装、lint、typecheck、153 项 Vitest、dev Electron 冒烟、构建与打包；built 和 packaged 各 21 项，均覆盖 PM-12 版本回归，前两次失败的用例本次也通过。 |
 
 本机验证使用隔离项目和回环 fixture。真实 Electron 测试由本分支 Windows CI 执行。CI 保留已有的 npm ci、lint、typecheck、Vitest、dev、built、packaged 全门禁。真实 Provider 付费调用为 0。
 
