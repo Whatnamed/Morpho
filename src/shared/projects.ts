@@ -30,6 +30,7 @@ export const Asset = z.strictObject({ id: Id, path: z.string().min(1), ownership
 export const AssetRef = z.strictObject({ assetId: Id, role: z.string().min(1).max(100) });
 export const FileRef = z.strictObject({ fileId: Id, role: z.string().min(1).max(100) });
 export const SourceRef = z.strictObject({ revisionId: Id, purpose: z.string().min(1).max(100), intent: z.enum(['directed_edit', 'variation', 'derived_from', 'cropped_from', 'sourced_from']) });
+export const PREVIOUS_REVISION_PURPOSE = 'previous_revision';
 export const Revision = z.strictObject({ id: Id, objectId: Id, content: Content, assets: z.array(AssetRef), inputs: z.array(SourceRef), files: z.array(FileRef).default([]), memoryRef: MemoryProvenance.nullable().optional() });
 export const DesignAttributes = z.strictObject({
   route: z.string().max(200).optional(), role: z.string().max(200).optional(), cmf: z.string().max(200).optional(),
@@ -121,6 +122,7 @@ export const MAX_BATCH_ACTIONS = 2048;
 export const WorkspaceAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
   z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
+  z.strictObject({ type: z.literal('editText'), objectId: Id, revisionId: Id, expectedRowVersion: Version, title: Content.shape.title, text: Content.shape.text.optional() }),
   z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, fixedSource:z.boolean().optional(), objectId: Id, revisionId: Id }),
   z.strictObject({ type: z.literal('asset'), asset: Asset }),
   z.strictObject({ type: z.literal('place'), instanceId: Id, objectId: Id, fixedRevisionId: Id.optional(), geometry: Geometry }),
@@ -172,7 +174,7 @@ export const ObjectDetails = z.strictObject({
   fixed:z.boolean(), revision:Revision, kind:ObjectKind, upstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
   downstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
   generation:z.strictObject({prompt:z.string(),ratio:z.string(),resolution:z.string(),model:z.string().optional(),authorizedAt:z.number().nullable()}).nullable(),
-  memoryContent:z.string().nullable(), bytes:z.number().nullable()
+  provenanceRevisionId: Id, memoryRef: MemoryProvenance.nullable(), memoryContent:z.string().nullable(), bytes:z.number().nullable()
 });
 export type ObjectDetails=z.infer<typeof ObjectDetails>;
 export const ProjectRequest = z.discriminatedUnion('type', [

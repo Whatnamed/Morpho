@@ -11,6 +11,7 @@ import {
   CanvasNodeProjection,
   CanvasProjection,
   CanvasViewState,
+  PREVIOUS_REVISION_PURPOSE,
   Revision,
   WorkspaceCommand,
   WorkspaceContentSummary,
@@ -30,6 +31,10 @@ function hashPublished(path: string) {
 type Entity = WorkspaceObject | CanvasInstance | CanvasGroup;
 type Saved = { table: 'objects' | 'instances' | 'canvas_groups'; before: Entity; after: Entity; expected: number };
 type History = { token: string; changes: Saved[] };
+function containsCenter(box: Geometry, placement: Geometry) {
+  const x = placement.x + placement.width / 2, y = placement.y + placement.height / 2;
+  return x >= box.x && y >= box.y && x <= box.x + box.width && y <= box.y + box.height;
+}
 export class WorkspaceService {
   private undo: History[] = [];
   private redo: History[] = [];
@@ -58,6 +63,10 @@ export class WorkspaceService {
   }
   private groups(activeOnly: boolean) {
     return this.db.prepare('SELECT id FROM canvas_groups' + (activeOnly ? ' WHERE removed=0' : '') + ' ORDER BY id').all().map(row => this.group(String(row.id)));
+  }
+  private sectionAt(geometry: Geometry, previousId?: string | null) {
+    const sections = this.groups(true).filter(group => group.kind === 'section' && containsCenter(group.geometry, geometry));
+    return sections.find(group => group.id === previousId)?.id ?? sections.sort((a, b) => b.geometry.order - a.geometry.order)[0]?.id ?? null;
   }
   revision(id: string): Revision {
     this.assertOpen();
@@ -302,10 +311,19 @@ export class WorkspaceService {
       const after = this.object(action.objectId);
       changes.push({ table: 'objects', before: { ...after, active: false }, after, expected: 1 }); return;
     }
-    if (action.type === 'edit') {
+    if (action.type === 'edit' || action.type === 'editText') {
       const before = this.object(action.objectId); this.expect(before, action.expectedRowVersion);
-      if (!before.active || (before.kind === 'link' && !action.content.url)) throw new ProjectError('invalid', 'Object is inactive or link URL is missing');
-      this.addRevision(action.revisionId, before.id, action.content, action.assets, action.inputs, action.files ?? [], action.memoryRef);
+      if (!before.active) throw new ProjectError('invalid', 'Object is inactive');
+      if (action.type === 'editText') {
+        const previous = this.revision(before.headRevisionId);
+        const content = { ...previous.content, title: action.title, text: action.text ?? previous.content.text };
+        this.addRevision(action.revisionId, before.id, content, previous.assets, [
+          { revisionId: previous.id, purpose: PREVIOUS_REVISION_PURPOSE, intent: 'derived_from' }
+        ], previous.files);
+      } else {
+        if (before.kind === 'link' && !action.content.url) throw new ProjectError('invalid', 'Link requires URL');
+        this.addRevision(action.revisionId, before.id, action.content, action.assets, action.inputs, action.files ?? [], action.memoryRef);
+      }
       this.write({ ...before, headRevisionId: action.revisionId }, 'objects', action.expectedRowVersion);
       changes.push({ table: 'objects', before, after: this.object(before.id), expected: before.rowVersion + 1 }); return;
     }
@@ -313,9 +331,10 @@ export class WorkspaceService {
       if (this.db.prepare('SELECT id FROM instances WHERE id=?').get(action.instanceId)) throw new ProjectError('invalid', 'Instance ID already exists');
       if (!this.object(action.objectId).active) throw new ProjectError('invalid', 'Inactive object');
       if (action.fixedRevisionId && this.revision(action.fixedRevisionId).objectId !== action.objectId) throw new ProjectError('invalid', 'Fixed revision belongs to another object');
-      this.db.prepare('INSERT INTO instances(id,object_id,fixed_revision_id,geometry,row_version,removed) VALUES (?,?,?,?,1,0)').run(action.instanceId, action.objectId, action.fixedRevisionId ?? null, JSON.stringify(action.geometry));
+      this.db.prepare('INSERT INTO instances(id,object_id,fixed_revision_id,geometry,sectionId,row_version,removed) VALUES (?,?,?,?,?,1,0)')
+        .run(action.instanceId, action.objectId, action.fixedRevisionId ?? null, JSON.stringify(action.geometry), this.sectionAt(action.geometry));
       const after = this.instance(action.instanceId);
-      changes.push({ table: 'instances', before: { ...after, removed: true }, after, expected: 1 }); return;
+      changes.push({ table: 'instances', before: { ...after, removed: true, sectionId: null }, after, expected: 1 }); return;
     }
     const before = this.instance(action.instanceId); this.expect(before, action.expectedRowVersion);
     if (before.removed) throw new ProjectError('invalid','摆放已移出');
@@ -323,14 +342,9 @@ export class WorkspaceService {
     if (action.type === 'layout') {
       if (before.locked) throw new ProjectError('invalid','摆放已锁定');
       updated.geometry = action.geometry;
-      const {x,y,width,height} = action.geometry;
-      const containsCenter = (box: Geometry) => x+width/2>=box.x && y+height/2>=box.y &&
-        x+width/2<=box.x+box.width && y+height/2<=box.y+box.height;
-      if (before.stackId && (x!==before.geometry.x || y!==before.geometry.y) && !containsCenter(this.group(before.stackId).geometry)) updated.stackId=null;
-      if (!updated.stackId) {
-        const sections = this.groups(true).filter(g => g.kind==='section' && containsCenter(g.geometry));
-        updated.sectionId = sections.find(g => g.id===before.sectionId)?.id ?? sections.sort((a,b)=>b.geometry.order-a.geometry.order)[0]?.id ?? null;
-      }
+      const { x, y } = action.geometry;
+      if (before.stackId && (x !== before.geometry.x || y !== before.geometry.y) && !containsCenter(this.group(before.stackId).geometry, action.geometry)) updated.stackId = null;
+      if (!updated.stackId) updated.sectionId = this.sectionAt(action.geometry, before.sectionId);
     } else if (action.type === 'organize') {
       updated={...before,hidden:action.hidden??before.hidden,locked:action.locked??before.locked,
         sectionId:action.sectionId===undefined?before.sectionId:action.sectionId,stackId:action.stackId===undefined?before.stackId:action.stackId,

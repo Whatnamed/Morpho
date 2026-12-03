@@ -17,7 +17,7 @@ async function ok(request: ProjectRequest): Promise<ProjectValue> {
 }
 const content = (text = 'first') => ({ version: 1 as const, title: 'Card', text });
 const geometry = { x: 0, y: 0, width: 200, height: 100, order: 0 };
-const create = (): WorkspaceAction => ({ type: 'create', objectId: randomUUID(), revisionId: randomUUID(), kind: 'topic', content: content(), assets: [], inputs: [] });
+const create = (): Extract<WorkspaceAction, { type: 'create' }> => ({ type: 'create', objectId: randomUUID(), revisionId: randomUUID(), kind: 'topic', content: content(), assets: [], inputs: [] });
 const batch = (actions: WorkspaceAction[]) => ok({ type: 'command', projectId: id, command: { type: 'batch', actions } });
 const state = async () => (await ok({ type: 'workspace', projectId: id })).workspace!;
 const file = () => join(projectPath, '.morpho', 'project.sqlite');
@@ -600,4 +600,35 @@ it('PM-11 keeps images moved inside an expanded stack and undoes detaching its l
   await ok({ type: 'command', projectId: id, command: { type: 'undo' } });
   expect(canvas().nodes.find(node => node.instanceId === instanceId)).toMatchObject({ stackId: groupId, geometry: { x: 45 } });
   expect(canvas().groups).toHaveLength(1);
+});
+
+it('PM-11 assigns new placements and ordinary moves by the same section rule and versions membership', async () => {
+  const lower = randomUUID(), upper = randomUUID();
+  const canvas = () => service.context(id).workspace.canvas();
+  await batch([
+    { type: 'group', groupId: lower, kind: 'section', title: '底层', geometry: { ...geometry, width: 420 } },
+    { type: 'group', groupId: upper, kind: 'section', title: '上层', geometry: { ...geometry, x: 80, width: 240, order: 1 } }
+  ]);
+  const existing = create(), existingId = randomUUID();
+  await batch([existing, { type: 'place', objectId: existing.objectId, instanceId: existingId, geometry: { ...geometry, x: 500 } }]);
+  const placement = () => canvas().nodes.find(node => node.instanceId === existingId)!;
+  const move = (x: number) => batch([{ type: 'layout', instanceId: existingId, expectedRowVersion: placement().instanceRowVersion, geometry: { ...geometry, x } }]);
+  expect(placement().sectionId).toBeNull();
+  await move(0);
+  expect(placement().sectionId).toBe(upper);
+  await move(-60);
+  await move(0);
+  expect(placement().sectionId).toBe(lower);
+
+  const upperVersion = canvas().groups!.find(group => group.id === upper)!.rowVersion;
+  const added = create(), addedId = randomUUID();
+  const result = await batch([added, { type: 'place', objectId: added.objectId, instanceId: addedId, geometry }]);
+  expect(result.change?.groups).toEqual([{ id: upper, rowVersion: upperVersion + 1 }]);
+  expect(canvas().nodes.find(node => node.instanceId === addedId)).toMatchObject({ sectionId: upper, stackId: null });
+  await expect(batch([{ type: 'updateGroup', groupId: upper, expectedRowVersion: upperVersion, title: '过期容器' }])).rejects.toThrow('conflict');
+  await ok({ type: 'command', projectId: id, command: { type: 'undo' } });
+  expect(canvas().nodes).toEqual([expect.objectContaining({ instanceId: existingId, sectionId: lower })]);
+  expect(service.context(id).workspace.instance(addedId)).toMatchObject({ removed: true, sectionId: null });
+  await ok({ type: 'command', projectId: id, command: { type: 'redo' } });
+  expect(canvas().nodes.find(node => node.instanceId === addedId)?.sectionId).toBe(upper);
 });

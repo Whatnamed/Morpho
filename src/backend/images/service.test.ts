@@ -11,10 +11,11 @@ import { AssetService } from '../assets/service';
 import { ModelConfigService } from '../config/model-config';
 import { ModelService } from '../models/service';
 import { ImageService } from './service';
+import { MemoryService } from '../memory/service';
 import { imageFixture } from '../../../tests/image-fixture';
 import { canary, httpProxy } from '../../../tests/model-fixtures';
 import { ImageRequest, type ImageEvent, type ImageParameters } from '../../shared/images';
-import type { CanvasPoint } from '../../shared/projects';
+import { PREVIOUS_REVISION_PURPOSE, type CanvasPoint } from '../../shared/projects';
 import { applicationId, initialSchema, projectMigrations } from '../storage/database';
 import { insertPlan } from './store';
 
@@ -228,6 +229,54 @@ it('V04 intent failure sends nothing and response loss requires an explicit new 
   expect(rows('image_attempts')).toHaveLength(2);
   expect(fixture.posts).toHaveLength(2);
 });
+
+it('PM-11 reads real generation, memory and sources through repeated manual title revisions', async () => {
+  const memory = new MemoryService(projects);
+  const saved = memory.request({ type: 'save', projectId, expectedVersion: 0, content: '原始设计记忆' });
+  if (!saved.ok || !saved.value.state?.revisionId) throw new Error('Missing fixture memory');
+  const old = saved.value.state;
+  const memoryRef = { memoryRevisionId: old.revisionId, memoryVersion: old.version, coverage: 'full' as const,
+    deliveredChars: old.content.length, totalChars: old.content.length };
+  await direct();
+  await results(1);
+  const source = p().workspace.canvas().nodes[0];
+  const prompt = '按参考图片生成样图';
+  await images.generate(p(), randomUUID(), { prompt, parameters: params, review: false, memory: memoryRef, refs: [{
+    objectId: source.objectId, revisionId: source.revisionId, assetId: source.primaryAsset!.id,
+    purpose: '主体', title: source.content.title
+  }] });
+  await results(2);
+  const original = p().workspace.canvas().nodes.find(node => node.objectId !== source.objectId)!;
+  expect(memory.request({ type: 'save', projectId, expectedVersion: old.version, content: '当前设计记忆' }).ok).toBe(true);
+  let previous = original.revisionId;
+  for (const [index, title] of ['改名一次', '改名两次'].entries()) {
+    const revisionId = randomUUID();
+    const committed = await projects.request({ type: 'command', projectId, command: { type: 'batch', actions: [{
+      type: 'editText', objectId: original.objectId, expectedRowVersion: original.objectRowVersion + index, revisionId, title
+    }] } });
+    expect(committed.ok).toBe(true);
+    const revision = p().workspace.revision(revisionId);
+    expect(revision.content).toEqual({ ...original.content, title });
+    expect(revision.assets).toEqual(original.assets);
+    expect(revision.inputs).toEqual([{ revisionId: previous, purpose: PREVIOUS_REVISION_PURPOSE, intent: 'derived_from' }]);
+    expect(revision.memoryRef).toBeUndefined();
+    previous = revisionId;
+  }
+  const identity = { projectId, objectId: original.objectId, instanceId: original.instanceId, revisionId: previous };
+  expect(await projects.request({ type: 'details', ...identity })).toMatchObject({ ok: true, value: { details: {
+    revision: { id: previous }, provenanceRevisionId: original.revisionId, memoryRef, memoryContent: null,
+    generation: { prompt, model: 'gpt-image-2.6', ratio: '1:1', resolution: '1K' }
+  } } });
+  expect(await projects.request({ type: 'details', ...identity, includeMemoryContent: true })).toMatchObject({
+    ok: true, value: { details: { memoryContent: old.content } }
+  });
+  expect(await projects.request({ type: 'details', projectId, objectId: original.objectId, revisionId: original.revisionId }))
+    .toMatchObject({ ok: true, value: { details: { upstream: [{ revisionId: source.revisionId, purpose: '主体' }] } } });
+  expect(rows('image_results')).toHaveLength(2);
+  expect(rows('revision_memory_refs')).toMatchObject([{ revision_id: original.revisionId }]);
+  expect(fixture.posts).toHaveLength(2);
+});
+
 it('places text results by the submitted work point and concurrent edits in free space beside the original', async () => {
   const workPoint = { x: 4600, y: -2100 };
   await direct(1, randomUUID(), undefined, workPoint);

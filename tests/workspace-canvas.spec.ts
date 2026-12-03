@@ -66,6 +66,14 @@ test('PM-11 canvas organization, system clipboard, focus and isolated registered
     await title.press('Tab');
     await expect(nodes.last()).toContainText('独立副本');
     await expect(nodes.first()).toContainText('材料');
+    await details.getByRole('button', { name: '来源与关联' }).click();
+    const prior = details.getByRole('listitem').filter({ hasText: '修改前修订' });
+    await prior.getByRole('button', { name: /历史详情/ }).click();
+    await expect(details.getByRole('heading', { name: '材料' })).toBeVisible();
+    await expect(details.getByRole('listitem').filter({ hasText: '材料 · source' })
+      .getByRole('button', { name: '定位', exact: true })).toBeVisible();
+    await details.getByRole('button', { name: '返回所选对象' }).click();
+    await details.getByRole('button', { name: '概览' }).click();
     await bench.getByRole('button', { name: '撤销', exact: true }).click();
     await expect(title).toHaveValue('材料');
     await details.getByRole('button', { name: '关闭' }).click();
@@ -108,6 +116,10 @@ test('PM-11 canvas organization, system clipboard, focus and isolated registered
       await expect(form).toHaveCount(0);
     }
     await register('deck.html', true);
+    const projected = await page.evaluate(projectId => window.morpho.project({ type: 'canvas', projectId }), project.id);
+    expect(projected).toMatchObject({ ok: true, value: { canvas: { nodes: expect.arrayContaining([
+      expect.objectContaining({ content: expect.objectContaining({ title: 'deck.html' }), sectionId: expect.any(String), stackId: null })
+    ]) } } });
     await register('other.html', false);
     await bench.getByTestId('resources-panel').getByRole('button', { name: '收起' }).click();
     async function preview(name: string) {

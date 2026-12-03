@@ -5,7 +5,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { basename, dirname, join, parse, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { z } from 'zod';
-import { CatalogRecord, ProjectRequest, ProjectResult, WorkspaceCommand, type ProjectInfo, type CatalogItem, type Change, type ProjectValue, type FailedCommand } from '../../shared/projects';
+import { CatalogRecord, PREVIOUS_REVISION_PURPOSE, ProjectRequest, ProjectResult, WorkspaceCommand, type ProjectInfo, type CatalogItem, type Change, type ProjectValue, type FailedCommand } from '../../shared/projects';
 import { applicationId, check, consistentBackup, initialSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath, within } from '../storage/project-paths';
@@ -520,12 +520,24 @@ export class ProjectService {
         const links=(reverse:boolean)=>p.db.prepare(`SELECT r.id AS revisionId,json_extract(r.content,'$.title') AS title,i.purpose
           FROM revision_inputs i JOIN revisions r ON r.id=i.${reverse?'revision_id':'input_id'} WHERE i.${reverse?'input_id':'revision_id'}=?
           ORDER BY i.rowid LIMIT 100`).all(rev.id).map(row=>({revisionId:String(row.revisionId),title:String(row.title),purpose:String(row.purpose)}));
+        const prior = rev.inputs.some(input => input.purpose === PREVIOUS_REVISION_PURPOSE) && p.db.prepare(`
+          WITH RECURSIVE history(id) AS (
+            VALUES (?)
+            UNION
+            SELECT previous.id FROM history JOIN revision_inputs i ON i.revision_id=history.id
+            JOIN revisions previous ON previous.id=i.input_id AND previous.object_id=?
+            WHERE i.purpose=? AND i.intent='derived_from'
+          )
+          SELECT r.id FROM history JOIN revisions r ON r.id=history.id ORDER BY r.rowid LIMIT 1
+        `).get(rev.id, object.id, PREVIOUS_REVISION_PURPOSE);
+        const provenance = prior && prior.id !== rev.id ? p.workspace.revision(String(prior.id)) : rev;
         const gen=p.db.prepare(`SELECT json_extract(o.approved,'$.prompt') AS prompt,json_extract(o.approved,'$.parameters.ratio') AS ratio,
           json_extract(o.approved,'$.parameters.resolution') AS resolution,CASE WHEN json_valid(a.identity) THEN json_extract(a.identity,'$[3]') END AS model,o.authorizedAt FROM image_results r JOIN image_attempts a ON r.attemptId=a.id
-          JOIN image_slots s ON s.id=a.slotId JOIN image_operations o ON o.id=s.operationId WHERE r.revisionId=?`).get(rev.id);
-        const mem=request.includeMemoryContent && rev.memoryRef?.memoryRevisionId && p.db.prepare('SELECT content FROM memory_revisions WHERE id=?').get(rev.memoryRef.memoryRevisionId);
+          JOIN image_slots s ON s.id=a.slotId JOIN image_operations o ON o.id=s.operationId WHERE r.revisionId=?`).get(provenance.id);
+        const memoryRef = provenance.memoryRef ?? null;
+        const mem=request.includeMemoryContent && memoryRef?.memoryRevisionId && p.db.prepare('SELECT content FROM memory_revisions WHERE id=?').get(memoryRef.memoryRevisionId);
         const asset=rev.assets[0] && p.db.prepare('SELECT bytes FROM assets WHERE id=?').get(rev.assets[0].assetId);
-        return {details:{fixed:request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:true,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),memoryContent:mem?String(mem.content):null,
+        return {details:{fixed:request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:true,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),provenanceRevisionId:provenance.id,memoryRef,memoryContent:mem?String(mem.content):null,
           bytes:asset?Number(asset.bytes):null,generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};
       }
       case 'canvas': { const p = this.get(request.projectId); return { project: { ...p.info }, canvas: p.workspace.canvas(), failedCommands: this.failedCommands(p) }; }

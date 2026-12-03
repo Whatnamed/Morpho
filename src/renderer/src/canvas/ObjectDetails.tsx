@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CanvasNodeProjection as Node, ObjectDetails as Details, WorkspaceAction } from '../../../shared/projects';
+import { PREVIOUS_REVISION_PURPOSE, type CanvasNodeProjection as Node, type ObjectDetails as Details, type WorkspaceAction } from '../../../shared/projects';
 import type { SelectionAction } from '../../../shared/contracts';
 import type { z } from 'zod';
 export function ObjectDetails({
@@ -25,8 +25,9 @@ export function ObjectDetails({
 }) {
   const n = selected[0],
     single = selected.length === 1;
-  const [data, setData] = useState<Details | null>(null),
+  const [loaded, setData] = useState<Details | null>(null),
     [historical, setHistorical] = useState<string | null>(null);
+  const data = loaded?.revision.id === (historical ?? n.revisionId) ? loaded : null;
   const [error, setError] = useState(''),
     [readMemory, setReadMemory] = useState(false);
   const [draft, setDraft] = useState<{ field: string; value: string; original: string } | null>(null);
@@ -98,11 +99,12 @@ export function ObjectDetails({
       .selectionAction({ projectId, action, objectId: n.objectId, revisionId: n.revisionId, instanceId: n.instanceId })
       .catch((e) => message(String(e)));
   }
-  function related(r: { revisionId: string; title: string; purpose: string }) {
+  function related(r: { revisionId: string; title: string; purpose: string }, downstream: boolean) {
     const exact = nodes.find((i) => !i.hidden && i.revisionId === r.revisionId);
+    const label = r.purpose === PREVIOUS_REVISION_PURPOSE ? (downstream ? '后续修订' : '修改前修订') : r.purpose;
     return (
       <li key={r.revisionId + r.purpose}>
-        {r.title} · {r.purpose}{' '}
+        {r.title} · {label}{' '}
         {exact ? (
           <button onClick={() => locate(exact.instanceId)}>定位</button>
         ) : (
@@ -124,6 +126,7 @@ export function ObjectDetails({
         <>
           <button onClick={() => setHistorical(null)}>返回所选对象</button>
           <h3>{data?.revision.content.title}</h3>
+          <p>历史修订 {historical}</p>
           <p>{data?.revision.content.text}</p>
         </>
       ) : (
@@ -155,14 +158,11 @@ export function ObjectDetails({
                         if (!n.fixedRevisionId && original && e.target.value !== original.content.title)
                           void commit([
                             {
-                              type: 'edit',
+                              type: 'editText',
                               objectId: original.objectId,
                               expectedRowVersion: original.objectRowVersion,
                               revisionId: crypto.randomUUID(),
-                              content: { ...original.content, title: e.target.value },
-                              assets: original.assets,
-                              files: original.files,
-                              inputs: original.inputs
+                              title: e.target.value
                             }
                           ]);
                       }}
@@ -214,25 +214,6 @@ export function ObjectDetails({
                       {n.kind !== 'deliverable' && <button onClick={() => host('open')}>打开原文件</button>}
                     </>
                   )}
-                  {data?.generation && (
-                    <>
-                      <p>
-                        {data.generation.model} · {data.generation.ratio} · {data.generation.resolution}{' '}
-                        {data.generation.authorizedAt && new Date(data.generation.authorizedAt).toLocaleString()}
-                      </p>
-                      <details>
-                        <summary>完整 Prompt</summary>
-                        <textarea readOnly value={data.generation.prompt} />
-                        <button
-                          onClick={() =>
-                            void navigator.clipboard.writeText(data.generation!.prompt).catch((e) => message(String(e)))
-                          }
-                        >
-                          复制 Prompt
-                        </button>
-                      </details>
-                    </>
-                  )}
                 </>
               )}
               {field('route', '路线')}
@@ -247,12 +228,28 @@ export function ObjectDetails({
           )}
         </>
       )}
+      {(historical || !relations) && data?.generation && (
+        <>
+          <p>生成记录 · 修订 {data.provenanceRevisionId}</p>
+          <p>
+            {data.generation.model} · {data.generation.ratio} · {data.generation.resolution}{' '}
+            {data.generation.authorizedAt != null && new Date(data.generation.authorizedAt).toLocaleString()}
+          </p>
+          <details>
+            <summary>完整 Prompt</summary>
+            <textarea readOnly value={data.generation.prompt} />
+            <button onClick={() => void navigator.clipboard.writeText(data.generation!.prompt).catch((e) => message(String(e)))}>
+              复制 Prompt
+            </button>
+          </details>
+        </>
+      )}
       {(historical || relations) && data && (
         <>
           <p>上游来源</p>
-          {data.upstream.length ? <ul>{data.upstream.map(related)}</ul> : '无已登记来源'}
+          {data.upstream.length ? <ul>{data.upstream.map(ref => related(ref, false))}</ul> : '无已登记来源'}
           <p>衍生使用</p>
-          {data.downstream.length ? <ul>{data.downstream.map(related)}</ul> : '无已登记衍生'}
+          {data.downstream.length ? <ul>{data.downstream.map(ref => related(ref, true))}</ul> : '无已登记衍生'}
           <p>此修订的摆放</p>
           {nodes
             .filter((i) => i.revisionId === data.revision.id)
@@ -270,16 +267,17 @@ export function ObjectDetails({
                 .join('、')}
             </p>
           )}
-          {data.revision.memoryRef && (
+          {data.memoryRef && (
             <details
               onToggle={(e) => {
                 if (e.currentTarget.open) setReadMemory(true);
               }}
             >
               <summary>
-                历史记忆 v{data.revision.memoryRef.memoryVersion} · {data.revision.memoryRef.coverage} ·{' '}
-                {data.revision.memoryRef.deliveredChars}/{data.revision.memoryRef.totalChars} 字符
+                历史记忆 v{data.memoryRef.memoryVersion} · {data.memoryRef.coverage} ·{' '}
+                {data.memoryRef.deliveredChars}/{data.memoryRef.totalChars} 字符
               </summary>
+              <p>记忆来源修订 {data.provenanceRevisionId}</p>
               <pre>{data.memoryContent}</pre>
             </details>
           )}

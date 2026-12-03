@@ -565,15 +565,13 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const ok = await runCommand({
       type: 'batch',
       actions: [{
-        type: 'edit',
+        type: 'editText',
         objectId: node.objectId,
         revisionId: crypto.randomUUID(),
         // Always use the baseline captured when editing started, never overwrite with newer projection rowVersion.
         expectedRowVersion: current.expectedRowVersion,
-        content: { ...node.content, title: current.title, text: current.text },
-        assets: node.assets,
-        inputs: node.inputs,
-        files: node.files
+        title: current.title,
+        text: current.text
       }]
     });
     if (ok) {

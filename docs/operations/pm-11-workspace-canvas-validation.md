@@ -21,6 +21,18 @@
 - `npm run package` 后执行 `npm run test:e2e:package -- tests/workspace-canvas.spec.ts`
 - Windows Quality CI 从干净安装执行完整开发态、构建态和打包态套件。[任务分支 CI](https://github.com/Whatnamed/Morpho/actions?query=branch%3Acodex%2Fpm-11-workspace-canvas)
 
+## 网页端复审定点修复
+
+主体实现的 [Windows CI](https://github.com/Whatnamed/Morpho/actions/runs/47065666430) 已通过。定点复跑保留该批次的迁移、Agent 与宿主隔离证据。
+
+| 修复 | 回归证据 |
+| --- | --- |
+| 新增摆放按中心归属分区 | 项目服务用例覆盖重叠分区的优先级、已有归属、版本推进、过期容器写拒绝及单步撤销/重做。Electron 验证从资料登记的 HTML 摆放自动归入分区。 |
+| 手工编辑后查看原始历史 | 图像服务用真实 SQLite 与回环服务落地生成记录，连续改名后仍读到原 Prompt、原记忆版本及原图像来源。新修订只记录修改前修订，生成及记忆送达行数保持原先实际数量。Electron 验证改名后可打开修改前修订并定位其真实上游。 |
+| `Ctrl+Shift+G` 与 `Ctrl+L` | Electron 验证图片组键盘收成、选中叠卡键盘解散、普通分区免受影响、AI 输入首次打开聚焦和已打开时重复聚焦。 |
+
+本地定点验证通过 lint、typecheck、项目与图像服务共 51 项 Vitest，以及构建态 `tests/workspace-canvas.spec.ts` 两项 Electron 用例。图像测试只使用回环 fixture，真实 Provider 调用为 0。
+
 ## 当前范围
 
 画布采用真实工程内的临时 UI。交付卡可导入单份 HTML，也可从项目文件中登记 HTML 及同目录、子目录中明确选定的附件。单次预览资料上限为 64 MiB。跨项目画布剪贴板会提示本次仅支持同项目复制。正式视觉及后续模块接入按 Program Map 独立推进。PM-10 的 Windows 默认应用注册仍由负责人在当前账户人工验收。[Program Map](program-map.md#pm-11主画布组织对象详情与公共交互)
