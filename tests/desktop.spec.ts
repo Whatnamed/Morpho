@@ -71,7 +71,10 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
     const destination = (await page.getByTestId('project-message').textContent())!.replace('已导出可抢救数据：', '');
     const rescued = JSON.parse(await readFile(join(destination, 'uncommitted.json'), 'utf8'));
     expect(rescued.status).toBe('uncommitted');
-    expect(rescued.commands.map((command: { actions: { content: { text: string } }[] }) => command.actions[0].content.text)).toEqual(['unsaved first content', 'unsaved second content']);
+    expect(rescued.commands).toMatchObject([
+      { type: 'batch', actions: [{ type: 'editText', text: 'unsaved first content' }] },
+      { type: 'batch', actions: [{ type: 'editText', text: 'unsaved second content' }] }
+    ]);
     expect(rescued.draft.text).toBe('draft typed after both failures');
     const committed = JSON.parse(await readFile(join(destination, 'workspace.json'), 'utf8'));
     expect(committed.revisions).toHaveLength(committedRevisions);
