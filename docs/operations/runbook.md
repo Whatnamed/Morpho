@@ -26,7 +26,7 @@ npm.cmd run dev
 
 ## 宿主诊断与边界
 
-- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange/skills/mountSkillDirectory` 及 `image/onImage`。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
+- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/onAssetChange/fileAction/relinkExternalFile/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange/skills/mountSkillDirectory` 及 `image/onImage`。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，文件宿主动作只接受已登记 fileId 或受控相对目录，外部链接仅允许 `http(s):`。
 - 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、普通请求 5 秒超时，资料请求 300 秒、PDF worker 240 秒，启动握手上限 15 秒，模型诊断推理上限 45 秒、获取模型列表上限 25 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。关闭项目和窗口时先等待聊天草稿与画布视口保存结果，若存在未保存工作或待抢救后台图像，提示对应项目与处理入口。异常会在 Main 日志中明确报告。
 - 默认单窗口、单后端。重复启动聚焦已有窗口，并交付有效的 `.morpho` 入口。`morpho-asset://thumb|original/<projectId>/<assetId>` 依打开项目、真实资产记录与有效源文件授权。`morpho-asset://cover/<projectId>/<revision>` 支持已关闭项目的指定封面，校验真实列表和库身份。非法路径参数返回 400。[资产服务](../architecture/asset-services.md)
@@ -41,6 +41,7 @@ npm.cmd run dev
 - **保存失败与抢救**：真实保存失败逐项保留未保存命令并持续告警，可明确「重试保存」或「放弃此未保存操作」。抢救导出包含已提交 Workspace JSON、一致 DB、单独标记为 `uncommitted` 的未保存命令及草稿（`draft`/`chatDraft`/`memoryDraft`）与缺失说明；打不开的库可通过「导出所选目录原始数据库」保留原始文件。断连重连不自动重放写入。
 - **模型设置与连接诊断**：首页和工作台共用「模型设置」，管理 Responses/GrsAI 档案、独立安全凭证窗口、出站代理、全局指令/Skills 及默认关闭的「调试记录」开关。真实端点连接测试在「连接测试与请求诊断」中按授权次数运行「文本」「用户图片」「工具结果图片」（内置 256 × 256 蓝色 PNG），记录 Base URL、Model ID、结果、usage 与实用代理路线，不附 Key 或 Authorization。
 - **AI 会话、项目记忆与 Skills**：工作台顶栏「项目设置」维护项目概况、指令与 Skill 覆写；「问 AI」支持多会话、显式带入对象、补充（steer）/停止、后台运行、手动及自动压缩、独立「项目记忆」编辑/导出/前向撤销，以及显式选用有效 Skill。
+- **资源、文件变更、隐藏与回收站**：工作台顶栏「资源」默认打开「内容」页（五类内容按对象浏览、搜索/类型/来源/画布状态筛选、排序、网格/列表、详情、独立复制、改名、定位返回与移入回收站）；「文件」页提供真实目录树（含空文件夹）、新建文件夹/改名/移动、受控系统打开/显示目录/复制路径、整文件夹及多选拖放上画布、直接问 AI（不自动上画布），以及外部新增提示、已更新「采用新版」与缺失「重新关联」；「隐藏」页支持筛选及单/批量原位恢复；「回收站」页（底部常驻入口与打开项目目录）管理项目内文件（`.morpho/trash/`）与内容对象的还原、冲突改名、显式永久删除及受引用保护的部分清空。
 - **图像快速生成与恢复**：配置 GrsAI 模型后，画布「文字生图」或单选图片后「生图」直接授权，会话确认卡确认后逐张执行（1–2 张自动落空位，3 张以上留批次卡）。「查询 / 恢复保存」沿用原 attempt 与 task ID，仅在明确点击重新生成时创建新 attempt；轮询到上限后保留已提交回执与「继续查询原任务」入口。
 
 ## 旧 Web 保留与隔离（V01）

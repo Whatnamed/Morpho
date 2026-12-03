@@ -19,7 +19,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 
 ## Schema 与迁移
 
-当前版本 `PRAGMA user_version=8`。PM-02 至 PM-08 的已验收增量 Schema 分别为 1（项目）、2（资料）、3（画布）、4（会话）、5（记忆与 Skills）、6（图像账本）。`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前版本 `PRAGMA user_version=9`。PM-02 至 PM-12 的已验收及当前增量 Schema 分别为 1（项目）、2（资料）、3（画布）、4（会话）、5（记忆与 Skills）、6（图像账本）、7（展示与封面）、8（画布分组与对象属性）、9（资源生命周期、资产状态与项目回收站）。`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |
@@ -35,6 +35,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 | canvas_groups / instances | Schema 8。分区与叠卡各有 UUID 和 rowVersion。实例引用 sectionId、stackId，保存位置、隐藏和锁定。变更成员关系在同一事务推进容器版本。旧摆放迁移时保留身份、尺寸及层序。 |
 | objects.attributes | 路线、角色、CMF、轮次和基准使用对象版本。内容修订与布局作用于各自的实体。 |
 | project_presentation / project_covers | Schema 7 新增。内容事务同步写入最近实际更新时间及画布修订计数。列表刷新或关闭时按变化生成小尺寸画布 PNG，手动封面优先。仅视口或浏览变更不会推动项目更新时间。 |
+| asset_state / project_file_meta / trash_items / object_meta | Schema 9 新增（PM-12）。`asset_state` 跟踪不可变资产移动/重关联后的 `current_path` 与永久清理存根 `purged_at`；`project_file_meta` 记录文件 `ctime`、`adopted_asset_id`、`trashed_at`、`purged_at`（保持 `project_files` 8 列不变）；`trash_items` 持久化项目回收站条目及还原快照；`object_meta` 记录对象来源（`imported`/`ai`/`manual`/`unknown`）、创建/更新时间与永久清理存根 `purged_at`。 |
 
 Schema 4 在 3→4 迁移中追加四张会话表；Schema 5（PM-07 accepted）在 4→5 迁移中追加 `project_settings`、`project_skill_overrides`、`memory_revisions`、`memory_state`、`revision_memory_refs` 与 `run_deliveries`。会话、记忆与 Skill 服务见[当前 Runtime 服务](runtime-services.md)。
 
@@ -50,7 +51,7 @@ PM-03 增加 1→2 加表迁移（`project_files`、`asset_metadata`），PM-04 
 
 | action.type | 输入 |
 | --- | --- |
-| create | objectId、revisionId、kind、content、assets、inputs、可选 files（普通文件绑定） |
+| create | objectId、revisionId、kind、content、assets、inputs、可选 files（普通文件绑定）与可选 origin（`imported`/`ai`/`manual`/`unknown`） |
 | edit | objectId、新 revisionId、expectedRowVersion、完整 content/assets/inputs 及可选 files |
 | copy | sourceRevisionId、新 objectId、新 revisionId；复制正文/资产/文件引用，保留固定来源 |
 | asset | 已发布文件的 asset 元数据 |
@@ -97,4 +98,10 @@ rescue(projectId,directory,uncommitted?) 写入唯一新目录，包含可读 wo
 
 投影保留活动摆放及其可见性。资源的已放置计数包含隐藏实例。默认 Agent facts 和 `list_workspace` 共用 `discoverable_objects`，保留未摆放对象以及至少一处可见的对象。明确请求时可使用 `includeHidden` 或读取已知 ID；历史冻结引用保持原义。UI 由项目 COMMIT 事件刷新投影；重连、文件刷新单独重读。
 
-`details` 核对项目、对象、修订及可选摆放身份，查询输入、反向使用、图像结果与历史记忆。每个方向最多读取 100 个关联。手工改名及主题卡文字编辑通过 `editText` 生成不可变修订，以 `previous_revision` 连到修改前的同一对象修订，沿用素材引用。`details` 沿这条链读取原修订的生成和记忆事实，并返回事实所属修订 ID。生成记录和记忆送达仍归实际发生时的修订。跨项目剪贴板数据在粘贴前提示限制。系统剪贴板只保存原项目、修订身份与几何；固定版本复制时校验并固化原资产字节。
+`details` 核对项目、对象、修订及可选摆放身份，查询输入、反向使用、图像结果与历史记忆，并按 `object_meta`/`trash_items`/`asset_state` 返回对象生命周期（`active`/`trashed`/`purged`）及关联资产是否已永久清理（`assetPurged`）。每个方向最多读取 100 个关联。手工改名及主题卡文字编辑通过 `editText` 生成不可变修订，以 `previous_revision` 连到修改前的同一对象修订，沿用素材引用。`details` 沿这条链读取原修订的生成和记忆事实，并返回事实所属修订 ID。生成记录和记忆送达仍归实际发生时的修订。跨项目剪贴板数据在粘贴前提示限制。系统剪贴板只保存原项目、修订身份与几何；固定版本复制时校验并固化原资产字节。
+
+## PM-12 对象生命周期与回收站协作
+
+- `WorkspaceService` 提供 `trashObject`、`restoreTrashedObject`、`purgeTrashedObject` 供受控回收站服务在同一短事务中执行对象软删（撤出活动对象与摆放、维护叠卡解散/封面一致性并保留还原快照）、跨重启还原（校验原容器是否存在，已移除容器时保留内容并给出提示，不建非法关联）与永久清理存根（写 `object_meta.purged_at`，不可再还原或进入默认发现，保留修订/来源存根供历史查阅）。
+- `executableHistoryRefs()` 向引用保护提供当前进程内可执行 Undo/Redo 栈引用的对象/资产/文件集合，避免永久清理破坏仍在撤销/重做链中的素材；画布 Delete 仍仅移出实例，不直接将对象移入回收站。
+- 默认 `discoverable_objects`、Agent `projectFacts` 与 `list_workspace` 排除已回收与已永久清理的对象和文件，真实计数与分页一致；显式历史读取仍按不可变修订与可用字节/存根状态诚实响应。
