@@ -72,16 +72,24 @@ export class ProjectService {
   }
   private foreground() { return this.connections().filter(p => !p.background).map(p => ({ ...p.info })); }
   private async list(): Promise<ProjectValue> {
-    const opened = this.foreground();
     let records;
-    try { records = this.catalog(); }
-    catch (error) { if (!(error instanceof ProjectError)) throw error; return { opened, catalogError: error.message }; }
-    const current = await Promise.all(records.map(async item => {
+    try {
+      records = this.catalog();
+      await Promise.all(records.map(item => {
+        const p = this.opened.get(item.id);
+        if (p && key(p.info.path) === key(item.path)) return this.preview(p);
+      }));
+      // Preview generation yields to other requests and filesystem changes.
+      records = this.catalog();
+    } catch (error) {
+      if (!(error instanceof ProjectError)) throw error;
+      return { opened: this.foreground(), catalogError: error.message };
+    }
+    const current = records.map(item => {
       const p = this.opened.get(item.id);
       if (!p || key(p.info.path) !== key(item.path)) return item.presentationCached ? item : this.readUncachedPresentation(item);
-      await this.preview(p);
       return this.display(item, p);
-    }));
+    });
     let catalogError: string | undefined;
     if (JSON.stringify(records) !== JSON.stringify(current)) {
       try { this.saveCatalog(current); } catch (error) { catalogError = `无法保存项目列表：${String(error)}`; }
@@ -92,7 +100,7 @@ export class ProjectService {
       catch (error) { availability = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unavailable'; }
       return { ...item, availability };
     });
-    return { opened, catalog, catalogError };
+    return { opened: this.foreground(), catalog, catalogError };
   }
   private readUncachedPresentation(item: Record) {
     try {
@@ -515,7 +523,7 @@ export class ProjectService {
         const gen=p.db.prepare(`SELECT json_extract(o.approved,'$.prompt') AS prompt,json_extract(o.approved,'$.parameters.ratio') AS ratio,
           json_extract(o.approved,'$.parameters.resolution') AS resolution,CASE WHEN json_valid(a.identity) THEN json_extract(a.identity,'$[3]') END AS model,o.authorizedAt FROM image_results r JOIN image_attempts a ON r.attemptId=a.id
           JOIN image_slots s ON s.id=a.slotId JOIN image_operations o ON o.id=s.operationId WHERE r.revisionId=?`).get(rev.id);
-        const mem=rev.memoryRef?.memoryRevisionId && p.db.prepare('SELECT content FROM memory_revisions WHERE id=?').get(rev.memoryRef.memoryRevisionId);
+        const mem=request.includeMemoryContent && rev.memoryRef?.memoryRevisionId && p.db.prepare('SELECT content FROM memory_revisions WHERE id=?').get(rev.memoryRef.memoryRevisionId);
         const asset=rev.assets[0] && p.db.prepare('SELECT bytes FROM assets WHERE id=?').get(rev.assets[0].assetId);
         return {details:{fixed:request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:true,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),memoryContent:mem?String(mem.content):null,
           bytes:asset?Number(asset.bytes):null,generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};

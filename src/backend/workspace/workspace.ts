@@ -16,6 +16,7 @@ import {
   WorkspaceContentSummary,
   WorkspaceObject,
   type Change,
+  type Geometry,
   type WorkspaceAction,
   type Workspace as WorkspaceState
 } from '../../shared/projects';
@@ -249,7 +250,14 @@ export class WorkspaceService {
       const before = this.group(action.groupId);
       this.expect(before,action.expectedRowVersion);
       if (before.removed) throw new ProjectError('invalid','空间容器已移出');
-      if(before.locked && action.geometry)throw new ProjectError('invalid','容器位置已锁定');
+      if(before.locked && action.geometry){
+        const parent=before.kind==='stack' && this.db.prepare('SELECT sectionId FROM instances WHERE stackId=? AND removed=0 LIMIT 1').get(before.id);
+        const frame=parent&&changes.find(c=>c.table==='canvas_groups'&&c.after.id===parent.sectionId);
+        if(!frame || action.geometry.width!==before.geometry.width || action.geometry.height!==before.geometry.height ||
+          action.geometry.x-before.geometry.x!==(frame.after as CanvasGroup).geometry.x-(frame.before as CanvasGroup).geometry.x ||
+          action.geometry.y-before.geometry.y!==(frame.after as CanvasGroup).geometry.y-(frame.before as CanvasGroup).geometry.y)
+          throw new ProjectError('invalid','容器位置已锁定');
+      }
       if(action.coverId && (before.kind!=='stack'||this.instance(action.coverId).stackId!==before.id))throw new ProjectError('invalid','主显图片必须属于当前叠卡');
       this.write({...before,locked:action.locked??before.locked,coverId:action.coverId===undefined?before.coverId:action.coverId,title:action.title ?? before.title,geometry:action.geometry ?? before.geometry,removed:action.removed ?? false},'canvas_groups',before.rowVersion);
       changes.push({table:'canvas_groups',before,after:this.group(before.id),expected:before.rowVersion+1});
@@ -316,10 +324,13 @@ export class WorkspaceService {
       if (before.locked) throw new ProjectError('invalid','摆放已锁定');
       updated.geometry = action.geometry;
       const {x,y,width,height} = action.geometry;
-      const sections = this.groups(true).filter(g => g.kind==='section' && x+width/2>=g.geometry.x && y+height/2>=g.geometry.y &&
-        x+width/2<=g.geometry.x+g.geometry.width && y+height/2<=g.geometry.y+g.geometry.height);
-      updated.sectionId = sections.find(g => g.id===before.sectionId)?.id ?? sections.sort((a,b)=>b.geometry.order-a.geometry.order)[0]?.id ?? null;
-      if (before.stackId && (x!==before.geometry.x || y!==before.geometry.y)) updated.stackId=null;
+      const containsCenter = (box: Geometry) => x+width/2>=box.x && y+height/2>=box.y &&
+        x+width/2<=box.x+box.width && y+height/2<=box.y+box.height;
+      if (before.stackId && (x!==before.geometry.x || y!==before.geometry.y) && !containsCenter(this.group(before.stackId).geometry)) updated.stackId=null;
+      if (!updated.stackId) {
+        const sections = this.groups(true).filter(g => g.kind==='section' && containsCenter(g.geometry));
+        updated.sectionId = sections.find(g => g.id===before.sectionId)?.id ?? sections.sort((a,b)=>b.geometry.order-a.geometry.order)[0]?.id ?? null;
+      }
     } else if (action.type === 'organize') {
       updated={...before,hidden:action.hidden??before.hidden,locked:action.locked??before.locked,
         sectionId:action.sectionId===undefined?before.sectionId:action.sectionId,stackId:action.stackId===undefined?before.stackId:action.stackId,
@@ -357,6 +368,7 @@ export class WorkspaceService {
         const memberships = new Set<string>();
         for (const change of changes) if (change.table==='instances') {
           const before=change.before as CanvasInstance, after=change.after as CanvasInstance;
+          if(before.sectionId!==after.sectionId && after.stackId)memberships.add(after.stackId);
           for (const field of ['stackId','sectionId'] as const) if (before[field]!==after[field]) {
             if (before[field]) memberships.add(before[field]);
             if (after[field]) memberships.add(after[field]);

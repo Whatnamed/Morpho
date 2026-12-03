@@ -573,3 +573,31 @@ it('PM-11 migrates populated Schema 7 without changing revision, layout, present
   expect(upgraded.workspace.canvas()).toMatchObject({groups:[],nodes:[{instanceId,objectId,revisionId,geometry,instanceRowVersion:8,objectRowVersion:4,
     locked:false,hidden:false,stackId:null,sectionId:null,primaryAsset:{id:assetId}}]});
 });
+
+it('PM-11 keeps images moved inside an expanded stack and undoes detaching its last pair', async () => {
+  const groupId = randomUUID();
+  const actions: WorkspaceAction[] = [{ type: 'group', groupId, kind: 'stack', title: '选图', geometry: { ...geometry, width: 500 } }];
+  for (const x of [0, 220]) {
+    const objectId = randomUUID(), instanceId = randomUUID();
+    actions.push(
+      { type: 'create', objectId, revisionId: randomUUID(), kind: 'image', content: content(), assets: [], inputs: [] },
+      { type: 'place', instanceId, objectId, geometry: { ...geometry, x } },
+      { type: 'organize', instanceId, expectedRowVersion: 1, stackId: groupId }
+    );
+  }
+  await batch(actions);
+  const canvas = () => service.context(id).workspace.canvas();
+  const instanceId = canvas().nodes.find(node => node.geometry.x === 0)!.instanceId;
+  async function move(x: number) {
+    const node = canvas().nodes.find(item => item.instanceId === instanceId)!;
+    await batch([{ type: 'layout', instanceId, expectedRowVersion: node.instanceRowVersion, geometry: { ...geometry, x } }]);
+  }
+  await move(45);
+  expect(canvas().nodes.every(node => node.stackId === groupId)).toBe(true);
+  await move(600);
+  expect(canvas().groups).toEqual([]);
+  expect(canvas().nodes.every(node => node.stackId === null)).toBe(true);
+  await ok({ type: 'command', projectId: id, command: { type: 'undo' } });
+  expect(canvas().nodes.find(node => node.instanceId === instanceId)).toMatchObject({ stackId: groupId, geometry: { x: 45 } });
+  expect(canvas().groups).toHaveLength(1);
+});
