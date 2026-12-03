@@ -253,14 +253,14 @@ test('PM-12 resources panel, real file tree, batch placement, adopt/relink, hidd
       .click();
     await expect(resources.getByRole('button', { name: '回收站 (2)', exact: true })).toBeVisible();
 
-    // Close project & reopen from Home -> verify both trash items persist!
+    // Close project & reopen from Home -> verify resources drawer & both trash items persist!
     await bench.getByRole('button', { name: '关闭项目', exact: true }).click();
     await expect(page.getByTestId('home-view')).toBeVisible();
     await page.getByRole('button', { name: 'PM12Desktop', exact: true }).click();
     bench = activeWorkbench(page);
     await expect(bench.getByTestId('canvas-node')).toHaveCount(4);
-    await bench.getByRole('button', { name: /^资源/ }).click();
     const resReopened = bench.getByTestId('resources-panel');
+    await expect(resReopened).toBeVisible();
     await expect(resReopened.getByRole('button', { name: '回收站 (2)', exact: true })).toBeVisible();
     await resReopened.getByRole('button', { name: '回收站 (2)', exact: true }).click();
 
