@@ -235,9 +235,9 @@ test('PM-12 resources panel, real file tree, batch placement, adopt/relink, hidd
     await expect(conflictDlg).toBeVisible();
     const suggestedVal = await conflictDlg.getByLabel('还原到项目相对路径').inputValue();
     await conflictDlg.getByRole('button', { name: '还原到新位置', exact: true }).click();
+    await expect(resources.getByRole('button', { name: '回收站 (0)', exact: true })).toBeVisible();
     expect(await readFile(join(project.path, 'Organized', 'orphan-renamed.md'), 'utf8')).toBe('# Conflict occupant');
     expect(await readFile(join(project.path, suggestedVal), 'utf8')).toBe('# Orphan file');
-    await expect(resources.getByRole('button', { name: '回收站 (0)', exact: true })).toBeVisible();
 
     // Move non-file unplaced Topic copy + conflicting file to Trash, close & reopen project, then permanently delete & empty trash!
     await resources.getByRole('tab', { name: /^内容/ }).click();
