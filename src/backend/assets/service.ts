@@ -330,7 +330,7 @@ export class AssetService {
       const version = await stableCopy(source, temp, expectedSha256), meta = await metadata(temp, name);
       if (this.projects.context(projectId) !== p) throw new Error('Project closed during preparation');
       if (folder === '.morpho/snapshots') {
-        const existing = p.db.prepare("SELECT * FROM assets WHERE sha256=? AND ownership='snapshot'").all(version.sha256);
+        const existing = p.db.prepare("SELECT * FROM assets WHERE sha256=? AND mime=? AND ownership='snapshot'").all(version.sha256,meta.mime);
         for (const row of existing) { const a = Asset.parse(row); try { await this.source(projectId, { kind: 'asset', id: a.id }); return { asset: a, metadata: meta }; } catch { /* A lost version cannot be reused. */ } }
       }
       const id = randomUUID(), directory = folder === '.morpho/snapshots' ? `${folder}/${id}` : folder;
@@ -442,7 +442,7 @@ export class AssetService {
         const to=r.type==='relink'?resourceFile(p,r.targetId):(await this.publishFile(p,r.path,basename(r.path),'sources')).file!;
         value={notice:await this.resources.relink(p,from,to)};
       }
-      p.workspace.resourcesChanged(r.type==='adopt'||r.type==='rename'||r.type==='restoreTrash'||r.type==='relink'||r.type==='relinkExternal'||
+      p.workspace.resourcesChanged(r.type==='rename'||r.type==='restoreTrash'||r.type==='relink'||r.type==='relinkExternal'||
         ((r.type==='move'||r.type==='trashFiles')&&!!value.outcomes?.some(item=>!item.error)));
       return {...value,trash:this.resources.list(p)};
     },true);
