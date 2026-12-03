@@ -172,3 +172,9 @@ Konva 负责单图内部的交互绘制：框选、标注、拖动变换、必�
 - [electron-vite 开发与子进程构建](https://electron-vite.org/guide/dev.html)、[electron-builder](https://www.electron.build/docs/)
 - [React Flow Performance](https://reactflow.dev/learn/advanced-use/performance)、[Konva React Transformer](https://konvajs.org/docs/react/Transformer.html)、[Konva Canvas Export](https://konvajs.org/docs/react/Canvas_Export.html)
 - [Playwright Electron](https://playwright.dev/docs/api/class-electron)
+
+## HTML 交付物预览
+
+工作台用 `selectionAction` 提交项目、对象、修订与摆放 ID。主进程经 Backend 核对修订，以入口及显式附件的固定资产构建单次预览清单，复核 SHA-256 后提供内存字节。项目资料中的 HTML 可勾选入口目录及子目录的附件，`attachment:<相对路径>` 保留页面内引用。单 HTML 也可从导入入口建立卡片。
+
+每次打开使用独立非持久 Electron session 和无 Preload 的沙盒窗口，`morpho-delivery` 只服务本清单 URL。权限、导航、弹窗、下载和外部请求由宿主拒绝，页面可以运行本地翻页脚本。Esc 或关闭窗口释放清单，关闭项目或 Backend 断开时撤销授权。按需截取当前修订的首页预览供工作台显示。外部浏览器入口另行确认，核对实际 HTML 文件字节。

@@ -19,7 +19,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 
 ## Schema 与迁移
 
-当前版本 `PRAGMA user_version=7`。PM-02 至 PM-08 的已验收增量 Schema 分别为 1（项目）、2（资料）、3（画布）、4（会话）、5（记忆与 Skills）、6（图像账本）。`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前版本 `PRAGMA user_version=8`。PM-02 至 PM-08 的已验收增量 Schema 分别为 1（项目）、2（资料）、3（画布）、4（会话）、5（记忆与 Skills）、6（图像账本）。`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |
@@ -32,6 +32,8 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 | revision_inputs | 固定来源修订、purpose、intent |
 | instances | UUID、对象、可选固定修订、geometry、独立 row_version、removed |
 | view_settings | Schema 3 新增：轻量视图恢复记录（如 `key='canvas'` 存视口 x/y/zoom、工作位置与基础工作台偏好），不混入对象版本或撤销栈 |
+| canvas_groups / instances | Schema 8。分区与叠卡各有 UUID 和 rowVersion。实例引用 sectionId、stackId，保存位置、隐藏和锁定。变更成员关系在同一事务推进容器版本。旧摆放迁移时保留身份、尺寸及层序。 |
+| objects.attributes | 路线、角色、CMF、轮次和基准使用对象版本。内容修订与布局作用于各自的实体。 |
 | project_presentation / project_covers | Schema 7 新增。内容事务同步写入最近实际更新时间及画布修订计数。列表刷新或关闭时按变化生成小尺寸画布 PNG，手动封面优先。仅视口或浏览变更不会推动项目更新时间。 |
 
 Schema 4 在 3→4 迁移中追加四张会话表；Schema 5（PM-07 accepted）在 4→5 迁移中追加 `project_settings`、`project_skill_overrides`、`memory_revisions`、`memory_state`、`revision_memory_refs` 与 `run_deliveries`。会话、记忆与 Skill 服务见[当前 Runtime 服务](runtime-services.md)。
@@ -44,7 +46,7 @@ PM-03 增加 1→2 加表迁移（`project_files`、`asset_metadata`），PM-04 
 
 请求为 `{type:'command',projectId,command}`。调用者用平台 randomUUID 产生对象、修订、实例 ID，不得重用；请求不是可自动重放的幂等操作。
 
-`command={type:'batch',actions:[...]}`，最多 100 个 action，整个 batch 一个短事务：
+`command={type:'batch',actions:[...]}`，最多 2048 个 action，整个 batch 一个短事务：
 
 | action.type | 输入 |
 | --- | --- |
@@ -58,16 +60,16 @@ PM-03 增加 1→2 加表迁移（`project_files`、`asset_metadata`），PM-04 
 
 kind 为 `image/document/topic/link/deliverable`。当前 Content 为 `{version:1,title,text,url?}`，link 必须有 URL；类型专属载荷随消费者增量扩展。geometry 为 `{x,y,width,height,order}`。布局不推进对象版本。
 
-- `{type:'canvas',projectId}` 返回精简 `CanvasProjection`（仅活动摆放的解析后修订 `nodes`、活动内容摘要 `contents` 与 `viewState`），不将完整修订史或图片 Base64 发送给 React Flow。`fixedRevisionId` 摆放只解析该固定修订与不可变资产，绝不回退到可变普通文件。
+- `{type:'canvas',projectId}` 返回精简 `CanvasProjection`（仅活动摆放的解析后修订 `nodes`、活动空间容器 `groups`、内容摘要 `contents` 与 `viewState`），不将完整修订史或图片 Base64 发送给 React Flow。`fixedRevisionId` 摆放只解析该固定修订与不可变资产，绝不回退到可变普通文件。
 - `{type:'saveViewState',projectId,viewState}` 低频写入 `view_settings`，不推进对象/摆放 `rowVersion`，不进入撤销栈，不广播内容变更事件。
 - 后续复用边界：
   - **PM-06（Runtime）**：通过同一 `command` 提交画布变更、借助 `onProjectChange` 驱动工作台刷新，直接消费 `ExplicitAiRef`（显式带入的 `objectId/revisionId/isFixedRevision/assetId/fileId`），经后端核验后冻结。
   - **PM-08（ImageService）**：由 `AssetService.publishResult` 发布到 attempt 预分配的路径。资产、对象、可选摆放和物化记录在同一 Workspace 事务内提交。
   - **PM-10**：应用壳按项目 ID 保持工作台挂载和窗口内标签顺序，隐藏工作台隔离交互。关闭与退出使用各自工作台的 flush 和同一后端关闭检查。标签提示由会话活动与图像观察/待恢复状态驱动。
 
-冲突返回 `error={code:'conflict',message,baseline,current}`，current 为冲突时实体；整笔事务回滚，不是部分成功。对象与布局分别 OCC，无关对象互不冲突。成功返回 change 及适用的 undoToken；COMMIT 后发送 Change，仅含 projectId、受影响 objects/instances 的 id/rowVersion 和 assets ID，消费者按需查询。
+冲突返回 `error={code:'conflict',message,baseline,current}`，current 为冲突时实体；整笔事务回滚。对象、摆放和容器各自使用 OCC，无关实体互不冲突。成功返回 change 及适用的 undoToken；COMMIT 后发送 Change，包含 projectId、受影响 objects/instances/groups 的 id/rowVersion 和 assets ID，消费者按需查询。
 
-`command={type:'undo',token?}` 撤销最近一项或指定令牌，`{type:'redo'}` 重做最近撤销项。历史最多 100 项，关闭即清除。每组检查全部预期版本后写入，COMMIT 前校验受影响关系的最终状态：活动摆放必须关联活动对象；非法恢复整组回滚，版本与栈均不推进。同批对象/摆放恢复合法，不按中间写入顺序误拒。连续栈操作只重定位已知相邻版本，不替后续修改解除冲突；仅包含可撤销对象/摆放变更的新 batch 才清空 redo，纯资产登记或快照固化不破坏已有 redo。资产登记本身不提供物理删除撤销。
+`command={type:'undo',token?}` 撤销最近一项或指定令牌，`{type:'redo'}` 重做最近撤销项。对象、实例与空间容器共用同一历史，最多 100 项，关闭即清除。每组检查全部预期版本后写入，COMMIT 前校验受影响关系的最终状态：活动摆放必须关联活动对象；非法恢复整组回滚，版本与栈均不推进。同批对象/摆放恢复合法，不按中间写入顺序误拒。连续栈操作只重定位已知相邻版本，不替后续修改解除冲突；仅包含可撤销对象/摆放变更的新 batch 才清空 redo，纯资产登记或快照固化不破坏已有 redo。资产登记本身不提供物理删除撤销。
 
 ## 已发布资产（PM-03）
 
@@ -86,3 +88,13 @@ Renderer 使用 `window.morpho.project/chooseDirectory/onProjectChange`。Main �
 真实存储错误返回 storage，保留打开项目的 saveError。Renderer 在内存逐项保留未保存命令；无关成功操作不清除它们或保存告警。用户明确重试时发送原 command 和 `retry:true`，只有该命令成功才清除对应失败；`discardFailedCommand(projectId,command)` 是明确放弃该未保存操作，仅清除相应进程内失败状态，不撤回已提交数据。两端均无持久化队列或自动重放。断开/超时报告请求未确认，重连查询实际状态。
 
 rescue(projectId,directory,uncommitted?) 写入唯一新目录，包含可读 workspace.json、一致 SQLite 副本及 report.json；读取/备份失败列入 missing。可选 uncommitted 写入 uncommitted.json 并标记 `status:'uncommitted'`。其中 `commands` 保留该项目未解决的 Workspace 命令，`draft` 保留主题卡编辑，`chatDraft` 保存 Renderer 仍持有的未落盘会话草稿（`{ sessionId, draft: { text, refs, skills? } }`），`memoryDraft` 保留未落盘的项目记忆编辑草稿（`{ expectedVersion, content }`）。即使草稿超出日常保存的字数或引用数量限制，也可导出。后端握有的未落盘 Session 与 Memory 数据分别写 `sessions.json` 与 `memory.json`。抢救导出只读取已有数据，不执行命令。PM-03 的发布后登记失败也进入同一进程内 saveError/failures；report.json.saveFailures 列出各项失败及已发布未登记路径，无关成功命令不会清除这些失败。内部路径拒绝访问时，仍可导出未提交数据并列出不可读内容。资产仍在原项目，此出口不是完整项目备份。rescueRaw(path,directory) 仅对未打开目录导出原始 DB/WAL/SHM 与说明，先核对全部源路径，越界则拒绝，保留原库。ZIP、恢复和独立项目复制由 PM-22 实施。
+
+## PM-11 画布组织与读取
+
+`group / updateGroup` 操作空间容器，`organize` 改摆放属性与归属，`carry` 使用本事务中容器的实际位移移动对应成员。普通拖动结束后根据对象中心判断归属，重叠时优先保留已有合法分区。展开的叠卡中，拖动图片使其中心越过叠卡边界时才脱离。调整分区边框保留成员。叠卡只剩一张图片时自动解散。临时翻页、展开和返回位置保存在当前工作台。显式主显、锁定与隐藏可撤销。
+
+一个 Workspace batch 最多 2,048 项动作。原生导入与文件拖入每次最多 1,024 份，正常放置使用一个批次。已发布文件在摆放失败时仍可从资料找回。视口更新独立于领域历史。
+
+投影保留活动摆放及其可见性。资源的已放置计数包含隐藏实例。默认 Agent facts 和 `list_workspace` 共用 `discoverable_objects`，保留未摆放对象以及至少一处可见的对象。明确请求时可使用 `includeHidden` 或读取已知 ID；历史冻结引用保持原义。UI 由项目 COMMIT 事件刷新投影；重连、文件刷新单独重读。
+
+`details` 核对项目、对象、修订及可选摆放身份，查询输入、反向使用、图像结果与历史记忆。每个方向最多读取 100 个关联。跨项目剪贴板数据在粘贴前提示限制。系统剪贴板只保存原项目、修订身份与几何；固定版本复制时校验并固化原资产字节。

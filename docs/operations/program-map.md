@@ -110,6 +110,7 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：多项目切换保留现场和后台任务、重复打开聚焦已有项目；目录缺失可重关联，重命名不移动磁盘；删除确认实际目录并进入系统回收站；首次示例为独立可编辑副本，重建不覆盖用户项目。
 
 ### PM-11｜主画布组织、对象详情与公共交互
+- **状态**：待网页端复审 · Codex · [Implementation Plan](https://github.com/Whatnamed/Morpho-Notes/blob/298b0f7edc2b6d12f192cfa9578bc5f52052c1c0/drafts/2026-12-03-pm-11-implementation-plan.md) · [任务分支](https://github.com/Whatnamed/Morpho/tree/codex/pm-11-workspace-canvas) · [验收记录](pm-11-workspace-canvas-validation.md)
 - **目标/范围**：补齐五类节点（含已有交付文件的卡片/隔离预览）、独立复制、分区/叠卡、隐藏/移出、锁定/层级、吸附/整理、多选菜单；对象详情、可选路线/视角/CMF/轮次属性、真实来源/记忆关联与临时关系线；焦点/Esc/返回历史。
 - **实施时处理**：批量动作上限、工作台焦点与重复的画布查询。
 - **主要依赖**：PM-04/07；交付区由 PM-26 接入同一分区能力，预览与同步看图接 PM-20。

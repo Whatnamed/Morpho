@@ -1,6 +1,6 @@
 # 工作台与主画布
 
-> 桌面端目标规格（已确认，尚未实施）。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
+> 桌面端已确认规格。主画布基础临时 UI 与 PM-11 实现状态见[验收记录](../operations/pm-11-workspace-canvas-validation.md)。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
 
 ## 工作台公共结构
 
