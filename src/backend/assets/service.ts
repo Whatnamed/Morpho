@@ -534,7 +534,7 @@ export class AssetService {
     p.workspace.execute({type:'batch',actions:[{type:'edit',objectId:object.id,revisionId:randomUUID(),expectedRowVersion:object.rowVersion,
       content:head.content,assets:[{assetId:frozen.asset.id,role},...head.assets.filter(a=>a!==old&&a.role!==role)],
       files:head.files.some(ref=>linked(ref.fileId))?head.files:[binding,...head.files],
-      inputs:[{revisionId:head.id,purpose:'previous_revision',intent:'derived_from'}]}]});
+      inputs:[{revisionId:head.id,purpose:'source',intent:'derived_from'}]}]});
     return {notice:'已为指定内容保存新版修订。'};
   }
 }

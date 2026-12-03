@@ -153,7 +153,9 @@ it('P12-03 adopts one content revision after external change, verifies historica
   await request({type:'adopt',fileId,objectId:original.objectId,expectedRowVersion:1});
   const head=project().workspace.object(original.objectId);
   const revision=project().workspace.revision(head.headRevisionId);
-  expect(revision.inputs[0]).toMatchObject({revisionId:original.revisionId,purpose:'previous_revision'});
+  expect(revision.inputs[0]).toMatchObject({revisionId:original.revisionId,purpose:'source'});
+  const adoptedDetails=await projects.request({type:'details',projectId:id,objectId:original.objectId,revisionId:revision.id});
+  expect(adoptedDetails).toMatchObject({ok:true,value:{details:{provenanceRevisionId:revision.id,generation:null}}});
   expect(revision.files[0].fileId).toBe(fileId);
   expect(project().workspace.object(independent.objectId).headRevisionId).toBe(independent.revisionId);
   expect(project().workspace.revision(original.revisionId).assets[0].assetId).toBe(published.asset.id);
