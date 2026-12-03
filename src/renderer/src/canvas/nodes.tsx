@@ -1,4 +1,4 @@
-import { createContext, memo, useRef, useContext, useEffect, useState } from 'react';
+import { createContext, memo, useCallback, useRef, useContext, useEffect, useState } from 'react';
 import { NodeResizer, type Node, type NodeProps, type ResizeParams } from '@xyflow/react';
 import type { CanvasNodeProjection } from '../../../shared/projects';
 import { resolveNodeMediaUrl } from './placement';
@@ -176,6 +176,16 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
   const isFixed = projection.fixedRevisionId !== null;
   const title = editing ? (draft?.title ?? projection.content.title) : projection.content.title;
   const text = editing ? (draft?.text ?? projection.content.text) : projection.content.text;
+  const editorRef = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const host = el.closest<HTMLElement>('.m-canvas-host');
+    return () => {
+      const active = document.activeElement;
+      if (!active || active === document.body || el.contains(active)) {
+        host?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
 
   return (
     <div
@@ -200,7 +210,7 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
         onResizeEnd={(_event, params) => actions.onResizeEnd(projection, params)}
       />
       {editing && !isFixed ? (
-        <div className="m-topic-editor nodrag nopan nowheel" onKeyDown={(e) => {
+        <div ref={editorRef} className="m-topic-editor nodrag nopan nowheel" onKeyDown={(e) => {
           if (saving) {
             if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
               e.preventDefault();
