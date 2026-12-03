@@ -350,7 +350,7 @@ export function AskAiPanel({
                   <strong>{ref.title}</strong>
                   <small>
                     {' '}
-                    rev {ref.revisionId.slice(0, 8)}
+                    {ref.revisionId ? `rev ${ref.revisionId.slice(0, 8)}` : '文件资料'}
                     {ref.isFixedRevision ? ' · 固定版本' : ''}
                   </small>
                   {ref.kind === 'image' && (

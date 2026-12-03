@@ -122,7 +122,7 @@ export function resolveNodeMediaUrl(
   if (node.fixedRevisionId !== null) {
     return node.primaryAsset ? `morpho-asset://${variant}/${projectId}/${node.primaryAsset.id}${pageSuffix}` : null;
   }
-  if (node.primaryAsset && node.primaryAsset.ownership !== 'user_file') {
+  if (node.primaryAsset && node.primaryAsset.ownership === 'morpho_output') {
     return `morpho-asset://${variant}/${projectId}/${node.primaryAsset.id}${pageSuffix}`;
   }
   if (node.primaryFile) {
