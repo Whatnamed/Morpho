@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type Ref } from 'react';
 import type { ModelSettings } from '../../shared/model-config';
 import type { MemoryState } from '../../shared/memory';
 import type { SkillCatalog } from '../../shared/skills';
@@ -19,7 +19,7 @@ const labels = {
 const purposeOptions = ['', '主体', '参考材质', '参考结构', '参考局部', '参考风格', '参考环境'];
 
 export function AskAiPanel({
-  open,imageCards,
+  open,imageCards,inputRef,
   chat,
   settings,
   skillCatalog,
@@ -33,6 +33,7 @@ export function AskAiPanel({
 }: {
   imageCards:ImageCard[];
   open: boolean;
+  inputRef: Ref<HTMLTextAreaElement>;
   chat: Chat;
   settings: ModelSettings | null;
   skillCatalog: SkillCatalog | null;
@@ -440,6 +441,7 @@ export function AskAiPanel({
 
         <textarea
           aria-label="问 AI 输入"
+          ref={inputRef}
           disabled={!session || busy}
           rows={3}
           value={draft.text}

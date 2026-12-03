@@ -103,6 +103,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [fileError, setFileError] = useState('');
   const [readerSource, setReaderSource] = useState<Source | null>(null);
   const [mediaNonce, setMediaNonce] = useState(0);
+  const aiInput = useRef<HTMLTextAreaElement>(null);
+  const focusAiWhenReady = useRef(false);
 
   const requestSeqRef = useRef(0);
   const scanSeqRef = useRef(0);
@@ -128,6 +130,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   const rememberChat = useCallback((local:ProjectUiState['unsavedChat'])=>updateUi(prev=>({...prev,unsavedChat:local})),[updateUi]);
   const chat = useChat(project.id,uiState.unsavedChat,rememberChat);
+  const canFocusAi = Boolean(chat.view?.session && !chat.busy);
+  useEffect(() => {
+    if (!active || !aiOpen) focusAiWhenReady.current = false;
+    else if (focusAiWhenReady.current && canFocusAi) {
+      focusAiWhenReady.current = false;
+      aiInput.current?.focus();
+    }
+  }, [active, aiOpen, canFocusAi]);
   const flushChat = chat.flush;
   const loadCanvas = useCallback(async () => {
     const seq = ++requestSeqRef.current;
@@ -631,7 +641,15 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       const el=e.target as HTMLElement;
       if(el.closest('[data-focus-panel],.m-menu,.m-quick-image')||(e.key!=='Escape'&&el.closest('textarea,input,select,[contenteditable="true"]')))return;
       if(e.altKey&&e.key==='ArrowLeft'){e.preventDefault();viewportBridgeRef.current?.back();return;}
-      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='l'){e.preventDefault();updateUi(prev=>({...prev,aiOpen:!prev.aiOpen}));return;}
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        if (aiOpen && canFocusAi) aiInput.current?.focus();
+        else {
+          focusAiWhenReady.current = true;
+          if (!aiOpen) updateUi(prev => ({ ...prev, aiOpen: true }));
+        }
+        return;
+      }
       if(e.key==='Escape'&&el.closest('aside')){
         if(el.closest('.m-resources-panel')){if(readerSource)setReaderSource(null);else updateUi(prev=>({...prev,resourcesOpen:false}));}
         else if(el.closest('[data-testid="ask-ai-panel"]'))updateUi(prev=>({...prev,aiOpen:false}));
@@ -779,6 +797,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         <AskAiPanel
           imageCards={images.cards}
           open={aiOpen}
+          inputRef={aiInput}
           chat={chat}
           settings={props.modelSettings}
           skillCatalog={skillCatalog}

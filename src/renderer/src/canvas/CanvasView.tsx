@@ -333,6 +333,7 @@ export function CanvasView(props: CanvasViewProps) {
 
   const visibleNodes=nodes.filter(n=>!n.data.projection.stackId || expanded.has(n.data.projection.stackId));
   const selected=visibleNodes.filter(n=>n.selected).map(n=>n.data.projection);
+  const canStack = selected.length >= 2 && selected.every(node => node.kind === 'image');
   useEffect(()=>{if(!selected.length){setDetails(false);setRelations(false);}},[selected.length]);
   const commit=(actions:WorkspaceAction[])=>actions.length?onCommand({type:'batch',actions}):Promise.resolve(false);
   function organize(list:CanvasNodeProjection[], flags:Partial<Pick<CanvasNodeProjection,'locked'|'hidden'|'sectionId'|'stackId'>>) {
@@ -486,7 +487,11 @@ export function CanvasView(props: CanvasViewProps) {
       const key = event.key.toLowerCase();
       if(mod && (key==='c'||key==='d')){event.preventDefault();duplicate(key==='c');return;}
       if(mod && key==='h'){event.preventDefault();void organize(selected,{hidden:true});return;}
-      if(mod && event.shiftKey && key==='g' && group){event.preventDefault();dissolve(group,false);return;}
+      if (mod && event.shiftKey && key === 'g') {
+        if (group?.kind === 'stack') { event.preventDefault(); dissolve(group, false); }
+        else if (!group && canStack) { event.preventDefault(); createGroup('stack', selected, bounds(selected)); }
+        return;
+      }
       if(!mod && key==='i'){setDetails(v=>!v);return;}
       if(group && event.key==='Delete'){event.preventDefault();dissolve(group,event.shiftKey);return;}
       if (mod && key === 'z' && !event.shiftKey) {
@@ -697,7 +702,7 @@ export function CanvasView(props: CanvasViewProps) {
           {selected.length===1&&(selected[0].primaryAsset||selected[0].primaryFile)&&(['folder',selected[0].kind==='deliverable'?'preview':'open'] as const).map(action=><button key={action} onClick={()=>void window.morpho.selectionAction({action,projectId,objectId:selected[0].objectId,revisionId:selected[0].revisionId,instanceId:selected[0].instanceId}).catch(e=>props.onMessage(String(e)))}>{action==='preview'?'安全预览':action==='open'?'打开原文件':'所在目录'}</button>)}
           <button onClick={()=>duplicate(true)}>复制到剪贴板</button><button onClick={()=>duplicate(false)}>创建独立副本</button>
           <button onClick={()=>createGroup('section',selected,bounds(selected))}>包入分区</button>
-          {selected.length>=2&&selected.every(n=>n.kind==='image')&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>收成叠卡</button>}
+          {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>收成叠卡</button>}
           {selected.length>=3&&<button onClick={arrange}>整理选区</button>}
           <button onClick={()=>void organize(selected,{locked:!selected.every(n=>n.locked)})}>{selected.every(n=>n.locked)?'解锁':'锁定'}</button>
           {(['top','up','down','bottom'] as const).map((d,i)=><button key={d} onClick={()=>reorder(d)}>{['置顶','上移一层','下移一层','置底'][i]}</button>)}
@@ -709,7 +714,7 @@ export function CanvasView(props: CanvasViewProps) {
       {selected.length > 0 && (
         <div className="m-selection-bar" role="toolbar" aria-label="选中操作" data-testid="selection-bar">
           <button onClick={e=>setMenu({x:e.clientX,y:e.clientY,blank:false})}>更多</button><button onClick={()=>setDetails(v=>!v)}>详情</button>
-          {selected.length>=2&&selected.every(n=>n.kind==='image')&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>收成叠卡</button>}
+          {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>收成叠卡</button>}
           <span className="m-meta">已选 {selected.length} 项</span>
           <button
             type="button"

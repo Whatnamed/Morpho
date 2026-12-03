@@ -222,10 +222,19 @@ test('PM-11 persists stack and section member positions, isolates two projects a
     await pick(paths);
     await bench.getByRole('button', { name: '导入', exact: true }).click();
     await expect(bench.getByTestId('canvas-node')).toHaveCount(3);
-    await bench.getByRole('button', { name: '收成叠卡', exact: true }).click();
+    const host = bench.getByTestId('canvas-host');
+    await expect(bench.getByRole('button', { name: '收成叠卡', exact: true })).toBeVisible();
+    await host.focus();
+    await page.keyboard.press('Control+Shift+g');
     const stack = bench
       .locator('.m-group')
       .filter({ has: page.getByRole('button', { name: '图片叠卡', exact: true }) });
+    await expect(stack.getByText('1/3')).toBeVisible();
+    await expect(bench.getByRole('button', { name: '撤销', exact: true })).toBeEnabled();
+    await page.keyboard.press('Control+Shift+g');
+    await expect(stack).toHaveCount(0);
+    await expect(bench.getByTestId('canvas-node')).toHaveCount(3);
+    await bench.getByRole('button', { name: '撤销', exact: true }).click();
     await expect(stack.getByText('1/3')).toBeVisible();
     await stack.getByText('1/3').click();
     await expect(stack.getByText('2/3')).toBeVisible();
@@ -268,7 +277,6 @@ test('PM-11 persists stack and section member positions, isolates two projects a
     await bench.getByRole('button', { name: '撤销', exact: true }).click();
     await bench.getByRole('button', { name: '撤销', exact: true }).click();
     await expect.poll(async () => (await canvas()).nodes[0].geometry.x).toBe(original.nodes[0].geometry.x);
-    const host = bench.getByTestId('canvas-host');
     await host.focus();
     await page.keyboard.press('s');
     const box = (await host.boundingBox())!;
@@ -280,9 +288,21 @@ test('PM-11 persists stack and section member positions, isolates two projects a
     await expect(bench.locator('.m-group.section.selected')).toHaveCount(1);
     await expect(bench.getByRole('button', { name: '撤销', exact: true })).toBeEnabled();
     await expect(host).toBeFocused();
+    await page.keyboard.press('Control+Shift+g');
+    expect((await canvas()).groups!.filter(g => g.kind === 'section')).toHaveLength(2);
     await page.keyboard.press('Delete');
     await expect.poll(async () => (await canvas()).groups!.filter(g => g.kind === 'section').length).toBe(1);
     expect((await canvas()).nodes).toHaveLength(3);
+    await page.keyboard.press('Control+l');
+    const aiInput = bench.getByRole('textbox', { name: '问 AI 输入' });
+    await expect(aiInput).toBeFocused();
+    await host.focus();
+    await page.keyboard.press('Control+l');
+    await expect(aiInput).toBeFocused();
+    await page.keyboard.press('Control+l');
+    await expect(aiInput).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(aiInput).toHaveCount(0);
     await bench.getByRole('button', { name: '主页', exact: true }).click();
     await pick([profile]);
     await createProject(page, '组织 B', true);
