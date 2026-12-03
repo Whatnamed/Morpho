@@ -180,22 +180,31 @@ it('P12-03 adopts each bound revision independently, preserves readable versions
   const snapshotId=revision.assets[0].assetId;
   await writeFile(disk,'# third version on disk');
   await expect(request({...change,objectId:original.objectId,expectedRowVersion:2})).rejects.toThrow('原文件已再次变化');
-  expect(await inspect()).toMatchObject({status:'changed',bindings:[
+  const third=await inspect();
+  expect(third).toMatchObject({status:'changed',bindings:[
     {state:'previous',canAdopt:true,historyAssetId:snapshotId},{state:'previous',canAdopt:true,historyAssetId:snapshotId}
   ]});
+  await request({type:'adopt',fileId,sha256:third.current!.sha256,objectId:independent.objectId,expectedRowVersion:2});
+  const independentHead=project().workspace.object(independent.objectId).headRevisionId;
+  const independentAsset=project().workspace.revision(independentHead).assets[0].assetId;
+  expect(independentAsset).not.toBe(snapshotId);
   const refs=[{key:original.objectId,kind:'document' as const,objectId:original.objectId,instanceId:original.instanceId,
-    revisionId:revision.id,isFixedRevision:false,title:'Fixture document'}];
+    revisionId:revision.id,isFixedRevision:false,title:'Fixture document'},
+    {key:independent.objectId,kind:'document' as const,objectId:independent.objectId,instanceId:independent.instanceId,
+      revisionId:independentHead,isFixedRevision:false,title:'Fixture document'}];
   async function expectPinnedInput() {
     const frozen=await freezeInputs(project(),assets,refs,false,()=>{});
     expect(frozen.inputs[0]).toMatchObject({assetId:snapshotId,revisionId:revision.id});
+    expect(frozen.inputs[1]).toMatchObject({assetId:independentAsset,revisionId:independentHead});
     expect((await request({type:'read',source:{kind:'asset',id:snapshotId},start:1,count:1})).parts?.[0].text).toBe('# new document');
+    expect((await request({type:'read',source:{kind:'asset',id:independentAsset},start:1,count:1})).parts?.[0].text).toBe('# third version on disk');
   }
   await expectPinnedInput();
   const moved=join(root,'elsewhere.md');
   await rename(disk,moved);
   let files=await assets.scan(id);
   expect(await inspect()).toMatchObject({status:'missing',current:null,bindings:[
-    {state:'previous',canAdopt:false,historyAssetId:snapshotId},{state:'previous',canAdopt:false,historyAssetId:snapshotId}
+    {state:'previous',canAdopt:false,historyAssetId:snapshotId},{state:'previous',canAdopt:false,historyAssetId:independentAsset}
   ]});
   await expectPinnedInput();
   expect(await projects.request({type:'details',projectId:id,objectId:original.objectId,instanceId:original.instanceId,

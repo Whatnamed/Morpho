@@ -162,6 +162,7 @@ test('P12-03 adopted media stays on its revision after a second external edit an
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[directory]});
     },profile);
     await createProject(page,'Versions12',true);
+    await expect(bench).toHaveAttribute('aria-label','项目工作台：Versions12');
     const root=join(profile,'Versions12'), image=join(root,'version.png'), markdown=join(root,'notes.md');
     async function png(width:number) {
       await writeFile(image,await sharp({create:{width,height:20,channels:3,background:'#344d7b'}}).png().toBuffer());
