@@ -9,6 +9,7 @@ export function GroupFrame({
   groups,
   nodes,
   projectId,
+  mediaNonce,
   expanded,
   toggle,
   selected,
@@ -21,6 +22,7 @@ export function GroupFrame({
   groups: CanvasGroup[];
   nodes: CanvasNodeProjection[];
   projectId: string;
+  mediaNonce: number;
   expanded: boolean;
   selected: boolean;
   toggle: () => void;
@@ -44,7 +46,7 @@ export function GroupFrame({
         page) %
       visible.length,
     cover = visible[index];
-  const image = cover && resolveNodeMediaUrl(projectId, cover, 'thumb');
+  const image = cover && resolveNodeMediaUrl(projectId, cover, 'thumb', 1, mediaNonce);
   const geometry = group.geometry;
   function start(e: React.PointerEvent, resize = false) {
     if (e.button !== 0) return;

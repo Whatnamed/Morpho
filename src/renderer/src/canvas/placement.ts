@@ -120,15 +120,18 @@ export function materialUrl(
   projectId: string,
   source: Source | null,
   variant: 'thumb' | 'original' | 'page',
-  page = 1
+  page = 1,
+  mediaNonce?: number
 ): string | null {
   if (!source) return null;
   const host=source.kind==='asset'?variant:`${source.kind}-${variant}`;
-  return `morpho-asset://${host}/${projectId}/${source.id}${variant==='page'?'/'+page:''}`;
+  // Chromium can reuse an already decoded image even when its response used no-store.
+  const version=source.kind==='file' && mediaNonce!==undefined?'?v='+mediaNonce:'';
+  return `morpho-asset://${host}/${projectId}/${source.id}${variant==='page'?'/'+page:''}${version}`;
 }
 
-export function resolveNodeMediaUrl(projectId:string,node:CanvasNodeProjection,variant:'thumb'|'original'|'page',page=1) {
-  return materialUrl(projectId,projectedMaterial(node),variant,page);
+export function resolveNodeMediaUrl(projectId:string,node:CanvasNodeProjection,variant:'thumb'|'original'|'page',page=1,mediaNonce?:number) {
+  return materialUrl(projectId,projectedMaterial(node),variant,page,mediaNonce);
 }
 
 export function toExplicitAiRef(node: CanvasNodeProjection): ExplicitAiRef {

@@ -52,8 +52,9 @@ describe('canvas placement and media resolution', () => {
     const pid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const ordinary = sampleNode();
     expect(resolveNodeMediaUrl(pid, ordinary, 'thumb')).toBe(`morpho-asset://file-thumb/${pid}/${ordinary.primaryFile!.id}`);
+    expect(resolveNodeMediaUrl(pid, ordinary, 'thumb', 1, 123)).toBe(`morpho-asset://file-thumb/${pid}/${ordinary.primaryFile!.id}?v=123`);
     const fixed = sampleNode({ fixedRevisionId: ordinary.revisionId });
-    expect(resolveNodeMediaUrl(pid, fixed, 'thumb')).toBe(`morpho-asset://thumb/${pid}/${fixed.primaryAsset!.id}`);
+    expect(resolveNodeMediaUrl(pid, fixed, 'thumb', 1, 123)).toBe(`morpho-asset://thumb/${pid}/${fixed.primaryAsset!.id}`);
     const fixedWithoutAsset = sampleNode({ fixedRevisionId: ordinary.revisionId, primaryAsset: null });
     expect(resolveNodeMediaUrl(pid, fixedWithoutAsset, 'thumb')).toBeNull();
   });

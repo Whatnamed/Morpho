@@ -98,7 +98,7 @@ export function ResourcesPanel(props:Props) {
         throw new Error(response.error);
       }
       setResult(response.value);
-      if(request.type==='read')setRevision(value=>value+1);
+      if(request.type==='read')setRevision(value=>Math.max(value+1,Date.now()));
       if(response.value.source)setSource(response.value.source);
       return response.value;
     } catch(err) {
@@ -115,7 +115,7 @@ export function ResourcesPanel(props:Props) {
   useEffect(()=>{if(activeReaderSource)openReader(activeReaderSource);},[activeReaderSource,projectId]);
 
   if(!open)return null;
-  const mediaUrl=(variant:'original'|'thumb'|'page')=>materialUrl(projectId,source??null,variant,page)??undefined;
+  const mediaUrl=(variant:'original'|'thumb'|'page')=>materialUrl(projectId,source??null,variant,page,Math.max(revision,props.mediaNonce))??undefined;
   const needle=query.trim().toLowerCase();
   const rows=contents.filter(item=>(item.visibleCount??item.placedCount)>0||item.placedCount===0).filter(item=>
     (!kind||item.kind===kind)&&(!origin||(item.origin??'unknown')===origin)&&(!placement||placementOf(item)===placement)&&
@@ -181,14 +181,14 @@ export function ResourcesPanel(props:Props) {
           {rows.length===0&&<li className="m-muted">没有匹配的内容。</li>}
           {rows.map(item=>{
             const media=projectedMaterial(item);
-            const thumb=materialUrl(projectId,media,'thumb');
+            const thumb=materialUrl(projectId,media,'thumb',1,props.mediaNonce);
             return <li key={item.objectId} data-testid="workspace-object" data-object-id={item.objectId} draggable
             onDragStart={e=>{e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData('application/x-morpho-object',(selected.has(item.objectId)?picked:[item]).map(row=>row.objectId).join(','));}}>
             <div className="m-resource-meta">
               <input type="checkbox" aria-label={'选择 '+item.title} checked={selected.has(item.objectId)} onChange={()=>setSelected(value=>toggle(value,item.objectId))}/>
               <span className="m-badge">{kinds[item.kind]}</span><strong>{item.title||'未命名'}</strong><span>{placements[placementOf(item)]}</span>
             </div>
-            {grid&&item.kind==='image'&&thumb&&<img className="m-resource-thumbnail" loading="lazy" alt="" src={thumb} key={media?.kind==='file'?props.mediaNonce:thumb}/>}
+            {grid&&item.kind==='image'&&thumb&&<img className="m-resource-thumbnail" loading="lazy" alt="" src={thumb}/>}
             {item.text&&<p className="m-content-snippet">{item.text}</p>}
             <div className="actions">
               {item.placedCount>0&&<button onClick={()=>props.onLocateObject(item.objectId)}>定位摆放</button>}

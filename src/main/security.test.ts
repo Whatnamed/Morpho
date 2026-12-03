@@ -10,6 +10,9 @@ it('requires the exact window, top frame and entry URL', () => {
 });
 it('recognizes only ID-based assets and denies all without project authority', () => {
   expect(assetStatus('morpho-asset://original/project-1/asset_1')).toBe(403);
+  expect(assetStatus('morpho-asset://file-page/project-1/file_1/2?v=123')).toBe(403);
+  for (const url of ['morpho-asset://thumb/p/a?v=1', 'morpho-asset://file-thumb/p/f?v=1&path=C:/secret',
+    'morpho-asset://file-thumb/p/f?v=../']) expect(assetStatus(url)).toBe(400);
   for (const url of ['morpho-asset://original/C:/secret', 'morpho-asset://thumb/p/a?path=C:/secret', 'morpho-asset://thumb/p/../a', 'morpho-asset://thumb/p/%2e%2e', 'file:///C:/secret']) expect(assetStatus(url)).toBe(400);
 });
 it('validates safe external URLs, supported drop extensions and clipboard text classification', () => {

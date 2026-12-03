@@ -7,7 +7,8 @@ export function isTrustedFrame(
 export function assetStatus(raw: string): 400 | 403 {
   // Structural gate only; the backend checks the currently open project and source.
   if (/^morpho-asset:\/\/cover\/[0-9a-f-]{36}\/[0-9a-f-]{36,55}$/.test(raw)) return 403;
-  return /^morpho-asset:\/\/(thumb|original|page|file-original|file-thumb|file-page|frozen-original|frozen-thumb|frozen-page)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(?:\/[1-9][0-9]*)?$/.test(raw) ? 403 : 400;
+  const match=/^morpho-asset:\/\/((?:file-|frozen-)?(?:thumb|original|page))\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(?:\/[1-9][0-9]*)?(\?v=[0-9]{1,16})?$/.exec(raw);
+  return match && (!match[2] || match[1].startsWith('file-')) ? 403 : 400;
 }
 
 const supportedMaterialExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.tiff', '.gif', '.avif', '.pdf', '.md', '.html', '.htm']);

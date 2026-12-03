@@ -227,7 +227,7 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
               {item.canAdopt&&' · 待采用'}
               {item.historyAssetId?<button type="button" onClick={()=>{setAction(null);onRead({kind:'asset',id:item.historyAssetId!});}}>查看保留版本</button>:
                 <small> · 无可读历史版本</small>}
-            </li>)}</ul>:<p>此文件尚无绑定内容。</p>}
+            </li>)}</ul>:<p>没有待采用的图片或文档。</p>}
             {pending.length>0&&<label>采用新版的内容 <select required value={dest} onChange={event=>setDest(event.target.value)}>
               <option value="">请选择内容</option>{pending.map(c=><option key={c.objectId} value={c.objectId}>{c.title}</option>)}
             </select></label>}

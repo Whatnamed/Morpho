@@ -210,6 +210,7 @@ test('P12-03 adopted media stays on its revision after a second external edit an
     await renameItem('version.png','采用图');
     const imageObject=(await item('采用图').getAttribute('data-object-id'))!;
     const docObject=(await item('notes.md').getAttribute('data-object-id'))!;
+    await width(node(imageObject).locator('img'),19);
     await panel.getByRole('button',{name:'切换网格'}).click();
     await files.click();
     await png(31);
@@ -234,8 +235,12 @@ test('P12-03 adopted media stays on its revision after a second external edit an
     await versions.getByRole('listitem').filter({hasText:'采用图'}).getByRole('button',{name:'查看保留版本'}).click();
     await width(reader.getByAltText('资料原图'),31);
     await reader.getByRole('button',{name:'关闭查看'}).click();
+    await file('version.png').getByRole('button',{name:'读取'}).click();
+    await width(reader.getByAltText('资料原图'),57);
+    await reader.getByRole('button',{name:'关闭查看'}).click();
     await file('version.png').getByRole('button',{name:'放上画布'}).click();
     await contents.click();
+    await expect(item('version.png').locator('img')).toHaveAttribute('src',/^morpho-asset:\/\/file-thumb\/.*\?v=\d+$/);
     await width(item('version.png').locator('img'),57);
     await width(item('采用图').locator('img'),31);
     await width(item('独立图').locator('img'),31);

@@ -105,7 +105,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [fileError, setFileError] = useState('');
   const [fileNotice,setFileNotice]=useState('');
   const [readerSource, setReaderSource] = useState<Source | null>(null);
-  const [mediaNonce, setMediaNonce] = useState(0);
+  const [mediaNonce, setMediaNonce] = useState(()=>Date.now());
   const aiInput = useRef<HTMLTextAreaElement>(null);
   const focusAiWhenReady = useRef(false);
 
@@ -217,7 +217,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if (change.resourceError) setFileError(change.resourceError);
       else if (change.resources || change.assets.length) void scanFiles(false);
       if (change.resourceAdded) setFileNotice('发现 '+change.resourceAdded+' 个新文件。');
-      if (change.media) setMediaNonce(v=>v+1);
+      if (change.media) setMediaNonce(v=>Math.max(v+1,Date.now()));
       if (change.media || change.objects.length || change.instances.length || change.groups?.length) void loadCanvas();
     });
   }, [project.id, ready, loadCanvas, scanFiles]);

@@ -41,7 +41,7 @@ const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFl
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const source=projectedMaterial(projection);
   const missingFile = source?.kind==='file' && projection.primaryFile?.status === 'missing';
-  const thumbUrl = missingFile ? null : resolveNodeMediaUrl(projectId, projection, 'thumb');
+  const thumbUrl = missingFile ? null : materialUrl(projectId,source,'thumb',1,mediaNonce);
   const loadFailed = Boolean(thumbUrl && failedUrl === `${thumbUrl}#${mediaNonce}`);
   const displayError = missingFile
     ? `素材缺失：${projection.primaryFile?.path ?? projection.content.title}`
@@ -101,7 +101,7 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
   const source=projectedMaterial(projection);
   const isPdf = source?.kind==='asset' ? projection.primaryAsset?.mime==='application/pdf' : projection.primaryFile?.type==='pdf';
   const missingFile = source?.kind==='file' && projection.primaryFile?.status === 'missing';
-  const pageUrl = isPdf && !missingFile ? materialUrl(projectId,source,'page') : null;
+  const pageUrl = isPdf && !missingFile ? materialUrl(projectId,source,'page',1,mediaNonce) : null;
   const fileId=source?.kind==='file'?source.id:undefined;
   const pageKey=projectId+':'+fileId+':'+mediaNonce;
   const pages=source?.kind==='asset'?projection.primaryAsset?.pages:detected?.key===pageKey?detected.pages:undefined;
@@ -250,7 +250,7 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
             {isFixed && <span className="m-badge">固定版本</span>}
           </div>
           <div className="m-topic-title">{projection.content.title || '未命名主题卡'}</div>
-          {projection.primaryAsset?.mime.startsWith('image/')&&<img className="m-topic-image" alt="" src={resolveNodeMediaUrl(data.projectId,projection,'thumb')??undefined}/>}
+          {projection.primaryAsset?.mime.startsWith('image/')&&<img className="m-topic-image" alt="" src={resolveNodeMediaUrl(data.projectId,projection,'thumb',1,data.mediaNonce)??undefined}/>}
           <div className="m-topic-body">{projection.content.text || <span className="m-muted">{isFixed ? '固定历史版本（只读）' : '双击编辑正文'}</span>}</div>
         </>
       )}

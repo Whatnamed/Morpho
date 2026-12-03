@@ -15,6 +15,7 @@
 
 - `resource-files.test.ts` 核对独立绑定分别采用、全部采用后索引恢复普通状态、确认时字节已变化的拒绝路径，以及原文件再次改写或缺失后 Agent 冻结和宿主读取仍使用已采用的修订。覆盖匹配快照补足旧版、外部覆盖后无备份的旧版、快照自身缺失，以及同字节 HTML 快照与 Markdown 采用版的格式差异。
 - `resources.spec.ts` 在 Windows built 和 packaged Electron 使用不同像素宽度的实际 PNG 和三版 Markdown，核对文件页与内容页的放置和复制、采用对话框的绑定状态和保留版本、网格缩略图、画布图像和两个阅读入口。Agent 引用在桌面组装，固定字节在后端 fixture 验证。
+- 首次复跑在 built Electron 发现普通文件更换后 Chromium 复用旧缩略图，固定采用版已能正确读取。后续回归同时检查可变媒体地址更新和新缩略图的实际像素宽度。[首次复跑](https://github.com/Whatnamed/Morpho/actions/runs/47127889502)
 - 上一候选 `485cc7f177c1a3ec8dbd12a7ac68bd9cce9e47f5` 的完整门禁与证据继续保留。[上一候选 Windows Quality](https://github.com/Whatnamed/Morpho/actions/runs/47120836621)
 
 本机验证使用隔离项目和回环 fixture。真实 Electron 测试由本分支 Windows CI 执行。CI 保留已有的 npm ci、lint、typecheck、Vitest、dev、built、packaged 全门禁。真实 Provider 付费调用为 0。

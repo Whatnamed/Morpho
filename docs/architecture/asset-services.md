@@ -59,7 +59,7 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 
 - 既定 `morpho-asset://original/<projectId>/<assetId>`、`thumb/<projectId>/<assetId>` 按 DB 与当前打开状态授权。
 - 普通可变文件使用 `file-original/file-thumb/file-page/<projectId>/<fileId>`；临时冻结使用 `frozen-original/frozen-thumb/frozen-page/<projectId>/<frozenId>`，page 末尾附真实页号。它们都只接受已登记 ID，无任意路径参数。PDF 资产使用 `page/<projectId>/<assetId>/<页号>`，后端也可直接 resolve asset/page。
-- 协议只挂载工作台 session，Main 核对当前可信工作台仍有效，再交后端解析；关闭、断连后新请求拒绝。原件由 net.fetch 流式输出，不经 Base64 IPC。响应 no-store，避免浏览器缓存掩盖固定版本已变化。
+- 协议只挂载工作台 session，Main 核对当前可信工作台仍有效，再交后端解析。关闭、断连后新请求拒绝。原件由 net.fetch 流式输出，不经 Base64 IPC。响应使用 no-store，可变文件的媒体地址增加数字刷新标记，避免 Chromium 重用已解码的旧图。标记不参与路径或权限判定。
 - 缩略图和页图缓存绑定资产哈希或普通文件路径与真实状态；命中与写入均通过 `cacheDirectory/cachePath` 核对 `.morpho/cache` realpath 与普通文件身份，拒绝经符号链接或目录 junction 指向数据库、sidecar、入口、临时冻结或非缓存目录。临时生成后原子发布，检查生成期间源未变化；并发生成不会暴露半个缓存文件，删除缓存可重建。
 - 每个实际打开的连接维护扫描序号和文件写入代次。旧扫描迟到时读取已提交状态，期间发生文件写入时有界重扫。`fs.watch` 合并递归事件后核对磁盘，打开、回焦和手动刷新为同一入口。
 - 资料请求不进入 ProjectService 的串行链，PDF 专用 worker 不占 SQLite 事务；Main 资料请求上限 300 秒，PDF worker 240 秒。超时不自动重放写入，调用者应查询实际状态。普通小请求维持原有 5 秒超时。

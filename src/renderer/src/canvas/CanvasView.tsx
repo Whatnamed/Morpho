@@ -665,7 +665,7 @@ export function CanvasView(props: CanvasViewProps) {
               {visibleNodes.filter(n=>selected[0].inputs.some(i=>i.revisionId===n.data.projection.revisionId)||n.data.projection.inputs.some(i=>i.revisionId===selected[0].revisionId)).map(n=><line key={n.id}
                 x1={selected[0].geometry.x+selected[0].geometry.width/2} y1={selected[0].geometry.y+selected[0].geometry.height/2}
                 x2={n.position.x+n.data.projection.geometry.width/2} y2={n.position.y+n.data.projection.geometry.height/2} stroke="#687c70" strokeDasharray="6 4"/>)}</svg>}
-            {groups.map(g=><GroupFrame key={g.id} group={g} groups={groups} nodes={projection.nodes} projectId={projectId}
+            {groups.map(g=><GroupFrame key={g.id} group={g} groups={groups} nodes={projection.nodes} projectId={projectId} mediaNonce={mediaNonce}
             selected={g.id===groupId} expanded={expanded.has(g.id)} toggle={()=>setExpanded(old=>{const next=new Set(old);if(next.has(g.id))next.delete(g.id);else next.add(g.id);return next;})}
             select={()=>{setGroupId(g.id);setNodes(prev=>prev.map(n=>({...n,selected:false})));selectedIdsRef.current.clear();}}
             commit={a=>void commit(a)} dissolve={remove=>dissolve(g,remove)} ask={list=>onAskAi(list.map(toExplicitAiRef))}/>)}
