@@ -502,6 +502,24 @@ export class ProjectService {
         return { opened: this.foreground() };
       }
       case 'workspace': { const p = this.get(request.projectId); return { project: { ...p.info }, workspace: p.workspace.state() }; }
+      case 'details': {
+        const p=this.get(request.projectId), rev=p.workspace.revision(request.revisionId), object=p.workspace.object(request.objectId);
+        if(rev.objectId!==object.id)throw new ProjectError('invalid','对象与修订不匹配');
+        if(request.instanceId){
+          const inst=p.workspace.instance(request.instanceId);
+          if(inst.removed || inst.objectId!==object.id || (inst.fixedRevisionId??object.headRevisionId)!==rev.id)throw new ProjectError('conflict','摆放版本已变化');
+        }
+        const links=(reverse:boolean)=>p.db.prepare(`SELECT r.id AS revisionId,json_extract(r.content,'$.title') AS title,i.purpose
+          FROM revision_inputs i JOIN revisions r ON r.id=i.${reverse?'revision_id':'input_id'} WHERE i.${reverse?'input_id':'revision_id'}=?
+          ORDER BY i.rowid LIMIT 100`).all(rev.id).map(row=>({revisionId:String(row.revisionId),title:String(row.title),purpose:String(row.purpose)}));
+        const gen=p.db.prepare(`SELECT json_extract(o.approved,'$.prompt') AS prompt,json_extract(o.approved,'$.parameters.ratio') AS ratio,
+          json_extract(o.approved,'$.parameters.resolution') AS resolution,CASE WHEN json_valid(a.identity) THEN json_extract(a.identity,'$[3]') END AS model,o.authorizedAt FROM image_results r JOIN image_attempts a ON r.attemptId=a.id
+          JOIN image_slots s ON s.id=a.slotId JOIN image_operations o ON o.id=s.operationId WHERE r.revisionId=?`).get(rev.id);
+        const mem=rev.memoryRef?.memoryRevisionId && p.db.prepare('SELECT content FROM memory_revisions WHERE id=?').get(rev.memoryRef.memoryRevisionId);
+        const asset=rev.assets[0] && p.db.prepare('SELECT bytes FROM assets WHERE id=?').get(rev.assets[0].assetId);
+        return {details:{fixed:request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:true,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),memoryContent:mem?String(mem.content):null,
+          bytes:asset?Number(asset.bytes):null,generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};
+      }
       case 'canvas': { const p = this.get(request.projectId); return { project: { ...p.info }, canvas: p.workspace.canvas(), failedCommands: this.failedCommands(p) }; }
       case 'saveViewState': { const p = this.get(request.projectId); return { project: { ...p.info }, viewState: p.workspace.saveViewState(request.viewState) }; }
       case 'revision': return { revision: this.get(request.projectId).workspace.revision(request.revisionId) };

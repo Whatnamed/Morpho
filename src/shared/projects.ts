@@ -44,7 +44,7 @@ const layoutFields = {
 };
 export const CanvasGroup = z.strictObject({
   id: Id, kind: z.enum(['section','stack']), title: z.string().max(200), geometry: Geometry,
-  rowVersion: Version, removed: z.boolean()
+  locked:z.boolean().optional(),coverId:Id.nullable().optional(),rowVersion: Version, removed: z.boolean()
 });
 export type CanvasGroup = z.infer<typeof CanvasGroup>;
 export const CanvasInstance = z.strictObject({ id: Id, objectId: Id, fixedRevisionId: Id.nullable(), geometry: Geometry, ...layoutFields, rowVersion: Version, removed: z.boolean() });
@@ -121,11 +121,11 @@ export const MAX_BATCH_ACTIONS = 2048;
 export const WorkspaceAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
   z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
-  z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, objectId: Id, revisionId: Id }),
+  z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, fixedSource:z.boolean().optional(), objectId: Id, revisionId: Id }),
   z.strictObject({ type: z.literal('asset'), asset: Asset }),
   z.strictObject({ type: z.literal('place'), instanceId: Id, objectId: Id, fixedRevisionId: Id.optional(), geometry: Geometry }),
   z.strictObject({ type: z.literal('group'), groupId: Id, kind: CanvasGroup.shape.kind, title: CanvasGroup.shape.title, geometry: Geometry }),
-  z.strictObject({ type: z.literal('updateGroup'), groupId: Id, expectedRowVersion: Version, title: CanvasGroup.shape.title.optional(), geometry: Geometry.optional(), removed: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('updateGroup'), groupId: Id, locked:z.boolean().optional(),coverId:Id.nullable().optional(), expectedRowVersion: Version, title: CanvasGroup.shape.title.optional(), geometry: Geometry.optional(), removed: z.boolean().optional() }),
   z.strictObject({ type: z.literal('organize'), instanceId: Id, expectedRowVersion: Version, ...layoutFields, order: z.number().int().optional() }),
   z.strictObject({ type: z.literal('carry'), groupId: Id, instanceId: Id, expectedRowVersion: Version, delta: CanvasPoint }),
   z.strictObject({ type: z.literal('attributes'), objectId: Id, expectedRowVersion: Version, attributes: DesignAttributes }),
@@ -166,6 +166,15 @@ export const CatalogItem = CatalogRecord.extend({ availability: z.enum(['availab
 export const ProjectActivity = z.enum(['running', 'attention', 'idle']);
 export type ProjectActivity = z.infer<typeof ProjectActivity>;
 export const Change = z.strictObject({ groups: z.array(z.strictObject({ id: Id, rowVersion: Version })).optional(), projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id) });
+export const SelectionIdentity = z.strictObject({projectId:Id,objectId:Id,revisionId:Id,instanceId:Id.optional()});
+export type SelectionIdentity = z.infer<typeof SelectionIdentity>;
+export const ObjectDetails = z.strictObject({
+  fixed:z.boolean(), revision:Revision, kind:ObjectKind, upstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
+  downstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
+  generation:z.strictObject({prompt:z.string(),ratio:z.string(),resolution:z.string(),model:z.string().optional(),authorizedAt:z.number().nullable()}).nullable(),
+  memoryContent:z.string().nullable(), bytes:z.number().nullable()
+});
+export type ObjectDetails=z.infer<typeof ObjectDetails>;
 export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('list') }),
   z.strictObject({ type: z.literal('create'), parent: z.string().min(1), name: z.string().min(1).max(200) }),
@@ -183,6 +192,7 @@ export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('relocate'), path: z.string().min(1), projectId: Id }),
   z.strictObject({ type: z.literal('close'), projectId: Id, discard: z.array(WorkspaceCommand).optional() }),
   z.strictObject({ type: z.literal('workspace'), projectId: Id }),
+  SelectionIdentity.extend({type:z.literal('details')}),
   z.strictObject({ type: z.literal('canvas'), projectId: Id }),
   z.strictObject({ type: z.literal('saveViewState'), projectId: Id, viewState: CanvasViewState }),
   z.strictObject({ type: z.literal('revision'), projectId: Id, revisionId: Id }),
@@ -196,7 +206,7 @@ export const ProjectValue = z.strictObject({
   catalogError: z.string().optional(), failedCommands: z.array(FailedCommand).optional(),
   workspace: Workspace.optional(), canvas: CanvasProjection.optional(), viewState: CanvasViewState.nullable().optional(),
   revision: Revision.optional(), change: Change.optional(), undoToken: Id.optional(), exportPath: z.string().optional(),
-  directoryKind: z.enum(['project', 'materials']).optional(), coverData: z.base64().optional(),
+  details:ObjectDetails.optional(), directoryKind: z.enum(['project', 'materials']).optional(), coverData: z.base64().optional(),
   folder: z.string().optional(), activity: ProjectActivity.optional()
 });
 export const ProjectResult = z.discriminatedUnion('ok', [

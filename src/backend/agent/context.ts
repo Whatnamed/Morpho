@@ -409,7 +409,7 @@ export function projectFacts(p: Project, prefs?: AppPreferencesService) {
       `SELECT o.id,o.kind,o.head_revision_id AS revisionId,o.row_version AS rowVersion,
               json_extract(r.content,'$.title') AS title
        FROM discoverable_objects o JOIN revisions r ON r.id=o.head_revision_id
-       WHERE o.active=1 ORDER BY o.rowid DESC LIMIT 20`
+       WHERE o.active=1 ORDER BY o.sort_id DESC LIMIT 20`
     )
     .all();
   const placements = p.db

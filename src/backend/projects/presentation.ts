@@ -1,3 +1,4 @@
+import { collapsedCanvasCards } from '../../shared/canvas-placement';
 import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
@@ -36,15 +37,23 @@ export async function refreshPreview(db: DatabaseSync, workspace: WorkspaceServi
   const revision = String(db.prepare('SELECT canvasRevision FROM project_presentation WHERE id=1').get()?.canvasRevision);
   const existing = db.prepare("SELECT revision FROM project_covers WHERE kind='auto'").get();
   if (String(existing?.revision ?? '').startsWith(`${revision}-`)) return;
-  const nodes = workspace.canvas().nodes.filter(node => !node.hidden).slice(0, 48);
+  const scene=workspace.canvas(),nodes=collapsedCanvasCards(scene).slice(0,48);
+  const sections=scene.groups?.filter(g=>g.kind==='section').slice(0,48)??[];
+  const layout=[...sections,...nodes];
   let png: Buffer | null = null;
-  if (nodes.length) {
+  if (layout.length) {
     const canvas = createCanvas(width, height), ctx = canvas.getContext('2d');
-    const left = Math.min(...nodes.map(n => n.geometry.x)), top = Math.min(...nodes.map(n => n.geometry.y));
-    const right = Math.max(...nodes.map(n => n.geometry.x + n.geometry.width));
-    const bottom = Math.max(...nodes.map(n => n.geometry.y + n.geometry.height));
+    const left = Math.min(...layout.map(n => n.geometry.x)), top = Math.min(...layout.map(n => n.geometry.y));
+    const right = Math.max(...layout.map(n => n.geometry.x + n.geometry.width));
+    const bottom = Math.max(...layout.map(n => n.geometry.y + n.geometry.height));
     const scale = Math.min(2, (width - 32) / (right - left), (height - 32) / (bottom - top));
     ctx.fillStyle = '#f7f7f5'; ctx.fillRect(0, 0, width, height);
+    ctx.strokeStyle='#abb6ae';
+    for(const section of sections){
+      const {x,y,width:w,height:h}=section.geometry;
+      ctx.strokeRect(16+(x-left)*scale,16+(y-top)*scale,w*scale,h*scale);
+      ctx.fillStyle='#45504a';ctx.fillText(section.title,18+(x-left)*scale,27+(y-top)*scale,w*scale);
+    }
     let images = 0;
     for (const node of nodes) {
       const { x, y, width: w, height: h } = node.geometry;

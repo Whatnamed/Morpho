@@ -680,7 +680,7 @@ it('F02: keeps explicit material and the complete user input when memory text mu
     { type: 'create', kind: 'topic', objectId, revisionId, content: { version: 1, title, text: sourceText },
       assets: [], inputs: [] }
   ] });
-  const text = '请核对显式材料 ' + 'a'.repeat(12_300);
+  const text = '请核对显式材料 ' + 'a'.repeat(12_324);
   const runId = await send(text, [{ key: objectId, objectId, revisionId, kind: 'topic', title, isFixedRevision: false }]);
   const run = await settled();
   expect(run.status, run.reason ?? undefined).toBe('completed');
@@ -1450,3 +1450,23 @@ it('Review Fix 5: enforces request-wide total image byte budget by converging hi
   await send('explicit A then read B in same run', [refA]);
   expect(await settled()).toMatchObject({ status: 'failed', reason: expect.stringContaining('总字节超出') });
 }, 30000);
+
+it('PM-11 hides only exclusively hidden placements in actual facts and tool pages; explicit reads remain available',async()=>{
+  const objectId=randomUUID(),revisionId=randomUUID(),instanceId=randomUUID();
+  p().workspace.execute({type:'batch',actions:[
+    {type:'create',objectId,revisionId,kind:'topic',content:{version:1,title:'Hidden fixture',text:'private layout'},assets:[],inputs:[]},
+    {type:'place',instanceId,objectId,geometry:{x:1,y:2,width:100,height:80,order:0}},
+    {type:'organize',instanceId,expectedRowVersion:1,hidden:true}
+  ]});
+  let step=0;
+  wire({streamFn:scripted(ctx=>{
+    if(!step++)return [call('read_workspace',{}),call('list_workspace',{scope:'all'}),call('list_workspace',{scope:'all',includeHidden:true}),call('read_object',{objectId,instanceId})];
+    const results=ctx.messages.filter(m=>m.role==='toolResult');
+    expect(JSON.stringify(results[0])).not.toContain(objectId);
+    expect(results[1]).toMatchObject({details:{objectsTotal:0,placementsTotal:0,objects:[],placements:[]}});
+    expect(results[2]).toMatchObject({details:{objectsTotal:1,placementsTotal:1}});
+    expect(JSON.stringify(results[3])).toContain('private layout');
+    return [{type:'text',text:'verified'}];
+  })});
+  await send('Check default and explicitly hidden materials by ID');expect(await settled()).toMatchObject({status:'completed'});
+});

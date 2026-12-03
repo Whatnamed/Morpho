@@ -259,7 +259,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       },2)] : []),
     tool(
       'list_workspace',
-      '默认排除仅隐藏的摆放及对象；用户明确要求时可设 includeHidden。分页发现本项目内的活动对象、摆放与项目文件（用于超出最近 20 项的资料发现）。',
+      '分页发现对象、摆放与文件。仅按用户要求 includeHidden。',
       z.strictObject({
         scope: z.enum(['all', 'objects', 'placements', 'files']).default('all'),
         includeHidden: z.boolean().default(false),
@@ -278,7 +278,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
               `SELECT o.id,o.kind,o.head_revision_id AS revisionId,o.row_version AS rowVersion,
                       json_extract(r.content,'$.title') AS title
                FROM ${args.includeHidden ? 'objects' : 'discoverable_objects'} o JOIN revisions r ON r.id=o.head_revision_id
-               WHERE o.active=1 ORDER BY o.rowid DESC`
+               WHERE o.active=1 ORDER BY o.${args.includeHidden ? 'rowid' : 'sort_id'} DESC`
             )
             .all()
             .filter((row) => {
@@ -771,7 +771,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
     ),
     tool(
       'layout_canvas',
-      '原子更新已读取的摆放位置和尺寸，使用摆放的独立版本。',
+      '原子布局 1–50 个已读未锁定摆放。',
       z.strictObject({
         items: z
           .array(z.strictObject({ instanceId: Id, expectedRowVersion: version, geometry: Geometry }))

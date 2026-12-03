@@ -51,9 +51,9 @@ export class WorkspaceService {
     return CanvasInstance.parse({ ...row, hidden: Boolean(row.hidden), locked: Boolean(row.locked), geometry: JSON.parse(String(row.geometry)), removed: Boolean(row.removed) });
   }
   private group(id: string): CanvasGroup {
-    const row = this.db.prepare('SELECT id,kind,title,geometry,row_version AS rowVersion,removed FROM canvas_groups WHERE id=?').get(id);
+    const row = this.db.prepare('SELECT id,kind,title,geometry,locked,coverId,row_version AS rowVersion,removed FROM canvas_groups WHERE id=?').get(id);
     if (!row) throw new ProjectError('invalid','空间容器不存在');
-    return CanvasGroup.parse({...row, geometry: JSON.parse(String(row.geometry)), removed: Boolean(row.removed)});
+    return CanvasGroup.parse({...row, locked:!!row.locked, geometry: JSON.parse(String(row.geometry)), removed: Boolean(row.removed)});
   }
   private groups(activeOnly: boolean) {
     return this.db.prepare('SELECT id FROM canvas_groups' + (activeOnly ? ' WHERE removed=0' : '') + ' ORDER BY id').all().map(row => this.group(String(row.id)));
@@ -133,7 +133,8 @@ export class WorkspaceService {
     const placedCounts = new Map<string, number>();
     for (const inst of activeInstances) placedCounts.set(inst.objectId, (placedCounts.get(inst.objectId) ?? 0) + 1);
     const resolveMedia = (rev: Revision, isFixed: boolean) => {
-      const primaryAsset = rev.assets[0] ? this.assetSummary(rev.assets[0].assetId) : null;
+      const primary=rev.assets.find(a=>a.role==='entry')??rev.assets[0];
+      const primaryAsset = primary ? this.assetSummary(primary.assetId) : null;
       let primaryFile = !isFixed && rev.files[0] ? this.fileSummary(rev.files[0].fileId) : null;
       if (!primaryFile && !isFixed && primaryAsset && primaryAsset.ownership === 'user_file') {
         primaryFile = this.fileSummaryByAsset(primaryAsset.id);
@@ -226,8 +227,8 @@ export class WorkspaceService {
   private write(entity: Entity, table: Saved['table'], expected: number) {
     if (table === 'canvas_groups') {
       const group = entity as CanvasGroup;
-      if (this.db.prepare('UPDATE canvas_groups SET title=?,geometry=?,removed=?,row_version=row_version+1 WHERE id=? AND row_version=?')
-        .run(group.title,JSON.stringify(group.geometry),Number(group.removed),group.id,expected).changes !== 1) this.expect(this.group(group.id),expected);
+      if (this.db.prepare('UPDATE canvas_groups SET title=?,geometry=?,removed=?,locked=?,coverId=?,row_version=row_version+1 WHERE id=? AND row_version=?')
+        .run(group.title,JSON.stringify(group.geometry),Number(group.removed),Number(!!group.locked),group.coverId??null,group.id,expected).changes !== 1) this.expect(this.group(group.id),expected);
       return;
     }
     const inst = entity as CanvasInstance;
@@ -239,7 +240,7 @@ export class WorkspaceService {
   private get(table: Saved['table'], id: string): Entity { return table === 'objects' ? this.object(id) : table === 'canvas_groups' ? this.group(id) : this.instance(id); }
   private apply(action: WorkspaceAction, changes: Saved[], assetIds: string[]) {
     if (action.type === 'group') {
-      this.db.prepare('INSERT INTO canvas_groups VALUES(?,?,?,?,1,0)').run(action.groupId,action.kind,action.title,JSON.stringify(action.geometry));
+      this.db.prepare('INSERT INTO canvas_groups(id,kind,title,geometry,row_version,removed) VALUES(?,?,?,?,1,0)').run(action.groupId,action.kind,action.title,JSON.stringify(action.geometry));
       const after = this.group(action.groupId);
       changes.push({table:'canvas_groups',before:{...after,removed:true},after,expected:1});
       return;
@@ -248,7 +249,9 @@ export class WorkspaceService {
       const before = this.group(action.groupId);
       this.expect(before,action.expectedRowVersion);
       if (before.removed) throw new ProjectError('invalid','空间容器已移出');
-      this.write({...before,title:action.title ?? before.title,geometry:action.geometry ?? before.geometry,removed:action.removed ?? false},'canvas_groups',before.rowVersion);
+      if(before.locked && action.geometry)throw new ProjectError('invalid','容器位置已锁定');
+      if(action.coverId && (before.kind!=='stack'||this.instance(action.coverId).stackId!==before.id))throw new ProjectError('invalid','主显图片必须属于当前叠卡');
+      this.write({...before,locked:action.locked??before.locked,coverId:action.coverId===undefined?before.coverId:action.coverId,title:action.title ?? before.title,geometry:action.geometry ?? before.geometry,removed:action.removed ?? false},'canvas_groups',before.rowVersion);
       changes.push({table:'canvas_groups',before,after:this.group(before.id),expected:before.rowVersion+1});
       return;
     }
@@ -270,6 +273,20 @@ export class WorkspaceService {
       if (this.db.prepare('SELECT id FROM objects WHERE id=?').get(action.objectId)) throw new ProjectError('invalid', 'Object ID already exists');
       const source = action.type === 'copy' ? this.revision(action.sourceRevisionId) : undefined;
       const draft = action.type === 'create' ? action : { ...action, kind: this.object(source!.objectId).kind, content: source!.content, assets: source!.assets, inputs: [{ revisionId: source!.id, purpose: 'source', intent: 'derived_from' as const }], files: source!.files };
+      if(action.type==='copy' && action.fixedSource && source){
+        if(source.files.length && !source.assets.length)throw new ProjectError('invalid','固定修订没有可用的原始字节');
+        draft.files=[];
+        draft.assets=source.assets.map(ref=>{
+          const asset=Asset.parse(this.db.prepare('SELECT * FROM assets WHERE id=?').get(ref.assetId));
+          if(asset.ownership!=='user_file')return ref;
+          const snapshots=this.db.prepare("SELECT * FROM assets WHERE ownership='snapshot' AND sha256=?").all(asset.sha256);
+          for(const row of snapshots){
+            const snapshot=Asset.parse(row);
+            try{this.validateAsset(snapshot);return {...ref,assetId:snapshot.id};}catch{continue;}
+          }
+          throw new ProjectError('invalid','固定历史字节缺失');
+        });
+      }
       const { kind, content, assets, inputs, files } = draft;
       if (kind === 'link' && !content.url) throw new ProjectError('invalid', 'Link requires URL');
       this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? [], action.type === 'create' ? action.memoryRef : undefined);
@@ -304,9 +321,14 @@ export class WorkspaceService {
       updated.sectionId = sections.find(g => g.id===before.sectionId)?.id ?? sections.sort((a,b)=>b.geometry.order-a.geometry.order)[0]?.id ?? null;
       if (before.stackId && (x!==before.geometry.x || y!==before.geometry.y)) updated.stackId=null;
     } else if (action.type === 'organize') {
-      const {type: _type,instanceId: _id,expectedRowVersion: _version,order,...flags}=action;
-      updated={...before,...flags,geometry:{...before.geometry,order:order ?? before.geometry.order}};
+      updated={...before,hidden:action.hidden??before.hidden,locked:action.locked??before.locked,
+        sectionId:action.sectionId===undefined?before.sectionId:action.sectionId,stackId:action.stackId===undefined?before.stackId:action.stackId,
+        geometry:{...before.geometry,order:action.order ?? before.geometry.order}};
     } else if (action.type === 'carry') {
+      const frame=changes.find(c=>c.table==='canvas_groups'&&c.after.id===action.groupId);
+      if(!frame || (frame.after as CanvasGroup).geometry.x-(frame.before as CanvasGroup).geometry.x!==action.delta.x ||
+         (frame.after as CanvasGroup).geometry.y-(frame.before as CanvasGroup).geometry.y!==action.delta.y)
+        throw new ProjectError('invalid','移动成员需要同一事务内对应的容器位移');
       if (action.groupId!==before.sectionId && action.groupId!==before.stackId) throw new ProjectError('invalid','摆放不属于此容器');
       updated.geometry={...before.geometry,x:before.geometry.x+action.delta.x,y:before.geometry.y+action.delta.y};
     } else updated={...before,removed:true,stackId:null,sectionId:null};
@@ -344,6 +366,18 @@ export class WorkspaceService {
           const before=this.group(id);
           this.write(before,'canvas_groups',before.rowVersion);
           changes.push({table:'canvas_groups',before,after:this.group(id),expected:before.rowVersion+1});
+        }
+        const stacks=new Set(changes.filter(c=>c.table==='canvas_groups'&&(c.after as CanvasGroup).kind==='stack').map(c=>c.after.id));
+        for(const id of stacks){
+          const stack=this.group(id);
+          if(stack.removed)continue;
+          const rows=this.db.prepare('SELECT id,sectionId FROM instances WHERE stackId=? AND removed=0').all(id);
+          if(new Set(rows.map(r=>r.sectionId)).size>1)throw new ProjectError('invalid','叠卡作为整体归属同一分区');
+          if(rows.length<2){
+            if(command.actions.some(a=>a.type==='group'&&a.groupId===id))throw new ProjectError('invalid','收成叠卡至少需要两张图片');
+            if(rows.length){const n=this.instance(String(rows[0].id));this.apply({type:'organize',instanceId:n.id,expectedRowVersion:n.rowVersion,stackId:null},changes,assets);}
+            this.apply({type:'updateGroup',groupId:id,expectedRowVersion:stack.rowVersion,removed:true},changes,assets);
+          }else if(stack.coverId&&!rows.some(r=>r.id===stack.coverId))this.apply({type:'updateGroup',groupId:id,expectedRowVersion:stack.rowVersion,coverId:null},changes,assets);
         }
         for (const id of assets) {
           const proof = prepared.get(id);

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Id, Geometry, MemoryProvenance, CanvasPoint, type CanvasProjection } from './projects';
-import { canvasWorkPoint, clearPlacement, nextOrder } from './canvas-placement';
+import { collapsedCanvasCards, canvasWorkPoint, clearPlacement, nextOrder } from './canvas-placement';
 
 export const ImageParameters = z.strictObject({
   profileId: Id,
@@ -42,8 +42,8 @@ export type ImagePlan = z.infer<typeof ImagePlan>;
 export function resultGeometry(
   plan: ImagePlan,
   position: number,
-  canvas: Pick<CanvasProjection, 'nodes' | 'viewState'>,
-  occupied = canvas.nodes.filter(n => !n.hidden).map(n => n.geometry),
+  canvas: Pick<CanvasProjection, 'nodes' | 'viewState'|'groups'>,
+  occupied = collapsedCanvasCards(canvas).map(n => n.geometry),
   at?: CanvasPoint
 ): Geometry {
   const [w, h] = plan.parameters.ratio.split(':').map(Number);

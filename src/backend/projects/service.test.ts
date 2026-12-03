@@ -551,3 +551,25 @@ it('PM-11 commits 51 independent placements and rolls back stale group edits wit
   expect((await canvas()).nodes).toHaveLength(51);
   expect((await service.request({type:'command',projectId:id,command:{type:'batch',actions:Array(2049).fill(actions[0])}})).ok).toBe(false);
 });
+
+it('PM-11 migrates populated Schema 7 without changing revision, layout, presentation or asset identity',async()=>{
+  const location=join(root,'schema-seven');mkdirSync(join(location,'.morpho'),{recursive:true});
+  const db=new DatabaseSync(join(location,'.morpho','project.sqlite'));
+  const projectId=randomUUID(),objectId=randomUUID(),revisionId=randomUUID(),instanceId=randomUUID(),assetId=randomUUID();
+  db.exec(initialSchema+projectMigrations.filter(m=>m.version<=7).map(m=>m.sql).join(''));
+  db.prepare('INSERT INTO project VALUES(?,?)').run(projectId,'Schema seven');
+  db.exec('BEGIN');
+  db.prepare('INSERT INTO assets VALUES(?,?,?,?,?,?)').run(assetId,'sources/old.png','user_file','image/png',10,'a'.repeat(64));
+  db.prepare('INSERT INTO revisions VALUES(?,?,?)').run(revisionId,objectId,JSON.stringify(content()));
+  db.prepare('INSERT INTO revision_assets VALUES(?,?,?)').run(revisionId,assetId,'original');
+  db.prepare('INSERT INTO objects VALUES(?,?,?,4,1)').run(objectId,'image',revisionId);
+  db.prepare('INSERT INTO instances VALUES(?,?,?,?,8,0)').run(instanceId,objectId,revisionId,JSON.stringify(geometry));
+  db.exec('COMMIT');
+  const stamp=db.prepare('SELECT * FROM project_presentation').get();
+  db.exec('PRAGMA user_version=7; PRAGMA application_id='+applicationId);db.close();
+  await ok({type:'open',path:location});
+  const upgraded=service.context(projectId);
+  expect(upgraded.db.prepare('SELECT * FROM project_presentation').get()).toEqual(stamp);
+  expect(upgraded.workspace.canvas()).toMatchObject({groups:[],nodes:[{instanceId,objectId,revisionId,geometry,instanceRowVersion:8,objectRowVersion:4,
+    locked:false,hidden:false,stackId:null,sectionId:null,primaryAsset:{id:assetId}}]});
+});
