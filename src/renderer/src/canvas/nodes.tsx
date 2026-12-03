@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useState } from 'react';
+import { createContext, memo, useRef, useContext, useEffect, useState } from 'react';
 import { NodeResizer, type Node, type NodeProps, type ResizeParams } from '@xyflow/react';
 import type { CanvasNodeProjection } from '../../../shared/projects';
 import { resolveNodeMediaUrl } from './placement';
@@ -16,6 +16,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
 export type MorphoFlowNode = Node<CanvasNodeData>;
 
 export interface CanvasNodeActions {
+  onPreview: (node:CanvasNodeProjection)=>Promise<string|undefined>;
   onResizeStart: (projection: CanvasNodeProjection) => void;
   onResizeEnd: (projection: CanvasNodeProjection, params: ResizeParams) => void;
   onStartEdit: (projection: CanvasNodeProjection) => void;
@@ -60,7 +61,7 @@ const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFl
       data-ai-reading={reading ? 'true' : undefined}
     >
       <NodeResizer
-        isVisible={Boolean(selected)}
+        isVisible={!projection.locked && Boolean(selected)}
         keepAspectRatio
         minWidth={64}
         minHeight={64}
@@ -82,7 +83,8 @@ const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFl
       </div>
       <div className="m-node-caption">
         <span className="m-node-title" title={projection.content.title}>{projection.content.title || '图片'}</span>
-        {projection.fixedRevisionId && <span className="m-badge">固定版本</span>}
+        {projection.kind==='image'&&projection.attributes?.benchmark&&<span className="m-badge">视觉基准</span>}
+        {projection.fixedRevisionId && <span className="m-badge">{projection.headRevisionId!==projection.revisionId?'固定版本 · 有新版':'固定版本'}</span>}
         {projection.fixedRevisionId === null && projection.primaryFile?.status === 'changed' && <span className="m-badge is-warn">已更新</span>}
       </div>
     </div>
@@ -131,7 +133,7 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
       onDoubleClick={(e) => { e.stopPropagation(); actions.onOpenDocument(projection); }}
     >
       <NodeResizer
-        isVisible={Boolean(selected)}
+        isVisible={!projection.locked && Boolean(selected)}
         minWidth={190}
         minHeight={120}
         onResizeStart={() => actions.onResizeStart(projection)}
@@ -140,7 +142,8 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
       <div className="m-node-header">
         <span className="m-badge">{isPdf ? 'PDF' : 'MD'}</span>
         {pages !== undefined && <span className="m-meta">{pages} 页</span>}
-        {projection.fixedRevisionId && <span className="m-badge">固定版本</span>}
+        {projection.kind==='image'&&projection.attributes?.benchmark&&<span className="m-badge">视觉基准</span>}
+        {projection.fixedRevisionId && <span className="m-badge">{projection.headRevisionId!==projection.revisionId?'固定版本 · 有新版':'固定版本'}</span>}
         {missingFile && <span className="m-badge is-error">缺失</span>}
         {!missingFile && projection.fixedRevisionId === null && projection.primaryFile?.status === 'changed' && <span className="m-badge is-warn">已更新</span>}
       </div>
@@ -190,7 +193,7 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
       }}
     >
       <NodeResizer
-        isVisible={Boolean(selected) && !editing}
+        isVisible={!projection.locked && Boolean(selected) && !editing}
         minWidth={180}
         minHeight={100}
         onResizeStart={() => actions.onResizeStart(projection)}
@@ -238,10 +241,11 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
         <>
           <div className="m-node-header">
             <span className="m-badge">主题卡</span>
-            <span className="m-meta">v{projection.objectRowVersion}</span>
+            <span className="m-meta">{isFixed ? '历史修订' : '当前版本'}</span>
             {isFixed && <span className="m-badge">固定版本</span>}
           </div>
           <div className="m-topic-title">{projection.content.title || '未命名主题卡'}</div>
+          {projection.primaryAsset?.mime.startsWith('image/')&&<img className="m-topic-image" alt="" src={resolveNodeMediaUrl(data.projectId,projection,'thumb')??undefined}/>}
           <div className="m-topic-body">{projection.content.text || <span className="m-muted">{isFixed ? '固定历史版本（只读）' : '双击编辑正文'}</span>}</div>
         </>
       )}
@@ -271,7 +275,7 @@ const LinkNode = memo(function LinkNode({ data, selected }: NodeProps<MorphoFlow
       }}
     >
       <NodeResizer
-        isVisible={Boolean(selected)}
+        isVisible={!projection.locked && Boolean(selected)}
         minWidth={200}
         minHeight={90}
         onResizeStart={() => actions.onResizeStart(projection)}
@@ -291,9 +295,21 @@ const LinkNode = memo(function LinkNode({ data, selected }: NodeProps<MorphoFlow
 });
 
 const DeliverableNode = memo(function DeliverableNode({ data, selected }: NodeProps<MorphoFlowNode>) {
+  const actions=useNodeActions();
+  const canvas=useRef<HTMLCanvasElement>(null);
+  const [hasCover,setHasCover]=useState(false);
+  async function preview(){
+    const png=await actions.onPreview(data.projection);
+    if(!png || !canvas.current)return;
+    const image=await createImageBitmap(new Blob([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],{type:'image/png'}));
+    if(canvas.current){canvas.current.width=image.width;canvas.current.height=image.height;canvas.current.getContext('2d')?.drawImage(image,0,0);setHasCover(true);}
+    image.close();
+  }
+  useEffect(()=>setHasCover(false),[data.projection.revisionId]);
   const { projection } = data;
   return (
     <div
+      onDoubleClick={()=>void preview()}
       className={`m-node m-node-deliverable${selected ? ' is-selected' : ''}`}
       data-testid="canvas-node"
       data-node-kind="deliverable"
@@ -301,9 +317,11 @@ const DeliverableNode = memo(function DeliverableNode({ data, selected }: NodePr
       data-object-id={projection.objectId}
       data-revision-id={projection.revisionId}
     >
+      <canvas ref={canvas} hidden={!hasCover} style={{maxWidth:'100%',maxHeight:'55%'}}/>
+      <button className="nodrag" onClick={()=>void preview()}>安全预览</button>
       <div className="m-node-header"><span className="m-badge">交付物</span></div>
       <div className="m-topic-title">{projection.content.title || '交付物'}</div>
-      <div className="m-doc-sub">完整交付物交互将在 PM-11 接入</div>
+      <div className="m-doc-sub">HTML · {projection.primaryFile?.path??projection.primaryAsset?.path??'入口缺失'}</div>
     </div>
   );
 });

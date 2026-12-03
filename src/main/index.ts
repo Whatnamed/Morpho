@@ -1,3 +1,4 @@
+import { closePreviews, selectionAction } from './delivery-preview';
 import { randomUUID } from 'node:crypto';
 import { ImageRequest, type ImageEvent } from '../shared/images';
 import { SessionRequest, type SessionEvent } from '../shared/sessions';
@@ -6,7 +7,7 @@ import { PreferencesRequest } from '../shared/preferences';
 import { MemoryRequest, type MemoryChangeEvent } from '../shared/memory';
 import { SkillRequest } from '../shared/skills';
 import { z } from 'zod';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, net } from 'electron';
+import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, net } from 'electron';
 import { lstatSync, statSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -14,8 +15,8 @@ import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame } from './security';
-import { channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
-import { Change, ProjectRequest, type ProjectResult } from '../shared/projects';
+import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
+import { MAX_BATCH_ACTIONS, Change, ProjectRequest, type ProjectResult } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult } from '../shared/model-config';
 import { Credentials } from './credentials';
 import { openCredentialWindow } from './credential-window';
@@ -24,7 +25,7 @@ import { defaultProjectLocation, entryArguments, registerProjectAssociation, saf
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'morpho-asset', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true
-} }]);
+} },{scheme:'morpho-delivery',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
 const dataDirectory = process.env.MORPHO_DATA_DIRECTORY ?? join(homedir(), '.morpho');
 const credentials = new Credentials(dataDirectory, {
   available: () => safeStorage.isEncryptionAvailable() &&
@@ -98,6 +99,7 @@ if (!app.requestSingleInstanceLock()) {
       if (!z.uuid().safeParse(projectId).success || !z.uuid().safeParse(id).success) return new Response(null,{status:403});
       const result = await backend.asset({ type:'resolve',projectId,source:{kind:url.hostname.startsWith('file-') ? 'file' : url.hostname.startsWith('frozen-') ? 'frozen' : 'asset',id},variant:url.hostname.endsWith('page') ? 'page' : url.hostname.endsWith('thumb') ? 'thumb' : 'original',page:Number(page ?? 1) }).catch(() => null);
       if (!result?.ok || !result.value.path) return new Response(null,{status:403});
+      if (url.hostname.endsWith('original') && !/\.(?:png|jpe?g|webp|tiff?|avif|gif|md|pdf)$/i.test(result.value.path)) return new Response(null,{status:403});
       const response = await net.fetch(pathToFileURL(result.value.path).href);
       const headers = new Headers(response.headers); headers.set('Access-Control-Allow-Origin','*'); headers.set('Cache-Control','no-store');
       return new Response(response.body,{status:response.status,headers});
@@ -243,12 +245,14 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle(channels.importFiles, async (event, input: unknown) => {
       trusted(event); const projectId = z.uuid().parse(input);
-      const selected = await dialog.showOpenDialog(window!, { properties:['openFile','multiSelections'], filters:[{name:'资料',extensions:['png','jpg','jpeg','webp','tiff','gif','avif','pdf','md']}] });
+      const selected = await dialog.showOpenDialog(window!, { properties:['openFile','multiSelections'], filters:[{name:'资料',extensions:['png','jpg','jpeg','webp','tiff','gif','avif','pdf','md','html','htm']}] });
+      if (selected.canceled) return [];
+      if (selected.filePaths.length > MAX_BATCH_ACTIONS / 2) return [{ ok: false, error: `本次选中 ${selected.filePaths.length} 份文件，每次最多导入 ${MAX_BATCH_ACTIONS / 2} 份。` }];
       const results: AssetResult[] = [];
-      for (const path of selected.canceled ? [] : selected.filePaths) results.push(await backend.asset({type:'import',projectId,path}));
+      for (const path of selected.filePaths) results.push(await backend.asset({type:'import',projectId,path}));
       return results;
     });
-    const DroppedImport = z.strictObject({ projectId: z.uuid(), paths: z.array(z.string().min(1)).min(1).max(50) });
+    const DroppedImport = z.strictObject({ projectId: z.uuid(), paths: z.array(z.string().min(1)).min(1).max(MAX_BATCH_ACTIONS/2) });
     ipcMain.handle(channels.importDropped, async (event, input: unknown) => {
       trusted(event);
       const { projectId, paths } = DroppedImport.parse(input);
@@ -266,6 +270,15 @@ if (!app.requestSingleInstanceLock()) {
       }
       return results;
     });
+    ipcMain.handle(channels.selectionAction,async(event,input:unknown)=>{
+      trusted(event);return selectionAction(backend,window!,SelectionAction.parse(input));
+    });
+    const clipboardMime = 'web application/x-morpho-canvas';
+    ipcMain.handle(channels.copyCanvas, async (event,input:unknown) => {
+      trusted(event);
+      const bytes = JSON.stringify(CanvasClipboard.parse(input));
+      await clipboard.write([new ClipboardItem({[clipboardMime]:new Blob([bytes],{type:'application/x-morpho-canvas'})})]);
+    });
     ipcMain.handle(channels.pasteClipboard, async (event, input: unknown) => {
       trusted(event);
       const projectId = z.uuid().parse(input);
@@ -279,6 +292,11 @@ if (!app.requestSingleInstanceLock()) {
         'image/avif': '.avif'
       };
       for (const item of items) {
+        if (item.types.includes(clipboardMime)) {
+          const blob=await item.getType(clipboardMime);
+          if (blob.size>1024*1024) throw new Error('剪贴板画布数据过大');
+          return PasteResult.parse({kind:'canvas',value:JSON.parse(await blob.text())});
+        }
         const mime = item.types.find(type => type in supportedImageMimes);
         if (mime) {
           const blob = await item.getType(mime);
@@ -311,7 +329,9 @@ if (!app.requestSingleInstanceLock()) {
       }
       for (const field of ['path', 'directory'] as const) if (field in request && !directories.has(request[field as keyof typeof request] as string)) throw new Error('Directory has not been selected or registered');
       if (request.type === 'create') await ensureProjectParent(request.parent);
-      return remember(await backend.project(request));
+      const result=await backend.project(request);
+      if(request.type==='close' && result.ok)closePreviews(request.projectId);
+      return remember(result);
     });
     ipcMain.handle(channels.desktopProject, async (event, input: unknown) => {
       trusted(event);
@@ -452,6 +472,7 @@ if (!app.requestSingleInstanceLock()) {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.diagnostic, event);
     });
     backend.on('state', (state: ConnectionState) => {
+      if(state.status!=='ready')closePreviews();
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.changed, state);
     });
     await window.loadURL(entry);

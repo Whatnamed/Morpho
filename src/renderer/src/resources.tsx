@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
 import type { AssetRequest, AssetResult, AssetValue, ProjectFile, Source } from '../../shared/assets';
-import type { WorkspaceContentSummary } from '../../shared/projects';
+import { toExplicitAiRef } from './canvas/placement';
+import type { CanvasNodeProjection, WorkspaceContentSummary } from '../../shared/projects';
 import type { ExplicitAiRef } from './canvas/placement';
 
 interface ResourcesPanelProps {
+  hiddenNodes:CanvasNodeProjection[];
+  onRestore:(node:CanvasNodeProjection,locate:boolean)=>Promise<void>;
+  onLocateObject:(id:string)=>void;
   open: boolean;
   projectId: string;
   files: ProjectFile[];
@@ -38,7 +42,7 @@ export function ResourcesPanel(props: ResourcesPanelProps) {
     onAskAi, onSaveFailure, onClearReader, onClose
   } = props;
 
-  const [tab, setTab] = useState<'files' | 'contents'>('files');
+  const [tab, setTab] = useState<'files' | 'contents' | 'hidden'>('files');
   const [source, setSource] = useState<Source | undefined>(activeReaderSource ?? undefined);
   const [result, setResult] = useState<AssetValue>();
   const [readerBusy, setReaderBusy] = useState(false);
@@ -67,7 +71,7 @@ export function ResourcesPanel(props: ResourcesPanelProps) {
   }
 
   useEffect(() => {
-    if (!activeReaderSource) return;
+    if (!activeReaderSource) {setSource(undefined);setResult(undefined);return;}
     setTab('files');
     setSource(activeReaderSource);
     setPage(1);
@@ -92,7 +96,11 @@ export function ResourcesPanel(props: ResourcesPanelProps) {
         <button type="button" role="tab" aria-selected={tab === 'contents'} className={tab === 'contents' ? 'is-active' : ''} onClick={() => setTab('contents')}>
           内容 ({contents.length})
         </button>
+        <button role="tab" aria-selected={tab==='hidden'} onClick={()=>setTab('hidden')}>隐藏 ({props.hiddenNodes.length})</button>
       </div>
+      {tab==='hidden'&&<ul>{props.hiddenNodes.map(n=><li key={n.instanceId}>{n.content.title}
+        <button onClick={()=>void props.onRestore(n,false)}>原位恢复</button><button onClick={()=>void props.onRestore(n,true)}>恢复并定位</button>
+        {n.kind!=='deliverable'&&<button onClick={()=>onAskAi([toExplicitAiRef(n)])}>问 AI</button>}</li>)}</ul>}
 
       {tab === 'files' && (
         <div className="m-panel-body">
@@ -184,13 +192,14 @@ export function ResourcesPanel(props: ResourcesPanelProps) {
               >
                 <div className="m-resource-meta">
                   <span className="m-badge">{kindLabel[item.kind]}</span>
-                  <strong>{item.title || '未命名'}</strong> · v{item.rowVersion} ·{' '}
+                  <strong>{item.title || '未命名'}</strong> ·{' '}
                   <span className={item.placedCount === 0 ? 'm-badge is-warn' : 'm-meta'}>
                     {item.placedCount === 0 ? '已移出/未上画布' : `画布中 (${item.placedCount})`}
                   </span>
                 </div>
                 {item.text && <p className="m-content-snippet">{item.text}</p>}
                 <div className="actions">
+                  {item.placedCount>0&&<button onClick={()=>props.onLocateObject(item.objectId)}>定位摆放</button>}
                   <button type="button" className="m-btn-sm" disabled={busy} onClick={() => void onPlaceContent(item)}>
                     {item.placedCount === 0 ? '重新放上画布' : '放置独立副本'}
                   </button>
@@ -198,7 +207,7 @@ export function ResourcesPanel(props: ResourcesPanelProps) {
                   <button
                     type="button"
                     className="m-btn-sm"
-                    onClick={() => onAskAi([{
+                    disabled={item.kind==='deliverable'} onClick={() => onAskAi([{
                       key: `${item.objectId}:${item.headRevisionId}:object`,
                       objectId: item.objectId,
                       kind: item.kind,

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
+import { deliveryMime,deliveryPath } from '../../shared/deliverables';
+import { MAX_BATCH_ACTIONS } from '../../shared/projects';
+import { copyPlacements } from './canvas/organization';
 import type { AssetResult, ProjectFile, Source } from '../../shared/assets';
 import type {
   CanvasNodeProjection,
@@ -92,6 +95,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const { editing, aiOpen, settingsOpen, resourcesOpen, resourcesTouched, tool, imports, unsavedMemory } = uiState;
 
   const [projection, setProjection] = useState<CanvasProjection | null>(null);
+  const [delivery,setDelivery]=useState<{entry:ProjectFile;anchor:{x:number;y:number}}|null>(null);
+  const [attachments,setAttachments]=useState<string[]>([]);
   const [files, setFiles] = useState<ProjectFile[]>([]);
   const [skillCatalog, setSkillCatalog] = useState<SkillCatalog | null>(null);
   const [fileBusy, setFileBusy] = useState(false);
@@ -113,7 +118,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   projectionRef.current = projection;
   const editingRef = useRef<EditingTopic | null>(editing);
   editingRef.current = editing;
-  const viewportBridgeRef = useRef<{ locate:(id:string)=>void; flush: () => Promise<void>; center: () => { x: number; y: number } } | null>(null);
+  const pendingLocate=useRef<string|null>(null);
+  useEffect(()=>{const id=pendingLocate.current;if(id&&projection?.nodes.some(n=>n.instanceId===id&&!n.hidden)){pendingLocate.current=null;viewportBridgeRef.current?.locate(id);}},[projection]);
+  const viewportBridgeRef = useRef<{ remember:()=>void; back:()=>void; locate:(id:string)=>void; selectImported:(ids:string[])=>void; flush: () => Promise<void>; center: () => { x: number; y: number } } | null>(null);
 
   const updateUi = useCallback((updater: (prev: ProjectUiState) => ProjectUiState) => {
     onUpdateUiState(project.id, updater);
@@ -162,18 +169,17 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       }
       setFiles(res.value.files ?? []);
       if (bumpMedia) setMediaNonce(v => v + 1);
-      await loadCanvas();
+
     } catch (err) {
       if (seq === scanSeqRef.current && activeProjectIdRef.current === targetId) setFileError(String(err));
     } finally {
-      if (seq === scanSeqRef.current && activeProjectIdRef.current === targetId) setFileBusy(false);
+      if (seq === scanSeqRef.current && activeProjectIdRef.current === targetId) { setFileBusy(false); if (bumpMedia || !initializedRef.current) await loadCanvas(); }
     }
   }, [project.id, onSaveFailure, loadCanvas]);
 
   useEffect(() => {
     if (!ready) return;
-    void loadCanvas();
-    void scanFiles(false);
+    void scanFiles(true);
     void window.morpho.skills({ type: 'list', projectId: project.id }).then(res => {
       if (res.ok && activeProjectIdRef.current === project.id) setSkillCatalog(res.value);
     }).catch(() => undefined);
@@ -196,7 +202,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   useEffect(() => {
     if (!ready) return;
     return window.morpho.onProjectChange(change => {
-      if (change.projectId === project.id) {
+      if (change.projectId === project.id && (change.objects.length || change.instances.length || change.groups?.length)) {
         void loadCanvas();
       }
     });
@@ -222,10 +228,23 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   useEffect(() => registerBeforeLeave(project.id, flushBeforeLeave), [project.id, registerBeforeLeave, flushBeforeLeave]);
 
   const runCommand = useCallback(async (command: WorkspaceCommand): Promise<boolean> => {
-    const ok = await onExecuteCommand(project.id, command);
-    if (ok) await loadCanvas();
-    return ok;
-  }, [project.id, onExecuteCommand, loadCanvas]);
+    if (command.type==='batch' && command.actions.length>MAX_BATCH_ACTIONS) {
+      onMessage(`本次需要 ${command.actions.length} 项变更，上限 ${MAX_BATCH_ACTIONS}。请缩小选区；已导入文件可从资料重新放置。`);
+      return false;
+    }
+    if(command.type==='batch'){
+      const frozen=new Set(command.actions.flatMap(a=>a.type==='copy'&&a.fixedSource?[a.sourceRevisionId]:[]));
+      for(const revisionId of frozen){
+        const r=await window.morpho.project({type:'revision',projectId:project.id,revisionId});
+        if(!r.ok||!r.value.revision){onMessage('固定来源修订不可用');return false;}
+        for(const ref of r.value.revision.assets){
+          const copy=await window.morpho.asset({type:'persist',projectId:project.id,source:{kind:'asset',id:ref.assetId},reason:'history'});
+          if(!copy.ok){onMessage(copy.error);return false;}
+        }
+      }
+    }
+    return onExecuteCommand(project.id,command);
+  }, [project.id, onExecuteCommand, onMessage]);
 
   const placeImportedResults = useCallback(async (results: AssetResult[], anchor: { x: number; y: number }) => {
     const successes = results.filter((r): r is Extract<AssetResult, { ok: true }> => r.ok && Boolean(r.value.asset));
@@ -243,7 +262,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       const asset = item.value.asset!;
       const file = item.value.file;
       const mime = item.value.metadata?.mime ?? asset.mime;
-      const kind = mime.startsWith('image/') ? 'image' : 'document';
+      const kind = mime==='text/html'?'deliverable':mime.startsWith('image/') ? 'image' : 'document';
       const title = file?.name ?? asset.path.split('/').at(-1) ?? '资料';
       const objectId = crypto.randomUUID();
       const revisionId = crypto.randomUUID();
@@ -254,7 +273,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         revisionId,
         kind,
         content: { version: 1, title, text: '' },
-        assets: [{ assetId: asset.id, role: 'original' }],
+        assets: [{ assetId: asset.id, role: kind==='deliverable'?'entry':'original' }],
         files: file ? [{ fileId: file.id, role: 'source' }] : [],
         inputs: []
       });
@@ -265,8 +284,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         geometry: geometries[index]
       });
     });
-    await runCommand({ type: 'batch', actions });
-  }, [runCommand]);
+    const placed=await runCommand({ type: 'batch', actions });
+    if(placed && successes.length>=3 && activeRef.current && !document.activeElement?.closest('aside,dialog,input,textarea,[contenteditable]'))
+      viewportBridgeRef.current?.selectImported(actions.flatMap(a=>a.type==='place'?[a.instanceId]:[]));
+    if(!placed) onMessage('摆放未完成，已发布文件可在项目资料中找回。');
+  }, [runCommand,onMessage]);
 
   const handleImportFiles = useCallback(async (anchor?: { x: number; y: number }) => {
     setFileBusy(true);
@@ -278,6 +300,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       for (const r of results) {
         if (!r.ok && r.saveFailed) onSaveFailure(project.id, r.error);
       }
+      const failures = results.flatMap(r => r.ok ? [] : [r.error]);
+      if (failures.length) onMessage(failures.join('；'));
       const dropPoint = anchor ?? viewportBridgeRef.current?.center() ?? { x: 240, y: 180 };
       await placeImportedResults(results, dropPoint);
       await scanFiles(false);
@@ -286,7 +310,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } finally {
       setFileBusy(false);
     }
-  }, [project.id, updateUi, onSaveFailure, placeImportedResults, scanFiles]);
+  }, [project.id, updateUi, onSaveFailure, onMessage, placeImportedResults, scanFiles]);
 
   const handleDropExternalFiles = useCallback(async (droppedFiles: File[], anchor: { x: number; y: number }) => {
     setFileBusy(true);
@@ -344,6 +368,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       return;
     }
 
+    if(deliveryMime(file.name)==='text/html'){setAttachments([]);setDelivery({entry:file,anchor:point});return;}
     setFileBusy(true);
     try {
       const readRes = await window.morpho.asset({ type: 'read', projectId: project.id, source: { kind: 'file', id: file.id }, start: 1, count: 1 });
@@ -412,9 +437,35 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     await runCommand({ type: 'batch', actions: [{ type: 'copy', sourceRevisionId: item.headRevisionId, objectId, revisionId }] });
   }, [runCommand]);
 
+  async function placeDelivery(){
+    if(!delivery)return;
+    setFileBusy(true);
+    try{
+      const {entry,anchor}=delivery, prefix=entry.path.slice(0,entry.path.lastIndexOf('/')+1);
+      const assets=[];
+      for(const file of [entry,...files.filter(f=>attachments.includes(f.id))]){
+        const name=file.path.slice(prefix.length);
+        if(!file.path.startsWith(prefix)||!deliveryPath(name))throw new Error('附件须位于入口目录内并使用有效相对路径');
+        const r=await window.morpho.asset({type:'persist',projectId:project.id,source:{kind:'file',id:file.id},reason:'attachment'});
+        if(!r.ok||!r.value.asset)throw new Error(r.ok?'附件无法固定':r.error);
+        assets.push({assetId:r.value.asset.id,role:file===entry?'entry':'attachment:'+name});
+      }
+      const objectId=crypto.randomUUID(),revisionId=crypto.randomUUID();
+      const ok=await runCommand({type:'batch',actions:[{type:'create',objectId,revisionId,kind:'deliverable',content:{version:1,title:entry.name,text:''},assets,files:[{fileId:entry.id,role:'entry'}],inputs:[]},
+        {type:'place',objectId,instanceId:crypto.randomUUID(),geometry:layoutPlacementGeometries([DEFAULT_DOC_SIZE],anchor,nextOrder(projectionRef.current?.nodes??[]))[0]}]});
+      if(ok)setDelivery(null);
+    }catch(error){onMessage(String(error));}finally{setFileBusy(false);}
+  }
   const handlePasteClipboard = useCallback(async (anchor: { x: number; y: number }) => {
     try {
       const pasted = await window.morpho.pasteClipboard(project.id);
+      if (pasted.kind==='canvas') {
+        if (pasted.value.projectId!==project.id) { onMessage('仅支持在原项目内粘贴画布对象'); return; }
+        const items=pasted.value.items;
+        const dx=anchor.x-items[0].geometry.x, dy=anchor.y-items[0].geometry.y;
+        await runCommand({type:'batch',actions:copyPlacements(items,dx,dy,nextOrder(projectionRef.current?.nodes ?? []))});
+        return;
+      }
       if (pasted.kind === 'empty') return;
       if (pasted.kind === 'image') {
         updateUi(prev => ({ ...prev, imports: [...prev.imports, pasted.result] }));
@@ -532,12 +583,29 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }, [updateUi]);
 
   const handleAskAi = (incoming: ExplicitAiRef[]) => {
-    const keys = new Set(chat.draft.refs.map(r => r.key));
-    chat.change({...chat.draft,refs:[...chat.draft.refs,...incoming.filter(ref=>!keys.has(ref.key))]});
+    if (incoming.some(ref => ref.kind === 'deliverable')) {
+      onMessage('HTML 交付物暂未接入问 AI。请单独选择可读取的内容。');
+      return;
+    }
+    const identity = (ref: ExplicitAiRef) => `${ref.revisionId ?? ref.key}:${ref.fileId ?? ref.assetId ?? ''}:${ref.purpose ?? ''}`;
+    const keys = new Set(chat.draft.refs.map(identity));
+    const refs = [...chat.draft.refs];
+    for (const ref of incoming) {
+      const key = identity(ref);
+      if (keys.has(key)) continue;
+      keys.add(key);
+      refs.push(ref);
+    }
+    const imageCount=refs.filter(r=>r.kind==='image').length;
+    if(imageCount>8){onMessage(`已选 ${imageCount} 张图片，单轮最多带入 8 张`);return;}
+    if (refs.length>24) {onMessage(`已选引用共 ${refs.length} 项，当前每条消息最多带入 24 项`);return;}
+    chat.change({...chat.draft,refs});
     updateUi(prev=>({...prev,aiOpen:true}));
   };
 
   const handleOpenDocument = useCallback((node: CanvasNodeProjection) => {
+    if(!node.primaryFile&&!node.primaryAsset){onMessage('该文档对象缺少可读取的文件或资产引用');return;}
+    viewportBridgeRef.current?.remember();
     updateUi(prev => ({ ...prev, resourcesOpen: true, resourcesTouched: true }));
     if (node.fixedRevisionId !== null && node.primaryAsset) {
       setReaderSource({ kind: 'asset', id: node.primaryAsset.id });
@@ -558,11 +626,23 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const alertMessage = images.warning || chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
 
   return (
-    <section className="m-workbench" aria-label={`项目工作台：${project.name}`} data-testid="project-workbench" data-project-id={project.id}>
+    <section className="m-workbench" onKeyDown={e=>{
+      if(!active||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
+      const el=e.target as HTMLElement;
+      if(el.closest('[data-focus-panel],.m-menu,.m-quick-image')||(e.key!=='Escape'&&el.closest('textarea,input,select,[contenteditable="true"]')))return;
+      if(e.altKey&&e.key==='ArrowLeft'){e.preventDefault();viewportBridgeRef.current?.back();return;}
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='l'){e.preventDefault();updateUi(prev=>({...prev,aiOpen:!prev.aiOpen}));return;}
+      if(e.key==='Escape'&&el.closest('aside')){
+        if(el.closest('.m-resources-panel')){if(readerSource)setReaderSource(null);else updateUi(prev=>({...prev,resourcesOpen:false}));}
+        else if(el.closest('[data-testid="ask-ai-panel"]'))updateUi(prev=>({...prev,aiOpen:false}));
+        else if(settingsOpen)updateUi(prev=>({...prev,settingsOpen:false}));
+        e.preventDefault();e.currentTarget.querySelector<HTMLElement>('.m-canvas-host')?.focus();
+      }
+    }} aria-label={`项目工作台：${project.name}`} data-testid="project-workbench" data-project-id={project.id}>
       <header className="m-workbench-bar">
         <div className="m-workbench-title">
-          <strong>{project.name}</strong>
-          <small title={project.path}>{project.path} · Schema {project.schemaVersion}</small>
+          <button onClick={()=>updateUi(prev=>({...prev,settingsOpen:true}))}>{project.name}</button>
+          <span>主画布</span><small title={project.path}>{project.path} · Schema {project.schemaVersion}</small>
         </div>
         <div className="actions">
           <button
@@ -605,7 +685,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             {unresolved.map((item, index) => (
               <span key={index} className="m-failed-item">
                 未保存操作 {index + 1}
-                <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onExecuteCommand(project.id, item.command, true).then(ok => { if (ok) void loadCanvas(); })}>重试保存</button>
+                <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onExecuteCommand(project.id, item.command, true)}>重试保存</button>
                 <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onDiscardFailed(project.id, item.command)}>放弃此未保存操作</button>
               </span>
             ))}
@@ -614,9 +694,15 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         </div>
       )}
 
+      {delivery&&<dialog ref={el=>{if(el&&!el.open)el.showModal();}} onCancel={()=>setDelivery(null)} aria-label="登记 HTML 交付物"><strong>{delivery.entry.path}</strong><p>选择页面使用的本地附件</p>
+        {files.filter(f=>f.id!==delivery.entry.id && f.status!=='missing' && deliveryMime(f.name) && f.path.startsWith(delivery.entry.path.slice(0,delivery.entry.path.lastIndexOf('/')+1))).map(f=><label key={f.id}><input type="checkbox" checked={attachments.includes(f.id)} onChange={e=>setAttachments(old=>e.target.checked?[...old,f.id]:old.filter(id=>id!==f.id))}/>{f.path}</label>)}
+        <button disabled={fileBusy||attachments.length>99} onClick={()=>void placeDelivery()}>建立交付物</button><button disabled={fileBusy} onClick={()=>setDelivery(null)}>取消</button></dialog>}
       <div className="m-workbench-body">
         <ResourcesPanel
-          open={resourcesOpen}
+          hiddenNodes={projection?.nodes.filter(n=>n.hidden)??[]} onLocateObject={id=>{const n=projection?.nodes.find(n=>n.objectId===id&&!n.hidden);if(n)viewportBridgeRef.current?.locate(n.instanceId);else onMessage('无可见摆放');}}
+          onRestore={async(n,locate)=>{if(locate)pendingLocate.current=n.instanceId;if(await runCommand({type:'batch',actions:[{type:'organize',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,hidden:false}]})){
+            return;
+          }pendingLocate.current=null;}} open={resourcesOpen}
           projectId={project.id}
           files={files}
           imports={imports}
@@ -639,6 +725,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           {projection ? (
             <ReactFlowProvider key={project.id}>
               <CanvasView
+                capturePanels={()=>()=>{setReaderSource(readerSource);updateUi(prev=>({...prev,resourcesOpen,aiOpen,settingsOpen}));}}
+                onMessage={onMessage} modalOpen={settingsOpen}
                 imageSettings={props.modelSettings} imageCards={images.cards}
                 projectId={project.id}
                 projection={projection}

@@ -10,7 +10,7 @@ export function assetStatus(raw: string): 400 | 403 {
   return /^morpho-asset:\/\/(thumb|original|page|file-original|file-thumb|file-page|frozen-original|frozen-thumb|frozen-page)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(?:\/[1-9][0-9]*)?$/.test(raw) ? 403 : 400;
 }
 
-const supportedMaterialExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.tiff', '.gif', '.avif', '.pdf', '.md']);
+const supportedMaterialExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.tiff', '.gif', '.avif', '.pdf', '.md', '.html', '.htm']);
 
 export function isSupportedMaterialExtension(filePath: string): boolean {
   const dot = filePath.lastIndexOf('.');

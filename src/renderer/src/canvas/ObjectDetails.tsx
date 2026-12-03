@@ -1,0 +1,290 @@
+import { useEffect, useRef, useState } from 'react';
+import type { CanvasNodeProjection as Node, ObjectDetails as Details, WorkspaceAction } from '../../../shared/projects';
+import type { SelectionAction } from '../../../shared/contracts';
+import type { z } from 'zod';
+export function ObjectDetails({
+  projectId,
+  selected,
+  nodes,
+  relations,
+  setRelations,
+  commit,
+  locate,
+  close,
+  message
+}: {
+  projectId: string;
+  selected: Node[];
+  nodes: Node[];
+  relations: boolean;
+  setRelations: (v: boolean) => void;
+  commit: (actions: WorkspaceAction[]) => Promise<boolean>;
+  locate: (id: string) => void;
+  close: () => void;
+  message: (s: string) => void;
+}) {
+  const n = selected[0],
+    single = selected.length === 1;
+  const [data, setData] = useState<Details | null>(null),
+    [historical, setHistorical] = useState<string | null>(null);
+  const [error, setError] = useState(''),
+    [readMemory, setReadMemory] = useState(false);
+  const [draft, setDraft] = useState<{ field: string; value: string; original: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    setError('');
+    async function read() {
+      const id = historical ?? n.revisionId;
+      let objectId = n.objectId;
+      if (historical) {
+        const r = await window.morpho.project({ type: 'revision', projectId, revisionId: id });
+        if (!r.ok || !r.value.revision) throw new Error('修订不可用');
+        objectId = r.value.revision.objectId;
+      }
+      const r = await window.morpho.project({
+        type: 'details',
+        includeMemoryContent: readMemory,
+        projectId,
+        revisionId: id,
+        objectId,
+        instanceId: historical ? undefined : n.instanceId
+      });
+      if (!r.ok) throw new Error(r.error.message);
+      if (live) setData(r.value.details ?? null);
+    }
+    if (single)
+      void read().catch((e) => {
+        if (live) setError(String(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [single, projectId, n.objectId, n.revisionId, n.instanceId, historical, readMemory]);
+  const baseline = useRef<Node[]>([]);
+  const objects = [...new Map(selected.map((item) => [item.objectId, item])).values()];
+  function field(key: 'route' | 'role' | 'cmf' | 'round', label: string) {
+    const original = objects.every((item) => item.attributes?.[key] === n.attributes?.[key]) ? n.attributes?.[key] ?? '' : '';
+    return (
+      <label key={key}>
+        {label}
+        <input
+          maxLength={200}
+          value={draft?.field === key ? draft.value : original}
+          onFocus={() => {
+            baseline.current = objects;
+            setDraft({ field: key, value: original, original });
+          }}
+          onChange={(e) => setDraft({ field: key, value: e.target.value, original: draft?.original ?? original })}
+          onBlur={(e) => {
+            const value = e.target.value;
+            setDraft(null);
+            if (value === draft?.original) return;
+            const actions = baseline.current
+              .filter((i) => (i.attributes?.[key] ?? '') !== value)
+              .map((i) => ({
+                type: 'attributes' as const,
+                objectId: i.objectId,
+                expectedRowVersion: i.objectRowVersion,
+                attributes: { [key]: value }
+              }));
+            if (actions.length) void commit(actions);
+          }}
+        />
+      </label>
+    );
+  }
+  function host(action: z.infer<typeof SelectionAction>['action']) {
+    void window.morpho
+      .selectionAction({ projectId, action, objectId: n.objectId, revisionId: n.revisionId, instanceId: n.instanceId })
+      .catch((e) => message(String(e)));
+  }
+  function related(r: { revisionId: string; title: string; purpose: string }) {
+    const exact = nodes.find((i) => !i.hidden && i.revisionId === r.revisionId);
+    return (
+      <li key={r.revisionId + r.purpose}>
+        {r.title} · {r.purpose}{' '}
+        {exact ? (
+          <button onClick={() => locate(exact.instanceId)}>定位</button>
+        ) : (
+          <button onClick={() => setHistorical(r.revisionId)}>
+            {nodes.some((i) => i.revisionId === r.revisionId) ? '已隐藏' : '未摆放此版本'} · 历史详情
+          </button>
+        )}
+      </li>
+    );
+  }
+  return (
+    <aside className="m-object-details" data-focus-panel tabIndex={-1} aria-label="对象详情">
+      <header>
+        <strong>{single ? '对象详情' : `批量属性 · ${objects.length} 项`}</strong>
+        <button onClick={close}>关闭</button>
+      </header>
+      {error && <p role="alert">{error}</p>}
+      {historical ? (
+        <>
+          <button onClick={() => setHistorical(null)}>返回所选对象</button>
+          <h3>{data?.revision.content.title}</h3>
+          <p>{data?.revision.content.text}</p>
+        </>
+      ) : (
+        <>
+          {single && (
+            <>
+              <button onClick={() => setRelations(false)}>概览</button>
+              <button onClick={() => setRelations(true)}>来源与关联</button>
+            </>
+          )}
+          {(!relations || !single) && (
+            <>
+              {single && (
+                <>
+                  <label>
+                    显示名称
+                    <input
+                      value={draft?.field === 'title' ? draft.value : n.content.title}
+                      readOnly={!!n.fixedRevisionId}
+                      maxLength={1000}
+                      onFocus={() => {
+                        baseline.current = [n];
+                        setDraft({ field: 'title', value: n.content.title, original: n.content.title });
+                      }}
+                      onChange={(e) => setDraft({ field: 'title', value: e.target.value, original: draft?.original ?? n.content.title })}
+                      onBlur={(e) => {
+                        const original = baseline.current[0];
+                        setDraft(null);
+                        if (!n.fixedRevisionId && original && e.target.value !== original.content.title)
+                          void commit([
+                            {
+                              type: 'edit',
+                              objectId: original.objectId,
+                              expectedRowVersion: original.objectRowVersion,
+                              revisionId: crypto.randomUUID(),
+                              content: { ...original.content, title: e.target.value },
+                              assets: original.assets,
+                              files: original.files,
+                              inputs: original.inputs
+                            }
+                          ]);
+                      }}
+                    />
+                  </label>
+                  <p>
+                    {n.kind} · {n.fixedRevisionId ? '固定修订' : '当前修订'} {n.revisionId}
+                  </p>
+                  <p>
+                    {n.content.text.slice(0, 400)} {n.content.url}
+                  </p>
+                  <p>
+                    {n.primaryFile?.path ?? n.primaryAsset?.path} {n.primaryFile?.status}{' '}
+                    {data?.bytes != null && `${data.bytes} bytes`}{' '}
+                    {n.primaryAsset?.width && `${n.primaryAsset.width} × ${n.primaryAsset.height}`}{' '}
+                    {n.primaryAsset?.pages && `${n.primaryAsset.pages} 页`}
+                  </p>
+                  {n.kind === 'image' && (
+                    <>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={!!n.attributes?.benchmark}
+                          onChange={(e) =>
+                            void commit([
+                              {
+                                type: 'attributes',
+                                objectId: n.objectId,
+                                expectedRowVersion: n.objectRowVersion,
+                                attributes: { benchmark: e.target.checked }
+                              }
+                            ])
+                          }
+                        />
+                        视觉基准
+                      </label>
+                      <button onClick={() => host('cover')}>设为项目封面</button>
+                    </>
+                  )}
+                  {n.kind === 'deliverable' && (
+                    <>
+                      <button onClick={() => host('preview')}>安全预览</button>
+                      <button onClick={() => host('browser')}>浏览器打开</button>
+                    </>
+                  )}
+                  {(n.primaryAsset || n.primaryFile) && (
+                    <>
+                      <button onClick={() => host('folder')}>打开所在目录</button>
+                      {n.kind !== 'deliverable' && <button onClick={() => host('open')}>打开原文件</button>}
+                    </>
+                  )}
+                  {data?.generation && (
+                    <>
+                      <p>
+                        {data.generation.model} · {data.generation.ratio} · {data.generation.resolution}{' '}
+                        {data.generation.authorizedAt && new Date(data.generation.authorizedAt).toLocaleString()}
+                      </p>
+                      <details>
+                        <summary>完整 Prompt</summary>
+                        <textarea readOnly value={data.generation.prompt} />
+                        <button
+                          onClick={() =>
+                            void navigator.clipboard.writeText(data.generation!.prompt).catch((e) => message(String(e)))
+                          }
+                        >
+                          复制 Prompt
+                        </button>
+                      </details>
+                    </>
+                  )}
+                </>
+              )}
+              {field('route', '路线')}
+              {single && (
+                <>
+                  {field('role', '视角 / 角色')}
+                  {field('cmf', 'CMF')}
+                  {field('round', '设计轮次')}
+                </>
+              )}
+            </>
+          )}
+        </>
+      )}
+      {(historical || relations) && data && (
+        <>
+          <p>上游来源</p>
+          {data.upstream.length ? <ul>{data.upstream.map(related)}</ul> : '无已登记来源'}
+          <p>衍生使用</p>
+          {data.downstream.length ? <ul>{data.downstream.map(related)}</ul> : '无已登记衍生'}
+          <p>此修订的摆放</p>
+          {nodes
+            .filter((i) => i.revisionId === data.revision.id)
+            .map((i) => (
+              <button key={i.instanceId} disabled={i.hidden} onClick={() => locate(i.instanceId)}>
+                {i.hidden ? '已隐藏' : '定位摆放'}
+              </button>
+            ))}
+          {!historical && n.stackId && (
+            <p>
+              同叠卡 ·{' '}
+              {nodes
+                .filter((i) => i.stackId === n.stackId && i.instanceId !== n.instanceId)
+                .map((i) => i.content.title)
+                .join('、')}
+            </p>
+          )}
+          {data.revision.memoryRef && (
+            <details
+              onToggle={(e) => {
+                if (e.currentTarget.open) setReadMemory(true);
+              }}
+            >
+              <summary>
+                历史记忆 v{data.revision.memoryRef.memoryVersion} · {data.revision.memoryRef.coverage} ·{' '}
+                {data.revision.memoryRef.deliveredChars}/{data.revision.memoryRef.totalChars} 字符
+              </summary>
+              <pre>{data.memoryContent}</pre>
+            </details>
+          )}
+        </>
+      )}
+    </aside>
+  );
+}

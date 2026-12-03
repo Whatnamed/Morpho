@@ -192,7 +192,7 @@ export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('relocate'), path: z.string().min(1), projectId: Id }),
   z.strictObject({ type: z.literal('close'), projectId: Id, discard: z.array(WorkspaceCommand).optional() }),
   z.strictObject({ type: z.literal('workspace'), projectId: Id }),
-  SelectionIdentity.extend({type:z.literal('details')}),
+  SelectionIdentity.extend({type:z.literal('details'),includeMemoryContent:z.boolean().optional()}),
   z.strictObject({ type: z.literal('canvas'), projectId: Id }),
   z.strictObject({ type: z.literal('saveViewState'), projectId: Id, viewState: CanvasViewState }),
   z.strictObject({ type: z.literal('revision'), projectId: Id, revisionId: Id }),

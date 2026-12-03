@@ -1,3 +1,4 @@
+import { deliveryMime } from '../../shared/deliverables';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { createReadStream } from 'node:fs';
@@ -36,6 +37,8 @@ export async function metadata(path: string, name: string) {
     if (text.includes('\0')) throw new Error('Invalid Markdown');
     return { mime: 'text/markdown' };
   }
+  const delivery=deliveryMime(name);
+  if (delivery && (!delivery.startsWith('image/') || delivery==='image/svg+xml')) return {mime:delivery};
   const image = await sharp(path).metadata();
   if (!['jpeg','png','webp','tiff','gif','avif'].includes(image.format)) throw new Error('Unsupported image format');
   const rotated = [5,6,7,8].includes(image.orientation ?? 1);
@@ -251,7 +254,7 @@ export class AssetService {
       if (s.asset && s.asset.ownership !== 'user_file') return { asset: s.asset };
       return this.publish(r.projectId, s.path, s.name, '.morpho/snapshots', s.asset?.sha256);
     }
-    if(r.type === 'resolve' && r.variant === 'original') return {path:s.path};
+    if(r.type === 'resolve' && r.variant === 'original') return {path:s.path,asset:s.asset};
     const stored = s.asset ? p.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(s.asset.id) : undefined;
     const meta = stored ? Metadata.parse(JSON.parse(String(stored.metadata))) : await metadata(s.path, s.name);
     if (r.type === 'read') {
@@ -263,6 +266,7 @@ export class AssetService {
         const parts = paragraphs.slice(r.start - 1,end).map((text,i) => { const result = text.slice(0,Math.max(0,budget)); budget -= result.length; truncated ||= result.length !== text.length; return { position: r.start+i, text: result }; });
         return { metadata: meta, total: paragraphs.length, start: r.start, end, truncated, parts };
       }
+      if(meta.mime!=='application/pdf') throw new Error('该格式请使用交付物预览');
       return {metadata:meta,...await readPdf(s.path,r.start,r.count)};
     }
     const before = await stat(s.path);

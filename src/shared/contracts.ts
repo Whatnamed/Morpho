@@ -5,7 +5,7 @@ import { PreferencesRequest, PreferencesResult } from './preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from './memory';
 import { SkillRequest, SkillResult } from './skills';
 import { z } from 'zod';
-import { Change, CommandDiscards, Id, ProjectRequest, ProjectResult } from './projects';
+import { Change, CommandDiscards, SelectionIdentity, Geometry, MAX_BATCH_ACTIONS, Id, ProjectRequest, ProjectResult } from './projects';
 import { type CredentialRequest, DiagnosticEvent, HostCapability, HostCapabilityResult, ModelRequest, ModelResult } from './model-config';
 
 export const ConnectionState = z.strictObject({
@@ -60,13 +60,19 @@ export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('failure'), id: z.string(), error: z.string() }),
   z.strictObject({ type: z.literal('closed'), id: z.string() })
 ]);
+export const CanvasClipboard = z.strictObject({
+  projectId: Id, items: z.array(z.strictObject({revisionId:Id,geometry:Geometry,fixed:z.boolean().optional()})).min(1).max(MAX_BATCH_ACTIONS/2)
+});
+export type CanvasClipboard = z.infer<typeof CanvasClipboard>;
 export const PasteResult = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('canvas'), value:CanvasClipboard }),
   z.strictObject({ kind: z.literal('empty') }),
   z.strictObject({ kind: z.literal('image'), result: AssetResult }),
   z.strictObject({ kind: z.literal('url'), url: z.url(), title: z.string() }),
   z.strictObject({ kind: z.literal('text'), text: z.string() })
 ]);
 export type PasteResult = z.infer<typeof PasteResult>;
+export const SelectionAction=SelectionIdentity.extend({action:z.enum(['preview','browser','cover','folder','open'])});
 export const DesktopProjectAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('location') }),
   z.strictObject({ type: z.literal('chooseLocation') }),
@@ -81,7 +87,7 @@ export type DesktopProjectAction = z.infer<typeof DesktopProjectAction>;
 export type DesktopProjectValue = z.infer<typeof DesktopProjectValue>;
 export const channels = {
   asset: 'asset:request', importFiles: 'asset:import-files', importDropped: 'asset:import-dropped',
-  pasteClipboard: 'asset:paste-clipboard', openExternal: 'shell:open-external',
+  selectionAction:'canvas:selection-action', copyCanvas: 'canvas:copy', pasteClipboard: 'asset:paste-clipboard', openExternal: 'shell:open-external',
   state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
   project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory',
   desktopProject: 'project:desktop-action', droppedProject: 'project:dropped-directory',
@@ -109,6 +115,8 @@ export interface DesktopApi {
   asset(request: AssetRequest): Promise<AssetResult>;
   importFiles(projectId: string): Promise<AssetResult[]>;
   importDroppedFiles(projectId: string, files: File[]): Promise<AssetResult[]>;
+  selectionAction(value:z.infer<typeof SelectionAction>):Promise<string|undefined>;
+  copyCanvas(value:CanvasClipboard):Promise<void>;
   pasteClipboard(projectId: string): Promise<PasteResult>;
   openExternal(url: string): Promise<void>;
   getState(): Promise<ConnectionState>;

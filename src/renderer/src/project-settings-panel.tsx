@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ProjectInstructions } from '../../shared/preferences';
 import type { ProjectInfo } from '../../shared/projects';
 import type { SkillCatalog } from '../../shared/skills';
@@ -28,32 +28,32 @@ export function ProjectSettingsPanel({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
 
-  const load = useCallback(async () => {
-    const res = await window.morpho.preferences({ type: 'getProject', projectId });
-    if (res.ok && res.value.project) {
-      setInfo(res.value.project);
-      setOverview(res.value.project.overview);
-      setInstructions(res.value.project.instructions);
-    } else if (!res.ok) {
-      setStatus(res.error.message);
-    }
-  }, [projectId]);
-
   useEffect(() => {
+    setInfo(null);
     if (!open || !ready) return;
-    void load();
-  }, [open, ready, load]);
+    let cancelled = false;
+    void window.morpho.preferences({ type: 'getProject', projectId }).then(res => {
+      if (cancelled) return;
+      if (res.ok && res.value.project) {
+        setInfo(res.value.project);
+        setOverview(res.value.project.overview);
+        setInstructions(res.value.project.instructions);
+      } else if (!res.ok) setStatus(res.error.message);
+    }).catch(error => { if (!cancelled) setStatus(String(error)); });
+    return () => { cancelled = true; };
+  }, [open, ready, projectId]);
 
   if (!open) return null;
 
   const save = async () => {
+    if (!info) return;
     setBusy(true);
     setStatus('');
     try {
       const res = await window.morpho.preferences({
         type: 'setProjectInstructions',
         projectId,
-        expectedRowVersion: info?.rowVersion ?? 1,
+        expectedRowVersion: info.rowVersion,
         overview,
         instructions
       });
@@ -114,7 +114,7 @@ export function ProjectSettingsPanel({
             aria-label="项目概况"
             rows={2}
             maxLength={8000}
-            disabled={!ready || busy}
+            disabled={!ready || busy || !info}
             value={overview}
             onChange={(e) => setOverview(e.target.value)}
           />
@@ -125,14 +125,14 @@ export function ProjectSettingsPanel({
             aria-label="项目指令"
             rows={4}
             maxLength={16000}
-            disabled={!ready || busy}
+            disabled={!ready || busy || !info}
             value={instructions}
             onChange={(e) => setInstructions(e.target.value)}
           />
         </label>
         {status && <p role="status" data-testid="project-instructions-status">{status}</p>}
         <div className="actions">
-          <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy} onClick={() => void save()}>
+          <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy || !info} onClick={() => void save()}>
             保存项目指令
           </button>
           {info?.hasUnsavedFailure && (

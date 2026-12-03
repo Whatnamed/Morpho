@@ -5,9 +5,9 @@ import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
 import { SkillRequest, SkillResult } from '../shared/skills';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
+import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
-import { Change, ProjectRequest, ProjectResult } from '../shared/projects';
+import { MAX_BATCH_ACTIONS, Change, ProjectRequest, ProjectResult } from '../shared/projects';
 import { CredentialRequest, DiagnosticEvent, ModelRequest, ModelResult } from '../shared/model-config';
 
 // Only OS-backed File objects observed in a browser-trusted drop event receive host paths.
@@ -58,7 +58,7 @@ const api: DesktopApi = {
   importFiles: async projectId => z.array(AssetResult).parse(await ipcRenderer.invoke(channels.importFiles, z.uuid().parse(projectId))),
   importDroppedFiles: async (projectId, files) => {
     const id = z.uuid().parse(projectId);
-    if (!Array.isArray(files) || files.length === 0 || files.length > 50) throw new Error('No dropped files provided');
+    if (!Array.isArray(files) || files.length === 0 || files.length > MAX_BATCH_ACTIONS/2) throw new Error(`每次拖入 1 至 ${MAX_BATCH_ACTIONS/2} 份文件，本次 ${files.length} 份`);
     const paths: string[] = [];
     for (const file of files) {
       if (!(file instanceof File)) throw new Error('Dropped item must be a real File');
@@ -69,6 +69,8 @@ const api: DesktopApi = {
     }
     return z.array(AssetResult).parse(await ipcRenderer.invoke(channels.importDropped, { projectId: id, paths }));
   },
+  selectionAction: async value=>z.base64().optional().parse(await ipcRenderer.invoke(channels.selectionAction,SelectionAction.parse(value))),
+  copyCanvas: async value => { await ipcRenderer.invoke(channels.copyCanvas,CanvasClipboard.parse(value)); },
   pasteClipboard: async projectId => PasteResult.parse(await ipcRenderer.invoke(channels.pasteClipboard, z.uuid().parse(projectId))),
   openExternal: async url => { await ipcRenderer.invoke(channels.openExternal, z.url().parse(url)); },
   getState: async () => ConnectionState.parse(await ipcRenderer.invoke(channels.state, EmptyRequest.parse({}))),
