@@ -45,7 +45,7 @@ test('PM-11 canvas organization, system clipboard, focus and isolated registered
     await nodes.last().click();
     await page.keyboard.press('Control+h');
     await expect(nodes).toHaveCount(1);
-    await bench.getByRole('button', { name: /^资料/ }).click();
+    await bench.getByRole('button', { name: /^资源/ }).click();
     await bench.getByRole('tab', { name: /^隐藏/ }).click();
     await bench.getByRole('button', { name: '原位恢复' }).click();
     await expect(nodes).toHaveCount(2);
@@ -96,7 +96,7 @@ test('PM-11 canvas organization, system clipboard, focus and isolated registered
     );
     await writeFile(join(dir, 'private.txt'), 'unregistered');
     await writeFile(join(dir, 'other.html'), '<h1>独立页面</h1>');
-    await bench.getByRole('button', { name: /^资料/ }).click();
+    await bench.getByRole('button', { name: /^资源/ }).click();
     await bench.getByRole('tab', { name: /^文件/ }).click();
     await bench.getByRole('button', { name: '刷新文件' }).click();
     async function register(name: string, attachments: boolean) {
@@ -329,7 +329,7 @@ test('PM-11 persists stack and section member positions, isolates two projects a
       .getByRole('button', { name: '组织 A', exact: true })
       .click();
     await expect(frame).toBeVisible();
-    await bench.getByRole('button', { name: /^资料/ }).click();
+    await bench.getByRole('button', { name: /^资源/ }).click();
     await bench.getByRole('tab', { name: /^内容/ }).click();
     await bench.getByRole('button', { name: '定位摆放' }).first().click();
     await bench.getByRole('button', { name: '返回上一位置' }).click();

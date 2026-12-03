@@ -18,7 +18,7 @@ test('PM-03 real files, frozen versions, protocol decoding and PDF worker in Win
  await select(profile);await createProject(page, 'Materials', true);
  await expect(page.getByTestId('project-workbench')).toContainText('Materials');
  const list=await page.evaluate(()=>window.morpho.project({type:'list'}));if(!list.ok)throw Error(list.error.message);const project=list.value.opened![0],projectId=project.id;
- await page.getByRole('button',{name:/^资料/}).click();
+ await page.getByRole('button',{name:/^资源/}).click();await page.getByRole('tab',{name:/^文件/}).click();
  await page.getByRole('button',{name:/^问 AI/}).click();
  const request=async(r:AssetRequest):Promise<AssetValue>=>{const result=await page.evaluate(r=>window.morpho.asset(r),r);if(!result.ok)throw Error(result.error);return result.value;};
  const fixture=await materialFixtures();await mkdir(join(project.path,'existing'));await writeFile(join(project.path,'existing','brief.md'),fixture.markdown);
@@ -110,7 +110,7 @@ test('PM-03 review: real internal aliases, partial imports and persistent save r
  await mkdir(join(p.path,'store/cache'),{recursive:true});await writeFile(join(p.path,'store/cache/private.md'),'# Internal secret');
  await rm(join(p.path,'visible.md'));await symlink(join(p.path,'database.sqlite'),join(p.path,'visible.md'),'file');
  await page.getByRole('button',{name:'Review',exact:true}).click();await expect(page.getByRole('button',{name:'关闭项目',exact:true})).toBeVisible();
- await page.getByRole('button',{name:/^资料/}).click();
+ await page.getByRole('button',{name:/^资源/}).click();await page.getByRole('tab',{name:/^文件/}).click();
  const safe=await page.evaluate(id=>window.morpho.asset({type:'scan',projectId:id}),projectId);expect(safe).toMatchObject({ok:true});if(safe.ok)expect(safe.value.files!.filter(f=>f.status!=='missing')).toEqual([]);
  expect(await page.evaluate(async u=>(await fetch(u)).status,`morpho-asset://file-original/${projectId}/${staleId}`)).toBe(403);
  const db=new DatabaseSync(join(p.path,'database.sqlite'));

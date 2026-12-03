@@ -238,7 +238,8 @@ test('PM-10 opens Chinese and spaced entry paths at cold start and in the runnin
     await importProjectFolder(page);
     await dialog.getByRole('button', { name: '确认初始化' }).click();
     await expect(activeWorkbench(page)).toContainText('拖入的 资料');
-    await activeWorkbench(page).getByRole('button', { name: /^资料/ }).click();
+    await activeWorkbench(page).getByRole('button', { name: /^资源/ }).click();
+    await activeWorkbench(page).getByRole('tab', { name: /^文件/ }).click();
     await expect(activeWorkbench(page).getByTestId('project-files-list')).toContainText('brief.md');
     await expect(activeWorkbench(page).getByTestId('canvas-node')).toHaveCount(0);
     await tabBar(page).getByRole('button', { name: '拖入的 资料', exact: true }).click({ button: 'right' });

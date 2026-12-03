@@ -174,7 +174,7 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
     ]});
     explicit.push({key:objectId,objectId,revisionId,instanceId,kind:'image',title:'水壶',purpose:'主体',fileId:item.id,isFixedRevision:false});
   }
-  const imageArgs={prompt:'检查生成外壳',refs:explicit.map(({objectId,revisionId})=>({objectId,revisionId,purpose:'主体'})),count:1,review:mode!=='generate-only'};
+  const imageArgs={prompt:'检查生成外壳',refs:explicit.map(({objectId,revisionId})=>({objectId:objectId!,revisionId:revisionId!,purpose:'主体'})),count:1,review:mode!=='generate-only'};
   wire({images,streamFn:scripted(ctx=>{
     steps++;
     if(steps===1)return [call('propose_image',imageArgs),call('create_topic',create)];
@@ -627,7 +627,7 @@ it('freezes explicit bytes and revision before admission, observes changing work
     actions: [
       {
         type: 'edit',
-        objectId: doc.objectId,
+        objectId: doc.objectId!,
         revisionId: nextRev,
         expectedRowVersion: 1,
         content: { version: 1, title: 'new title', text: 'new head' },
@@ -764,7 +764,7 @@ it('migrates a populated schema 3 fixture and recovers a real unpaired call with
   db.exec('COMMIT');
   db.close();
   const opened = await projects.request({ type: 'open', path: old });
-  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 8 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 9 } } });
   const migrated = projects.context(id);
   expect(migrated.workspace.revision(rev)).toMatchObject({
     assets: [{ assetId: asset }],

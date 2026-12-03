@@ -51,7 +51,8 @@ test('PM-04 I0 workbench loop: projects, nodes, imports, drag/resize, edit/remov
     await expect(activeWorkbench(page)).toContainText('StudioB');
 
     // Place ordinary ProjectFile in StudioB without forcing permanent snapshot/asset copy
-    await page.getByRole('button', { name: /^资料/ }).click();
+    await page.getByRole('button', { name: /^资源/ }).click();
+    await activeWorkbench(page).getByRole('tab', { name: /^文件/ }).click();
     await expect(activeWorkbench(page).getByTestId('project-files-list')).toContainText('existing-sketch.png');
     await activeWorkbench(page).locator('[data-testid="project-files-list"] li').filter({ hasText: 'existing-sketch.png' }).getByRole('button', { name: '放上画布', exact: true }).click();
     await expect(activeWorkbench(page).getByTestId('canvas-node')).toHaveCount(1);
@@ -100,7 +101,8 @@ test('PM-04 I0 workbench loop: projects, nodes, imports, drag/resize, edit/remov
     expect(await readFile(extPdf)).toEqual(fixture.pdf);
 
     // Open Resources drawer to verify partial import failure reported alongside successes
-    await page.getByRole('button', { name: /^资料/ }).click();
+    await page.getByRole('button', { name: /^资源/ }).click();
+    await activeWorkbench(page).getByRole('tab', { name: /^文件/ }).click();
     await expect(page.getByRole('list', { name: '导入结果' })).toContainText('导入成功：sources/concept.png');
     await expect(page.getByRole('list', { name: '导入结果' })).toContainText('导入成功：sources/spec.pdf');
     await expect(page.getByRole('list', { name: '导入结果' })).toContainText('导入失败：');
@@ -270,7 +272,7 @@ test('PM-04 I0 workbench loop: projects, nodes, imports, drag/resize, edit/remov
       await activeWorkbench(page).locator(`[data-testid="canvas-node"][data-instance-id="${fixedInstId}"]`).click();
       await page.keyboard.press('Delete');
       await expect(activeWorkbench(page).locator(`[data-testid="canvas-node"][data-instance-id="${fixedInstId}"]`)).toHaveCount(0);
-      await page.getByRole('button', { name: /^资料/ }).click();
+      await page.getByRole('button', { name: /^资源/ }).click();
       await page.getByRole('tab', { name: /^内容/ }).click();
       await activeWorkbench(page).locator(`[data-testid="workspace-object"][data-object-id="${topicObjId}"]`).getByRole('button', { name: '重新放上画布', exact: true }).click();
       await expect(activeWorkbench(page).locator(`[data-testid="canvas-node"][data-object-id="${topicObjId}"]`)).toHaveCount(1);
@@ -278,7 +280,7 @@ test('PM-04 I0 workbench loop: projects, nodes, imports, drag/resize, edit/remov
 
       // V02: Missing material state after deleting file on disk + scan
       await rm(join(projectA.path, 'sources', 'notes.md'));
-      await page.getByRole('button', { name: /^资料/ }).click();
+      await page.getByRole('button', { name: /^资源/ }).click();
       await page.getByRole('tab', { name: /^文件/ }).click();
       await page.getByRole('button', { name: '刷新文件', exact: true }).click();
       await expect(activeWorkbench(page).locator('[data-testid="canvas-node"][data-node-kind="document"]').filter({ hasText: 'notes.md' })).toContainText('缺失');
