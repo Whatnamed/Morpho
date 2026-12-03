@@ -254,9 +254,11 @@ export class AssetService {
         }
       });
       state.directories=directories;
-      const notifyAdded=state.committed ? added : 0;
+      const firstCommit=state.committed===0;
       state.committed=ticket;
-      if (changed) p.workspace.resourcesChanged(media,undefined,notifyAdded||undefined);
+      if (changed && (!firstCommit || media || added)) {
+        p.workspace.resourcesChanged(media,undefined,firstCommit?undefined:added||undefined);
+      }
       return this.scanResult(p,directories).files;
     }
     if (ticket<state.committed) return this.scanResult(p,state.directories).files;

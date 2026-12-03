@@ -105,6 +105,8 @@ it('P12-02 coalesces live recursive watcher changes into a committed file index 
   assets.trackProject(p);
   const events=vi.fn();
   p.workspace.subscribe(events);
+  expect(await assets.scan(id)).toEqual([]);
+  expect(events).not.toHaveBeenCalled();
   await mkdir(join(root,'outside-edits'));
   await writeFile(join(root,'outside-edits','added.md'),'# added');
   await vi.waitFor(()=>expect(p.db.prepare("SELECT status FROM active_project_files WHERE name='added.md'").get()).toMatchObject({status:'available'}),{timeout:5000});
