@@ -51,12 +51,88 @@ export function cacheDirectory(root: string) {
   if (!within(cacheDir, morphoRoot) || pathKey(cacheDir) === pathKey(morphoRoot) || protectedList.includes(pathKey(cacheDir)) || protectedList.some(p => within(p, cacheDir))) {
     throw new ProjectError('invalid', 'Cache directory points to a protected or non-cache location');
   }
-  for (const reserved of ['tmp', 'snapshots', 'internal']) {
+  for (const reserved of ['tmp', 'snapshots', 'internal', 'trash']) {
     if (within(cacheDir, projectPath(root, `.morpho/${reserved}`))) {
       throw new ProjectError('invalid', 'Cache directory overlaps a protected internal directory');
     }
   }
   return cacheDir;
+}
+export const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
+export const RESERVED_TOP_DIRS = new Set(['sources', 'generated', 'deliverables']);
+export function validateSegment(name: string) {
+  if (!name || name === '.' || name === '..' || /[<>:"/\\|?*\u0000-\u001f]/.test(name) || /[. ]$/.test(name) || WINDOWS_RESERVED_NAME.test(name)) {
+    throw new ProjectError('invalid', `无效的名称：${name}`);
+  }
+  const lower = name.toLowerCase();
+  if (lower === '.morpho' || lower.endsWith('.morpho')) {
+    throw new ProjectError('invalid', '不能使用项目内部或入口保留名称');
+  }
+  return name;
+}
+export function normalizeRelPath(raw: string, allowEmpty = false) {
+  if (raw === '' && allowEmpty) return '';
+  if (raw.includes('\\') || raw.includes(':') || raw.startsWith('/') || raw.endsWith('/')) {
+    throw new ProjectError('invalid', '无效的项目相对路径');
+  }
+  const parts = raw.split('/');
+  for (const part of parts) validateSegment(part);
+  return parts.join('/');
+}
+export function isReservedTopDir(relPath: string) {
+  return RESERVED_TOP_DIRS.has(relPath.toLowerCase());
+}
+export function isNestedProjectDir(actual: string, root: string, knownRoots: string[] = []) {
+  if (pathKey(actual) === pathKey(root)) return false;
+  if (knownRoots.some(known => pathKey(known) !== pathKey(root) && (pathKey(actual) === pathKey(known) || within(actual, known)))) {
+    return true;
+  }
+  const innerMorpho = lstatSync(resolve(actual, '.morpho'), { throwIfNoEntry: false });
+  if (!innerMorpho) return false;
+  if (innerMorpho.isDirectory()) return true;
+  return false;
+}
+export function trashDirectory(root: string) {
+  const morphoRoot = projectPath(root, '.morpho');
+  const candidate = resolve(morphoRoot, 'trash');
+  const existing = lstatSync(candidate, { throwIfNoEntry: false });
+  if (existing && (existing.isSymbolicLink() || !existing.isDirectory())) {
+    throw new ProjectError('invalid', 'Trash directory must be a regular directory');
+  }
+  const trashDir = projectPath(root, '.morpho/trash');
+  const protectedList = protectedFiles(root);
+  if (!within(trashDir, morphoRoot) || pathKey(trashDir) === pathKey(morphoRoot) || protectedList.includes(pathKey(trashDir)) || protectedList.some(p => within(p, trashDir))) {
+    throw new ProjectError('invalid', 'Trash directory points to a protected or non-trash location');
+  }
+  for (const reserved of ['tmp', 'snapshots', 'internal', 'cache']) {
+    if (within(trashDir, projectPath(root, `.morpho/${reserved}`))) {
+      throw new ProjectError('invalid', 'Trash directory overlaps a protected internal directory');
+    }
+  }
+  return trashDir;
+}
+export function trashEntryPath(root: string, relPath: string) {
+  if (relPath.includes('\\') || relPath.includes(':') || !relPath.startsWith('.morpho/trash/')) {
+    throw new ProjectError('invalid', 'Invalid trash path');
+  }
+  const rest = relPath.slice('.morpho/trash/'.length).split('/');
+  if (rest.length < 2 || !/^[a-f0-9-]{36}$/.test(rest[0])) {
+    throw new ProjectError('invalid', 'Invalid trash slot path');
+  }
+  for (const seg of rest.slice(1)) {
+    if (!seg || seg === '.' || seg === '..' || /[. ]$/.test(seg)) throw new ProjectError('invalid', 'Invalid trash entry segment');
+  }
+  const dir = trashDirectory(root);
+  const slotDir = resolve(dir, rest[0]);
+  const slotStat = lstatSync(slotDir, { throwIfNoEntry: false });
+  if (slotStat && (slotStat.isSymbolicLink() || !slotStat.isDirectory())) {
+    throw new ProjectError('invalid', 'Trash slot must be a regular directory');
+  }
+  const actual = projectPath(root, relPath);
+  if (!within(actual, dir) || pathKey(actual) === pathKey(dir) || protectedFiles(root).includes(pathKey(actual))) {
+    throw new ProjectError('invalid', 'Trash path escaped trash directory');
+  }
+  return actual;
 }
 export function cachePath(root: string, name: string) {
   if (!/^[a-f0-9-]+(?:-(?:thumb|page)-[1-9][0-9]*\.png|\.tmp)$/.test(name)) {

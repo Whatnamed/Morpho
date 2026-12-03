@@ -68,6 +68,7 @@ export class Backend extends EventEmitter {
           } else if (message.type === 'change') {
             this.emit('project-change', message.value);
           } else if (message.type === 'imageEvent') { this.emit('imageEvent',message.value);
+          } else if (message.type === 'assetEvent') { this.emit('assetEvent', message.value);
           } else if (message.type === 'sessionEvent') {
             this.emit('sessionEvent', message.value);
           } else if (message.type === 'memoryEvent') {

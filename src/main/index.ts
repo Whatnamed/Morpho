@@ -2,7 +2,7 @@ import { closePreviews, selectionAction } from './delivery-preview';
 import { randomUUID } from 'node:crypto';
 import { ImageRequest, type ImageEvent } from '../shared/images';
 import { SessionRequest, type SessionEvent } from '../shared/sessions';
-import { AssetRequest, type AssetResult } from '../shared/assets';
+import { AssetRequest, type AssetEvent, type AssetResult } from '../shared/assets';
 import { PreferencesRequest } from '../shared/preferences';
 import { MemoryRequest, type MemoryChangeEvent } from '../shared/memory';
 import { SkillRequest } from '../shared/skills';
@@ -11,11 +11,11 @@ import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, protocol
 import { lstatSync, statSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame } from './security';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
+import { SelectionAction, FileHostAction, RelinkExternalRequest, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, type ProjectResult } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult } from '../shared/model-config';
 import { Credentials } from './credentials';
@@ -240,8 +240,64 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle(channels.asset, async (event, input: unknown) => {
       trusted(event); const request = AssetRequest.parse(input);
-      if (request.type === 'import' || request.type === 'resolve') throw new Error('Host-only file capability');
+      if (
+        request.type === 'import' ||
+        request.type === 'resolve' ||
+        request.type === 'resolveHostPath' ||
+        (request.type === 'relinkFile' && request.externalPath !== undefined)
+      ) {
+        throw new Error('Host-only file capability');
+      }
       return backend.asset(request);
+    });
+    const safeOpenExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.pdf', '.md', '.avif', '.tiff', '.tif', '.gif', '.txt', '.docx', '.pptx', '.xlsx', '.csv', '.svg']);
+    ipcMain.handle(channels.fileAction, async (event, input: unknown) => {
+      trusted(event);
+      const action = FileHostAction.parse(input);
+      const resolved = await backend.asset({
+        type: 'resolveHostPath',
+        projectId: action.projectId,
+        kind: action.kind,
+        ...(action.fileId ? { fileId: action.fileId } : {}),
+        ...(action.dirPath !== undefined ? { dirPath: action.dirPath } : {})
+      });
+      if (!resolved.ok || !resolved.value.path) throw new Error(resolved.ok ? '目标路径不可用' : resolved.error);
+      const targetPath = resolved.value.path;
+      if (action.action === 'copyPath') {
+        clipboard.writeText(targetPath);
+        return;
+      }
+      if (action.action === 'folder') {
+        if (action.kind === 'directory') {
+          const err = await shell.openPath(targetPath);
+          if (err) throw new Error('无法打开文件夹：' + err);
+        } else {
+          shell.showItemInFolder(targetPath);
+        }
+        return;
+      }
+      if (action.kind !== 'file') throw new Error('仅普通文件支持直接打开');
+      if (!safeOpenExtensions.has(extname(targetPath).toLowerCase())) {
+        throw new Error('此文件类型无法直接从此处打开（HTML 交付物请使用隔离预览或浏览器确认入口）');
+      }
+      const err = await shell.openPath(targetPath);
+      if (err) throw new Error('无法打开文件：' + err);
+    });
+    ipcMain.handle(channels.relinkExternal, async (event, input: unknown) => {
+      trusted(event);
+      const req = RelinkExternalRequest.parse(input);
+      const selected = await dialog.showOpenDialog(window!, {
+        properties: ['openFile'],
+        filters: [{ name: '资料', extensions: ['png', 'jpg', 'jpeg', 'webp', 'tiff', 'gif', 'avif', 'pdf', 'md', 'html', 'htm'] }]
+      });
+      if (selected.canceled || !selected.filePaths[0]) return null;
+      return backend.asset({
+        type: 'relinkFile',
+        projectId: req.projectId,
+        fileId: req.fileId,
+        externalPath: selected.filePaths[0],
+        ...(req.targets ? { targets: req.targets } : {})
+      });
     });
     ipcMain.handle(channels.importFiles, async (event, input: unknown) => {
       trusted(event); const projectId = z.uuid().parse(input);
@@ -458,6 +514,9 @@ if (!app.requestSingleInstanceLock()) {
     });
     backend.on('imageEvent',(event:ImageEvent)=>{
       if(window && !window.isDestroyed() && window.webContents.mainFrame.url===entry)window.webContents.send(channels.imageEvent,event);
+    });
+    backend.on('assetEvent', (event: AssetEvent) => {
+      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.assetEvent, event);
     });
     backend.on('sessionEvent',(event:SessionEvent) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.sessionEvent,event);

@@ -24,7 +24,7 @@ const projects = new ProjectService(process.env.MORPHO_DATA_DIRECTORY, async pat
   const result = await capability({ type: 'trashProject', path });
   if (result.kind !== 'trash' || result.error) throw new ProjectError('storage', result.kind === 'trash' ? result.error! : '无法调用系统回收站。');
 });
-const assets = new AssetService(projects);
+const assets = new AssetService(projects, { onEvent: value => send({ type: 'assetEvent', value }) });
 const preferences = new AppPreferencesService(projects.dataDirectory, projects);
 const memory = new MemoryService(projects, (value) => send({ type: 'memoryEvent', value }));
 const skills = new SkillService(projects.dataDirectory, projects, preferences);
@@ -52,6 +52,10 @@ const agent = new AgentRuntime(projects, assets, models, value => send({ type: '
   images,preferences,
   memory,
   skills
+});
+assets.setActiveTasks({
+  runningAgentRuns: (projectId) => agent.runningAgentRuns(projectId),
+  imageBusy: (projectId) => images.isBusy(projectId)
 });
 let lifecycle:Promise<unknown>=Promise.resolve();
 type Project = ReturnType<ProjectService['context']>;
@@ -91,7 +95,10 @@ function projectRequest(input: ProjectRequest) {
     }
     const foreground = new Set(projects.connections().filter(p => !p.background).map(p => p.info.id));
     const result=await projects.request(input);
-    if (result.ok && result.value.project && !foreground.has(result.value.project.id)) images.resume(projects.context(result.value.project.id));
+    if (result.ok && result.value.project && !foreground.has(result.value.project.id)) {
+      images.resume(projects.context(result.value.project.id));
+      assets.startWatch(result.value.project.id);
+    }
     return result;
   }).catch(closeFailure);
   lifecycle=run;return run;
@@ -169,6 +176,7 @@ async function start() {
         const connections = projects.connections();
         if (!shutdownDiscards) await pauseImages(connections);
         skills.shutdown();
+        assets.shutdown();
         for (const { info: { id } } of connections) {
           const result = await agent.close(id, shutdownDiscards?.find(item => item.projectId === id)?.commands);
           if (!result.ok) console.error(result.error.message);

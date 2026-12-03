@@ -11,6 +11,7 @@ import {
   CanvasNodeProjection,
   CanvasProjection,
   CanvasViewState,
+  ObjectOrigin,
   PREVIOUS_REVISION_PURPOSE,
   Revision,
   WorkspaceCommand,
@@ -94,10 +95,18 @@ export class WorkspaceService {
       assets: this.db.prepare('SELECT * FROM assets').all().map(row => Asset.parse(row)),
       instances: this.db.prepare('SELECT id FROM instances').all().map(row => this.instance(String(row.id))) };
   }
-  private assetSummary(assetId: string): CanvasAssetSummary | null {
-    const row = this.db.prepare('SELECT * FROM assets WHERE id=?').get(assetId);
+  private effectiveAssetRow(assetId: string): { asset: Asset; purgedAt: number | null } | null {
+    const row = this.db.prepare('SELECT a.*, s.current_path AS currentPath, s.purged_at AS purgedAt FROM assets a LEFT JOIN asset_state s ON s.asset_id=a.id WHERE a.id=?').get(assetId);
     if (!row) return null;
-    const asset = Asset.parse(row);
+    return {
+      asset: Asset.parse({ id: row.id, path: row.currentPath ?? row.path, ownership: row.ownership, mime: row.mime, bytes: row.bytes, sha256: row.sha256 }),
+      purgedAt: row.purgedAt === null || row.purgedAt === undefined ? null : Number(row.purgedAt)
+    };
+  }
+  private assetSummary(assetId: string): CanvasAssetSummary | null {
+    const found = this.effectiveAssetRow(assetId);
+    if (!found || found.purgedAt !== null) return null;
+    const { asset } = found;
     const metaRow = this.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(assetId);
     const meta = metaRow ? Metadata.parse(JSON.parse(String(metaRow.metadata))) : undefined;
     return CanvasAssetSummary.parse({
@@ -111,12 +120,47 @@ export class WorkspaceService {
     });
   }
   private fileSummary(fileId: string): CanvasFileSummary | null {
-    const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM project_files WHERE id=?').get(fileId);
+    const row = this.db.prepare(
+      'SELECT f.id,f.path,f.name,f.type,f.status,f.assetId FROM project_files f LEFT JOIN project_file_meta m ON m.file_id=f.id WHERE f.id=? AND m.trashed_at IS NULL AND m.purged_at IS NULL'
+    ).get(fileId);
     return row ? CanvasFileSummary.parse(row) : null;
   }
   private fileSummaryByAsset(assetId: string): CanvasFileSummary | null {
-    const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM project_files WHERE assetId=? LIMIT 1').get(assetId);
+    const row = this.db.prepare(
+      'SELECT f.id,f.path,f.name,f.type,f.status,f.assetId FROM project_files f LEFT JOIN project_file_meta m ON m.file_id=f.id WHERE f.assetId=? AND m.trashed_at IS NULL AND m.purged_at IS NULL LIMIT 1'
+    ).get(assetId);
     return row ? CanvasFileSummary.parse(row) : null;
+  }
+  private deriveOrigin(objectId: string, kind: WorkspaceObject['kind']): ObjectOrigin {
+    const meta = this.db.prepare('SELECT source_kind FROM object_meta WHERE object_id=?').get(objectId);
+    if (meta?.source_kind) return ObjectOrigin.parse(meta.source_kind);
+    if (this.db.prepare('SELECT 1 FROM image_results WHERE objectId=? LIMIT 1').get(objectId)) return 'ai';
+    const firstRev = this.db.prepare('SELECT id FROM revisions WHERE object_id=? ORDER BY rowid ASC LIMIT 1').get(objectId);
+    if (firstRev) {
+      const revId = String(firstRev.id);
+      if (this.db.prepare('SELECT 1 FROM revision_memory_refs WHERE revision_id=? AND run_id IS NOT NULL LIMIT 1').get(revId)) return 'ai';
+      if (kind === 'image' || kind === 'document' || kind === 'deliverable') {
+        if (this.db.prepare('SELECT 1 FROM revision_files WHERE revision_id=? LIMIT 1').get(revId)) return 'imported';
+        if (this.db.prepare("SELECT 1 FROM revision_assets ra JOIN assets a ON a.id=ra.asset_id WHERE ra.revision_id=? AND a.ownership='user_file' LIMIT 1").get(revId)) return 'imported';
+      }
+    }
+    return 'unknown';
+  }
+  private recordObjectMeta(objectId: string, sourceKind: ObjectOrigin) {
+    const now = Date.now();
+    this.db.prepare(
+      'INSERT INTO object_meta(object_id,created_at,updated_at,source_kind,purged_at) VALUES(?,?,?,?,NULL) ON CONFLICT(object_id) DO UPDATE SET updated_at=excluded.updated_at'
+    ).run(objectId, now, now, sourceKind);
+  }
+  private touchObjectMeta(objectId: string, kind: WorkspaceObject['kind']) {
+    const now = Date.now();
+    const existing = this.db.prepare('SELECT object_id FROM object_meta WHERE object_id=?').get(objectId);
+    if (existing) {
+      this.db.prepare('UPDATE object_meta SET updated_at=? WHERE object_id=?').run(now, objectId);
+    } else {
+      this.db.prepare('INSERT INTO object_meta(object_id,created_at,updated_at,source_kind,purged_at) VALUES(?,?,?,?,NULL)')
+        .run(objectId, now, now, this.deriveOrigin(objectId, kind));
+    }
   }
   viewState(): CanvasViewState | null {
     this.assertOpen();
@@ -134,14 +178,35 @@ export class WorkspaceService {
   }
   canvas(): CanvasProjection {
     this.assertOpen();
-    const activeObjects = this.db.prepare('SELECT id FROM objects WHERE active=1').all().map(row => this.object(String(row.id)));
+    const activeRows = this.db.prepare('SELECT id, rowid FROM objects WHERE active=1').all();
+    const orderSeqMap = new Map(activeRows.map(r => [String(r.id), Number(r.rowid)]));
+    const activeObjects = activeRows.map(row => this.object(String(row.id)));
     const objectMap = new Map(activeObjects.map(o => [o.id, o]));
     const activeInstances = this.db.prepare('SELECT id FROM instances WHERE removed=0').all()
       .map(row => this.instance(String(row.id)))
       .filter(inst => objectMap.has(inst.objectId))
       .sort((a, b) => a.geometry.order - b.geometry.order || a.id.localeCompare(b.id));
     const placedCounts = new Map<string, number>();
-    for (const inst of activeInstances) placedCounts.set(inst.objectId, (placedCounts.get(inst.objectId) ?? 0) + 1);
+    const visibleCounts = new Map<string, number>();
+    const hiddenCounts = new Map<string, number>();
+    for (const inst of activeInstances) {
+      placedCounts.set(inst.objectId, (placedCounts.get(inst.objectId) ?? 0) + 1);
+      if (inst.hidden) hiddenCounts.set(inst.objectId, (hiddenCounts.get(inst.objectId) ?? 0) + 1);
+      else visibleCounts.set(inst.objectId, (visibleCounts.get(inst.objectId) ?? 0) + 1);
+    }
+    const removedSet = new Set(
+      this.db.prepare('SELECT DISTINCT object_id FROM instances WHERE removed=1').all().map(r => String(r.object_id))
+    );
+    const metaMap = new Map(
+      this.db.prepare('SELECT object_id, created_at, updated_at, source_kind FROM object_meta').all().map(r => [
+        String(r.object_id),
+        { createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), sourceKind: ObjectOrigin.parse(r.source_kind) }
+      ])
+    );
+    const adoptedMap = new Map(
+      this.db.prepare('SELECT file_id, adopted_asset_id FROM project_file_meta WHERE adopted_asset_id IS NOT NULL').all()
+        .map(r => [String(r.file_id), String(r.adopted_asset_id)])
+    );
     const resolveMedia = (rev: Revision, isFixed: boolean) => {
       const primary=rev.assets.find(a=>a.role==='entry')??rev.assets[0];
       const primaryAsset = primary ? this.assetSummary(primary.assetId) : null;
@@ -177,6 +242,24 @@ export class WorkspaceService {
     const contents = activeObjects.map(obj => {
       const rev = this.revision(obj.headRevisionId);
       const { primaryAsset, primaryFile } = resolveMedia(rev, false);
+      const placedCount = placedCounts.get(obj.id) ?? 0;
+      const visiblePlacedCount = visibleCounts.get(obj.id) ?? 0;
+      const hiddenPlacedCount = hiddenCounts.get(obj.id) ?? 0;
+      const placementStatus = visiblePlacedCount > 0
+        ? 'placed' as const
+        : hiddenPlacedCount > 0
+          ? 'hidden_only' as const
+          : removedSet.has(obj.id)
+            ? 'removed' as const
+            : 'never_placed' as const;
+      const meta = metaMap.get(obj.id);
+      const sourceKind = meta?.sourceKind ?? this.deriveOrigin(obj.id, obj.kind);
+      const adoptedAssetId = primaryFile ? adoptedMap.get(primaryFile.id) : undefined;
+      const fileOutdated = Boolean(
+        primaryFile &&
+        primaryFile.status === 'changed' &&
+        (!adoptedAssetId || primaryAsset?.id !== adoptedAssetId)
+      );
       return WorkspaceContentSummary.parse({
         objectId: obj.id,
         kind: obj.kind,
@@ -185,7 +268,15 @@ export class WorkspaceService {
         title: rev.content.title,
         text: rev.content.text,
         ...(rev.content.url !== undefined ? { url: rev.content.url } : {}),
-        placedCount: placedCounts.get(obj.id) ?? 0,
+        placedCount,
+        visiblePlacedCount,
+        hiddenPlacedCount,
+        placementStatus,
+        sourceKind,
+        createdAt: meta?.createdAt ?? null,
+        updatedAt: meta?.updatedAt ?? null,
+        orderSeq: orderSeqMap.get(obj.id) ?? 0,
+        fileOutdated,
         primaryAsset,
         primaryFile
       });
@@ -277,6 +368,7 @@ export class WorkspaceService {
       this.expect(before,action.expectedRowVersion);
       if (!before.active) throw new ProjectError('invalid','对象已移出');
       this.write({...before,attributes:{...before.attributes,...action.attributes}},'objects',before.rowVersion);
+      this.touchObjectMeta(before.id, before.kind);
       changes.push({table:'objects',before,after:this.object(before.id),expected:before.rowVersion+1});
       return;
     }
@@ -294,12 +386,15 @@ export class WorkspaceService {
         if(source.files.length && !source.assets.length)throw new ProjectError('invalid','固定修订没有可用的原始字节');
         draft.files=[];
         draft.assets=source.assets.map(ref=>{
-          const asset=Asset.parse(this.db.prepare('SELECT * FROM assets WHERE id=?').get(ref.assetId));
+          const found=this.effectiveAssetRow(ref.assetId);
+          if(!found || found.purgedAt!==null)throw new ProjectError('invalid','固定历史字节缺失');
+          const asset=found.asset;
           if(asset.ownership!=='user_file')return ref;
-          const snapshots=this.db.prepare("SELECT * FROM assets WHERE ownership='snapshot' AND sha256=?").all(asset.sha256);
+          const snapshots=this.db.prepare("SELECT a.id FROM assets a LEFT JOIN asset_state s ON s.asset_id=a.id WHERE a.ownership='snapshot' AND a.sha256=? AND s.purged_at IS NULL").all(asset.sha256);
           for(const row of snapshots){
-            const snapshot=Asset.parse(row);
-            try{this.validateAsset(snapshot);return {...ref,assetId:snapshot.id};}catch{continue;}
+            const snap=this.effectiveAssetRow(String(row.id));
+            if(!snap || snap.purgedAt!==null)continue;
+            try{this.validateAsset(snap.asset);return {...ref,assetId:snap.asset.id};}catch{continue;}
           }
           throw new ProjectError('invalid','固定历史字节缺失');
         });
@@ -308,6 +403,10 @@ export class WorkspaceService {
       if (kind === 'link' && !content.url) throw new ProjectError('invalid', 'Link requires URL');
       this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? [], action.type === 'create' ? action.memoryRef : undefined);
       this.db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active,attributes) VALUES (?,?,?,1,1,?)').run(action.objectId, kind, action.revisionId, JSON.stringify(source ? this.object(source.objectId).attributes : {}));
+      const origin: ObjectOrigin = action.type === 'create'
+        ? (action.origin ?? (action.memoryRef?.runId ? 'ai' : ((files?.length || assets.length) && ['image', 'document', 'deliverable'].includes(kind) ? 'imported' : 'manual')))
+        : this.deriveOrigin(source!.objectId, kind);
+      this.recordObjectMeta(action.objectId, origin);
       const after = this.object(action.objectId);
       changes.push({ table: 'objects', before: { ...after, active: false }, after, expected: 1 }); return;
     }
@@ -325,6 +424,7 @@ export class WorkspaceService {
         this.addRevision(action.revisionId, before.id, action.content, action.assets, action.inputs, action.files ?? [], action.memoryRef);
       }
       this.write({ ...before, headRevisionId: action.revisionId }, 'objects', action.expectedRowVersion);
+      this.touchObjectMeta(before.id, before.kind);
       changes.push({ table: 'objects', before, after: this.object(before.id), expected: before.rowVersion + 1 }); return;
     }
     if (action.type === 'place') {
@@ -410,7 +510,11 @@ export class WorkspaceService {
           if (proof) {
             this.db.prepare('INSERT INTO asset_metadata VALUES (?,?,?,?)').run(id, JSON.stringify(proof.metadata), proof.mtime, proof.ctime);
             const f = proof.file;
-            if (f) this.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,type=excluded.type,bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status,assetId=excluded.assetId').run(f.id, f.path, f.name, f.type, f.bytes, f.mtime, f.status, id);
+            if (f) {
+              this.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,type=excluded.type,bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status,assetId=excluded.assetId').run(f.id, f.path, f.name, f.type, f.bytes, f.mtime, f.status, id);
+              const fileId = String(this.db.prepare('SELECT id FROM project_files WHERE path=?').get(f.path)!.id);
+              this.db.prepare('INSERT INTO project_file_meta(file_id,ctime,adopted_asset_id,trashed_at,purged_at) VALUES(?,?,NULL,NULL,NULL) ON CONFLICT(file_id) DO UPDATE SET ctime=excluded.ctime,adopted_asset_id=NULL,trashed_at=NULL,purged_at=NULL').run(fileId, proof.ctime);
+            }
           }
         }
       } else {
@@ -479,7 +583,208 @@ export class WorkspaceService {
       groups: [...new Map(changes.filter(c => c.table === 'canvas_groups').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()],
       objects: [...new Map(changes.filter(c => c.table === 'objects').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()],
       instances: [...new Map(changes.filter(c => c.table === 'instances').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()], assets };
-    for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error('Project subscriber failed:', error); } }
+    this.notify(change);
     return { change, ...(token ? { undoToken: token } : {}) };
+  }
+  private notify(change: Change) {
+    for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error('Project subscriber failed:', error); } }
+  }
+  executableHistoryRefs(): { objectIds: Set<string>; revisionIds: Set<string>; assetIds: Set<string>; fileIds: Set<string> } {
+    this.assertOpen();
+    const objectIds = new Set<string>(), revisionIds = new Set<string>(), assetIds = new Set<string>(), fileIds = new Set<string>();
+    const currentVersion = (table: Saved['table'], id: string) => {
+      try { return this.get(table, id).rowVersion; } catch { return -1; }
+    };
+    const collectStack = (stack: History[], isUndo: boolean) => {
+      const virtual = new Map<string, number>();
+      const versionOf = (table: Saved['table'], id: string) => {
+        const k = `${table}:${id}`;
+        if (!virtual.has(k)) virtual.set(k, currentVersion(table, id));
+        return virtual.get(k)!;
+      };
+      // Walk from top down; also check direct token-targeted entries whose current DB versions match.
+      const reachable = new Set<History>();
+      for (let i = stack.length - 1; i >= 0; i--) {
+        const entry = stack[i];
+        const ok = entry.changes.every(c => versionOf(c.table, c.after.id) === c.expected);
+        if (!ok) continue;
+        reachable.add(entry);
+        for (const c of entry.changes) {
+          const target = isUndo ? c.before : c.after;
+          virtual.set(`${c.table}:${c.after.id}`, target.rowVersion);
+        }
+      }
+      for (const entry of stack) {
+        if (!reachable.has(entry) && entry.changes.every(c => currentVersion(c.table, c.after.id) === c.expected)) {
+          reachable.add(entry);
+        }
+      }
+      for (const entry of reachable) {
+        for (const c of entry.changes) {
+          const target = isUndo ? c.before : c.after;
+          if (c.table === 'objects') {
+            const o = target as WorkspaceObject;
+            if (o.active) { objectIds.add(o.id); revisionIds.add(o.headRevisionId); }
+          } else if (c.table === 'instances') {
+            const inst = target as CanvasInstance;
+            if (!inst.removed) {
+              objectIds.add(inst.objectId);
+              if (inst.fixedRevisionId) revisionIds.add(inst.fixedRevisionId);
+              else {
+                try { revisionIds.add(this.object(inst.objectId).headRevisionId); } catch { /* ignore */ }
+              }
+            }
+          }
+        }
+      }
+    };
+    collectStack(this.undo, true);
+    collectStack(this.redo, false);
+    for (const revId of revisionIds) {
+      for (const row of this.db.prepare('SELECT asset_id FROM revision_assets WHERE revision_id=?').all(revId)) assetIds.add(String(row.asset_id));
+      for (const row of this.db.prepare('SELECT file_id FROM revision_files WHERE revision_id=?').all(revId)) fileIds.add(String(row.file_id));
+    }
+    return { objectIds, revisionIds, assetIds, fileIds };
+  }
+  trashObject(objectId: string, expectedRowVersion: number): { trashId: string; change: Change } {
+    this.assertOpen();
+    const trashId = randomUUID();
+    const touchedObjects: Array<{ id: string; rowVersion: number }> = [];
+    const touchedInstances: Array<{ id: string; rowVersion: number }> = [];
+    const touchedGroups: Array<{ id: string; rowVersion: number }> = [];
+    transaction(this.db, () => {
+      const before = this.object(objectId);
+      this.expect(before, expectedRowVersion);
+      if (!before.active) throw new ProjectError('invalid', '对象已不在活动列表');
+      const rev = this.revision(before.headRevisionId);
+      const activeInstances = this.db.prepare('SELECT id FROM instances WHERE object_id=? AND removed=0').all(objectId)
+        .map(row => this.instance(String(row.id)));
+      const savedPlacements = activeInstances.map(inst => ({
+        instanceId: inst.id,
+        geometry: inst.geometry,
+        hidden: Boolean(inst.hidden),
+        locked: Boolean(inst.locked),
+        sectionId: inst.sectionId ?? null,
+        stackId: inst.stackId ?? null,
+        fixedRevisionId: inst.fixedRevisionId
+      }));
+      const affectedSections = new Set<string>();
+      const affectedStacks = new Set<string>();
+      for (const inst of activeInstances) {
+        if (inst.sectionId) affectedSections.add(inst.sectionId);
+        if (inst.stackId) affectedStacks.add(inst.stackId);
+        this.write({ ...inst, removed: true, sectionId: null, stackId: null }, 'instances', inst.rowVersion);
+        touchedInstances.push({ id: inst.id, rowVersion: inst.rowVersion + 1 });
+      }
+      for (const stackId of affectedStacks) {
+        const stack = this.group(stackId);
+        if (stack.removed) continue;
+        const remain = this.db.prepare('SELECT id FROM instances WHERE stackId=? AND removed=0').all(stackId);
+        if (remain.length < 2) {
+          if (remain.length === 1) {
+            const lone = this.instance(String(remain[0].id));
+            this.write({ ...lone, stackId: null }, 'instances', lone.rowVersion);
+            touchedInstances.push({ id: lone.id, rowVersion: lone.rowVersion + 1 });
+          }
+          this.write({ ...stack, removed: true, coverId: null }, 'canvas_groups', stack.rowVersion);
+          touchedGroups.push({ id: stack.id, rowVersion: stack.rowVersion + 1 });
+        } else {
+          const coverRemoved = stack.coverId && activeInstances.some(i => i.id === stack.coverId);
+          this.write({ ...stack, coverId: coverRemoved ? null : stack.coverId }, 'canvas_groups', stack.rowVersion);
+          touchedGroups.push({ id: stack.id, rowVersion: stack.rowVersion + 1 });
+        }
+      }
+      for (const sectionId of affectedSections) {
+        const section = this.group(sectionId);
+        if (section.removed) continue;
+        this.write(section, 'canvas_groups', section.rowVersion);
+        touchedGroups.push({ id: section.id, rowVersion: section.rowVersion + 1 });
+      }
+      this.write({ ...before, active: false }, 'objects', before.rowVersion);
+      touchedObjects.push({ id: before.id, rowVersion: before.rowVersion + 1 });
+      const primaryAsset = rev.assets.find(a => a.role === 'entry') ?? rev.assets[0];
+      const restoreState = { placements: savedPlacements };
+      this.db.prepare(
+        "INSERT INTO trash_items(id,kind,target_id,name,item_type,original_path,trash_path,asset_id,restore_state,deleted_at,purged_at,status) VALUES(?,'object',?,?,?,NULL,NULL,?,?,?,NULL,'trashed')"
+      ).run(trashId, before.id, rev.content.title || before.kind, before.kind, primaryAsset?.assetId ?? null, JSON.stringify(restoreState), Date.now());
+    });
+    const change: Change = { projectId: this.projectId, groups: touchedGroups, objects: touchedObjects, instances: touchedInstances, assets: [] };
+    this.notify(change);
+    return { trashId, change };
+  }
+  restoreTrashedObject(trashId: string): { warnings: string[]; change: Change } {
+    this.assertOpen();
+    const warnings: string[] = [];
+    const touchedObjects: Array<{ id: string; rowVersion: number }> = [];
+    const touchedInstances: Array<{ id: string; rowVersion: number }> = [];
+    const touchedGroups: Array<{ id: string; rowVersion: number }> = [];
+    transaction(this.db, () => {
+      const row = this.db.prepare("SELECT * FROM trash_items WHERE id=? AND kind='object' AND status='trashed'").get(trashId);
+      if (!row) throw new ProjectError('invalid', '回收站中找不到可还原的内容对象');
+      const objectId = String(row.target_id);
+      const purged = this.db.prepare('SELECT purged_at FROM object_meta WHERE object_id=? AND purged_at IS NOT NULL').get(objectId);
+      if (purged) throw new ProjectError('invalid', '该对象已永久清理，无法还原');
+      const before = this.object(objectId);
+      if (before.active) throw new ProjectError('conflict', '对象已处于活动状态', before.rowVersion, before);
+      this.write({ ...before, active: true }, 'objects', before.rowVersion);
+      touchedObjects.push({ id: before.id, rowVersion: before.rowVersion + 1 });
+      const state = JSON.parse(String(row.restore_state)) as {
+        placements?: Array<{ instanceId: string; geometry: Geometry; hidden: boolean; locked: boolean; sectionId: string | null; stackId: string | null; fixedRevisionId: string | null }>;
+      };
+      const touchedGroupIds = new Set<string>();
+      for (const saved of state.placements ?? []) {
+        let inst: CanvasInstance;
+        try { inst = this.instance(saved.instanceId); } catch { warnings.push('部分原摆放记录不可用，内容仍可从资源重新放置'); continue; }
+        if (!inst.removed) continue;
+        let sectionId = saved.sectionId;
+        let stackId = saved.stackId;
+        if (sectionId) {
+          const sec = this.db.prepare("SELECT id FROM canvas_groups WHERE id=? AND removed=0 AND kind='section'").get(sectionId);
+          if (!sec) { sectionId = null; warnings.push('原所属分区已不存在，已恢复为独立摆放'); }
+        }
+        if (stackId) {
+          const stk = this.db.prepare("SELECT id FROM canvas_groups WHERE id=? AND removed=0 AND kind='stack'").get(stackId);
+          if (!stk || before.kind !== 'image') {
+            stackId = null;
+            warnings.push('原所属叠卡已不存在，已恢复为独立摆放');
+          } else {
+            const peer = this.db.prepare('SELECT sectionId FROM instances WHERE stackId=? AND removed=0 LIMIT 1').get(stackId);
+            sectionId = peer?.sectionId ? String(peer.sectionId) : null;
+          }
+        }
+        this.write({ ...inst, removed: false, geometry: saved.geometry, hidden: saved.hidden, locked: saved.locked, sectionId, stackId }, 'instances', inst.rowVersion);
+        touchedInstances.push({ id: inst.id, rowVersion: inst.rowVersion + 1 });
+        if (sectionId) touchedGroupIds.add(sectionId);
+        if (stackId) touchedGroupIds.add(stackId);
+      }
+      for (const groupId of touchedGroupIds) {
+        const g = this.group(groupId);
+        this.write(g, 'canvas_groups', g.rowVersion);
+        touchedGroups.push({ id: g.id, rowVersion: g.rowVersion + 1 });
+      }
+      this.db.prepare("UPDATE trash_items SET status='restored' WHERE id=?").run(trashId);
+    });
+    const change: Change = { projectId: this.projectId, groups: touchedGroups, objects: touchedObjects, instances: touchedInstances, assets: [] };
+    this.notify(change);
+    return { warnings: [...new Set(warnings)], change };
+  }
+  purgeTrashedObject(trashId: string) {
+    this.assertOpen();
+    transaction(this.db, () => {
+      const row = this.db.prepare("SELECT * FROM trash_items WHERE id=? AND kind='object' AND status IN ('trashed','purge_failed')").get(trashId);
+      if (!row) throw new ProjectError('invalid', '回收站中找不到目标对象条目');
+      const objectId = String(row.target_id);
+      const obj = this.object(objectId);
+      if (obj.active) throw new ProjectError('invalid', '活动对象不能直接永久清理');
+      const now = Date.now();
+      const existing = this.db.prepare('SELECT object_id FROM object_meta WHERE object_id=?').get(objectId);
+      if (existing) {
+        this.db.prepare('UPDATE object_meta SET purged_at=?, updated_at=? WHERE object_id=?').run(now, now, objectId);
+      } else {
+        this.db.prepare('INSERT INTO object_meta(object_id,created_at,updated_at,source_kind,purged_at) VALUES(?,?,?,?,?)')
+          .run(objectId, now, now, this.deriveOrigin(objectId, obj.kind), now);
+      }
+      this.db.prepare("UPDATE trash_items SET status='purged', purged_at=? WHERE id=?").run(now, trashId);
+    });
   }
 }

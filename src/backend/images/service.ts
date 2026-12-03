@@ -56,6 +56,11 @@ export class ImageService {
     if (p.imageRescue.size || imageRecoveryPending(p.db, p.info.id) || p.db.prepare("SELECT 1 FROM image_operations WHERE status='pending' LIMIT 1").get()) return 'attention';
     return 'idle';
   }
+  isBusy(projectId: string) {
+    if (this.requests.get(projectId)?.size) return true;
+    for (const [p, map] of this.jobs) if (p.info.id === projectId && map.size > 0) return true;
+    return false;
+  }
   private guard(p: Project) {
     if (this.closing.has(p.info.id) || this.projects.context(p.info.id) !== p) throw new Error('项目正在关闭。');
     if (p.info.saveError) throw new ProjectError('storage', p.info.saveError);
@@ -483,7 +488,8 @@ export class ImageService {
           purpose: ref.purpose,
           intent: 'directed_edit'
         })),
-        memoryRef: op.plan.memory
+        memoryRef: op.plan.memory,
+        origin: 'ai'
       }
     ];
     try {

@@ -253,6 +253,73 @@ export async function freezeInputs(
 
   for (const ref of refs) {
     guard();
+    // Raw project file explicit reference (unplaced file asked directly to AI, without creating placements)
+    if (!ref.objectId || !ref.revisionId) {
+      if (!ref.fileId || ref.isFixedRevision) {
+        throw new ProjectError('invalid', '文件引用无效，请重新带入。');
+      }
+      if (ref.kind !== 'image' && ref.kind !== 'document') {
+        throw new ProjectError('invalid', '当前仅支持将图片、PDF 或 Markdown 文件直接带入问 AI。');
+      }
+      if (ref.kind === 'image' && !vision) {
+        throw new ModelError('vision-required', '该模型不支持图片，请选择视觉模型。');
+      }
+      const fileRow = p.db
+        .prepare(
+          'SELECT f.id, f.name, f.status FROM project_files f LEFT JOIN project_file_meta m ON m.file_id=f.id WHERE f.id=? AND m.trashed_at IS NULL AND m.purged_at IS NULL'
+        )
+        .get(ref.fileId);
+      if (!fileRow || String(fileRow.status) === 'missing') {
+        throw new ProjectError('invalid', '所选项目文件已缺失、移入回收站或已清理，无法带入问 AI。');
+      }
+      const projectId = p.info.id;
+      const source: Source = { kind: 'file', id: ref.fileId };
+      const frozen = (await assetRequest(assets, { type: 'freeze', projectId, source })).source!;
+      try {
+        guard();
+        if (inspect && frozen.kind !== 'asset') {
+          throw new ModelError('context', '检查需要项目内已有的固定资料资产。');
+        }
+        const persisted = await assetRequest(assets, { type: 'persist', projectId, source: frozen, reason: 'attachment' });
+        const asset = persisted.asset!;
+        const mime = persisted.metadata?.mime ?? asset.mime;
+        if (ref.kind === 'image' && !mime.startsWith('image/')) {
+          throw new ProjectError('invalid', '目标文件不是可读图片。');
+        }
+        if (ref.kind === 'document' && mime !== 'application/pdf' && mime !== 'text/markdown') {
+          throw new ProjectError('invalid', '当前仅支持将 PDF、Markdown 或图片文件直接带入问 AI。');
+        }
+        const input: FrozenInput = {
+          kind: ref.kind,
+          fixed: false,
+          title: ref.title || String(fileRow.name),
+          text: '',
+          assetId: asset.id,
+          fileId: ref.fileId,
+          ...(ref.purpose ? { purpose: ref.purpose } : {})
+        };
+        if (ref.kind === 'image') {
+          const metaRow = p.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(asset.id);
+          const meta = metaRow ? (JSON.parse(String(metaRow.metadata)) as { width?: number; height?: number }) : persisted.metadata;
+          if (meta?.width) input.originalWidth = meta.width;
+          if (meta?.height) input.originalHeight = meta.height;
+          pixels.push({
+            assetId: asset.id,
+            variant: explicitVariant,
+            page: 1,
+            maxSide: explicitMaxSide,
+            ...(meta?.width ? { originalWidth: meta.width } : {}),
+            ...(meta?.height ? { originalHeight: meta.height } : {}),
+            ...(ref.purpose ? { purpose: ref.purpose } : {})
+          });
+        }
+        inputs.push(input);
+      } finally {
+        if (frozen.kind === 'frozen') await assetRequest(assets, { type: 'release', projectId, source: frozen });
+      }
+      continue;
+    }
+
     const object = p.workspace.object(ref.objectId);
     const rev = p.workspace.revision(ref.revisionId);
     const instance = ref.instanceId ? p.workspace.instance(ref.instanceId) : undefined;
@@ -287,7 +354,7 @@ export async function freezeInputs(
       const assetId = rev.assets[0]?.assetId;
       const fileId = rev.files[0]?.fileId;
       const owned =
-        assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership !== 'user_file';
+        assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership === 'morpho_output';
       const source: Source | undefined =
         assetId && (owned || fixed)
           ? { kind: 'asset', id: assetId }
@@ -453,6 +520,18 @@ export function buildDynamicTail(params: {
 
   // Compare frozen inputs with current live workspace state so frozen snapshot and live facts coexist honestly.
   const frozenWithStatus = (input.inputs ?? []).map((item) => {
+    if (!item.objectId) {
+      if (!item.fileId) return { ...item, changedSinceFreeze: false };
+      const fileRow = p.db
+        .prepare('SELECT f.status, m.trashed_at AS trashedAt, m.purged_at AS purgedAt FROM project_files f LEFT JOIN project_file_meta m ON m.file_id=f.id WHERE f.id=?')
+        .get(item.fileId);
+      const unavailable = !fileRow || fileRow.trashedAt != null || fileRow.purgedAt != null || String(fileRow.status) !== 'available';
+      return {
+        ...item,
+        changedSinceFreeze: unavailable,
+        ...(unavailable ? { currentFileStatus: !fileRow ? 'missing' : fileRow.purgedAt != null ? 'purged' : fileRow.trashedAt != null ? 'trashed' : String(fileRow.status) } : {})
+      };
+    }
     try {
       const liveObj = p.workspace.object(item.objectId);
       const changedSinceFreeze =

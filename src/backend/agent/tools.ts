@@ -125,7 +125,7 @@ function resolveProjectMaterialSource(
     const assetId = rev.assets[0]?.assetId;
     const fileId = rev.files[0]?.fileId;
     const owned =
-      assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership !== 'user_file';
+      assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership === 'morpho_output';
     const isHistorical = rev.id !== obj.headRevisionId;
     if (assetId && (owned || isHistorical || !fileId)) {
       return {
@@ -137,6 +137,10 @@ function resolveProjectMaterialSource(
       };
     }
     if (fileId) {
+      const fileActive = p.db
+        .prepare('SELECT f.id FROM project_files f LEFT JOIN project_file_meta m ON m.file_id=f.id WHERE f.id=? AND m.trashed_at IS NULL AND m.purged_at IS NULL')
+        .get(fileId);
+      if (!fileActive) throw new ProjectError('invalid', '关联文件已在回收站或已永久清理，不可读取。');
       return {
         source: { kind: 'file', id: fileId },
         sourceKind: 'current-file',
@@ -158,8 +162,11 @@ function resolveProjectMaterialSource(
         assetId: target.assetId
       };
     }
-    const row = p.db.prepare('SELECT id FROM assets WHERE id=?').get(target.assetId);
+    const row = p.db
+      .prepare('SELECT a.id, s.purged_at AS purgedAt FROM assets a LEFT JOIN asset_state s ON s.asset_id=a.id WHERE a.id=?')
+      .get(target.assetId);
     if (!row) throw new ProjectError('invalid', '该项目内不存在此资产 ID。');
+    if (row.purgedAt != null) throw new ProjectError('invalid', '该历史资产已永久清理，不可读取。');
     return {
       source: { kind: 'asset', id: target.assetId },
       sourceKind: 'fixed-asset',
@@ -177,8 +184,10 @@ function resolveProjectMaterialSource(
       fileId: target.fileId
     };
   }
-  const fileRow = p.db.prepare('SELECT id FROM project_files WHERE id=?').get(target.fileId!);
-  if (!fileRow) throw new ProjectError('invalid', '该项目内不存在此文件 ID。');
+  const fileRow = p.db
+    .prepare('SELECT f.id FROM project_files f LEFT JOIN project_file_meta m ON m.file_id=f.id WHERE f.id=? AND m.trashed_at IS NULL AND m.purged_at IS NULL')
+    .get(target.fileId!);
+  if (!fileRow) throw new ProjectError('invalid', '该项目内不存在此活动文件 ID（可能已在回收站或已清理）。');
   return {
     source: { kind: 'file', id: target.fileId! },
     sourceKind: 'current-file',
@@ -196,14 +205,14 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
   const text = z.string().max(16000);
 
   for (const ref of host.inputs) {
-    if (ref.rowVersion) observed.set(ref.objectId, { revisionId: ref.revisionId, version: ref.rowVersion });
-    host.verifiedSources.set(ref.revisionId, { revisionId: ref.revisionId, assetId: ref.assetId });
+    if (ref.rowVersion && ref.objectId && ref.revisionId) observed.set(ref.objectId, { revisionId: ref.revisionId, version: ref.rowVersion });
+    if (ref.revisionId) host.verifiedSources.set(ref.revisionId, { revisionId: ref.revisionId, assetId: ref.assetId });
   }
 
   function sourceRefs(ids: string[] = []) {
     const sources = [...new Set(ids)].map((id) => {
       const explicit = host.inputs.find((input) => input.revisionId === id);
-      if (explicit) return { revisionId: explicit.revisionId, assetId: explicit.assetId };
+      if (explicit?.revisionId) return { revisionId: explicit.revisionId, assetId: explicit.assetId };
       const verified = host.verifiedSources.get(id);
       if (verified) return verified;
       throw new ProjectError('invalid', '来源必须经过本轮显式带入或实际读取验证。');
@@ -303,7 +312,9 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         }
         if (args.scope === 'all' || args.scope === 'files') {
           const all = p.db
-            .prepare('SELECT id,path,name,type,bytes,status,assetId FROM project_files ORDER BY path')
+            .prepare(
+              'SELECT f.id,f.path,f.name,f.type,f.bytes,f.status,f.assetId FROM project_files f LEFT JOIN project_file_meta m ON m.file_id=f.id WHERE m.trashed_at IS NULL AND m.purged_at IS NULL ORDER BY f.path'
+            )
             .all()
             .filter((row) => {
               if (!needle) return true;
@@ -707,7 +718,8 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
               revisionId,
               content: { version: 1, title: args.title, text: args.text },
               ...sourceRefs(args.sources),
-              ...(memoryRef ? { memoryRef } : {})
+              ...(memoryRef ? { memoryRef } : {}),
+              origin: 'ai'
             },
             {
               type: 'place',

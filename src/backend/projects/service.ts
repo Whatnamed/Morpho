@@ -26,10 +26,26 @@ function safeName(name: string) {
 export class ProjectService {
   private opened = new Map<string, OpenProject>();
   private listeners = new Set<(change: Change) => void>();
+  private closeListeners = new Set<(projectId: string) => void>();
   private tail: Promise<unknown> = Promise.resolve();
   private stopped = false;
   constructor(readonly dataDirectory = join(homedir(), '.morpho'), private trashDirectory?: (root: string) => Promise<void>) {}
   subscribe(listener: (change: Change) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
+  onClose(listener: (projectId: string) => void) { this.closeListeners.add(listener); return () => { this.closeListeners.delete(listener); }; }
+  knownProjectPaths(excludeId?: string): string[] {
+    const paths = new Set<string>();
+    for (const conn of this.opened.values()) {
+      if (conn.info.id !== excludeId) paths.add(conn.info.path);
+    }
+    try {
+      for (const item of this.catalog()) {
+        if (item.id === excludeId) continue;
+        paths.add(item.path);
+        try { paths.add(realpathSync(item.path)); } catch { /* Missing catalog directory still keeps its recorded path. */ }
+      }
+    } catch { /* Broken projects.json must not block scanning open projects. */ }
+    return [...paths];
+  }
   request(raw: ProjectRequest): Promise<ProjectResult> {
     const run = this.tail.then(async (): Promise<ProjectResult> => {
       let request: ProjectRequest | undefined;
@@ -387,6 +403,7 @@ export class ProjectService {
       }
     } catch (error) { console.error('关闭项目时未能更新列表展示信息：', error); }
     this.checkpoint(p);
+    for (const listener of this.closeListeners) { try { listener(id); } catch (error) { console.error(error); } }
     p.db.close(); p.workspace.close(); p.unsubscribe(); this.opened.delete(id);
   }
   private async sample(parent: string, automatic: boolean) {
@@ -536,9 +553,14 @@ export class ProjectService {
           JOIN image_slots s ON s.id=a.slotId JOIN image_operations o ON o.id=s.operationId WHERE r.revisionId=?`).get(provenance.id);
         const memoryRef = provenance.memoryRef ?? null;
         const mem=request.includeMemoryContent && memoryRef?.memoryRevisionId && p.db.prepare('SELECT content FROM memory_revisions WHERE id=?').get(memoryRef.memoryRevisionId);
-        const asset=rev.assets[0] && p.db.prepare('SELECT bytes FROM assets WHERE id=?').get(rev.assets[0].assetId);
+        const asset=rev.assets[0] && p.db.prepare('SELECT a.bytes,s.purged_at AS purgedAt FROM assets a LEFT JOIN asset_state s ON s.asset_id=a.id WHERE a.id=?').get(rev.assets[0].assetId);
+        const objMeta = p.db.prepare('SELECT purged_at AS purgedAt FROM object_meta WHERE object_id=?').get(object.id);
+        const trashedRow = !object.active && !objMeta?.purgedAt
+          ? p.db.prepare("SELECT id FROM trash_items WHERE kind='object' AND target_id=? AND status IN ('trashed','purge_failed') LIMIT 1").get(object.id)
+          : undefined;
+        const lifecycle = objMeta?.purgedAt ? 'purged' as const : trashedRow ? 'trashed' as const : 'active' as const;
         return {details:{fixed:request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:true,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),provenanceRevisionId:provenance.id,memoryRef,memoryContent:mem?String(mem.content):null,
-          bytes:asset?Number(asset.bytes):null,generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};
+          bytes:asset?Number(asset.bytes):null,lifecycle,assetPurged:Boolean(asset?.purgedAt),generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};
       }
       case 'canvas': { const p = this.get(request.projectId); return { project: { ...p.info }, canvas: p.workspace.canvas(), failedCommands: this.failedCommands(p) }; }
       case 'saveViewState': { const p = this.get(request.projectId); return { project: { ...p.info }, viewState: p.workspace.saveViewState(request.viewState) }; }
@@ -591,8 +613,9 @@ export class ProjectService {
   async shutdown() {
     await this.tail; this.stopped = true;
     const failures: unknown[] = [];
-    for (const id of this.opened.keys()) { try { await this.close(id); } catch (error) { failures.push(error); const p = this.opened.get(id)!; p.db.close(); p.workspace.close(); p.unsubscribe(); this.opened.delete(id); } }
+    for (const id of this.opened.keys()) { try { await this.close(id); } catch (error) { failures.push(error); for (const listener of this.closeListeners) { try { listener(id); } catch { /* ignore */ } } const p = this.opened.get(id)!; p.db.close(); p.workspace.close(); p.unsubscribe(); this.opened.delete(id); } }
     this.listeners.clear();
+    this.closeListeners.clear();
     if (failures.length) throw new Error(`Project shutdown failed: ${failures.map(String).join('; ')}`);
   }
 }

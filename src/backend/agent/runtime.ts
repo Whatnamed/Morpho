@@ -77,6 +77,12 @@ type Job = {
     readingObjectIds?: string[];
     readingLabel?: string;
   };
+  refs: {
+    objectIds: Set<string>;
+    revisionIds: Set<string>;
+    assetIds: Set<string>;
+    fileIds: Set<string>;
+  };
 };
 type Options = {
   images?:import('../images/service').ImageService;
@@ -210,10 +216,23 @@ export class AgentRuntime {
         this.jobs.delete(key);
         release();
       },
-      live: { runId: id, version: 0, text: '', reasoning: '', tool: '' }
+      live: { runId: id, version: 0, text: '', reasoning: '', tool: '' },
+      refs: { objectIds: new Set(), revisionIds: new Set(), assetIds: new Set(), fileIds: new Set() }
     };
     this.jobs.set(key, j);
     return j;
+  }
+  runningAgentRuns(projectId: string) {
+    return [...this.jobs.values()]
+      .filter((j) => j.project.info.id === projectId && j.status === 'running')
+      .map((j) => ({
+        runId: j.id,
+        sessionId: j.sessionId,
+        objectIds: j.refs.objectIds,
+        revisionIds: j.refs.revisionIds,
+        assetIds: j.refs.assetIds,
+        fileIds: j.refs.fileIds
+      }));
   }
   private unsaved(p: Project, id: string, data: unknown, retry?: () => void) {
     const pending = p.sessionRescue.get(id) ?? [];
@@ -500,6 +519,12 @@ export class AgentRuntime {
       pixels: frozen.pixels,
       ...(frozen.skills.length ? { skills: frozen.skills } : {})
     };
+    for (const item of frozen.inputs) {
+      if (item.objectId) j.refs.objectIds.add(item.objectId);
+      if (item.revisionId) j.refs.revisionIds.add(item.revisionId);
+      if (item.assetId) j.refs.assetIds.add(item.assetId);
+      if (item.fileId) j.refs.fileIds.add(item.fileId);
+    }
     const prompt = await materialize(this.assets, p.info.id, input);
     const maxImageBytes = this.options.maxStepImageBytes ?? MAX_STEP_IMAGE_BYTES;
     const promptImageBytes = imageBytesOf(prompt);

@@ -4,18 +4,22 @@ export const Id = z.uuid();
 const Version = z.number().int().positive();
 export const Content = z.strictObject({ version: z.literal(1), title: z.string().max(1000), text: z.string().max(1_000_000), url: z.url().optional() });
 export const ObjectKind = z.enum(['image', 'document', 'topic', 'link', 'deliverable']);
+export const ObjectOrigin = z.enum(['imported', 'ai', 'manual', 'unknown']);
+export type ObjectOrigin = z.infer<typeof ObjectOrigin>;
+export const PlacementStatus = z.enum(['placed', 'hidden_only', 'removed', 'never_placed']);
+export type PlacementStatus = z.infer<typeof PlacementStatus>;
 export const ExplicitAiRef = z.strictObject({
   key: z.string().max(200),
-  objectId: Id,
+  objectId: Id.optional(),
   instanceId: Id.optional(),
   kind: ObjectKind,
   title: z.string().max(1000),
-  revisionId: Id,
+  revisionId: Id.optional(),
   isFixedRevision: z.boolean(),
   assetId: Id.optional(),
   fileId: Id.optional(),
   purpose: z.string().trim().max(80).optional()
-});
+}).refine(ref => Boolean((ref.objectId && ref.revisionId) || ref.fileId), 'Explicit AI reference requires object/revision or fileId');
 export const MemoryProvenance = z.strictObject({
   memoryRevisionId: Id.nullable(),
   memoryVersion: z.number().int().nonnegative(),
@@ -105,6 +109,14 @@ export const WorkspaceContentSummary = z.strictObject({
   text: z.string(),
   url: z.url().optional(),
   placedCount: z.number().int().nonnegative(),
+  visiblePlacedCount: z.number().int().nonnegative().optional(),
+  hiddenPlacedCount: z.number().int().nonnegative().optional(),
+  placementStatus: PlacementStatus.optional(),
+  sourceKind: ObjectOrigin.optional(),
+  createdAt: z.number().nullable().optional(),
+  updatedAt: z.number().nullable().optional(),
+  orderSeq: z.number().int().optional(),
+  fileOutdated: z.boolean().optional(),
   primaryAsset: CanvasAssetSummary.nullable(),
   primaryFile: CanvasFileSummary.nullable()
 });
@@ -120,7 +132,7 @@ const Refs = {
 };
 export const MAX_BATCH_ACTIONS = 2048;
 export const WorkspaceAction = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
+  z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional(), origin: ObjectOrigin.optional() }),
   z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
   z.strictObject({ type: z.literal('editText'), objectId: Id, revisionId: Id, expectedRowVersion: Version, title: Content.shape.title, text: Content.shape.text.optional() }),
   z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, fixedSource:z.boolean().optional(), objectId: Id, revisionId: Id }),
@@ -174,7 +186,8 @@ export const ObjectDetails = z.strictObject({
   fixed:z.boolean(), revision:Revision, kind:ObjectKind, upstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
   downstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
   generation:z.strictObject({prompt:z.string(),ratio:z.string(),resolution:z.string(),model:z.string().optional(),authorizedAt:z.number().nullable()}).nullable(),
-  provenanceRevisionId: Id, memoryRef: MemoryProvenance.nullable(), memoryContent:z.string().nullable(), bytes:z.number().nullable()
+  provenanceRevisionId: Id, memoryRef: MemoryProvenance.nullable(), memoryContent:z.string().nullable(), bytes:z.number().nullable(),
+  lifecycle: z.enum(['active', 'trashed', 'purged']).optional(), assetPurged: z.boolean().optional()
 });
 export type ObjectDetails=z.infer<typeof ObjectDetails>;
 export const ProjectRequest = z.discriminatedUnion('type', [

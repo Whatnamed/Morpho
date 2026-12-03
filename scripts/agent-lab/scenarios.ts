@@ -174,7 +174,7 @@ export async function runScenario(f: LabFixture, options: LabOptions, checks: st
       let steps = 0;
       f.setStream(context => {
         if (!steps++) return [
-          call('propose_image', { prompt: '合成外壳参考方案', refs: [{ objectId: ref.objectId, revisionId: ref.revisionId, purpose: '主体' }], count, review: !retry }),
+          call('propose_image', { prompt: '合成外壳参考方案', refs: [{ objectId: ref.objectId!, revisionId: ref.revisionId!, purpose: '主体' }], count, review: !retry }),
           call('create_topic', topic)
         ];
         requireCheck(!JSON.stringify(context.messages[0]).includes('propose_image'), '评阅续接不应再次暴露生图提案。');

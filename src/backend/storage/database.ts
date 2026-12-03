@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 8;
+export const schemaVersion = 9;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -189,6 +189,43 @@ export const projectMigrations: Migration[] = [
       OR EXISTS(SELECT 1 FROM instances i WHERE i.object_id=o.id AND i.removed=0 AND i.hidden=0));
     ${['INSERT','UPDATE'].map(event => `CREATE TRIGGER group_${event} AFTER ${event} ON canvas_groups BEGIN
       UPDATE project_presentation SET updatedAt=max(coalesce(updatedAt,0),${activityTime}),canvasRevision=canvasRevision+1; END;`).join('')}
+  ` },
+  { version: 9, irreversible: false, sql: `
+    CREATE TABLE asset_state (
+      asset_id TEXT PRIMARY KEY REFERENCES assets(id),
+      current_path TEXT,
+      purged_at INTEGER
+    ) STRICT;
+    CREATE TABLE project_file_meta (
+      file_id TEXT PRIMARY KEY REFERENCES project_files(id),
+      ctime REAL,
+      adopted_asset_id TEXT REFERENCES assets(id),
+      trashed_at INTEGER,
+      purged_at INTEGER
+    ) STRICT;
+    CREATE TABLE trash_items (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK(kind IN ('object', 'file')),
+      target_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      item_type TEXT NOT NULL,
+      original_path TEXT,
+      trash_path TEXT UNIQUE,
+      asset_id TEXT REFERENCES assets(id),
+      restore_state TEXT NOT NULL CHECK(json_valid(restore_state)),
+      deleted_at INTEGER NOT NULL,
+      purged_at INTEGER,
+      status TEXT NOT NULL DEFAULT 'trashed' CHECK(status IN ('trashed', 'restored', 'purged', 'purge_failed'))
+    ) STRICT;
+    CREATE INDEX trash_active_idx ON trash_items(status, kind, deleted_at DESC);
+    CREATE INDEX trash_target_idx ON trash_items(kind, target_id, status);
+    CREATE TABLE object_meta (
+      object_id TEXT PRIMARY KEY REFERENCES objects(id),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      source_kind TEXT NOT NULL DEFAULT 'unknown' CHECK(source_kind IN ('imported', 'ai', 'manual', 'unknown')),
+      purged_at INTEGER
+    ) STRICT;
   ` }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
