@@ -240,6 +240,7 @@ export class AssetService {
         if (st.watcher === watcher) st.watcher = undefined;
         this.emit({ projectId, kind: 'watch-status', watching: false, watchError: st.watchError });
       });
+      watcher.unref();
       st.watcher = watcher;
       st.watching = true;
       st.watchError = undefined;

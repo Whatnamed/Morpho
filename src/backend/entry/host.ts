@@ -110,11 +110,16 @@ async function closeProject(id: string, discard?: NonNullable<CommandDiscards[0]
   await checkImages([p]);
   try {
     await pauseImages([p]);
+    assets.stopWatch(id);
     const result = await agent.close(id, discard);
-    if (!result.ok) images.resume(p);
+    if (!result.ok) {
+      images.resume(p);
+      assets.startWatch(id);
+    }
     return result;
   } catch (error) {
     images.resume(p);
+    assets.startWatch(id);
     throw error;
   }
 }

@@ -170,24 +170,25 @@ test('PM-12 resources panel, real file tree, batch placement, adopt/relink, hidd
     await page.keyboard.press('Delete');
     await expect(bench.getByTestId('canvas-node')).toHaveCount(4);
 
-    // 5. Hidden tab: hide 2 images via canvas, filter in Hidden tab, batch restore in place!
+    // 5. Hidden tab: hide the 3 selected images via Ctrl+H, filter in Hidden tab, batch restore 2 + single restore 1!
     await resources.getByRole('button', { name: '收起', exact: true }).click();
     const imgNodes = bench.locator('[data-testid="canvas-node"][data-node-kind="image"]');
-    await imgNodes.nth(0).click();
+    await bench.getByTestId('canvas-host').focus();
     await page.keyboard.press('Control+h');
-    await expect(imgNodes).toHaveCount(2);
-    await imgNodes.nth(0).click();
-    await page.keyboard.press('Control+h');
-    await expect(bench.getByTestId('canvas-node')).toHaveCount(2);
+    await expect(imgNodes).toHaveCount(0);
+    await expect(bench.getByTestId('canvas-node')).toHaveCount(1);
 
     await bench.getByRole('button', { name: /^资源/ }).click();
     await resources.getByRole('tab', { name: /^隐藏/ }).click();
     await resources.getByLabel('隐藏类型筛选').selectOption('image');
     const hiddenItems = resources.getByTestId('hidden-nodes-list').locator('li');
-    await expect(hiddenItems).toHaveCount(2);
+    await expect(hiddenItems).toHaveCount(3);
     await hiddenItems.nth(0).locator('input[type="checkbox"]').check();
     await hiddenItems.nth(1).locator('input[type="checkbox"]').check();
     await resources.getByRole('button', { name: '批量原位恢复', exact: true }).click();
+    await expect(bench.getByTestId('canvas-node')).toHaveCount(3);
+    await expect(hiddenItems).toHaveCount(1);
+    await hiddenItems.nth(0).getByRole('button', { name: '原位恢复', exact: true }).click();
     await expect(bench.getByTestId('canvas-node')).toHaveCount(4);
 
     // 6. External file change -> '采用新版' UI flow, and Missing file -> '重新关联' UI flow!
