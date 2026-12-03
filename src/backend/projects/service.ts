@@ -543,7 +543,9 @@ export class ProjectService {
         const memoryRef = provenance.memoryRef ?? null;
         const mem=request.includeMemoryContent && memoryRef?.memoryRevisionId && p.db.prepare('SELECT content FROM memory_revisions WHERE id=?').get(memoryRef.memoryRevisionId);
         const asset=rev.assets[0] && p.db.prepare('SELECT bytes FROM assets WHERE id=?').get(rev.assets[0].assetId);
-        return {details:{fixed:request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:true,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),provenanceRevisionId:provenance.id,memoryRef,memoryContent:mem?String(mem.content):null,
+        const fixed=request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:true;
+        const mediaSource=p.workspace.revisionMediaSource(rev,fixed);
+        return {details:{fixed,mediaSource,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),provenanceRevisionId:provenance.id,memoryRef,memoryContent:mem?String(mem.content):null,
           bytes:asset?Number(asset.bytes):null,generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};
       }
       case 'canvas': { const p = this.get(request.projectId); return { project: { ...p.info }, canvas: p.workspace.canvas(), failedCommands: this.failedCommands(p) }; }

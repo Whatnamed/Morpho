@@ -211,7 +211,7 @@ export function ObjectDetails({
                   {(n.primaryAsset || n.primaryFile) && (
                     <>
                       <button onClick={() => host('folder')}>打开所在目录</button>
-                      {n.kind !== 'deliverable' && <button onClick={() => host('open')}>打开原文件</button>}
+                      {n.kind !== 'deliverable' && <button onClick={() => host('open')}>{n.primaryAsset?.ownership==='snapshot'||n.fixedRevisionId?'打开所用版本':'打开原文件'}</button>}
                     </>
                   )}
                 </>

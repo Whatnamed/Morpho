@@ -31,6 +31,7 @@ import {
   imageInitialSize,
   layoutPlacementGeometries,
   nextOrder,
+  projectedMaterial,
   type ExplicitAiRef
 } from './canvas/placement';
 import { materialKind, ResourcesPanel } from './resources';
@@ -371,9 +372,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       for (const item of selected) {
         if ('objectId' in item) { addContent(item); continue; }
         if (item.status==='missing') { errors.push(item.path+'：文件缺失'); continue; }
-        const existing=projectionRef.current?.contents.find(c=>c.primaryFile?.id===item.id || (item.assetId && c.primaryAsset?.id===item.assetId));
-        if (existing) { addContent(existing); continue; }
         if (deliveryMime(item.name)==='text/html') {
+          const existing=projectionRef.current?.contents.find(c=>c.kind==='deliverable'&&(c.primaryFile?.id===item.id || (item.assetId && c.primaryAsset?.id===item.assetId)));
+          if (existing) { addContent(existing); continue; }
           if (selected.length===1 && !folder) { setAttachments([]);setDelivery({entry:item,anchor:point});return; }
           errors.push(item.path+'：请单独选择 HTML 入口及附件');
           continue;
@@ -382,11 +383,19 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         if (!kind) { errors.push(item.path+'：不支持放上画布'); continue; }
         const result=await window.morpho.asset({type:'read',projectId:project.id,source:{kind:'file',id:item.id},start:1,count:1});
         if (!result.ok) { errors.push(item.path+'：'+result.error); continue; }
+        const currentAsset=result.value.asset;
+        const existing=projectionRef.current?.contents.find(content=>{
+          if (content.kind!==kind) return false;
+          const source=projectedMaterial(content);
+          return source?.kind==='file' && source.id===item.id && (!content.primaryAsset || content.primaryAsset.id===currentAsset?.id) ||
+            source?.kind==='asset' && currentAsset?.ownership==='morpho_output' && source.id===currentAsset.id;
+        });
+        if (existing) { addContent(existing); continue; }
         const meta=result.value.metadata;
         const size=kind==='image'?imageInitialSize(meta?.width,meta?.height):DEFAULT_DOC_SIZE;
         const id=crypto.randomUUID();
         drafts.push({id,size,actions:[{type:'create',objectId:id,revisionId:crypto.randomUUID(),kind,
-          content:{version:1,title:item.name,text:''},assets:item.assetId&&item.status==='available'?[{assetId:item.assetId,role:'original'}]:[],
+          content:{version:1,title:item.name,text:''},assets:currentAsset?[{assetId:currentAsset.id,role:'original'}]:[],
           files:[{fileId:item.id,role:'source'}],inputs:[]}]});
       }
       if (!drafts.length) { if(errors.length) onMessage(errors.join('；')); return; }
@@ -572,18 +581,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   };
 
   const handleOpenDocument = useCallback((node: CanvasNodeProjection) => {
-    if(!node.primaryFile&&!node.primaryAsset){onMessage('该文档对象缺少可读取的文件或资产引用');return;}
+    const source=projectedMaterial(node);
+    if(!source){onMessage('该文档对象缺少可读取的文件或资产引用');return;}
     viewportBridgeRef.current?.remember();
     updateUi(prev => ({ ...prev, resourcesOpen: true, resourcesTouched: true }));
-    if (node.primaryAsset && (node.fixedRevisionId !== null || node.primaryAsset.ownership!=='user_file')) {
-      setReaderSource({ kind: 'asset', id: node.primaryAsset.id });
-    } else if (node.primaryFile) {
-      setReaderSource({ kind: 'file', id: node.primaryFile.id });
-    } else if (node.primaryAsset) {
-      setReaderSource({ kind: 'asset', id: node.primaryAsset.id });
-    } else {
-      onMessage('该文档对象缺少可读取的文件或资产引用');
-    }
+    setReaderSource(source);
   }, [onMessage, updateUi]);
 
   const handleOpenExternal = useCallback((url: string) => {
@@ -685,6 +687,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           directories={directories}
           imports={imports}
           contents={projection?.contents ?? []}
+          mediaNonce={mediaNonce}
           busy={busy || fileBusy}
           error={fileError}
           notice={fileNotice}

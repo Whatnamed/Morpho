@@ -10,7 +10,7 @@ import { ProjectService } from '../projects/service';
 import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath, pathKey, resourcePath, resourceName } from '../storage/project-paths';
 import { transaction } from '../storage/database';
 import { Asset, type WorkspaceAction } from '../../shared/projects';
-import { AssetRequest, AssetResult, ProjectFile, type Source, type AssetValue, Metadata } from '../../shared/assets';
+import { AssetRequest, AssetResult, ProjectFile, type Source, type AssetValue, type FileVersion, Metadata } from '../../shared/assets';
 import { ResourceFiles, resourceFile } from './resource-files';
 
 sharp.cache({files:0});
@@ -142,7 +142,7 @@ export class AssetService {
       const request=AssetRequest.parse(raw), context=this.projects.context(request.projectId), state=this.state(context);
       if (state.closing) throw new Error('项目正在关闭。');
       let value: AssetValue;
-      if (request.type==='read' || request.type==='resolve' || request.type==='freeze' || request.type==='resourceShell') {
+      if (request.type==='read' || request.type==='resolve' || request.type==='freeze' || request.type==='resourceShell' || request.type==='fileVersion') {
         const read=state.tail.then(()=>this.dispatch(request));
         state.reads.add(read);
         try { value=await read; } finally { state.reads.delete(read); }
@@ -285,7 +285,9 @@ export class AssetService {
       };
       if (!row.path) return fallback();
       const asset=Asset.parse(row);
-      const path=asset.path.startsWith('.morpho/') ? materialPath(root,asset.path,true) : resourcePath(root,asset.path,this.projects.nestedProjectRoots(root));
+      let path:string;
+      try { path=asset.path.startsWith('.morpho/') ? materialPath(root,asset.path,true) : resourcePath(root,asset.path,this.projects.nestedProjectRoots(root)); }
+      catch { return fallback(); }
       const info=await statIfPresent(path);
       if (!info?.isFile()) return fallback();
       const key = `${projectId}:${asset.id}`;
@@ -404,6 +406,7 @@ export class AssetService {
     if (r.type === 'scan') return {files:await this.scan(r.projectId),directories:this.state(p).directories};
     if (r.type === 'listFiles') return this.scanResult(p,this.state(p).directories);
     if (r.type === 'listTrash') return {trash:this.resources.list(p),notice:this.resources.moveIssues(p)};
+    if (r.type === 'fileVersion') return {fileVersion:await this.fileVersion(p,resourceFile(p,r.fileId))};
     if (r.type === 'import') return this.publish(r.projectId, r.path, basename(r.path), 'sources');
     if (r.type === 'chooseRelink') throw new Error('需要由应用选择文件。');
     if (r.type === 'resourceShell') return {path:r.action==='directory' && r.target.kind==='folder' && !r.target.path
@@ -439,7 +442,7 @@ export class AssetService {
         const to=r.type==='relink'?resourceFile(p,r.targetId):(await this.publishFile(p,r.path,basename(r.path),'sources')).file!;
         value={notice:await this.resources.relink(p,from,to)};
       }
-      p.workspace.resourcesChanged(r.type==='rename'||r.type==='restoreTrash'||r.type==='relink'||r.type==='relinkExternal'||
+      p.workspace.resourcesChanged(r.type==='adopt'||r.type==='rename'||r.type==='restoreTrash'||r.type==='relink'||r.type==='relinkExternal'||
         ((r.type==='move'||r.type==='trashFiles')&&!!value.outcomes?.some(item=>!item.error)));
       return {...value,trash:this.resources.list(p)};
     },true);
@@ -463,16 +466,17 @@ export class AssetService {
     const stored = s.asset ? p.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(s.asset.id) : undefined;
     const meta = stored ? Metadata.parse(JSON.parse(String(stored.metadata))) : await metadata(s.path, s.name);
     if (r.type === 'read') {
-      if (meta.mime.startsWith('image/')) return { metadata: meta, source: r.source };
+      const asset=s.asset;
+      if (meta.mime.startsWith('image/')) return { metadata: meta, source: r.source, asset };
       if (meta.mime === 'text/markdown') {
         const paragraphs = (await readFile(s.path, 'utf8')).split(/\r?\n\s*\r?\n/), end = Math.min(paragraphs.length, r.start + r.count - 1);
         if (r.start > paragraphs.length) throw new Error('Paragraph out of range');
         let budget = 64000, truncated = end < paragraphs.length;
         const parts = paragraphs.slice(r.start - 1,end).map((text,i) => { const result = text.slice(0,Math.max(0,budget)); budget -= result.length; truncated ||= result.length !== text.length; return { position: r.start+i, text: result }; });
-        return { metadata: meta, total: paragraphs.length, start: r.start, end, truncated, parts };
+        return { metadata: meta, asset, total: paragraphs.length, start: r.start, end, truncated, parts };
       }
       if(meta.mime!=='application/pdf') throw new Error('该格式请使用交付物预览');
-      return {metadata:meta,...await readPdf(s.path,r.start,r.count)};
+      return {metadata:meta,asset,...await readPdf(s.path,r.start,r.count)};
     }
     const before = await stat(s.path);
     const version = s.asset?.sha256 ?? createHash('sha256').update(`${s.path}:${before.size}:${before.mtimeMs}:${before.ctimeMs}`).digest('hex');
@@ -495,48 +499,110 @@ export class AssetService {
     return {path:cachePath(root, cacheName),metadata:meta};
     } finally { await unlink(temporary).catch(()=>{}); }
   }
-  private async adopt(p: Project,r: Extract<AssetRequest,{type:'adopt'}>): Promise<AssetValue> {
-    const f=resourceFile(p,r.fileId);
-    if (f.status!=='changed') throw new Error('当前文件没有待采用的新版，请先刷新。');
-    const target=this.resources.target(p,{kind:'file',id:f.id});
-    const object=r.objectId?p.workspace.object(r.objectId):undefined;
-    const head=object?p.workspace.revision(object.headRevisionId):undefined;
-    const linked=(id:string)=>{try{return resourceFile(p,id).id===f.id;}catch{return false;}};
-    const legacyBinding=!!f.assetId && !!head?.assets.find(ref=>ref.assetId===f.assetId) &&
-      p.db.prepare("SELECT 1 FROM assets WHERE id=? AND ownership='user_file'").get(f.assetId);
-    const binding=head?.files.find(ref=>linked(ref.fileId)) ?? (legacyBinding?{fileId:f.id,role:'source'}:undefined);
-    if (!object || !head) {
-      const bound=p.db.prepare('SELECT rf.file_id FROM revision_files rf JOIN objects o ON o.active=1 AND o.head_revision_id=rf.revision_id').all();
-      const legacy=f.assetId && p.db.prepare(`SELECT 1 FROM objects o JOIN revision_assets r ON r.revision_id=o.head_revision_id
-        JOIN assets a ON a.id=r.asset_id WHERE o.active=1 AND r.asset_id=? AND a.ownership='user_file'`).get(f.assetId);
-      if (legacy || bound.some(row=>linked(String(row.file_id)))) throw new Error('请选择一个要采用新版的内容对象。');
-      let assetId:string|null=null;
-      if (f.assetId) {
-        const proof=await this.source(p.info.id,{kind:'asset',id:f.assetId}).catch(()=>null);
-        if (proof?.path===target.disk) assetId=f.assetId;
-      }
-      const current=await statIfPresent(target.disk);
-      if (!current || current.ino!==target.info.ino || current.mtimeMs!==target.info.mtimeMs || current.ctimeMs!==target.info.ctimeMs)
-        throw new Error('文件在确认期间发生变化，请刷新。');
-      transaction(p.db,()=>{
-        p.db.prepare("UPDATE project_files SET bytes=?,mtime=?,status='available',assetId=? WHERE id=?").run(target.info.size,target.info.mtimeMs,assetId,f.id);
-        p.db.prepare('INSERT OR REPLACE INTO file_observations VALUES (?,?,0)').run(f.id,target.info.ctimeMs);
-      });
-      return {notice:'已确认文件的当前版本。'};
+  private fileBindings(p: Project,f: ProjectFile) {
+    const linked=(id:string)=>id===f.id || p.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(id)?.target_id===f.id;
+    const rows=p.db.prepare(`
+      SELECT o.id FROM objects o WHERE o.active=1 AND o.kind IN ('image','document') AND (
+        EXISTS(SELECT 1 FROM revision_files rf WHERE rf.revision_id=o.head_revision_id AND
+          coalesce((SELECT target_id FROM file_aliases WHERE file_id=rf.file_id),rf.file_id)=?)
+        OR EXISTS(SELECT 1 FROM revision_assets ra JOIN assets a ON a.id=ra.asset_id
+          WHERE ra.revision_id=o.head_revision_id AND a.id=? AND a.ownership='user_file')
+      ) ORDER BY o.rowid
+    `).all(f.id,f.assetId);
+    return rows.flatMap(row=>{
+      const object=p.workspace.object(String(row.id)), head=p.workspace.revision(object.headRevisionId);
+      const binding=head.files.find(ref=>linked(ref.fileId)) ?? (!head.files.length?{fileId:f.id,role:'source'}:null);
+      return binding?[{object,head,binding,old:head.assets.find(a=>a.role===binding.role)??head.assets[0]}]:[];
+    });
+  }
+  private async assertCurrent(disk:string, before:NonNullable<Awaited<ReturnType<typeof statIfPresent>>>) {
+    const now=await statIfPresent(disk);
+    if (!now?.isFile() || now.dev!==before.dev || now.ino!==before.ino || now.size!==before.size ||
+      now.mtimeMs!==before.mtimeMs || now.ctimeMs!==before.ctimeMs) throw new Error('原文件在检查期间发生变化，请刷新后重试。');
+  }
+  private async historyAsset(p:Project,revisionId:string,objectId:string,digest?:string) {
+    const candidates=p.db.prepare(`
+      WITH RECURSIVE history(id) AS (
+        VALUES (?) UNION
+        SELECT r.id FROM history h JOIN revision_inputs i ON i.revision_id=h.id
+        JOIN revisions r ON r.id=i.input_id WHERE r.object_id=? AND i.intent='derived_from'
+      )
+      SELECT a.id,a.sha256 FROM history h JOIN revisions r ON r.id=h.id
+      JOIN revision_assets ra ON ra.revision_id=r.id JOIN assets a ON a.id=ra.asset_id
+      WHERE a.mime IN ('text/markdown','application/pdf') OR a.mime LIKE 'image/%' ORDER BY r.rowid DESC,ra.rowid
+    `).all(revisionId,objectId);
+    for (const candidate of candidates) {
+      const id=String(candidate.id);
+      if (candidate.sha256!==digest && await this.source(p.info.id,{kind:'asset',id}).catch(()=>null)) return id;
     }
-    if (!object.active || object.rowVersion!==r.expectedRowVersion || !binding || object.kind==='deliverable') throw new Error('内容已变化或与文件不匹配，请刷新后重试。');
-    const digest=await hashFile(target.disk);
-    const current=await statIfPresent(target.disk);
-    if (!current || current.ino!==target.info.ino || current.mtimeMs!==target.info.mtimeMs || current.ctimeMs!==target.info.ctimeMs) throw new Error('文件在采用期间发生变化，请刷新。');
-    const frozen=await this.publishFile(p,target.disk,f.name,'.morpho/snapshots',digest);
-    const mime=frozen.metadata.mime;
-    if (object.kind==='image' ? !mime.startsWith('image/') : !['application/pdf','text/markdown'].includes(mime)) throw new Error('新文件实际格式与内容类型不一致。');
-    const role=binding.role, old=head.assets.find(a=>a.role===role)??head.assets[0];
-    if (old?.assetId===frozen.asset.id) return {notice:'此内容已采用这一版。'};
-    p.workspace.execute({type:'batch',actions:[{type:'edit',objectId:object.id,revisionId:randomUUID(),expectedRowVersion:object.rowVersion,
-      content:head.content,assets:[{assetId:frozen.asset.id,role},...head.assets.filter(a=>a!==old&&a.role!==role)],
-      files:head.files.some(ref=>linked(ref.fileId))?head.files:[binding,...head.files],
-      inputs:[{revisionId:head.id,purpose:'source',intent:'derived_from'}]}]});
-    return {notice:'已为指定内容保存新版修订。'};
+    return null;
+  }
+  private async fileVersion(p:Project,f:ProjectFile):Promise<FileVersion> {
+    const disk=resourcePath(p.info.path,f.path,this.projects.nestedProjectRoots(p.info.path)), info=await statIfPresent(disk);
+    const status=info?.isFile()?this.fileStatus(p,f,info):'missing';
+    const current=info?.isFile()?{
+      sha256:await hashFile(disk), bytes:info.size, mtime:info.mtimeMs,
+      mime:(await metadata(disk,f.name).catch(()=>null))?.mime??null
+    }:null;
+    const bindings:FileVersion['bindings']=[];
+    for (const {object,head,old} of this.fileBindings(p,f)) {
+      const registered=old&&p.db.prepare('SELECT ownership,sha256 FROM assets WHERE id=?').get(old.assetId);
+      const pinned=registered && registered.ownership!=='user_file';
+      const fixed=pinned && old && await this.source(p.info.id,{kind:'asset',id:old.assetId}).catch(()=>null);
+      const state=!pinned?'live':!fixed?'unavailable':registered.sha256===current?.sha256?'current':'previous';
+      const matchesKind=object.kind==='image'?current?.mime?.startsWith('image/'):(current?.mime==='application/pdf'||current?.mime==='text/markdown');
+      const canAdopt=!!matchesKind && state!=='current' && (state!=='live'||status==='changed'||!!registered && registered.sha256!==current?.sha256);
+      bindings.push({objectId:object.id,rowVersion:object.rowVersion,title:head.content.title,state,canAdopt,
+        historyAssetId:await this.historyAsset(p,head.id,object.id,current?.sha256)});
+    }
+    if (info?.isFile()) await this.assertCurrent(disk,info);
+    return {current,status,bindings};
+  }
+  private fileStatus(p:Project,f:ProjectFile,info:NonNullable<Awaited<ReturnType<typeof statIfPresent>>>) {
+    const observation=p.db.prepare('SELECT ctime,needs_adoption FROM file_observations WHERE file_id=?').get(f.id);
+    return f.status==='changed'||observation?.needs_adoption===1||info.size!==f.bytes||
+      info.mtimeMs!==f.mtime||(observation&&observation.ctime!==info.ctimeMs)?'changed':'available';
+  }
+  private async adopt(p: Project,r: Extract<AssetRequest,{type:'adopt'}>): Promise<AssetValue> {
+    const f=resourceFile(p,r.fileId), target=this.resources.target(p,{kind:'file',id:f.id});
+    const bindings=this.fileBindings(p,f), selected=bindings.find(item=>item.object.id===r.objectId);
+    if (r.objectId && (!selected || selected.object.rowVersion!==r.expectedRowVersion))
+      throw new Error('内容已变化或与文件不匹配，请刷新后重试。');
+    if (await hashFile(target.disk)!==r.sha256) throw new Error('原文件已再次变化，请重新查看当前版本。');
+    const verified=new Set<string>();
+    for (const {old} of bindings) {
+      if (!old || verified.has(old.assetId)) continue;
+      const asset=p.db.prepare("SELECT 1 FROM assets WHERE id=? AND ownership<>'user_file' AND sha256=?").get(old.assetId,r.sha256);
+      if (asset && await this.source(p.info.id,{kind:'asset',id:old.assetId}).catch(()=>null)) verified.add(old.assetId);
+    }
+    if (selected && !(selected.old && verified.has(selected.old.assetId))) {
+      const {object,head,binding,old}=selected, role=binding.role;
+      const frozen=await this.publishFile(p,target.disk,f.name,'.morpho/snapshots',r.sha256);
+      const mime=frozen.metadata.mime;
+      if (object.kind==='image' ? !mime.startsWith('image/') : !['application/pdf','text/markdown'].includes(mime))
+        throw new Error('新文件实际格式与内容类型不一致。');
+      await this.assertCurrent(target.disk,target.info);
+      p.workspace.execute({type:'batch',actions:[{type:'edit',objectId:object.id,revisionId:randomUUID(),expectedRowVersion:object.rowVersion,
+        content:head.content,assets:[{assetId:frozen.asset.id,role},...head.assets.filter(a=>a!==old&&a.role!==role)],
+        files:head.files.length?head.files:[binding],
+        inputs:[{revisionId:head.id,purpose:'source',intent:'derived_from'}]}]});
+      verified.add(frozen.asset.id);
+    } else {
+      await this.assertCurrent(target.disk,target.info);
+      if (selected && p.workspace.object(selected.object.id).rowVersion!==r.expectedRowVersion) throw new Error('内容已变化，请刷新后重试。');
+    }
+    const changed=this.fileStatus(p,f,target.info)==='changed';
+    const remaining=this.fileBindings(p,f).filter(({old})=>{
+      if (old && verified.has(old.assetId)) return false;
+      const asset=old&&p.db.prepare('SELECT ownership,sha256 FROM assets WHERE id=?').get(old.assetId);
+      return changed || !!asset && (asset.ownership!=='user_file' || asset.sha256!==r.sha256);
+    }).length;
+    if (!selected && remaining) throw new Error('请选择一个要采用新版的内容对象。');
+    if (remaining) return {notice:'已保存指定内容的版本。还有 '+remaining+' 个绑定内容待采用。'};
+    transaction(p.db,()=>{
+      p.db.prepare("UPDATE project_files SET bytes=?,mtime=?,status='available' WHERE id=?").run(target.info.size,target.info.mtimeMs,f.id);
+      p.db.prepare('INSERT OR REPLACE INTO file_observations VALUES (?,?,0)').run(f.id,target.info.ctimeMs);
+    });
+    return {notice:bindings.length?'全部绑定内容已采用当前版本。':'已确认文件的当前版本。'};
   }
 }

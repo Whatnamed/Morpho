@@ -123,26 +123,24 @@ function resolveProjectMaterialSource(
     if (!obj.active && (!target.revisionId || !p.db.prepare("SELECT 1 FROM resource_trash WHERE id=? AND kind='object'").get(obj.id))) throw new ProjectError('invalid', '目标对象不可用。');
     const rev = p.workspace.revision(target.revisionId ?? obj.headRevisionId);
     if (rev.objectId !== obj.id) throw new ProjectError('invalid', '修订不属于目标对象。');
-    const assetId = rev.assets[0]?.assetId;
-    const fileId = rev.files[0]?.fileId;
-    const owned=assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership!=='user_file';
     const isHistorical = !obj.active || rev.id !== obj.headRevisionId;
-    if (assetId && (isHistorical || owned || !fileId)) {
+    const source = p.workspace.revisionMediaSource(rev,isHistorical);
+    if (source?.kind==='asset') {
       return {
-        source: { kind: 'asset', id: assetId },
+        source,
         sourceKind: 'fixed-asset',
         objectId: obj.id,
         revisionId: rev.id,
-        assetId
+        assetId:source.id
       };
     }
-    if (fileId && !isHistorical) {
+    if (source?.kind==='file') {
       return {
-        source: { kind: 'file', id: fileId },
+        source,
         sourceKind: 'current-file',
         objectId: obj.id,
         revisionId: rev.id,
-        fileId
+        fileId:source.id
       };
     }
     throw new ProjectError('invalid', '该对象修订没有可读取的文件或资产。');

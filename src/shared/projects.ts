@@ -182,6 +182,7 @@ export const SelectionIdentity = z.strictObject({projectId:Id,objectId:Id,revisi
 export type SelectionIdentity = z.infer<typeof SelectionIdentity>;
 export const ObjectDetails = z.strictObject({
   fixed:z.boolean(), revision:Revision, kind:ObjectKind, upstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
+  mediaSource:z.strictObject({kind:z.enum(['file','asset']),id:Id}).nullable(),
   downstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
   generation:z.strictObject({prompt:z.string(),ratio:z.string(),resolution:z.string(),model:z.string().optional(),authorizedAt:z.number().nullable()}).nullable(),
   provenanceRevisionId: Id, memoryRef: MemoryProvenance.nullable(), memoryContent:z.string().nullable(), bytes:z.number().nullable()

@@ -1,4 +1,5 @@
 import type { CanvasNodeProjection, Geometry } from '../../../shared/projects';
+import { materialSource, type Source } from '../../../shared/assets';
 
 export const DEFAULT_TOPIC_SIZE = { width: 260, height: 150 } as const;
 export const DEFAULT_DOC_SIZE = { width: 240, height: 180 } as const;
@@ -111,30 +112,27 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
 }
 
-export function resolveNodeMediaUrl(
+export function projectedMaterial(node:Pick<CanvasNodeProjection,'primaryAsset'|'primaryFile'> & {fixedRevisionId?:string|null}) {
+  return materialSource(node.primaryAsset,node.primaryFile?.id,!!node.fixedRevisionId);
+}
+
+export function materialUrl(
   projectId: string,
-  node: CanvasNodeProjection,
+  source: Source | null,
   variant: 'thumb' | 'original' | 'page',
   page = 1
 ): string | null {
-  const pageSuffix = variant === 'page' ? `/${page}` : '';
-  // Fixed historical placements must only resolve from immutable assets, never mutable ordinary files.
-  if (node.fixedRevisionId !== null) {
-    return node.primaryAsset ? `morpho-asset://${variant}/${projectId}/${node.primaryAsset.id}${pageSuffix}` : null;
-  }
-  if (node.primaryAsset && node.primaryAsset.ownership !== 'user_file') {
-    return `morpho-asset://${variant}/${projectId}/${node.primaryAsset.id}${pageSuffix}`;
-  }
-  if (node.primaryFile) {
-    return `morpho-asset://file-${variant}/${projectId}/${node.primaryFile.id}${pageSuffix}`;
-  }
-  if (node.primaryAsset) {
-    return `morpho-asset://${variant}/${projectId}/${node.primaryAsset.id}${pageSuffix}`;
-  }
-  return null;
+  if (!source) return null;
+  const host=source.kind==='asset'?variant:`${source.kind}-${variant}`;
+  return `morpho-asset://${host}/${projectId}/${source.id}${variant==='page'?'/'+page:''}`;
+}
+
+export function resolveNodeMediaUrl(projectId:string,node:CanvasNodeProjection,variant:'thumb'|'original'|'page',page=1) {
+  return materialUrl(projectId,projectedMaterial(node),variant,page);
 }
 
 export function toExplicitAiRef(node: CanvasNodeProjection): ExplicitAiRef {
+  const source=projectedMaterial(node);
   return {
     key: `${node.objectId}:${node.revisionId}:${node.instanceId}`,
     objectId: node.objectId,
@@ -143,7 +141,6 @@ export function toExplicitAiRef(node: CanvasNodeProjection): ExplicitAiRef {
     title: node.content.title || (node.kind === 'link' ? node.content.url ?? '链接' : '未命名'),
     revisionId: node.revisionId,
     isFixedRevision: node.fixedRevisionId !== null,
-    ...(node.primaryAsset ? { assetId: node.primaryAsset.id } : {}),
-    ...(node.fixedRevisionId === null && node.primaryFile ? { fileId: node.primaryFile.id } : {})
+    ...(source?.kind==='asset'?{assetId:source.id}:source?.kind==='file'?{fileId:source.id}:{})
   };
 }

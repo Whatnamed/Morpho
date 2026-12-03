@@ -292,6 +292,7 @@ export async function freezeInputs(
     const rev = p.workspace.revision(ref.revisionId);
     const instance = ref.instanceId ? p.workspace.instance(ref.instanceId) : undefined;
     const fixed = Boolean(instance?.fixedRevisionId);
+    const source = p.workspace.revisionMediaSource(rev,fixed);
     if (
       !object.active ||
       rev.objectId !== object.id ||
@@ -300,7 +301,9 @@ export async function freezeInputs(
       (instance && (instance.removed || instance.objectId !== object.id)) ||
       (instance?.fixedRevisionId ?? object.headRevisionId) !== rev.id ||
       (ref.assetId && !rev.assets.some((a) => a.assetId === ref.assetId)) ||
-      (ref.fileId && (fixed || !rev.files.some((f) => resourceFile(p,f.fileId).id === ref.fileId)))
+      (ref.fileId && (fixed || ![
+        ...(source?.kind==='file'?[source.id]:[]),...rev.files.map(f=>f.fileId)
+      ].some(id=>id===ref.fileId || p.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(id)?.target_id===ref.fileId)))
     ) {
       throw new ProjectError('invalid', '引用已变化，请重新带入该对象。');
     }
@@ -317,17 +320,8 @@ export async function freezeInputs(
       ...(ref.purpose ? { purpose: ref.purpose } : {})
     };
     if (object.kind === 'document' || object.kind === 'image') {
-      const assetId = rev.assets[0]?.assetId;
-      const fileId = rev.files[0]?.fileId;
-      const owned=assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership!=='user_file';
-      const source: Source | undefined =
-        assetId && (fixed || owned || !fileId)
-          ? { kind: 'asset', id: assetId }
-          : fileId && !fixed
-            ? { kind: 'file', id: fileId }
-            : undefined;
       if (!source) throw new ProjectError('invalid', '该修订没有可验证的资料。');
-      if (fileId && !fixed) input.fileId=resourceFile(p,fileId).id;
+      if (source.kind==='file') input.fileId=resourceFile(p,source.id).id;
       await freezeMaterial(input,source);
     }
     inputs.push(input);

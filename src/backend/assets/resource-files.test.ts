@@ -141,7 +141,7 @@ it('P12-03 preserves file and fixed asset identity through Windows case and fold
   expect(project().db.prepare('SELECT * FROM resource_move').all()).toEqual([]);
 });
 
-it('P12-03 adopts one content revision after external change, verifies historical bytes, and relinks the missing file without a second active ID',async()=>{
+it('P12-03 adopts each bound revision independently, preserves readable versions, and relinks without a second active ID',async()=>{
   const outside=join(base,'before.md');
   await writeFile(outside,'# original document');
   const published=await assets.publish(id,outside,'before.md','sources');
@@ -152,7 +152,18 @@ it('P12-03 adopts one content revision after external change, verifies historica
   await writeFile(disk,'# new document');
   await assets.scan(id);
   expect((await request({type:'read',source,start:1,count:1})).parts?.[0].text).toBe('# new document');
-  await request({type:'adopt',fileId,objectId:original.objectId,expectedRowVersion:1});
+  const inspect=async()=> (await request({type:'fileVersion',fileId})).fileVersion!;
+  const first=await inspect();
+  expect(first).toMatchObject({status:'changed',bindings:[
+    {objectId:original.objectId,state:'live',canAdopt:true,historyAssetId:published.asset.id},
+    {objectId:independent.objectId,state:'live',canAdopt:true,historyAssetId:published.asset.id}
+  ]});
+  const change={type:'adopt' as const,fileId,sha256:first.current!.sha256,expectedRowVersion:1};
+  expect((await request({...change,objectId:original.objectId})).notice).toContain('还有 1 个绑定内容待采用');
+  expect(await inspect()).toMatchObject({status:'changed',bindings:[
+    {objectId:original.objectId,state:'current',canAdopt:false,historyAssetId:published.asset.id},
+    {objectId:independent.objectId,state:'live',canAdopt:true}
+  ]});
   const head=project().workspace.object(original.objectId);
   const revision=project().workspace.revision(head.headRevisionId);
   expect(revision.inputs[0]).toMatchObject({revisionId:original.revisionId,purpose:'source'});
@@ -162,15 +173,55 @@ it('P12-03 adopts one content revision after external change, verifies historica
   expect(project().workspace.object(independent.objectId).headRevisionId).toBe(independent.revisionId);
   expect(project().workspace.revision(original.revisionId).assets[0].assetId).toBe(published.asset.id);
   expect((await request({type:'read',source:{kind:'asset',id:published.asset.id},start:1,count:1})).parts?.[0].text).toBe('# original document');
-  await expect(request({type:'adopt',fileId,objectId:original.objectId,expectedRowVersion:1})).rejects.toThrow('内容已变化');
+  await expect(request({...change,objectId:original.objectId})).rejects.toThrow('内容已变化');
+  expect((await request({...change,objectId:independent.objectId})).notice).toBe('全部绑定内容已采用当前版本。');
+  expect(await assets.scan(id)).toContainEqual(expect.objectContaining({id:fileId,status:'available'}));
+  expect(await inspect()).toMatchObject({status:'available',bindings:[{state:'current'},{state:'current'}]});
+  const snapshotId=revision.assets[0].assetId;
+  await writeFile(disk,'# third version on disk');
+  await expect(request({...change,objectId:original.objectId,expectedRowVersion:2})).rejects.toThrow('原文件已再次变化');
+  expect(await inspect()).toMatchObject({status:'changed',bindings:[
+    {state:'previous',canAdopt:true,historyAssetId:snapshotId},{state:'previous',canAdopt:true,historyAssetId:snapshotId}
+  ]});
+  const refs=[{key:original.objectId,kind:'document' as const,objectId:original.objectId,instanceId:original.instanceId,
+    revisionId:revision.id,isFixedRevision:false,title:'Fixture document'}];
+  async function expectPinnedInput() {
+    const frozen=await freezeInputs(project(),assets,refs,false,()=>{});
+    expect(frozen.inputs[0]).toMatchObject({assetId:snapshotId,revisionId:revision.id});
+    expect((await request({type:'read',source:{kind:'asset',id:snapshotId},start:1,count:1})).parts?.[0].text).toBe('# new document');
+  }
+  await expectPinnedInput();
   const moved=join(root,'elsewhere.md');
   await rename(disk,moved);
   let files=await assets.scan(id);
+  expect(await inspect()).toMatchObject({status:'missing',current:null,bindings:[
+    {state:'previous',canAdopt:false,historyAssetId:snapshotId},{state:'previous',canAdopt:false,historyAssetId:snapshotId}
+  ]});
+  await expectPinnedInput();
+  expect(await projects.request({type:'details',projectId:id,objectId:original.objectId,instanceId:original.instanceId,
+    revisionId:revision.id})).toMatchObject({ok:true,value:{details:{mediaSource:{kind:'asset',id:snapshotId}}}});
   const elsewhere=files.find(f=>f.name==='elsewhere.md')!;
   expect((await request({type:'relink',fileId,targetId:elsewhere.id})).notice).toContain('指定内容保存新修订');
   files=await assets.scan(id);
   expect(files.filter(f=>f.name==='elsewhere.md')).toEqual([expect.objectContaining({id:fileId,status:'changed'})]);
-  expect((await request({type:'read',source:{kind:'file',id:elsewhere.id},start:1,count:1})).parts?.[0].text).toBe('# new document');
+  expect((await request({type:'read',source:{kind:'file',id:elsewhere.id},start:1,count:1})).parts?.[0].text).toBe('# third version on disk');
+});
+
+it('P12-03 withholds unverified history and stops treating a lost snapshot as readable',async()=>{
+  const outside=join(base,'no-history.md');
+  await writeFile(outside,'# Unbacked original');
+  const imported=await assets.publish(id,outside,'no-history.md','sources');
+  const fileId=imported.file!.id, object=document(fileId,imported.asset.id);
+  await writeFile(join(root,imported.file!.path),'# Confirmed version');
+  await assets.scan(id);
+  const inspect=async()=> (await request({type:'fileVersion',fileId})).fileVersion!;
+  const first=await inspect();
+  expect(first.bindings[0]).toMatchObject({state:'live',canAdopt:true,historyAssetId:null});
+  await request({type:'adopt',fileId,sha256:first.current!.sha256,objectId:object.objectId,expectedRowVersion:1});
+  const frozen=project().workspace.revision(project().workspace.object(object.objectId).headRevisionId).assets[0];
+  const snapshot=await request({type:'resolve',source:{kind:'asset',id:frozen.assetId},variant:'original',page:1});
+  await rm(snapshot.path!);
+  expect((await inspect()).bindings[0]).toMatchObject({state:'unavailable',canAdopt:true,historyAssetId:null});
 });
 
 it('P12-03 restores an unchanged fixed asset to the explicitly re-associated path',async()=>{

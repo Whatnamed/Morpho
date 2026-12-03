@@ -1,4 +1,4 @@
-import { Metadata, type ProjectFile } from '../../shared/assets';
+import { materialSource, Metadata, type ProjectFile } from '../../shared/assets';
 import { randomUUID, createHash } from 'node:crypto';
 import { openSync, readSync, closeSync, statSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
@@ -230,6 +230,13 @@ export class WorkspaceService {
   private fileSummaryByAsset(assetId: string): CanvasFileSummary | null {
     const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM active_project_files WHERE assetId=? LIMIT 1').get(assetId);
     return row ? CanvasFileSummary.parse(row) : null;
+  }
+  revisionMediaSource(rev: Revision, fixed: boolean) {
+    const ref = rev.assets.find(a=>a.role==='entry') ?? rev.assets[0];
+    const row = ref && this.db.prepare('SELECT ownership FROM assets WHERE id=?').get(ref.assetId);
+    const asset = row && ref ? {id:ref.assetId,ownership:Asset.shape.ownership.parse(row.ownership)} : null;
+    const fileId = rev.files[0]?.fileId ?? (asset?.ownership==='user_file' ? this.fileSummaryByAsset(asset.id)?.id : undefined);
+    return materialSource(asset,fileId,fixed);
   }
   viewState(): CanvasViewState | null {
     this.assertOpen();

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AssetRequest, AssetResult, AssetValue, ProjectFile, Source, TrashEntry } from '../../shared/assets';
 import type { CanvasNodeProjection, ExplicitAiRef, ProjectValue, WorkspaceContentSummary } from '../../shared/projects';
-import { toExplicitAiRef } from './canvas/placement';
+import { materialUrl, projectedMaterial, toExplicitAiRef } from './canvas/placement';
 import { ResourceFilesPanel, type ResourceRequest } from './resource-files';
 export { materialKind } from './resource-files';
 
@@ -15,6 +15,7 @@ interface Props {
   files:ProjectFile[];
   imports:AssetResult[];
   contents:WorkspaceContentSummary[];
+  mediaNonce:number;
   busy:boolean;
   error:string;
   notice:string;
@@ -114,7 +115,7 @@ export function ResourcesPanel(props:Props) {
   useEffect(()=>{if(activeReaderSource)openReader(activeReaderSource);},[activeReaderSource,projectId]);
 
   if(!open)return null;
-  const mediaUrl=(variant:string)=>source&&'morpho-asset://'+(source.kind==='asset'?variant:source.kind+'-'+variant)+'/'+projectId+'/'+source.id+(variant==='page'?'/'+page:'');
+  const mediaUrl=(variant:'original'|'thumb'|'page')=>materialUrl(projectId,source??null,variant,page)??undefined;
   const needle=query.trim().toLowerCase();
   const rows=contents.filter(item=>(item.visibleCount??item.placedCount)>0||item.placedCount===0).filter(item=>
     (!kind||item.kind===kind)&&(!origin||(item.origin??'unknown')===origin)&&(!placement||placementOf(item)===placement)&&
@@ -135,11 +136,9 @@ export function ResourcesPanel(props:Props) {
     if(ok)setDialog(null);
     else if(dialog.type==='rename')setFeedback('名称未保存，请核对项目状态和最新版本。');
   }
-  function preview(item:WorkspaceContentSummary) {
+  function preview(item:WorkspaceContentSummary,media:Source|null) {
     if(item.kind==='deliverable')void window.morpho.selectionAction({action:'preview',projectId,objectId:item.objectId,revisionId:item.headRevisionId}).catch(err=>setFeedback(String(err)));
-    else if(item.primaryAsset&&item.primaryAsset.ownership!=='user_file')openReader({kind:'asset',id:item.primaryAsset.id});
-    else if(item.primaryFile)openReader({kind:'file',id:item.primaryFile.id});
-    else if(item.primaryAsset)openReader({kind:'asset',id:item.primaryAsset.id});
+    else if(media)openReader(media);
   }
   async function showDetails(item:WorkspaceContentSummary) {
     try {
@@ -163,9 +162,9 @@ export function ResourcesPanel(props:Props) {
       {tab==='files'&&props.notice&&<p className="m-muted">{props.notice}</p>}
       {tab==='files'&&<>
         {imports.length>0&&<ul className="m-compact-list" aria-label="导入结果">{imports.map((r,i)=><li key={i}>{r.ok?'导入成功：'+(r.value.file?.path??r.value.asset?.path):'导入失败：'+r.error}</li>)}</ul>}
-        <ResourceFilesPanel files={files} directories={props.directories} contents={contents} busy={disabled} feedback={feedback}
+        <ResourceFilesPanel projectId={projectId} files={files} directories={props.directories} contents={contents} busy={disabled} feedback={feedback}
           onAction={action} onRefresh={onRefreshFiles} onImport={onImportFiles} onPlace={onPlaceFiles} onAskAi={onAskAi}
-          onRead={file=>openReader({kind:'file',id:file.id})}/>
+          onRead={openReader}/>
       </>}
       {tab==='contents'&&<>
         <div className="actions">
@@ -180,13 +179,16 @@ export function ResourcesPanel(props:Props) {
         {picked.length>0&&<div className="actions"><button disabled={disabled} onClick={()=>void onPlaceContents(picked)}>放置所选 ({picked.length})</button><button onClick={()=>setSelected(new Set())}>取消选择</button></div>}
         <ul className={'m-resource-list'+(grid?' m-resource-grid':'')} aria-label="项目内容列表" data-testid="workspace-contents-list">
           {rows.length===0&&<li className="m-muted">没有匹配的内容。</li>}
-          {rows.map(item=><li key={item.objectId} data-testid="workspace-object" data-object-id={item.objectId} draggable
+          {rows.map(item=>{
+            const media=projectedMaterial(item);
+            const thumb=materialUrl(projectId,media,'thumb');
+            return <li key={item.objectId} data-testid="workspace-object" data-object-id={item.objectId} draggable
             onDragStart={e=>{e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData('application/x-morpho-object',(selected.has(item.objectId)?picked:[item]).map(row=>row.objectId).join(','));}}>
             <div className="m-resource-meta">
               <input type="checkbox" aria-label={'选择 '+item.title} checked={selected.has(item.objectId)} onChange={()=>setSelected(value=>toggle(value,item.objectId))}/>
               <span className="m-badge">{kinds[item.kind]}</span><strong>{item.title||'未命名'}</strong><span>{placements[placementOf(item)]}</span>
             </div>
-            {grid&&item.kind==='image'&&(item.primaryFile||item.primaryAsset)&&<img className="m-resource-thumbnail" loading="lazy" alt="" src={item.primaryFile?'morpho-asset://file-thumb/'+projectId+'/'+item.primaryFile.id:'morpho-asset://thumb/'+projectId+'/'+item.primaryAsset!.id}/>}
+            {grid&&item.kind==='image'&&thumb&&<img className="m-resource-thumbnail" loading="lazy" alt="" src={thumb} key={media?.kind==='file'?props.mediaNonce:thumb}/>}
             {item.text&&<p className="m-content-snippet">{item.text}</p>}
             <div className="actions">
               {item.placedCount>0&&<button onClick={()=>props.onLocateObject(item.objectId)}>定位摆放</button>}
@@ -194,8 +196,8 @@ export function ResourcesPanel(props:Props) {
               <button disabled={disabled} onClick={()=>void onCopyContent(item)}>独立复制</button>
               {item.kind!=='deliverable'&&<button onClick={()=>onAskAi([{key:item.objectId+':'+item.headRevisionId+':object',
                 objectId:item.objectId,kind:item.kind,title:item.title||'未命名',revisionId:item.headRevisionId,isFixedRevision:false,
-                ...(item.primaryAsset?{assetId:item.primaryAsset.id}:{}),...(item.primaryFile?{fileId:item.primaryFile.id}:{})}])}>问 AI</button>}
-              {(item.kind==='deliverable'||item.primaryAsset||item.primaryFile)&&<button onClick={()=>preview(item)}>{item.kind==='document'?'阅读':'预览'}</button>}
+                ...(media?.kind==='asset'?{assetId:media.id}:media?.kind==='file'?{fileId:media.id}:{})}])}>问 AI</button>}
+              {(item.kind==='deliverable'||media)&&<button onClick={()=>preview(item,media)}>{item.kind==='document'?'阅读':'预览'}</button>}
               {item.kind==='link'&&item.url&&<button onClick={()=>void window.morpho.openExternal(item.url!).catch(err=>setFeedback(String(err)))}>打开链接</button>}
               <details><summary>内容操作</summary><div className="actions">
                 <button disabled={disabled} onClick={()=>begin({type:'rename',item})}>重命名</button>
@@ -203,7 +205,7 @@ export function ResourcesPanel(props:Props) {
                 <button disabled={disabled} onClick={()=>begin({type:'trash',item})}>移入回收站</button>
               </div></details>
             </div>
-          </li>)}
+          </li>;})}
         </ul>
       </>}
       {tab==='hidden'&&<>

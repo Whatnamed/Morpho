@@ -2,6 +2,7 @@ import { test, expect, _electron as electron } from '@playwright/test';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import sharp from 'sharp';
 import { activeWorkbench, createProject } from './project-ui';
 
 test('P12-02/05 resources watch, file tree, grouped placement and both trash lifecycles in Electron', async ({}, info) => {
@@ -138,6 +139,130 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await expect(trash.getByRole('listitem')).toHaveCount(0);
     await expect(bench.getByTestId('canvas-node')).toHaveCount(3);
     expect(await readFile(join(root,'图纸','B.md'),'utf8')).toBe('# Watch B');
+  } finally {
+    await app.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:5});
+  }
+});
+
+test('P12-03 adopted media stays on its revision after a second external edit and source removal',async ({},info)=>{
+  test.skip(info.project.name==='dev','Built and packaged resource acceptance');
+  test.setTimeout(120_000);
+  const profile=await mkdtemp(join(tmpdir(),'morpho-pm12-versions-'));
+  const packaged=info.project.name==='packaged';
+  const app=await electron.launch({
+    ...(packaged?{executablePath:resolve('dist/win-unpacked/Morpho.exe')}:{}),
+    args:[...(packaged?[]:['.']),'--user-data-dir='+profile],
+    env:{...process.env,MORPHO_DATA_DIRECTORY:join(profile,'catalog'),ELECTRON_RENDERER_URL:''}
+  });
+  try {
+    const page=await app.firstWindow(), bench=activeWorkbench(page);
+    await expect(page.getByRole('status')).toHaveAttribute('data-status','ready');
+    await app.evaluate(({dialog},directory)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[directory]});
+    },profile);
+    await createProject(page,'Versions12',true);
+    const root=join(profile,'Versions12'), image=join(root,'version.png'), markdown=join(root,'notes.md');
+    async function png(width:number) {
+      await writeFile(image,await sharp({create:{width,height:20,channels:3,background:'#344d7b'}}).png().toBuffer());
+    }
+    await png(19);
+    await writeFile(markdown,'# notes one');
+    const panel=bench.getByTestId('resources-panel');
+    const reader=panel.getByTestId('basic-reader');
+    const files=panel.getByRole('tab',{name:/^文件/}), contents=panel.getByRole('tab',{name:/^内容/});
+    const file=(name:string)=>panel.getByTestId('project-files-list').getByRole('listitem').filter({has:page.getByText(name,{exact:true})});
+    const item=(name:string)=>panel.getByTestId('workspace-object').filter({has:page.getByText(name,{exact:true})});
+    const node=(id:string)=>bench.locator(`[data-testid="canvas-node"][data-object-id="${id}"]`);
+    const width=(where:ReturnType<typeof page.locator>,value:number)=>expect.poll(()=>where.evaluate((el:HTMLImageElement)=>el.naturalWidth)).toBe(value);
+    async function renameItem(from:string,to:string) {
+      await item(from).getByText('内容操作',{exact:true}).click();
+      await item(from).getByRole('button',{name:'重命名'}).click();
+      const dialog=page.getByRole('dialog',{name:'重命名内容'});
+      await dialog.getByLabel('名称').fill(to);
+      await dialog.getByRole('button',{name:'确认重命名内容'}).click();
+      await expect(item(to)).toBeVisible();
+    }
+    async function adopt(name:string,title:string) {
+      await file(name).getByRole('button',{name:'采用新版'}).click();
+      const dialog=page.getByRole('dialog',{name:'采用新版'});
+      const select=dialog.getByLabel('采用新版的内容');
+      await expect(select.locator('option').filter({hasText:title})).toHaveCount(1);
+      await select.selectOption({label:title});
+      await dialog.getByRole('button',{name:'确认采用新版'}).click();
+      await expect(dialog).toHaveCount(0);
+    }
+
+    await bench.getByRole('button',{name:/^资料/}).click();
+    await files.click();
+    await file('version.png').getByRole('button',{name:'放上画布'}).click();
+    await file('notes.md').getByRole('button',{name:'放上画布'}).click();
+    await contents.click();
+    await item('version.png').getByRole('button',{name:'独立复制'}).click();
+    await expect(item('version.png')).toHaveCount(2);
+    const duplicate=item('version.png').filter({hasText:'从未摆放'});
+    await duplicate.getByText('内容操作',{exact:true}).click();
+    await duplicate.getByRole('button',{name:'重命名'}).click();
+    const rename=page.getByRole('dialog',{name:'重命名内容'});
+    await rename.getByLabel('名称').fill('独立图');
+    await rename.getByRole('button',{name:'确认重命名内容'}).click();
+    await expect(item('独立图')).toBeVisible();
+    await renameItem('version.png','采用图');
+    const imageObject=(await item('采用图').getAttribute('data-object-id'))!;
+    const docObject=(await item('notes.md').getAttribute('data-object-id'))!;
+    await panel.getByRole('button',{name:'切换网格'}).click();
+    await files.click();
+    await png(31);
+    await writeFile(markdown,'# notes two');
+    await adopt('version.png','采用图');
+    await expect(panel.getByRole('status').filter({hasText:'还有 1 个绑定内容待采用'})).toBeVisible();
+    await file('version.png').getByRole('button',{name:'采用新版'}).click();
+    const versions=page.getByRole('dialog',{name:'采用新版'});
+    await expect(versions.getByRole('listitem').filter({hasText:'采用图'})).toContainText('已采用当前版本');
+    await expect(versions.getByRole('listitem').filter({hasText:'独立图'})).toContainText('跟随原文件 · 待采用');
+    await expect(versions.getByRole('button',{name:'查看保留版本'})).toHaveCount(0);
+    await versions.getByRole('button',{name:'关闭',exact:true}).click();
+    await adopt('version.png','独立图');
+    await expect(panel.getByRole('status').filter({hasText:'全部绑定内容已采用当前版本'})).toBeVisible();
+    await expect(file('version.png').getByRole('button',{name:'版本状态'})).toBeVisible();
+    await adopt('notes.md','notes.md');
+
+    await png(57);
+    await writeFile(markdown,'# notes three, still on disk');
+    await expect(file('version.png').getByRole('button',{name:'采用新版'})).toBeVisible();
+    await file('version.png').getByRole('button',{name:'采用新版'}).click();
+    await versions.getByRole('listitem').filter({hasText:'采用图'}).getByRole('button',{name:'查看保留版本'}).click();
+    await width(reader.getByAltText('资料原图'),31);
+    await reader.getByRole('button',{name:'关闭查看'}).click();
+    await file('version.png').getByRole('button',{name:'放上画布'}).click();
+    await contents.click();
+    await width(item('version.png').locator('img'),57);
+    await width(item('采用图').locator('img'),31);
+    await width(item('独立图').locator('img'),31);
+    await width(node(imageObject).locator('img'),31);
+    await item('采用图').getByRole('button',{name:'独立复制'}).click();
+    await expect(item('采用图')).toHaveCount(2);
+    await width(item('采用图').filter({hasText:'从未摆放'}).locator('img'),31);
+    await item('notes.md').getByRole('button',{name:'阅读'}).click();
+    await expect(reader).toContainText('notes two');
+    await reader.getByRole('button',{name:'关闭查看'}).click();
+
+    await rm(image);
+    await rm(markdown);
+    await files.click();
+    await expect(file('version.png')).toContainText('缺失');
+    await expect(file('notes.md')).toContainText('缺失');
+    await width(node(imageObject).locator('img'),31);
+    await node(docObject).getByRole('button',{name:'查看文档'}).press('Enter');
+    await expect(reader).toContainText('notes two');
+    await reader.getByRole('button',{name:'关闭查看'}).click();
+    await contents.click();
+    await width(item('采用图').filter({hasText:'从未摆放'}).locator('img'),31);
+    await item('独立图').getByRole('button',{name:'预览'}).click();
+    await width(reader.getByAltText('资料原图'),31);
+    await reader.getByRole('button',{name:'关闭查看'}).click();
+    await item('独立图').getByRole('button',{name:'问 AI'}).click();
+    await expect(bench.getByTestId('ai-ref-item')).toContainText('独立图');
   } finally {
     await app.close();
     await rm(profile,{recursive:true,force:true,maxRetries:5});

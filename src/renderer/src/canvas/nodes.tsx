@@ -1,7 +1,7 @@
 import { createContext, memo, useRef, useContext, useEffect, useState } from 'react';
 import { NodeResizer, type Node, type NodeProps, type ResizeParams } from '@xyflow/react';
 import type { CanvasNodeProjection } from '../../../shared/projects';
-import { resolveNodeMediaUrl } from './placement';
+import { materialUrl, projectedMaterial, resolveNodeMediaUrl } from './placement';
 
 export interface CanvasNodeData extends Record<string, unknown> {
   projectId: string;
@@ -39,7 +39,8 @@ const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFl
   const actions = useNodeActions();
   const { projectId, projection, mediaNonce, reading } = data;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const missingFile = projection.fixedRevisionId === null && projection.primaryFile?.status === 'missing';
+  const source=projectedMaterial(projection);
+  const missingFile = source?.kind==='file' && projection.primaryFile?.status === 'missing';
   const thumbUrl = missingFile ? null : resolveNodeMediaUrl(projectId, projection, 'thumb');
   const loadFailed = Boolean(thumbUrl && failedUrl === `${thumbUrl}#${mediaNonce}`);
   const displayError = missingFile
@@ -85,7 +86,8 @@ const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFl
         <span className="m-node-title" title={projection.content.title}>{projection.content.title || '图片'}</span>
         {projection.kind==='image'&&projection.attributes?.benchmark&&<span className="m-badge">视觉基准</span>}
         {projection.fixedRevisionId && <span className="m-badge">{projection.headRevisionId!==projection.revisionId?'固定版本 · 有新版':'固定版本'}</span>}
-        {projection.fixedRevisionId === null && projection.primaryFile?.status === 'changed' && <span className="m-badge is-warn">已更新</span>}
+        {source?.kind==='file' && projection.primaryFile?.status === 'changed' && <span className="m-badge is-warn">原文件已更新</span>}
+        {!projection.fixedRevisionId && projection.primaryFile && projection.primaryAsset?.ownership==='snapshot' && <span className="m-badge">已采用版本</span>}
       </div>
     </div>
   );
@@ -95,31 +97,33 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
   const actions = useNodeActions();
   const { projectId, projection, mediaNonce, reading } = data;
   const [previewFailed, setPreviewFailed] = useState(false);
-  const [detectedPages, setDetectedPages] = useState<number | undefined>(projection.primaryAsset?.pages);
-  const mime = projection.primaryAsset?.mime ?? (projection.primaryFile?.type === 'pdf' ? 'application/pdf' : 'text/markdown');
-  const isPdf = mime === 'application/pdf' || projection.primaryFile?.type === 'pdf' || /\.pdf$/i.test(projection.content.title);
-  const missingFile = projection.fixedRevisionId === null && projection.primaryFile?.status === 'missing';
-  const pageUrl = isPdf && !missingFile ? resolveNodeMediaUrl(projectId, projection, 'page', 1) : null;
-  const pages = projection.primaryAsset?.pages ?? detectedPages;
+  const [detected, setDetected] = useState<{key:string;pages:number}>();
+  const source=projectedMaterial(projection);
+  const isPdf = source?.kind==='asset' ? projection.primaryAsset?.mime==='application/pdf' : projection.primaryFile?.type==='pdf';
+  const missingFile = source?.kind==='file' && projection.primaryFile?.status === 'missing';
+  const pageUrl = isPdf && !missingFile ? materialUrl(projectId,source,'page') : null;
+  const fileId=source?.kind==='file'?source.id:undefined;
+  const pageKey=projectId+':'+fileId+':'+mediaNonce;
+  const pages=source?.kind==='asset'?projection.primaryAsset?.pages:detected?.key===pageKey?detected.pages:undefined;
 
   useEffect(() => {
     setPreviewFailed(false);
   }, [pageUrl, mediaNonce]);
 
   useEffect(() => {
-    if (!isPdf || pages !== undefined || missingFile || !projection.primaryFile) return;
+    if (!isPdf || missingFile || !fileId) return;
     let active = true;
     void window.morpho.asset({
       type: 'read',
       projectId,
-      source: { kind: 'file', id: projection.primaryFile.id },
+      source: { kind: 'file', id: fileId },
       start: 1,
       count: 1
     }).then(res => {
-      if (active && res.ok && res.value.metadata?.pages) setDetectedPages(res.value.metadata.pages);
+      if (active && res.ok && res.value.metadata?.pages) setDetected({key:pageKey,pages:res.value.metadata.pages});
     }).catch(() => {});
     return () => { active = false; };
-  }, [isPdf, pages, missingFile, projectId, projection.primaryFile]);
+  }, [isPdf, missingFile, projectId, fileId, pageKey]);
 
   return (
     <div
@@ -145,7 +149,8 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
         {projection.kind==='image'&&projection.attributes?.benchmark&&<span className="m-badge">视觉基准</span>}
         {projection.fixedRevisionId && <span className="m-badge">{projection.headRevisionId!==projection.revisionId?'固定版本 · 有新版':'固定版本'}</span>}
         {missingFile && <span className="m-badge is-error">缺失</span>}
-        {!missingFile && projection.fixedRevisionId === null && projection.primaryFile?.status === 'changed' && <span className="m-badge is-warn">已更新</span>}
+        {source?.kind==='file' && projection.primaryFile?.status === 'changed' && <span className="m-badge is-warn">原文件已更新</span>}
+        {!projection.fixedRevisionId && projection.primaryFile && projection.primaryAsset?.ownership==='snapshot' && <span className="m-badge">已采用版本</span>}
       </div>
       <div className="m-doc-title" title={projection.content.title}>{projection.content.title}</div>
       {missingFile ? (

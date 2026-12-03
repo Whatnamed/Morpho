@@ -38,15 +38,9 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
       if (!r.ok || !r.value.path) throw new Error(r.ok ? '文件不可用' : r.error);
       return { ...r.value, path: r.value.path };
     }
-    // A fixed revision always resolves the recorded bytes. Ordinary source actions follow the file.
     if (action === 'cover' || action === 'folder' || action === 'open') {
       if (action === 'cover' && kind !== 'image') throw new Error('请选择图片');
-      const source =
-        !found.value.details.fixed && revision.files[0]
-          ? { kind: 'file' as const, id: revision.files[0].fileId }
-          : primary
-            ? { kind: 'asset' as const, id: primary.assetId }
-            : null;
+      const source = found.value.details.mediaSource;
       if (!source) throw new Error('无可用源文件');
       const { path } = await resolve(source);
       if (action === 'folder') {

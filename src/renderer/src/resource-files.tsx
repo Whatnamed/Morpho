@@ -1,5 +1,5 @@
-import { useMemo, useState, type DragEvent } from 'react';
-import { ResourceTarget, type AssetRequest, type ProjectFile } from '../../shared/assets';
+import { useEffect, useMemo, useState, type DragEvent } from 'react';
+import { ResourceTarget, type AssetRequest, type FileVersion, type ProjectFile, type Source } from '../../shared/assets';
 import { deliveryMime } from '../../shared/deliverables';
 import type { ExplicitAiRef, WorkspaceContentSummary } from '../../shared/projects';
 
@@ -22,6 +22,7 @@ const compare=(a:string,b:string)=>a.localeCompare(b,undefined,{numeric:true,sen
 const parent=(path:string)=>path.includes('/')?path.slice(0,path.lastIndexOf('/')):'';
 
 interface Props {
+  projectId:string;
   files:ProjectFile[];
   directories:string[];
   contents:WorkspaceContentSummary[];
@@ -31,11 +32,11 @@ interface Props {
   onRefresh:()=>Promise<void>;
   onImport:()=>Promise<void>;
   onPlace:(files:ProjectFile[])=>Promise<void>;
-  onRead:(file:ProjectFile)=>void;
+  onRead:(source:Source)=>void;
   onAskAi:(refs:ExplicitAiRef[])=>void;
 }
 
-export function ResourceFilesPanel({files,directories,contents,busy,feedback,onAction,onRefresh,onImport,onPlace,onRead,onAskAi}:Props) {
+export function ResourceFilesPanel({projectId,files,directories,contents,busy,feedback,onAction,onRefresh,onImport,onPlace,onRead,onAskAi}:Props) {
   const [query,setQuery]=useState('');
   const [sort,setSort]=useState('name');
   const [closed,setClosed]=useState<Set<string>>(new Set());
@@ -43,6 +44,21 @@ export function ResourceFilesPanel({files,directories,contents,busy,feedback,onA
   const [action,setAction]=useState<FileAction|null>(null);
   const [name,setName]=useState('');
   const [dest,setDest]=useState('');
+  const [version,setVersion]=useState<FileVersion>();
+  const [versionError,setVersionError]=useState('');
+  const [versionRefresh,setVersionRefresh]=useState(0);
+  const versionFileId=action?.type==='adopt'?action.file.id:undefined;
+  const boundFileIds=new Set(contents.filter(c=>c.kind==='document'||c.kind==='image').map(c=>c.primaryFile?.id));
+  useEffect(()=>{
+    if (!versionFileId) return;
+    let active=true;
+    void window.morpho.asset({type:'fileVersion',projectId,fileId:versionFileId}).then(result=>{
+      if (!active) return;
+      if (result.ok) setVersion(result.value.fileVersion);
+      else setVersionError(result.error);
+    }).catch(error=>{if (active) setVersionError(String(error));});
+    return ()=>{active=false;};
+  },[projectId,versionFileId,versionRefresh]);
   const queryText=query.trim().toLowerCase();
   const fileKey=(file:ProjectFile)=>'file:'+file.id;
   const folderKey=(folder:string)=>'folder:'+folder;
@@ -78,6 +94,8 @@ export function ResourceFilesPanel({files,directories,contents,busy,feedback,onA
   function begin(next:FileAction) {
     setName(next.type==='rename'?next.name:'');
     setDest('');
+    setVersion(undefined);
+    setVersionError('');
     setAction(next);
   }
   function drag(event:DragEvent,key:string,target:ResourceTarget) {
@@ -99,16 +117,30 @@ export function ResourceFilesPanel({files,directories,contents,busy,feedback,onA
   }
   async function submit() {
     if (!action) return;
+    if (action.type==='adopt') {
+      if (!version?.current || !canSubmitVersion) return;
+      const binding=version.bindings.find(item=>item.objectId===dest);
+      if (await onAction({type:'adopt',fileId:action.file.id,sha256:version.current.sha256,
+        ...(binding?{objectId:binding.objectId,expectedRowVersion:binding.rowVersion}:{})})) {
+        setAction(null);setSelected(new Set());
+      } else reloadVersion();
+      return;
+    }
     const next:ResourceRequest=action.type==='mkdir'?{...action,name,parent:dest}:
       action.type==='rename'?{type:'rename',target:action.target,name}:
       action.type==='move'?{...action,parent:dest}:
       action.type==='relink'?{type:'relink',fileId:action.file.id,targetId:dest}:
-      action.type==='adopt'?{type:'adopt',fileId:action.file.id,...(dest?{objectId:dest,expectedRowVersion:contents.find(c=>c.objectId===dest)?.rowVersion}:{})}:
       action;
     if (await onAction(next)) {setAction(null);setSelected(new Set());}
   }
-  const binding = action?.type==='adopt'?contents.filter(c=>c.kind!=='deliverable'&&c.primaryFile?.id===action.file.id):[];
-  const formLabel=action&&({mkdir:'新建文件夹',rename:'重命名',move:'移动所选',relink:'重新关联',adopt:'采用新版',trashFiles:'移入回收站'})[action.type];
+  function reloadVersion() {
+    setVersion(undefined);setVersionError('');setDest('');setVersionRefresh(value=>value+1);
+  }
+  const canConfirmVersion=version?.status==='changed'&&version.bindings.every(item=>item.state==='current');
+  const canSubmitVersion=!!version?.current && (canConfirmVersion || version.bindings.some(item=>item.objectId===dest&&item.canAdopt));
+  const pending=version?.bindings.filter(item=>item.canAdopt)??[];
+  const formLabel=action?.type==='adopt'?(action.file.status==='changed'?'采用新版':'版本状态'):
+    action&&({mkdir:'新建文件夹',rename:'重命名',move:'移动所选',relink:'重新关联',trashFiles:'移入回收站'})[action.type];
   const needsName=action?.type==='mkdir'||action?.type==='rename';
   const selectedFiles=targetsFiles(selectedTargets);
   return <>
@@ -155,9 +187,11 @@ export function ResourceFilesPanel({files,directories,contents,busy,feedback,onA
           <div className="actions">
             {file&&canPlace&&<button disabled={busy||missing} onClick={()=>void onPlace([file])}>放上画布</button>}
             {folder&&<button disabled={busy} onClick={()=>void onPlace(targetsFiles([target]))}>放上画布</button>}
-            {file&&read&&<button disabled={busy||missing} onClick={()=>onRead(file)}>读取</button>}
+            {file&&read&&<button disabled={busy||missing} onClick={()=>onRead({kind:'file',id:file.id})}>读取</button>}
             {file&&read&&<button disabled={busy||missing} onClick={()=>onAskAi([{key:'file:'+file.id,fileId:file.id,kind:read,title:file.name,isFixedRevision:false}])}>问 AI</button>}
-            {file?.status==='changed'&&<button disabled={busy} onClick={()=>begin({type:'adopt',file})}>采用新版</button>}
+            {file&&(file.status==='changed'||boundFileIds.has(file.id))&&<button disabled={busy} onClick={()=>begin({type:'adopt',file})}>
+              {file.status==='changed'?'采用新版':'版本状态'}
+            </button>}
             {missing&&<button disabled={busy} onClick={()=>begin({type:'relink',file})}>重新关联</button>}
             {!missing&&<details><summary>文件操作</summary><div className="actions">
               {file&&<button onClick={()=>void onAction({type:'resourceShell',target,action:'open'})}>打开原文件</button>}
@@ -180,9 +214,25 @@ export function ResourceFilesPanel({files,directories,contents,busy,feedback,onA
           <option value="">项目根目录</option>{directories.map(path=><option key={path} value={path}>{path}</option>)}
         </select></label>}
         {action.type==='trashFiles'&&<p>将 {action.targets.length} 项移入项目回收站。</p>}
-        {action.type==='adopt'&&(binding.length?<label>采用新版的内容 <select required value={dest} onChange={event=>setDest(event.target.value)}>
-          <option value="">请选择内容</option>{binding.map(c=><option key={c.objectId} value={c.objectId}>{c.title}</option>)}
-        </select></label>:<p>确认 {action.file.name} 的当前版本。</p>)}
+        {action.type==='adopt'&&<>
+          <p>{action.file.path}</p>
+          {!version&&!versionError&&<p role="status">正在核对文件版本…</p>}
+          {versionError&&<p role="alert">{versionError} <button type="button" onClick={reloadVersion}>重新核对</button></p>}
+          {version&&<>
+            <p>{version.current?`原文件${version.status==='changed'?'已更新':'可用'} · ${version.current.bytes} bytes · ${new Date(version.current.mtime).toLocaleString()}`:'原文件缺失'}</p>
+            {version.current?.mime&&materialKind(action.file)&&<button type="button" onClick={()=>{setAction(null);onRead({kind:'file',id:action.file.id});}}>查看当前文件</button>}
+            {version.bindings.length?<ul className="m-compact-list" aria-label="绑定内容版本">{version.bindings.map(item=><li key={item.objectId}>
+              <strong>{item.title}</strong>{' · '}
+              {{live:'跟随原文件',current:'已采用当前版本',previous:'使用先前采用的版本',unavailable:'所用版本不可读'}[item.state]}
+              {item.canAdopt&&' · 待采用'}
+              {item.historyAssetId?<button type="button" onClick={()=>{setAction(null);onRead({kind:'asset',id:item.historyAssetId!});}}>查看保留版本</button>:
+                <small> · 无可读历史版本</small>}
+            </li>)}</ul>:<p>此文件尚无绑定内容。</p>}
+            {pending.length>0&&<label>采用新版的内容 <select required value={dest} onChange={event=>setDest(event.target.value)}>
+              <option value="">请选择内容</option>{pending.map(c=><option key={c.objectId} value={c.objectId}>{c.title}</option>)}
+            </select></label>}
+          </>}
+        </>}
         {action.type==='relink'&&<>
           <label>项目内同类型文件 <select value={dest} onChange={event=>setDest(event.target.value)}>
             <option value="">请选择文件</option>{files.filter(f=>f.id!==action.file.id&&f.type===action.file.type&&f.status!=='missing').map(f=><option key={f.id} value={f.id}>{f.path}</option>)}
@@ -190,8 +240,9 @@ export function ResourceFilesPanel({files,directories,contents,busy,feedback,onA
           <button type="button" disabled={busy} onClick={()=>void onAction({type:'chooseRelink',fileId:action.file.id}).then(ok=>{if(ok)setAction(null);})}>选择外部文件并导入</button>
         </>}
         <div className="actions">
-          <button type="submit" disabled={busy||(action.type==='relink'||binding.length>0)&&!dest}>确认{formLabel}</button>
-          <button type="button" onClick={()=>setAction(null)}>取消</button>
+          {(action.type!=='adopt'||pending.length>0||canConfirmVersion)&&
+            <button type="submit" disabled={busy||action.type==='relink'&&!dest||action.type==='adopt'&&!canSubmitVersion}>确认{action.type==='adopt'?'采用新版':formLabel}</button>}
+          <button type="button" onClick={()=>setAction(null)}>{action.type==='adopt'?'关闭':'取消'}</button>
         </div>
       </form>
     </dialog>}
