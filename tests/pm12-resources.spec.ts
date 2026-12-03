@@ -104,7 +104,7 @@ test('PM-12 resources panel, real file tree, batch placement, adopt/relink, hidd
     await expect(bench.getByTestId('ask-ai-panel')).toBeVisible();
     await expect(bench.getByTestId('ask-ai-panel')).toContainText('brief.md');
     await expect(bench.getByTestId('canvas-node')).toHaveCount(1);
-    await bench.getByRole('button', { name: /^问 AI/ }).click();
+    await bench.getByRole('button', { name: /^问 AI \(/ }).click();
 
     // 3. Whole-folder placement (Gallery: 3 PNGs + 1 HTML -> skips HTML, places 3 images, enables PM-11 stack entry!)
     const galleryRow = filesList.locator('[data-testid="resource-folder-item"][data-dir-path="Gallery"]');

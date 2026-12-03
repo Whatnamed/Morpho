@@ -35,6 +35,9 @@ import {
 } from './canvas/placement';
 import { ResourcesPanel } from './resources';
 
+const IMAGE_FILE_TYPES = new Set(['png', 'jpg', 'jpeg', 'webp', 'tiff', 'tif', 'gif', 'avif']);
+const READABLE_FILE_TYPES = new Set([...IMAGE_FILE_TYPES, 'pdf', 'md']);
+
 export interface ProjectUiState {
   editing: EditingTopic | null;
   unsavedChat: { sessionId: string; draft: ChatDraft } | null;
@@ -427,7 +430,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         skipped.push(`${file.name}（HTML 交付物须单独放上画布并显式选择附件）`);
         continue;
       }
-      if (file.type !== 'image' && file.type !== 'pdf' && file.type !== 'md' && deliveryMime(file.name) !== 'text/html') {
+      if (!READABLE_FILE_TYPES.has(file.type) && deliveryMime(file.name) !== 'text/html') {
         skipped.push(`${file.name}（暂不支持放上画布的格式）`);
         continue;
       }
@@ -793,13 +796,13 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         skipped.push(`${f.name}（文件缺失）`);
         continue;
       }
-      if (f.type !== 'image' && f.type !== 'pdf' && f.type !== 'md') {
+      if (!READABLE_FILE_TYPES.has(f.type)) {
         skipped.push(`${f.name}（当前类型暂不支持直接问 AI）`);
         continue;
       }
       refs.push({
         key: `file:${f.id}`,
-        kind: f.type === 'image' ? 'image' : 'document',
+        kind: IMAGE_FILE_TYPES.has(f.type) ? 'image' : 'document',
         title: f.name,
         isFixedRevision: false,
         fileId: f.id,
