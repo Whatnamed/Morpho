@@ -19,7 +19,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 
 ## Schema 与迁移
 
-当前版本 `PRAGMA user_version=8`。PM-02 至 PM-08 的已验收增量 Schema 分别为 1（项目）、2（资料）、3（画布）、4（会话）、5（记忆与 Skills）、6（图像账本）。`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前版本 `PRAGMA user_version=9`。PM-02 至 PM-08 的已验收增量 Schema 分别为 1（项目）、2（资料）、3（画布）、4（会话）、5（记忆与 Skills）、6（图像账本），PM-10 为 7，PM-11 为 8，PM-12 为 9（`project_file_meta`、`asset_state`、`trash_items` 及 `objects` 生命周期/来源/时间戳列与更新后的 `discoverable_objects` 视图）。`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |

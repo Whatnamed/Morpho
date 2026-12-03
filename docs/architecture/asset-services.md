@@ -65,4 +65,11 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 - 资料请求不进入 ProjectService 的串行链，PDF 专用 worker 不占 SQLite 事务；Main 资料请求上限 300 秒，PDF worker 240 秒。超时不自动重放写入，调用者应查询实际状态。普通小请求维持原有 5 秒超时。
 - 当前真实 UI 仅为临时资料操作入口：打开/回焦扫描、显式刷新、导入、按范围读取、原图/缩略图/PDF 页、冻结和固化。完整资源面板、画布、正式阅读器、Agent、ImageService 仍归后续任务。
 
+## PM-12 文件发现、操作与项目回收站
+
+- **目录树、监听与并发补扫保护**：`scan` 发现真实项目文件树（含空目录）并排除 `.morpho`、项目入口、内部路径别名及嵌套已知项目；子目录权限/临时不可读时保留既有记录并返回警告。每个打开项目最多注册 1 个递归 `fs.watch` 作为 dirty 提示，经节流合并补扫且仅在实际变化时通知 `AssetEvent`；`fs.watch` 不可用时诚实标 `watchActive=false` 并保留回焦/手动刷新。后端按打开项目实例维护 `scanSeq`/`latestCommittedScanSeq` 与路径级 `mutationSeq`，保证慢速旧扫描、关闭后迟到扫描绝不覆写较新扫描、发布、改名、移动或回收状态。
+- **真实文件操作、采用新版与重新关联**：`createFolder`、`renameEntry`（支持 Windows 大小写改名）、`moveEntries` 均核对受控 `fileId`/项目相对目录、冲突不覆盖、保留 `fileId` 与字节核验一致的稳定 `assetId`（通过 Schema 9 `asset_state.current_path` 解析，保持 `assets` 表不可变），DB 失败时在原位未被占用前提下安全移回。`fileBindings` 与 `adoptVersion` 按选定绑定对象追加不可变修订（`purpose='adopted_version'`，不冒充原生成事实或 `editText` 链），外部覆盖且无快照时诚实标明旧版不可读。`relinkFile` / 宿主专属 `relinkExternal` 核对类型兼容性；仅相同 `sha256` 字节恢复原固定资产可读位置，不同字节按新可变源修订处理，不重复造同路径 `fileId`。
+- **项目回收站与引用保护**：`src/backend/assets/trash.ts` 负责对象软删、项目内文件/目录移入 `.morpho/trash/<trashId>/`、冲突不覆盖还原与显式永久清理（`trashEntries` / `listTrash` / `restoreTrash` / `purgeTrash`）。删除/清理边界统一核对活动对象、固定/隐藏摆放、HTML 交付附件、进程内撤销/重做栈、运行中/待确认 Agent Run、未决 ImageOperation 与抢救数据；被保护条目在清空时保留并说明原因。永久删除仅按安全逐层遍历清除 `.morpho/trash/<trashId>` 内字节，保留最小 `assets`/`objects`/`revisions`/`project_files` 存根避免级联擦除。受限协议新增 `morpho-asset://trash-thumb/<projectId>/<trashId>` 仅提供回收站只读缩略图，普通 `file-*` 与 `asset` 协议均拒绝回收站及已清理条目。
+- **宿主窄 IPC**：`fileShellAction`（安全扩展名打开文件/显示所在目录/复制路径）与 `relinkExternalFile`（系统文件选择器导入并关联）由 Main 执行；Renderer 无法直接调用 `import`/`resolve`/`relinkExternal`/`resolveEntry`/`resolveTrashThumb`。
+
 发布登记失败会记录到 ProjectService 现有进程内 saveError/failures，独立成功操作不清除；rescue 的 report.json.saveFailures 保留全部失败说明和未引用已发布路径，文件仍在原项目。真实 UI 逐项保留本次打开期间各批导入成败，刷新不清除；保存失败复用已有持续告警及抢救导出入口。超时/断连显示结果未确认，不自动重放导入。
