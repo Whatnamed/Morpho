@@ -8,7 +8,7 @@ import { resultGeometry,type ImageCard } from '../../../shared/images';
 import { canvasWorkPoint } from '../../../shared/canvas-placement';
 import { QuickImage,SlotActions } from '../image-generation';
 import type { ModelSettings } from '../../../shared/model-config';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,ViewportPortal,
   ReactFlow,
@@ -152,10 +152,10 @@ export function CanvasView(props: CanvasViewProps) {
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
   const wasEditing=useRef(false);
-  useEffect(()=>{
-    if(wasEditing.current && !editing && !disabled && document.activeElement===document.body)containerRef.current?.focus({preventScroll:true});
+  useLayoutEffect(()=>{
+    if(wasEditing.current && !editing && document.activeElement===document.body)containerRef.current?.focus({preventScroll:true});
     wasEditing.current=!!editing;
-  },[editing,disabled]);
+  },[editing]);
   const editingRef = useRef(editing);
   editingRef.current = editing;
   const toolRef = useRef(tool);
@@ -473,7 +473,7 @@ export function CanvasView(props: CanvasViewProps) {
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
       const target=event.target;
-      if (disabled || event.nativeEvent.isComposing || event.defaultPrevented || props.modalOpen || document.querySelector('dialog[open]')) return;
+      if ((disabled && event.key !== 'Escape') || event.nativeEvent.isComposing || event.defaultPrevented || props.modalOpen || document.querySelector('dialog[open]')) return;
       if (!(target instanceof HTMLElement) || !containerRef.current?.contains(target)) return;
       if (menu || quick || target.closest('[data-focus-panel]')) {
         if(event.key==='Escape'){event.preventDefault();setMenu(null);setQuick(null);if(target.closest('[data-focus-panel]'))setDetails(false);containerRef.current.focus();}
