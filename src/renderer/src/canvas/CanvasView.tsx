@@ -149,12 +149,17 @@ export function CanvasView(props: CanvasViewProps) {
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
   const wasEditing=useRef(false);
+  // React Flow applies the inline editor removal after the workbench clears the draft.
+  const hasInlineEditor=nodes.some(node=>node.data.editing);
   useLayoutEffect(()=>{
     if(editing){wasEditing.current=true;return;}
-    if(!wasEditing.current||disabled)return;
+    if(!wasEditing.current||disabled||hasInlineEditor)return;
     wasEditing.current=false;
-    if(document.activeElement===document.body)containerRef.current?.focus({preventScroll:true});
-  },[editing,disabled]);
+    const focused=document.activeElement, canvas=containerRef.current;
+    if(focused===document.body || (focused && canvas?.contains(focused) && focused.closest('.m-topic-editor,.m-full-topic'))) {
+      canvas?.focus({preventScroll:true});
+    }
+  },[editing,disabled,hasInlineEditor]);
   const editingRef = useRef(editing);
   editingRef.current = editing;
   const toolRef = useRef(tool);
