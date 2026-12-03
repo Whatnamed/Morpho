@@ -151,14 +151,15 @@ export function CanvasView(props: CanvasViewProps) {
 
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
-  const wasEditing=useRef(false);
-  useLayoutEffect(()=>{
-    if(editing){wasEditing.current=true;return;}
-    if(wasEditing.current && !disabled){
-      wasEditing.current=false;
-      if(document.activeElement===document.body)containerRef.current?.focus({preventScroll:true});
+  const hasEditingNode = nodes.some(n => n.data.editing);
+  const wasEditing = useRef(false);
+  useLayoutEffect(() => {
+    if (hasEditingNode) { wasEditing.current = true; return; }
+    if (wasEditing.current && !disabled) {
+      wasEditing.current = false;
+      if (document.activeElement === document.body) containerRef.current?.focus({ preventScroll: true });
     }
-  },[editing,disabled]);
+  }, [hasEditingNode, disabled]);
   const editingRef = useRef(editing);
   editingRef.current = editing;
   const toolRef = useRef(tool);
