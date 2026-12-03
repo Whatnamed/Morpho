@@ -1,6 +1,6 @@
 # PM-12 资源、文件变更与回收站验证
 
-候选分支 `codex/pm-12-resources`，共同基线 `642ece8358a2a4805b2f55481be34766e195d99f`。状态为待网页复审。验收以候选 SHA 的 [Windows Quality](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-12-resources) 为准。
+候选分支 `codex/pm-12-resources`，共同基线 `642ece8358a2a4805b2f55481be34766e195d99f`。双实现网页复审已选定此分支，本轮补齐文件版本语义后待最终复审。验收以候选 SHA 的 [Windows Quality](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-12-resources) 为准。
 
 | 验收组 | 自动化证据 |
 | --- | --- |
@@ -10,6 +10,12 @@
 | P12-04 回收站与引用 | 测试真实移入、重开、还原冲突与替代路径、永久清理、部分清空、回移冲突后重开恢复，以及隐藏摆放、分区和叠卡的身份与版本。验证活动对象、撤销重做、运行任务、图像计划、子项目及目录别名保护。 |
 | P12-05 资源与画布 | `tests/resources.spec.ts` 走真实 Electron 渲染及主进程，覆盖默认内容页、内容筛选/排序/网格、文件树、外部新增、重命名、读取、独立文件问 AI、拖放移动及摆放、文件和内容回收还原与永久清理。PM-11 用例继续覆盖隐藏原位恢复、焦点、位置返回及 HTML 隔离预览。 |
 | P12-06 Agent / 下游 | 文件无需摆放即可带入冻结输入，测试外部改写后读取仍是本轮固定字节。验证默认发现的条数、分页和隐藏/回收状态，并验证显式历史修订。既有 Agent、图像账本、项目恢复保护和事务回归继续执行。 |
+
+## 网页复审补验
+
+- `resource-files.test.ts` 核对独立绑定分别采用、全部采用后索引恢复普通状态、确认时字节已变化的拒绝路径，以及原文件再次改写或缺失后 Agent 冻结和宿主读取仍使用已采用的修订。覆盖匹配快照补足旧版、外部覆盖后无备份的旧版、快照自身缺失三种核验结果。
+- `resources.spec.ts` 在 Windows built 和 packaged Electron 使用不同像素宽度的实际 PNG 和三版 Markdown，核对文件页与内容页的放置和复制、采用对话框的绑定状态和保留版本、网格缩略图、画布图像和两个阅读入口。Agent 引用在桌面组装，固定字节在后端 fixture 验证。
+- 上一候选 `485cc7f177c1a3ec8dbd12a7ac68bd9cce9e47f5` 的完整门禁与证据继续保留。[上一候选 Windows Quality](https://github.com/Whatnamed/Morpho/actions/runs/47120836621)
 
 本机验证使用隔离项目和回环 fixture。真实 Electron 测试由本分支 Windows CI 执行。CI 保留已有的 npm ci、lint、typecheck、Vitest、dev、built、packaged 全门禁。真实 Provider 付费调用为 0。
 
