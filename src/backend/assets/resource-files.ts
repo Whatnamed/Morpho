@@ -136,7 +136,10 @@ export class ResourceFiles {
       try {
         const from = this.diskPath(p,source);
         const candidates = [destination, ...(row.temporary ? [String(row.temporary)] : [])]
-          .filter(path => readdirSync(dirname(this.diskPath(p,path))).includes(basename(path)));
+          .filter(path => {
+            const parent=dirname(this.diskPath(p,path));
+            return inspect(parent)?.isDirectory() && readdirSync(parent).includes(basename(path));
+          });
         const same = (path: string) => {
           const info = lstatSync(path,{throwIfNoEntry:false,bigint:true});
           return info && !info.isSymbolicLink() && String(info.ino)===row.inode && String(info.dev)===row.device;
@@ -184,7 +187,7 @@ export class ResourceFiles {
   private updateMovedFile(p:Project,file:ProjectFile,path:string,info?:ReturnType<typeof inspect>) {
     p.db.prepare('UPDATE project_files SET path=?,name=?,type=?,bytes=?,mtime=?,status=? WHERE id=?').run(
       path,basename(path),extname(path).slice(1).toLowerCase(),info?.size??file.bytes,info?.mtimeMs??file.mtime,info ? file.status==='missing'?'available':file.status : 'missing',file.id);
-    if (info) p.db.prepare('INSERT OR REPLACE INTO file_observations VALUES (?,?)').run(file.id,info.ctimeMs);
+    if (info) p.db.prepare('INSERT OR REPLACE INTO file_observations VALUES (?,?,?)').run(file.id,info.ctimeMs,Number(file.status==='changed'));
   }
   async move(p: Project,target: ResourceTarget,destination: string,trash = false) {
     const {path,disk,info} = this.target(p,target);
@@ -269,7 +272,8 @@ export class ResourceFiles {
     return outcomes;
   }
   list(p: Project): TrashEntry[] {
-    return p.db.prepare('SELECT id,kind,name,original,deleted_at AS deletedAt FROM resource_trash WHERE purged=0 ORDER BY deleted_at DESC,id').all().map(row=>{
+    return p.db.prepare(`SELECT t.id,t.kind,t.name,t.original,t.deleted_at AS deletedAt,o.kind AS objectKind FROM resource_trash t
+      LEFT JOIN objects o ON t.kind='object' AND o.id=t.id WHERE t.purged=0 ORDER BY t.deleted_at DESC,t.id`).all().map(row=>{
       const entry = TrashEntry.parse(row);
       if (entry.kind!=='object') {
         try { entry.missing=!inspect(trashPath(p.info.path,'.morpho/trash/'+entry.id)); }

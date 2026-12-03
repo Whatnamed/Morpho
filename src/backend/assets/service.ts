@@ -202,7 +202,7 @@ export class AssetService {
       if (generation!==state.generation) continue;
       const directories=observed.directories.sort((a,b)=>pathKey(a).localeCompare(pathKey(b)) || a.localeCompare(b));
       let changed=JSON.stringify(directories)!==JSON.stringify(state.directories), media=false, added=0;
-      const previous=new Map(p.db.prepare(`SELECT f.*,o.ctime AS observed,e.file_id AS excluded FROM indexed_project_files f
+      const previous=new Map(p.db.prepare(`SELECT f.*,o.ctime AS observed,o.needs_adoption AS needsAdoption,e.file_id AS excluded FROM indexed_project_files f
         LEFT JOIN file_observations o ON o.file_id=f.id LEFT JOIN resource_excluded_files e ON e.file_id=f.id`).all().map(f=>[pathKey(String(f.path)),f]));
       const present=new Set(observed.files.map(file=>pathKey(file.path))), excluded=new Set();
       for (const [key,row] of previous) if(!present.has(key)) {
@@ -215,12 +215,12 @@ export class AssetService {
         }
       }
       transaction(p.db,()=>{
-        const record=p.db.prepare('INSERT OR REPLACE INTO file_observations VALUES (?,?)');
+        const record=p.db.prepare('INSERT OR REPLACE INTO file_observations VALUES (?,?,?)');
         for (const f of observed.files) {
           const key=pathKey(f.path), prior=previous.get(key), id=String(prior?.id??randomUUID());
           previous.delete(key);
           const edited=!!prior && (prior.bytes!==f.bytes || prior.mtime!==f.mtime || (prior.observed!==null && prior.observed!==f.ctime));
-          const status=edited || prior?.status==='changed' ? 'changed':'available';
+          const status=edited || prior?.status==='changed' || prior?.needsAdoption===1 ? 'changed':'available';
           if (!prior) {
             p.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,NULL)').run(id,f.path,basename(f.path),extname(f.path).slice(1).toLowerCase(),f.bytes,f.mtime,status);
             changed=true;
@@ -229,7 +229,7 @@ export class AssetService {
             p.db.prepare('UPDATE project_files SET path=?,name=?,bytes=?,mtime=?,status=? WHERE id=?').run(f.path,basename(f.path),f.bytes,f.mtime,status,id);
             changed=media=true;
           }
-          if (prior?.observed!==f.ctime) record.run(id,f.ctime);
+          if (prior?.observed!==f.ctime || prior?.needsAdoption!==Number(status==='changed')) record.run(id,f.ctime,Number(status==='changed'));
           if (prior?.excluded) {
             p.db.prepare('DELETE FROM resource_excluded_files WHERE file_id=?').run(id);
             changed=media=true;
@@ -331,7 +331,9 @@ export class AssetService {
       }
       const id = randomUUID(), directory = folder === '.morpho/snapshots' ? `${folder}/${id}` : folder;
       await mkdir(projectPath(root, directory), { recursive: true });
-      const occupied = new Set(p.db.prepare('SELECT path FROM assets WHERE path LIKE ?').all(`${directory}/%`).map(row => pathKey(String(row.path))));
+      const prefix=directory+'/%';
+      const occupied=new Set(p.db.prepare('SELECT path FROM assets WHERE path LIKE ? UNION SELECT path FROM project_files WHERE path LIKE ?')
+        .all(prefix,prefix).map(row=>pathKey(String(row.path))));
       const ext = extname(name), stem = basename(name, ext);
       let path: string;
       for (let i = 0;; i++) {
@@ -516,7 +518,7 @@ export class AssetService {
         throw new Error('文件在确认期间发生变化，请刷新。');
       transaction(p.db,()=>{
         p.db.prepare("UPDATE project_files SET bytes=?,mtime=?,status='available',assetId=? WHERE id=?").run(target.info.size,target.info.mtimeMs,assetId,f.id);
-        p.db.prepare('INSERT OR REPLACE INTO file_observations VALUES (?,?)').run(f.id,target.info.ctimeMs);
+        p.db.prepare('INSERT OR REPLACE INTO file_observations VALUES (?,?,0)').run(f.id,target.info.ctimeMs);
       });
       return {notice:'已确认文件的当前版本。'};
     }

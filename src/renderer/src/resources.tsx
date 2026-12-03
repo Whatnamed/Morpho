@@ -220,7 +220,7 @@ export function ResourcesPanel(props:Props) {
         <div className="m-panel-header"><strong>项目回收站</strong><button disabled={disabled||!trash.length} onClick={()=>begin({type:'empty'})}>清空回收站</button></div>
         {!trash.length&&<p className="m-muted">回收站为空。</p>}
         <ul className="m-resource-list" data-testid="resource-trash">{trash.map(entry=><li key={entry.id}>
-          <strong>{entry.name}</strong><span>{entry.kind==='object'?'内容':entry.kind==='folder'?'文件夹':'文件'} · {new Date(entry.deletedAt).toLocaleString()}</span>
+          <strong>{entry.name}</strong><span>{entry.objectKind?kinds[entry.objectKind]:entry.kind==='folder'?'文件夹':'文件'} · {new Date(entry.deletedAt).toLocaleString()}</span>
           {entry.original&&<small>{entry.original}</small>}{entry.missing&&<span>字节缺失</span>}{entry.issue&&<p role="alert">{entry.issue}</p>}
           <div className="actions"><button disabled={disabled||entry.missing||!!entry.issue} onClick={()=>begin({type:'restore',entry})}>还原</button>
             <button disabled={disabled} onClick={()=>begin({type:'purge',entry})}>永久删除</button></div>

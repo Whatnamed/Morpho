@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Asset, Id } from './projects';
+import { Asset, Id, ObjectKind } from './projects';
 export const Source = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('file'), id: Id }),
   z.strictObject({ kind: z.literal('asset'), id: Id }),
@@ -15,7 +15,8 @@ export const ResourceTarget = z.discriminatedUnion('kind', [
 ]);
 export type ResourceTarget = z.infer<typeof ResourceTarget>;
 export const TrashEntry = z.strictObject({ id: Id, kind: z.enum(['file','folder','object']), name: z.string(),
-  original: z.string().nullable(), deletedAt: z.number(), missing: z.boolean().optional(), issue: z.string().optional() });
+  original: z.string().nullable(), deletedAt: z.number(), objectKind:ObjectKind.nullable().optional(),
+  missing: z.boolean().optional(), issue: z.string().optional() });
 export type TrashEntry = z.infer<typeof TrashEntry>;
 export const ResourceShell = z.strictObject({ target: ResourceTarget, action: z.enum(['open','directory','copy']) });
 export const AssetRequest = z.discriminatedUnion('type', [

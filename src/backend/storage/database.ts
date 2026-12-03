@@ -191,7 +191,8 @@ export const projectMigrations: Migration[] = [
       UPDATE project_presentation SET updatedAt=max(coalesce(updatedAt,0),${activityTime}),canvasRevision=canvasRevision+1; END;`).join('')}
   ` },
   { version: 9, irreversible: false, sql: `
-    CREATE TABLE file_observations(file_id TEXT PRIMARY KEY REFERENCES project_files(id), ctime REAL NOT NULL) STRICT;
+    CREATE TABLE file_observations(file_id TEXT PRIMARY KEY REFERENCES project_files(id), ctime REAL NOT NULL,
+      needs_adoption INTEGER NOT NULL DEFAULT 0 CHECK(needs_adoption IN (0,1))) STRICT;
     CREATE TABLE file_aliases(file_id TEXT PRIMARY KEY REFERENCES project_files(id), target_id TEXT NOT NULL REFERENCES project_files(id), CHECK(file_id!=target_id)) STRICT;
     CREATE TABLE asset_locations(asset_id TEXT PRIMARY KEY REFERENCES assets(id), path TEXT) STRICT;
     CREATE VIEW located_assets AS SELECT a.id,CASE WHEN l.asset_id IS NULL THEN a.path ELSE l.path END AS path,

@@ -146,6 +146,7 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
       .png()
       .toFile(sampleImg);
     await page.getByRole('button', { name: /^资料 \(/ }).click();
+    await page.getByRole('tab', { name: /^文件/ }).click();
     await button('刷新文件').click();
     const fileRow = page.locator('[data-testid="resource-file-item"], .m-resource-list li').filter({ hasText: 'cmf-sample.png' }).first();
     await expect(fileRow).toBeVisible();

@@ -8,7 +8,7 @@ import { resultGeometry,type ImageCard } from '../../../shared/images';
 import { canvasWorkPoint } from '../../../shared/canvas-placement';
 import { QuickImage,SlotActions } from '../image-generation';
 import type { ModelSettings } from '../../../shared/model-config';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,ViewportPortal,
   ReactFlow,
@@ -149,9 +149,11 @@ export function CanvasView(props: CanvasViewProps) {
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
   const wasEditing=useRef(false);
-  useEffect(()=>{
-    if(wasEditing.current && !editing && !disabled && document.activeElement===document.body)containerRef.current?.focus({preventScroll:true});
-    wasEditing.current=!!editing;
+  useLayoutEffect(()=>{
+    if(editing){wasEditing.current=true;return;}
+    if(!wasEditing.current||disabled)return;
+    wasEditing.current=false;
+    if(document.activeElement===document.body)containerRef.current?.focus({preventScroll:true});
   },[editing,disabled]);
   const editingRef = useRef(editing);
   editingRef.current = editing;

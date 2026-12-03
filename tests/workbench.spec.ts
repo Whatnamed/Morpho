@@ -549,6 +549,7 @@ test('PM-04 review fixes: fixed-revision read-only, close failure & per-project 
       expect(Number(dbA.prepare('SELECT row_version FROM objects WHERE id=?').get(objId)!.row_version)).toBe(3);
 
       // 4.1 Pure asset registration after Undo must NOT clear Redo
+      await expect(activeWorkbench(page).getByTestId('canvas-host')).toBeFocused();
       await page.keyboard.press('Control+z');
       await expect(headLocator).toContainText('Current v2 body');
       const samplePng = await sharp({ create: { width: 160, height: 120, channels: 3, background: '#265442' } }).png().toBuffer();

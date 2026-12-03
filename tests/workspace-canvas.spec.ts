@@ -51,7 +51,7 @@ test('PM-11 canvas organization, system clipboard, focus and isolated registered
     await expect(nodes).toHaveCount(2);
     await page.keyboard.press('Delete');
     await expect(nodes).toHaveCount(2);
-    await bench.getByTestId('resources-panel').getByRole('button', { name: '收起' }).click();
+    await bench.getByTestId('resources-panel').getByRole('button', { name: '收起', exact: true }).click();
     await expect(bench.getByRole('button', { name: '撤销', exact: true })).toBeEnabled();
     await nodes.last().click();
     await bench.getByRole('button', { name: '详情', exact: true }).click();
@@ -121,7 +121,7 @@ test('PM-11 canvas organization, system clipboard, focus and isolated registered
       expect.objectContaining({ content: expect.objectContaining({ title: 'deck.html' }), sectionId: expect.any(String), stackId: null })
     ]) } } });
     await register('other.html', false);
-    await bench.getByTestId('resources-panel').getByRole('button', { name: '收起' }).click();
+    await bench.getByTestId('resources-panel').getByRole('button', { name: '收起', exact: true }).click();
     async function preview(name: string) {
       const [preview] = await Promise.all([
         app.waitForEvent('window'),

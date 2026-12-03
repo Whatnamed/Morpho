@@ -54,6 +54,18 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await expect(rename).toHaveCount(0);
     expect(await readFile(join(root,'renamed.md'),'utf8')).toBe('# Loose file');
     await panel.getByRole('button',{name:'清除搜索'}).click();
+    await rm(join(root,'renamed.md'));
+    await expect(row('renamed.md')).toContainText('缺失');
+    await app.evaluate(({dialog})=>{
+      dialog.showOpenDialog=async()=>({canceled:true,filePaths:[]});
+    });
+    await row('renamed.md').getByRole('button',{name:'重新关联'}).click();
+    const relink=page.getByRole('dialog',{name:'重新关联'});
+    await relink.getByRole('button',{name:'选择外部文件并导入'}).click();
+    await expect(relink).toBeVisible();
+    await relink.getByRole('button',{name:'取消',exact:true}).click();
+    await expect(row('renamed.md')).toContainText('缺失');
+    await writeFile(join(root,'renamed.md'),'# Loose file');
     await row('renamed.md').getByRole('button',{name:'问 AI'}).click();
     await expect(bench.getByTestId('ai-ref-item')).toContainText('renamed.md');
     await expect(bench.getByTestId('canvas-node')).toHaveCount(0);
@@ -72,6 +84,17 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await expect(trash.getByRole('listitem')).toHaveCount(0);
     expect(await readFile(join(root,'renamed.md'),'utf8')).toBe('# Loose file');
 
+    await panel.getByRole('tab',{name:/^文件/}).click();
+    await row('renamed.md').dragTo(list.getByRole('listitem').filter({has:page.getByRole('button',{name:'收起 空目录'})}));
+    await expect(row('空目录/renamed.md')).toBeVisible();
+    await row('空目录/renamed.md').getByText('文件操作',{exact:true}).click();
+    await row('空目录/renamed.md').getByRole('button',{name:'移入回收站'}).click();
+    await page.getByRole('button',{name:'确认移入回收站'}).click();
+    await panel.getByRole('button',{name:'回收站',exact:true}).click();
+    await trash.getByRole('button',{name:'永久删除'}).click();
+    await page.getByRole('button',{name:'确认永久删除'}).click();
+    await expect(trash.getByRole('listitem')).toHaveCount(0);
+    await expect(readFile(join(root,'空目录','renamed.md'))).rejects.toMatchObject({code:'ENOENT'});
     await panel.getByRole('tab',{name:/^文件/}).click();
     const canvas=bench.getByTestId('canvas-host');
     const area=await canvas.boundingBox();
@@ -104,6 +127,17 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await page.getByRole('button',{name:'确认还原回收项'}).click();
     await expect(bench.getByTestId('canvas-node')).toHaveCount(4);
     expect(await readFile(join(root,'图纸','A.md'),'utf8')).toBe('# Watch A');
+    await panel.getByRole('tab',{name:/^内容/}).click();
+    const copy=contents.getByTestId('workspace-object').filter({hasText:'B.md'}).first();
+    await copy.getByText('内容操作',{exact:true}).click();
+    await copy.getByRole('button',{name:'移入回收站'}).click();
+    await page.getByRole('button',{name:'确认移入回收站'}).click();
+    await panel.getByRole('button',{name:'回收站',exact:true}).click();
+    await trash.getByRole('button',{name:'永久删除'}).click();
+    await page.getByRole('button',{name:'确认永久删除'}).click();
+    await expect(trash.getByRole('listitem')).toHaveCount(0);
+    await expect(bench.getByTestId('canvas-node')).toHaveCount(3);
+    expect(await readFile(join(root,'图纸','B.md'),'utf8')).toBe('# Watch B');
   } finally {
     await app.close();
     await rm(profile,{recursive:true,force:true,maxRetries:5});

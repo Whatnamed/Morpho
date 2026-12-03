@@ -1,11 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AssetRequest, AssetValue } from '../../shared/assets';
 import { freezeInputs, projectFacts } from '../agent/context';
+import { workspaceTools } from '../agent/tools';
+import { AppPreferencesService } from '../config/app-preferences';
+import { MemoryService } from '../memory/service';
 import { ProjectService } from '../projects/service';
+import { SkillService } from '../skills/service';
 import { AssetService } from './service';
 
 let base:string, root:string, id:string, projects:ProjectService, assets:AssetService;
@@ -164,6 +169,43 @@ it('P12-03 adopts one content revision after external change, verifies historica
   expect((await request({type:'read',source:{kind:'file',id:elsewhere.id},start:1,count:1})).parts?.[0].text).toBe('# new document');
 });
 
+it('P12-03 restores an unchanged fixed asset to the explicitly re-associated path',async()=>{
+  const outside=join(base,'original.md');
+  await writeFile(outside,'# exactly the same');
+  const original=await assets.publish(id,outside,'original.md','sources');
+  const target=join(root,'external move.md');
+  await rename(join(root,original.file!.path),target);
+  const files=await assets.scan(id);
+  const moved=files.find(file=>file.name==='external move.md')!;
+  expect((await request({type:'relink',fileId:original.file!.id,targetId:moved.id})).notice).toContain('与原固定字节相同');
+  const resolved=await request({type:'resolve',source:{kind:'asset',id:original.asset.id},variant:'original',page:1});
+  expect(resolved).toMatchObject({path:target,asset:{id:original.asset.id,sha256:original.asset.sha256}});
+  expect(await assets.scan(id)).toEqual([expect.objectContaining({id:original.file!.id,status:'available'})]);
+});
+
+it('P12-04 preserves the physical move record across restart when a new file prevents rollback',async()=>{
+  const original=join(root,'journal.md'), moved=join(root,'recovered.md');
+  await writeFile(original,'# recover me');
+  const file=(await assets.scan(id))[0];
+  const db=project().db;
+  db.function('create_rollback_collision',()=>{writeFileSync(original,'# keep both');return 1;});
+  db.exec(`CREATE TRIGGER resource_rollback_collision BEFORE UPDATE OF path ON project_files
+    BEGIN SELECT create_rollback_collision(); SELECT RAISE(FAIL,'index commit blocked'); END`);
+  await expect(request({type:'rename',target:{kind:'file',id:file.id},name:'recovered.md'})).rejects.toThrow('已保留移动记录');
+  db.exec('DROP TRIGGER resource_rollback_collision');
+  expect(await readFile(original,'utf8')).toBe('# keep both');
+  expect(await readFile(moved,'utf8')).toBe('# recover me');
+  await close();
+  expect(await projects.request({type:'open',path:root})).toMatchObject({ok:true});
+  expect((await request({type:'listTrash'})).notice).toContain('journal.md → recovered.md');
+  await expect(request({type:'read',source:{kind:'file',id:file.id},start:1,count:1})).rejects.toThrow('移动尚待恢复');
+  await rename(original,join(root,'keep-both.md'));
+  await request({type:'mkdir',parent:'',name:'empty'});
+  expect(await readFile(original,'utf8')).toBe('# recover me');
+  expect(await readFile(join(root,'keep-both.md'),'utf8')).toBe('# keep both');
+  expect(await request({type:'listTrash'})).not.toHaveProperty('notice',expect.any(String));
+});
+
 it('P12-04 preserves file bytes through trash, restart, conflict and restore, and retains protected items on a partial empty',async()=>{
   await mkdir(join(root,'discard','empty'),{recursive:true});
   await writeFile(join(root,'discard','sheet.md'),'# old');
@@ -229,6 +271,32 @@ it('P12-04 protects active content, undo and redo, image plans, and nested proje
   }
 });
 
+it('P12-04 restores the original hidden placement and surviving stack membership after reopen',async()=>{
+  const [first,second,firstPlacement,secondPlacement,section,stack]=Array.from({length:6},()=>randomUUID());
+  const workspace=project().workspace;
+  workspace.execute({type:'batch',actions:[
+    {type:'group',groupId:section,kind:'section',title:'Reference',geometry:{...geometry,width:600,height:400}},
+    {type:'group',groupId:stack,kind:'stack',title:'Pair',geometry:{...geometry,width:400,height:200}},
+    ...[first,second].map((objectId,index)=>({type:'create' as const,objectId,revisionId:randomUUID(),kind:'image' as const,
+      content:{version:1 as const,title:'Image '+index,text:''},assets:[],inputs:[]})),
+    {type:'place',objectId:first,instanceId:firstPlacement,geometry},
+    {type:'place',objectId:second,instanceId:secondPlacement,geometry:{...geometry,x:150}},
+    {type:'organize',instanceId:firstPlacement,expectedRowVersion:1,stackId:stack,hidden:true},
+    {type:'organize',instanceId:secondPlacement,expectedRowVersion:1,stackId:stack}
+  ]});
+  const before=Number(project().db.prepare('SELECT row_version FROM canvas_groups WHERE id=?').get(section)?.row_version);
+  await request({type:'trashObject',objectId:first,expectedRowVersion:1});
+  expect(workspace.canvas().nodes[0]).toMatchObject({instanceId:secondPlacement,stackId:null});
+  expect(project().db.prepare('SELECT row_version FROM canvas_groups WHERE id=?').get(section)?.row_version).toBe(before+1);
+  await close();
+  expect(await projects.request({type:'open',path:root})).toMatchObject({ok:true});
+  expect((await request({type:'restoreTrash',id:first})).notice).toBeUndefined();
+  const nodes=project().workspace.canvas().nodes;
+  expect(nodes).toContainEqual(expect.objectContaining({instanceId:firstPlacement,stackId:stack,sectionId:section,hidden:true,geometry}));
+  expect(nodes).toContainEqual(expect.objectContaining({instanceId:secondPlacement,stackId:stack,sectionId:section}));
+  expect(project().db.prepare('SELECT row_version FROM canvas_groups WHERE id=?').get(section)?.row_version).toBe(before+2);
+});
+
 it('P12-06 brings a file into an Agent turn without a workspace object and retains frozen bytes after disk edits',async()=>{
   const input=join(root,'only file.md');
   await writeFile(input,'# Frozen document');
@@ -242,4 +310,26 @@ it('P12-06 brings a file into an Agent turn without a workspace object and retai
   await request({type:'trashFiles',targets:[{kind:'file',id:file.id}]});
   expect(projectFacts(project()).totalFiles).toBe(0);
   await expect(freezeInputs(project(),assets,[{kind:'document',fileId:file.id,isFixedRevision:false,key:file.id,title:file.name}],false,()=>{})).rejects.toThrow('已移出');
+});
+
+it('P12-06 filters default Agent discovery and pages active rows while allowing explicit historical revisions',async()=>{
+  for(const name of ['one.md','two.md','three.md'])await writeFile(join(root,name),'# '+name);
+  const indexed=await assets.scan(id);
+  const hidden=document(indexed[0].id), trashed=document(indexed[1].id);
+  project().workspace.execute({type:'batch',actions:[{type:'organize',instanceId:hidden.instanceId,expectedRowVersion:1,hidden:true}]});
+  await request({type:'trashObject',objectId:trashed.objectId,expectedRowVersion:1});
+  await request({type:'trashFiles',targets:[{kind:'file',id:indexed[2].id}]});
+  const prefs=new AppPreferencesService(projects.dataDirectory,projects);
+  const tools=workspaceTools({project:project(),assets,prefs,memory:new MemoryService(projects),
+    skills:new SkillService(projects.dataDirectory,projects,prefs),sessionId:randomUUID(),runId:randomUUID(),inputs:[],
+    guard:()=>{},vision:()=>false,verifiedSources:new Map(),observations:new Map(),storage:()=>{},currentMemoryDelivery:()=>undefined});
+  const list=tools.find(tool=>tool.name==='list_workspace')!, read=tools.find(tool=>tool.name==='read_object')!;
+  expect((await list.execute('page0',{scope:'all',offset:0,limit:1})).details).toMatchObject({
+    objects:[],objectsTotal:0,placements:[],placementsTotal:0,files:[expect.objectContaining({id:indexed[0].id})],filesTotal:2,filesHasMore:true
+  });
+  expect((await list.execute('page1',{scope:'all',offset:1,limit:1,includeHidden:true})).details).toMatchObject({
+    objects:[],objectsTotal:1,placements:[],placementsTotal:1,files:[expect.objectContaining({id:indexed[1].id})],filesTotal:2,filesHasMore:false
+  });
+  await expect(read.execute('ordinary',{objectId:trashed.objectId})).rejects.toThrow('对象或摆放不匹配');
+  expect((await read.execute('history',{objectId:trashed.objectId,revisionId:trashed.revisionId})).details).toMatchObject({revisionId:trashed.revisionId});
 });

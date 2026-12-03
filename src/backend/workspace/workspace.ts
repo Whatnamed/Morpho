@@ -87,6 +87,18 @@ export class WorkspaceService {
     }
     return [...ids];
   }
+  private discardHistoryFor(ids: Set<string>) {
+    const valid = (history: History) => !history.changes.some(change=>ids.has(change.after.id));
+    this.undo=this.undo.filter(valid);
+    this.redo=this.redo.filter(valid);
+  }
+  private updateSectionMembership(sectionIds: Set<string>, changed: Set<string>) {
+    for (const id of sectionIds) {
+      const section=this.group(id);
+      this.write(section,'canvas_groups',section.rowVersion);
+      changed.add(id);
+    }
+  }
   trashObject(id: string, expected: number) {
     const object = this.object(id);
     this.expect(object, expected);
@@ -97,6 +109,7 @@ export class WorkspaceService {
     const stacks:SavedStack[]=[];
     transaction(this.db, () => {
       for (const placement of placements) this.write({...placement, removed:true}, 'instances', placement.rowVersion);
+      this.updateSectionMembership(new Set(placements.flatMap(p=>p.sectionId?[p.sectionId]:[])),changed);
       for (const stack of new Map(saved.flatMap(p => p.stack ? [[p.stack.id,p.stack] as const] : [])).values()) {
         const members = this.db.prepare('SELECT id FROM instances WHERE stackId=? AND removed=0').all(stack.id);
         let survivor:CanvasInstance|undefined;
@@ -114,14 +127,13 @@ export class WorkspaceService {
       this.write({...object,active:false},'objects',expected);
       this.db.prepare("INSERT INTO resource_trash VALUES (?,'object',?,NULL,?,0,?)").run(id,this.revision(object.headRevisionId).content.title,Date.now(),JSON.stringify({saved,stacks}));
     });
-    const valid = (history: History) => !history.changes.some(c => changed.has(c.after.id));
-    this.undo = this.undo.filter(valid);
-    this.redo = this.redo.filter(valid);
+    this.discardHistoryFor(changed);
     this.resourcesChanged(true);
   }
   restoreObject(id: string, details: string) {
     const object = this.object(id), {saved,stacks}=JSON.parse(details) as {saved:TrashedPlacement[];stacks:SavedStack[]};
     let adjusted = 0;
+    const changed=new Set([id,...saved.map(entry=>entry.placement.id)]), sections=new Set<string>();
     transaction(this.db, () => {
       this.write({...object,active:true},'objects',object.rowVersion);
       const originalSection=(placement:CanvasInstance)=>{
@@ -139,20 +151,31 @@ export class WorkspaceService {
         const hasCover=stack.coverId&&(restored.some(item=>item.id===stack.coverId)||member?.id===stack.coverId||
           this.db.prepare('SELECT 1 FROM instances WHERE id=? AND stackId=? AND removed=0').get(stack.coverId,stack.id));
         this.write({...stack,removed:false,coverId:hasCover?stack.coverId:null},'canvas_groups',current.rowVersion);
-        if(member)this.write({...member,stackId:stack.id},'instances',member.rowVersion);
+        changed.add(stack.id);
+        if(member) {
+          this.write({...member,stackId:stack.id},'instances',member.rowVersion);
+          changed.add(member.id);
+        }
         rebuilt.add(stack.id);
       }
       for (const {placement,stack} of saved) {
         const current = this.instance(placement.id);
         const sectionId=originalSection(placement);
+        if(sectionId)sections.add(sectionId);
         const liveStack = stack && this.group(stack.id);
         const stackId=liveStack&&!liveStack.removed&&(rebuilt.has(liveStack.id)||
           this.db.prepare('SELECT 1 FROM instances WHERE stackId=? AND removed=0 AND sectionId IS ?').get(liveStack.id,sectionId))?liveStack.id:null;
         if ((placement.sectionId && !sectionId) || (placement.stackId && !stackId)) adjusted++;
         this.write({...placement,sectionId,stackId},'instances',current.rowVersion);
+        if(stackId&&liveStack&&!rebuilt.has(stackId)&&!changed.has(stackId)){
+          this.write(liveStack,'canvas_groups',liveStack.rowVersion);
+          changed.add(stackId);
+        }
       }
+      this.updateSectionMembership(sections,changed);
       this.db.prepare('DELETE FROM resource_trash WHERE id=?').run(id);
     });
+    this.discardHistoryFor(changed);
     this.resourcesChanged(true);
     return adjusted ? `${adjusted} 个摆放已恢复到原位置，原分区或叠卡已不可用。` : undefined;
   }
@@ -519,7 +542,7 @@ export class WorkspaceService {
             const f = proof.file;
             if (f) {
               this.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,type=excluded.type,bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status,assetId=excluded.assetId').run(f.id, f.path, f.name, f.type, f.bytes, f.mtime, f.status, id);
-              this.db.prepare('INSERT OR REPLACE INTO file_observations SELECT id,? FROM project_files WHERE path=?').run(proof.ctime,f.path);
+              this.db.prepare('INSERT OR REPLACE INTO file_observations SELECT id,?,0 FROM project_files WHERE path=?').run(proof.ctime,f.path);
             }
           }
         }
