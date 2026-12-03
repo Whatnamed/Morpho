@@ -11,7 +11,7 @@ import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, protocol
 import { lstatSync, statSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame } from './security';
@@ -21,6 +21,7 @@ import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest
 import { Credentials } from './credentials';
 import { openCredentialWindow } from './credential-window';
 import { traceDirectory } from '../backend/models/debug-traces';
+import { pathKey } from '../backend/storage/project-paths';
 import { defaultProjectLocation, entryArguments, registerProjectAssociation, safeTrashTarget, syncFolder } from './project-desktop';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'morpho-asset', privileges: {
@@ -240,7 +241,26 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle(channels.asset, async (event, input: unknown) => {
       trusted(event); const request = AssetRequest.parse(input);
-      if (request.type === 'import' || request.type === 'resolve') throw new Error('Host-only file capability');
+      if (request.type === 'import' || request.type === 'resolve' || request.type==='relinkExternal') throw new Error('Host-only file capability');
+      if (request.type==='chooseRelink') {
+        const selected=await dialog.showOpenDialog(window!,{properties:['openFile']});
+        if (selected.canceled || !selected.filePaths[0]) return {ok:true,value:{cancelled:true}};
+        return backend.asset({type:'relinkExternal',projectId:request.projectId,fileId:request.fileId,path:selected.filePaths[0]});
+      }
+      if (request.type==='resourceShell') {
+        const result=await backend.asset(request);
+        if (!result.ok) return result;
+        const path=result.value.path!;
+        const info=await lstat(path).catch(()=>undefined);
+        const actual=await realpath(path).catch(()=>null);
+        if (!info || info.isSymbolicLink() || !actual || pathKey(actual)!==pathKey(path)) return {ok:false,error:'文件位置已变化，请刷新。'};
+        if (request.action==='copy') { clipboard.writeText(path); return {ok:true,value:{notice:'已复制路径。'}}; }
+        if (request.action==='open' && info.isFile() && !['.png','.jpg','.jpeg','.webp','.gif','.avif','.tiff','.pdf','.md','.txt','.docx','.pptx','.xlsx'].includes(extname(path).toLowerCase())) {
+          return {ok:false,error:'请从所在文件夹打开此类型，HTML 交付物可在 Morpho 中隔离预览。'};
+        }
+        const error=await shell.openPath(request.action==='directory' && info.isFile()?dirname(path):path);
+        return error ? {ok:false,error} : {ok:true,value:{}};
+      }
       return backend.asset(request);
     });
     ipcMain.handle(channels.importFiles, async (event, input: unknown) => {

@@ -52,6 +52,7 @@ test('PM-04 I0 workbench loop: projects, nodes, imports, drag/resize, edit/remov
 
     // Place ordinary ProjectFile in StudioB without forcing permanent snapshot/asset copy
     await page.getByRole('button', { name: /^资料/ }).click();
+    await page.getByRole('tab', { name: /^文件/ }).click();
     await expect(activeWorkbench(page).getByTestId('project-files-list')).toContainText('existing-sketch.png');
     await activeWorkbench(page).locator('[data-testid="project-files-list"] li').filter({ hasText: 'existing-sketch.png' }).getByRole('button', { name: '放上画布', exact: true }).click();
     await expect(activeWorkbench(page).getByTestId('canvas-node')).toHaveCount(1);
@@ -101,6 +102,7 @@ test('PM-04 I0 workbench loop: projects, nodes, imports, drag/resize, edit/remov
 
     // Open Resources drawer to verify partial import failure reported alongside successes
     await page.getByRole('button', { name: /^资料/ }).click();
+    await page.getByRole('tab', { name: /^文件/ }).click();
     await expect(page.getByRole('list', { name: '导入结果' })).toContainText('导入成功：sources/concept.png');
     await expect(page.getByRole('list', { name: '导入结果' })).toContainText('导入成功：sources/spec.pdf');
     await expect(page.getByRole('list', { name: '导入结果' })).toContainText('导入失败：');

@@ -1,6 +1,7 @@
 import { collapsedCanvasCards } from '../../shared/canvas-placement';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import sharp from 'sharp';
@@ -63,13 +64,17 @@ export async function refreshPreview(db: DatabaseSync, workspace: WorkspaceServi
       ctx.strokeStyle = '#a7afa9'; ctx.strokeRect(px, py, pw, ph);
       const asset = node.primaryAsset;
       const file = node.primaryFile;
-      const source = file ? (file.status === 'available' && node.kind === 'image' ? file.path : null) : asset?.mime.startsWith('image/') ? asset.path : null;
+      const fixed=asset && (!file || asset.ownership!=='user_file') ? asset : undefined;
+      const source=fixed ? (fixed.mime.startsWith('image/')?fixed.path:null) : file && file.status!=='missing'&&node.kind==='image'?file.path:null;
       if (source && images++ < 8) {
         try {
-          const path = materialPath(root, source, !!asset && !file && asset.ownership !== 'user_file');
+          const path = materialPath(root, source, !!fixed);
           const info = lstatSync(path);
           if (!info.isFile() || info.size > 32 * 1024 * 1024) throw new Error('Image unavailable for preview');
-          const bytes = await sharp(path, { limitInputPixels: 50_000_000 }).resize(384, 216, { fit: 'inside' }).png().toBuffer();
+          const input=await readFile(path);
+          if (fixed && createHash('sha256').update(input).digest('hex')!==db.prepare('SELECT sha256 FROM assets WHERE id=?').get(fixed.id)?.sha256)
+            throw new Error('Fixed image changed');
+          const bytes = await sharp(input, { limitInputPixels: 50_000_000 }).resize(384, 216, { fit: 'inside' }).png().toBuffer();
           ctx.drawImage(await loadImage(bytes), px, py, pw, ph);
           continue;
         } catch { /* The card's text remains visible if its source is unavailable. */ }
@@ -85,6 +90,7 @@ export async function refreshPreview(db: DatabaseSync, workspace: WorkspaceServi
     }
     png = canvas.toBuffer('image/png');
   }
+  if (String(db.prepare('SELECT canvasRevision FROM project_presentation WHERE id=1').get()?.canvasRevision)!==revision) return;
   db.prepare("INSERT INTO project_covers VALUES ('auto', ?, ?) ON CONFLICT(kind) DO UPDATE SET revision=excluded.revision,data=excluded.data")
     .run(`${revision}-${randomUUID()}`, png);
 }

@@ -146,6 +146,10 @@ textarea { display: block; width: 100%; resize: vertical; }
 .m-section-label { font-size: 12px; font-weight: 600; color: #4a514c; margin-bottom: 6px; }
 .m-compact-list { list-style: none; padding: 0; margin: 0; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
 .m-resource-list, .m-ref-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.m-resource-list.m-resource-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.m-resource-thumbnail { width:100%; height:88px; object-fit:contain; }
+.m-resource-footer { padding:8px 12px; border-top:1px solid #d5d8d0; }
+.m-resources-panel dialog form { display:flex; flex-direction:column; gap:12px; }
 .m-resource-list li, .m-ref-chip { padding: 8px; border: 1px solid #e0e3dc; border-radius: 6px; background: #fafaf8; display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; }
 .m-ref-chip { flex-direction: row; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .m-ref-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

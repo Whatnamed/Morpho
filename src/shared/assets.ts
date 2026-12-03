@@ -8,8 +8,32 @@ export const Source = z.discriminatedUnion('kind', [
 export type Source = z.infer<typeof Source>;
 export const ProjectFile = z.strictObject({ id: Id, path: z.string(), name: z.string(), type: z.string(), bytes: z.number(), mtime: z.number(), status: z.enum(['available','changed','missing']), assetId: Id.nullable() });
 export type ProjectFile = z.infer<typeof ProjectFile>;
+const Directory = z.string().max(4096);
+export const ResourceTarget = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('file'), id: Id }),
+  z.strictObject({ kind: z.literal('folder'), path: Directory })
+]);
+export type ResourceTarget = z.infer<typeof ResourceTarget>;
+export const TrashEntry = z.strictObject({ id: Id, kind: z.enum(['file','folder','object']), name: z.string(),
+  original: z.string().nullable(), deletedAt: z.number(), missing: z.boolean().optional(), issue: z.string().optional() });
+export type TrashEntry = z.infer<typeof TrashEntry>;
+export const ResourceShell = z.strictObject({ target: ResourceTarget, action: z.enum(['open','directory','copy']) });
 export const AssetRequest = z.discriminatedUnion('type', [
  z.strictObject({ type: z.literal('scan'), projectId: Id }),
+ z.strictObject({ type: z.literal('listFiles'), projectId: Id }),
+ z.strictObject({ type: z.literal('listTrash'), projectId: Id }),
+ z.strictObject({ type: z.literal('mkdir'), projectId: Id, parent: Directory, name: z.string().max(255) }),
+ z.strictObject({ type: z.literal('rename'), projectId: Id, target: ResourceTarget, name: z.string().max(255) }),
+ z.strictObject({ type: z.literal('move'), projectId: Id, targets: z.array(ResourceTarget).min(1).max(1024), parent: Directory }),
+ z.strictObject({ type: z.literal('trashFiles'), projectId: Id, targets: z.array(ResourceTarget).min(1).max(1024) }),
+ z.strictObject({ type: z.literal('trashObject'), projectId: Id, objectId: Id, expectedRowVersion: z.number().int().positive() }),
+ z.strictObject({ type: z.literal('restoreTrash'), projectId: Id, id: Id, parent: Directory.optional(), name: z.string().max(255).optional() }),
+ z.strictObject({ type: z.literal('purgeTrash'), projectId: Id, ids: z.array(Id).min(1).max(1024).optional(), confirmed: z.literal(true) }),
+ z.strictObject({ type: z.literal('adopt'), projectId: Id, fileId: Id, objectId: Id.optional(), expectedRowVersion: z.number().int().positive().optional() }),
+ z.strictObject({ type: z.literal('relink'), projectId: Id, fileId: Id, targetId: Id }),
+ z.strictObject({ type: z.literal('relinkExternal'), projectId: Id, fileId: Id, path: z.string() }),
+ z.strictObject({ type: z.literal('chooseRelink'), projectId: Id, fileId: Id }),
+ z.strictObject({ type: z.literal('resourceShell'), projectId: Id, ...ResourceShell.shape }),
  z.strictObject({ type: z.literal('import'), projectId: Id, path: z.string() }),
  z.strictObject({ type: z.literal('read'), projectId: Id, source: Source, start: z.number().int().positive().default(1), count: z.number().int().min(1).max(20).default(1) }),
  z.strictObject({ type: z.literal('freeze'), projectId: Id, source: Source }),
@@ -19,7 +43,9 @@ export const AssetRequest = z.discriminatedUnion('type', [
 ]);
 export type AssetRequest = z.infer<typeof AssetRequest>;
 export const Metadata = z.strictObject({ mime: z.string(), width: z.number().optional(), height: z.number().optional(), pages: z.number().optional() });
-export const AssetValue = z.strictObject({ files: z.array(ProjectFile).optional(), file: ProjectFile.optional(), asset: Asset.optional(), source: Source.optional(), metadata: Metadata.optional(), path: z.string().optional(), total: z.number().optional(), start: z.number().optional(), end: z.number().optional(), truncated: z.boolean().optional(), parts: z.array(z.strictObject({ position: z.number(), text: z.string(), noText: z.boolean().optional() })).optional() });
+export const AssetValue = z.strictObject({ files: z.array(ProjectFile).optional(), directories: z.array(Directory).optional(),
+  trash: z.array(TrashEntry).optional(), outcomes: z.array(z.strictObject({ name: z.string(), error: z.string().optional() })).optional(),
+  notice: z.string().optional(), cancelled: z.boolean().optional(), file: ProjectFile.optional(), asset: Asset.optional(), source: Source.optional(), metadata: Metadata.optional(), path: z.string().optional(), total: z.number().optional(), start: z.number().optional(), end: z.number().optional(), truncated: z.boolean().optional(), parts: z.array(z.strictObject({ position: z.number(), text: z.string(), noText: z.boolean().optional() })).optional() });
 export type AssetValue = z.infer<typeof AssetValue>;
 export const AssetResult = z.discriminatedUnion('ok', [z.strictObject({ ok: z.literal(true), value: AssetValue }), z.strictObject({ ok: z.literal(false), error: z.string(), saveFailed: z.boolean().optional(), publishedPath: z.string().optional() })]);
 export type AssetResult = z.infer<typeof AssetResult>;

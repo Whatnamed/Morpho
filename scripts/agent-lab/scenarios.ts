@@ -171,10 +171,12 @@ export async function runScenario(f: LabFixture, options: LabOptions, checks: st
     case 'slot-retry': {
       const retry = options.scenario === 'slot-retry', count = retry ? 2 : 1;
       const ref = f.draft.refs[0];
+      if (!ref.objectId || !ref.revisionId) throw new Error('缺少参考图对象。');
+      const {objectId,revisionId}=ref;
       let steps = 0;
       f.setStream(context => {
         if (!steps++) return [
-          call('propose_image', { prompt: '合成外壳参考方案', refs: [{ objectId: ref.objectId, revisionId: ref.revisionId, purpose: '主体' }], count, review: !retry }),
+          call('propose_image', { prompt: '合成外壳参考方案', refs: [{ objectId, revisionId, purpose: '主体' }], count, review: !retry }),
           call('create_topic', topic)
         ];
         requireCheck(!JSON.stringify(context.messages[0]).includes('propose_image'), '评阅续接不应再次暴露生图提案。');

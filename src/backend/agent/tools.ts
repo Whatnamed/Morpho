@@ -6,6 +6,7 @@ import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { Geometry, Id, ObjectKind, type CanvasPoint, type MemoryProvenance, type WorkspaceAction } from '../../shared/projects';
 import type { Source } from '../../shared/assets';
 import { hashFile, type AssetService } from '../assets/service';
+import { resourceFile } from '../assets/resource-files';
 import type { AppPreferencesService } from '../config/app-preferences';
 import type { MemoryService } from '../memory/service';
 import type { SkillService } from '../skills/service';
@@ -119,15 +120,14 @@ function resolveProjectMaterialSource(
       };
     }
     const obj = p.workspace.object(target.objectId);
-    if (!obj.active) throw new ProjectError('invalid', '目标对象不可用。');
+    if (!obj.active && (!target.revisionId || !p.db.prepare("SELECT 1 FROM resource_trash WHERE id=? AND kind='object'").get(obj.id))) throw new ProjectError('invalid', '目标对象不可用。');
     const rev = p.workspace.revision(target.revisionId ?? obj.headRevisionId);
     if (rev.objectId !== obj.id) throw new ProjectError('invalid', '修订不属于目标对象。');
     const assetId = rev.assets[0]?.assetId;
     const fileId = rev.files[0]?.fileId;
-    const owned =
-      assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership !== 'user_file';
-    const isHistorical = rev.id !== obj.headRevisionId;
-    if (assetId && (owned || isHistorical || !fileId)) {
+    const owned=assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership!=='user_file';
+    const isHistorical = !obj.active || rev.id !== obj.headRevisionId;
+    if (assetId && (isHistorical || owned || !fileId)) {
       return {
         source: { kind: 'asset', id: assetId },
         sourceKind: 'fixed-asset',
@@ -136,7 +136,7 @@ function resolveProjectMaterialSource(
         assetId
       };
     }
-    if (fileId) {
+    if (fileId && !isHistorical) {
       return {
         source: { kind: 'file', id: fileId },
         sourceKind: 'current-file',
@@ -177,8 +177,7 @@ function resolveProjectMaterialSource(
       fileId: target.fileId
     };
   }
-  const fileRow = p.db.prepare('SELECT id FROM project_files WHERE id=?').get(target.fileId!);
-  if (!fileRow) throw new ProjectError('invalid', '该项目内不存在此文件 ID。');
+  resourceFile(p,target.fileId!);
   return {
     source: { kind: 'file', id: target.fileId! },
     sourceKind: 'current-file',
@@ -196,6 +195,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
   const text = z.string().max(16000);
 
   for (const ref of host.inputs) {
+    if (!ref.objectId || !ref.revisionId) continue;
     if (ref.rowVersion) observed.set(ref.objectId, { revisionId: ref.revisionId, version: ref.rowVersion });
     host.verifiedSources.set(ref.revisionId, { revisionId: ref.revisionId, assetId: ref.assetId });
   }
@@ -203,7 +203,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
   function sourceRefs(ids: string[] = []) {
     const sources = [...new Set(ids)].map((id) => {
       const explicit = host.inputs.find((input) => input.revisionId === id);
-      if (explicit) return { revisionId: explicit.revisionId, assetId: explicit.assetId };
+      if (explicit) return { revisionId: id, assetId: explicit.assetId };
       const verified = host.verifiedSources.get(id);
       if (verified) return verified;
       throw new ProjectError('invalid', '来源必须经过本轮显式带入或实际读取验证。');
@@ -303,7 +303,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         }
         if (args.scope === 'all' || args.scope === 'files') {
           const all = p.db
-            .prepare('SELECT id,path,name,type,bytes,status,assetId FROM project_files ORDER BY path')
+            .prepare('SELECT id,path,name,type,bytes,status,assetId FROM active_project_files ORDER BY path COLLATE NOCASE,path')
             .all()
             .filter((row) => {
               if (!needle) return true;
@@ -333,7 +333,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           const place = args.instanceId ? ws.instance(args.instanceId) : undefined;
           const rev = ws.revision(args.revisionId ?? place?.fixedRevisionId ?? obj.headRevisionId);
           if (
-            !obj.active ||
+            (!obj.active && (!args.revisionId || !p.db.prepare("SELECT 1 FROM resource_trash WHERE id=? AND kind='object'").get(obj.id))) ||
             rev.objectId !== obj.id ||
             (place &&
               (place.removed ||
@@ -341,7 +341,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
                 (place.fixedRevisionId && place.fixedRevisionId !== rev.id)))
           )
             throw new ProjectError('invalid', '对象或摆放不匹配。');
-          if (!place?.fixedRevisionId && rev.id === obj.headRevisionId)
+          if (obj.active && !place?.fixedRevisionId && rev.id === obj.headRevisionId)
             observed.set(obj.id, { revisionId: rev.id, version: obj.rowVersion });
           if (place) placements.set(place.id, place.rowVersion);
           host.verifiedSources.set(rev.id, { revisionId: rev.id, assetId: rev.assets[0]?.assetId });
@@ -702,6 +702,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           [
             {
               type: 'create',
+              origin: 'ai',
               kind: 'topic',
               objectId,
               revisionId,

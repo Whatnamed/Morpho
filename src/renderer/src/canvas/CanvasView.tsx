@@ -76,8 +76,8 @@ interface CanvasViewProps {
   onCommand: (command: WorkspaceCommand) => Promise<boolean>;
   onImportFiles: (anchor: { x: number; y: number }) => Promise<void>;
   onDropExternalFiles: (files: File[], anchor: { x: number; y: number }) => Promise<void>;
-  onDropResourceFile: (fileId: string, anchor: { x: number; y: number }) => Promise<void>;
-  onDropResourceObject: (objectId: string, anchor: { x: number; y: number }) => Promise<void>;
+  onDropResourceFile: (fileIds: string[], anchor: { x: number; y: number }, folder: boolean) => Promise<void>;
+  onDropResourceObject: (objectIds: string[], anchor: { x: number; y: number }) => Promise<void>;
   onPasteClipboard: (anchor: { x: number; y: number }) => Promise<void>;
   onAskAi: (refs: ExplicitAiRef[]) => void;
   onOpenDocument: (projection: CanvasNodeProjection) => void;
@@ -397,7 +397,7 @@ export function CanvasView(props: CanvasViewProps) {
     const ok = await onCommand({
       type: 'batch',
       actions: [
-        { type: 'create', objectId, revisionId, kind: 'topic', content: { version: 1, title: '主题卡', text: '' }, assets: [], inputs: [], files: [] },
+        { type: 'create', objectId, revisionId, kind: 'topic', origin:'manual', content: { version: 1, title: '主题卡', text: '' }, assets: [], inputs: [], files: [] },
         { type: 'place', instanceId, objectId, geometry }
       ]
     });
@@ -550,14 +550,14 @@ export function CanvasView(props: CanvasViewProps) {
       void onDropExternalFiles(Array.from(event.dataTransfer.files), point);
       return;
     }
-    const fileId = event.dataTransfer.getData('application/x-morpho-file');
-    if (fileId) {
-      void onDropResourceFile(fileId, point);
+    const fileIds=event.dataTransfer.getData('application/x-morpho-file'), folder=event.dataTransfer.types.includes('application/x-morpho-folder');
+    if (fileIds || folder) {
+      void onDropResourceFile(fileIds?fileIds.split(','):[],point,folder);
       return;
     }
-    const objectId = event.dataTransfer.getData('application/x-morpho-object');
-    if (objectId) {
-      void onDropResourceObject(objectId, point);
+    const objectIds = event.dataTransfer.getData('application/x-morpho-object');
+    if (objectIds) {
+      void onDropResourceObject(objectIds.split(','), point);
     }
   }, [disabled, rf, onDropExternalFiles, onDropResourceFile, onDropResourceObject]);
 

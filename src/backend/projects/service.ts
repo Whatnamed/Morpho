@@ -238,6 +238,12 @@ export class ProjectService {
     } catch (error) { db.close(); throw error; }
   }
   connections() { return [...this.opened.values()]; }
+  nestedProjectRoots(root: string) {
+    let registered: string[]=[];
+    try { registered=this.catalog().map(record=>record.path); } catch { /* Opening a valid project survives a damaged global catalog. */ }
+    return [...new Set([...registered, ...this.connections().map(p => p.info.path)])]
+      .filter(path => key(path) !== key(root) && within(path, root));
+  }
   async settleRequests() { await this.tail; }
   async openPendingImages() {
     for (const item of this.catalog()) {

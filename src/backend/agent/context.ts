@@ -10,6 +10,7 @@ import type { MemoryService } from '../memory/service';
 import type { EffectiveSkillEntry, SkillService } from '../skills/service';
 import type { ProjectService } from '../projects/service';
 import { hashFile, type AssetService } from '../assets/service';
+import { resourceFile } from '../assets/resource-files';
 import type { Entry, FrozenInput, FrozenSkill, Pixel, Stored } from './store';
 
 export type Project = ReturnType<ProjectService['context']>;
@@ -251,9 +252,43 @@ export async function freezeInputs(
   const explicitMaxSide = imageRefsCount <= 4 ? 1024 : 512;
   const explicitVariant: Pixel['variant'] = imageRefsCount <= 4 ? 'detail' : 'thumb';
 
+  async function freezeMaterial(input: FrozenInput, source: Source) {
+    if (input.kind==='image' && !vision) throw new ModelError('vision-required', '该模型不支持图片，请选择视觉模型。');
+    const projectId=p.info.id;
+    const frozen=(await assetRequest(assets,{type:'freeze',projectId,source})).source!;
+    try {
+      guard();
+      if (inspect && frozen.kind!=='asset') throw new ModelError('context','检查需要项目内已有的固定资料资产。');
+      const persisted=await assetRequest(assets,{type:'persist',projectId,source:frozen,reason:'attachment'});
+      const asset=persisted.asset!;
+      if (input.kind==='image' ? !asset.mime.startsWith('image/') : !['application/pdf','text/markdown'].includes(asset.mime)) {
+        throw new ProjectError('invalid','实际文件格式不支持该资料引用。');
+      }
+      input.assetId=asset.id;
+      if (input.kind==='image') {
+        const metaRow=p.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(asset.id);
+        const meta=metaRow?JSON.parse(String(metaRow.metadata)) as {width?:number;height?:number}:persisted.metadata;
+        input.originalWidth=meta?.width;
+        input.originalHeight=meta?.height;
+        pixels.push({assetId:asset.id,variant:explicitVariant,page:1,maxSide:explicitMaxSide,
+          originalWidth:meta?.width,originalHeight:meta?.height,...(input.purpose?{purpose:input.purpose}:{})});
+      }
+    } finally {
+      if (frozen.kind==='frozen') await assetRequest(assets,{type:'release',projectId,source:frozen});
+    }
+  }
   for (const ref of refs) {
     guard();
+    if (!ref.objectId) {
+      if (!ref.fileId) throw new ProjectError('invalid','缺少项目文件引用。');
+      const file=resourceFile(p,ref.fileId);
+      const input:FrozenInput={fileId:file.id,kind:ref.kind,fixed:false,title:file.name,text:'',purpose:ref.purpose};
+      await freezeMaterial(input,{kind:'file',id:file.id});
+      inputs.push(input);
+      continue;
+    }
     const object = p.workspace.object(ref.objectId);
+    if (!ref.revisionId) throw new ProjectError('invalid','缺少对象修订。');
     const rev = p.workspace.revision(ref.revisionId);
     const instance = ref.instanceId ? p.workspace.instance(ref.instanceId) : undefined;
     const fixed = Boolean(instance?.fixedRevisionId);
@@ -265,7 +300,7 @@ export async function freezeInputs(
       (instance && (instance.removed || instance.objectId !== object.id)) ||
       (instance?.fixedRevisionId ?? object.headRevisionId) !== rev.id ||
       (ref.assetId && !rev.assets.some((a) => a.assetId === ref.assetId)) ||
-      (ref.fileId && (fixed || !rev.files.some((f) => f.fileId === ref.fileId)))
+      (ref.fileId && (fixed || !rev.files.some((f) => resourceFile(p,f.fileId).id === ref.fileId)))
     ) {
       throw new ProjectError('invalid', '引用已变化，请重新带入该对象。');
     }
@@ -282,51 +317,18 @@ export async function freezeInputs(
       ...(ref.purpose ? { purpose: ref.purpose } : {})
     };
     if (object.kind === 'document' || object.kind === 'image') {
-      if (object.kind === 'image' && !vision)
-        throw new ModelError('vision-required', '该模型不支持图片，请选择视觉模型。');
       const assetId = rev.assets[0]?.assetId;
       const fileId = rev.files[0]?.fileId;
-      const owned =
-        assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership !== 'user_file';
+      const owned=assetId && p.db.prepare('SELECT ownership FROM assets WHERE id=?').get(assetId)?.ownership!=='user_file';
       const source: Source | undefined =
-        assetId && (owned || fixed)
+        assetId && (fixed || owned || !fileId)
           ? { kind: 'asset', id: assetId }
-          : fileId
+          : fileId && !fixed
             ? { kind: 'file', id: fileId }
-            : assetId
-              ? { kind: 'asset', id: assetId }
-              : undefined;
+            : undefined;
       if (!source) throw new ProjectError('invalid', '该修订没有可验证的资料。');
-      const projectId = p.info.id;
-      const frozen = (await assetRequest(assets, { type: 'freeze', projectId, source })).source!;
-      try {
-        guard();
-        if (inspect && frozen.kind !== 'asset') {
-          throw new ModelError('context', '检查需要项目内已有的固定资料资产。');
-        }
-        const persisted = await assetRequest(assets, { type: 'persist', projectId, source: frozen, reason: 'attachment' });
-        const asset = persisted.asset!;
-        input.assetId = asset.id;
-        if (fileId) input.fileId = fileId;
-        if (object.kind === 'image') {
-          const metaRow = p.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(asset.id);
-          const meta = metaRow ? (JSON.parse(String(metaRow.metadata)) as { width?: number; height?: number }) : persisted.metadata;
-          if (meta?.width) input.originalWidth = meta.width;
-          if (meta?.height) input.originalHeight = meta.height;
-          const pixel: Pixel = {
-            assetId: asset.id,
-            variant: explicitVariant,
-            page: 1,
-            maxSide: explicitMaxSide,
-            ...(meta?.width ? { originalWidth: meta.width } : {}),
-            ...(meta?.height ? { originalHeight: meta.height } : {}),
-            ...(ref.purpose ? { purpose: ref.purpose } : {})
-          };
-          pixels.push(pixel);
-        }
-      } finally {
-        if (frozen.kind === 'frozen') await assetRequest(assets, { type: 'release', projectId, source: frozen });
-      }
+      if (fileId && !fixed) input.fileId=resourceFile(p,fileId).id;
+      await freezeMaterial(input,source);
     }
     inputs.push(input);
   }
@@ -404,6 +406,7 @@ export async function materialize(
 export function projectFacts(p: Project, prefs?: AppPreferencesService) {
   const totalObjects = Number(p.db.prepare('SELECT COUNT(*) AS count FROM discoverable_objects').get()?.count ?? 0);
   const totalPlacements = Number(p.db.prepare('SELECT COUNT(*) AS count FROM instances WHERE removed=0 AND hidden=0').get()?.count ?? 0);
+  const totalFiles=Number(p.db.prepare('SELECT count(*) AS count FROM active_project_files').get()?.count??0);
   const objects = p.db
     .prepare(
       `SELECT o.id,o.kind,o.head_revision_id AS revisionId,o.row_version AS rowVersion,
@@ -424,6 +427,7 @@ export function projectFacts(p: Project, prefs?: AppPreferencesService) {
     ...(projSettings?.overview ? { overview: projSettings.overview } : {}),
     totalObjects,
     totalPlacements,
+    totalFiles,
     hasMoreObjects: totalObjects > 20,
     hasMorePlacements: totalPlacements > 20,
     objects,
@@ -453,6 +457,7 @@ export function buildDynamicTail(params: {
 
   // Compare frozen inputs with current live workspace state so frozen snapshot and live facts coexist honestly.
   const frozenWithStatus = (input.inputs ?? []).map((item) => {
+    if (!item.objectId) return {...item,source:'frozen-file'};
     try {
       const liveObj = p.workspace.object(item.objectId);
       const changedSinceFreeze =
@@ -476,8 +481,9 @@ export function buildDynamicTail(params: {
   });
 
   const sections: string[] = [];
+  const {totalFiles,...facts}=projectFacts(p,prefs);
   sections.push(
-    `[动态上下文·当前项目事实（若总数超过 20 可用 list_workspace 发现剩余对象或文件）]\n${JSON.stringify(projectFacts(p, prefs))}`
+    `[动态上下文·当前项目事实（若总数超过 20 可用 list_workspace 发现剩余对象或文件）]\n${JSON.stringify(totalFiles ? {...facts,totalFiles} : facts)}`
   );
   if (globalInstructions || projectSettings.instructions) {
     sections.push(

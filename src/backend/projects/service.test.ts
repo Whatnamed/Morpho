@@ -211,7 +211,7 @@ it('P10: migrates an old index and schema 6, keeps closed-project facts and pres
   legacyDb.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=6'); legacyDb.close();
   writeFileSync(join(root, 'app', 'projects.json'), JSON.stringify([{ id: oldId, name: 'Legacy', path: oldRoot, lastOpened }]));
   expect((await ok({ type: 'list' })).catalog![0]).toMatchObject({ id: oldId, lastOpened, overview: 'Old portable overview', updatedAt: Date.parse(lastOpened), pinned: false, archived: false, cover: null });
-  expect((await ok({ type: 'open', path: oldRoot, expectedId: oldId })).project).toMatchObject({ id: oldId, schemaVersion: 8 });
+  expect((await ok({ type: 'open', path: oldRoot, expectedId: oldId })).project).toMatchObject({ id: oldId, schemaVersion: 9 });
   expect((await ok({ type: 'list' })).catalog![0].updatedAt).toBe(Date.parse(lastOpened));
   const prefs = new AppPreferencesService(service.dataDirectory, service);
   expect(prefs.setProjectInstructions(oldId, 1, 'Portable overview', 'Current instructions').rowVersion).toBe(2);
@@ -572,6 +572,46 @@ it('PM-11 migrates populated Schema 7 without changing revision, layout, present
   expect(upgraded.db.prepare('SELECT * FROM project_presentation').get()).toEqual(stamp);
   expect(upgraded.workspace.canvas()).toMatchObject({groups:[],nodes:[{instanceId,objectId,revisionId,geometry,instanceRowVersion:8,objectRowVersion:4,
     locked:false,hidden:false,stackId:null,sectionId:null,primaryAsset:{id:assetId}}]});
+});
+
+it('P12-01 migrates populated Schema 8 and preserves fixed links, hidden groups, cover, receipts, session and memory',async()=>{
+  const location=join(root,'schema-eight');
+  mkdirSync(join(location,'.morpho'),{recursive:true});
+  const db=new DatabaseSync(join(location,'.morpho','project.sqlite'));
+  const [projectId,objectId,revisionId,instanceId,assetId,fileId,sectionId,sessionId,runId,memoryId,op,slot,attempt]=Array.from({length:13},()=>randomUUID());
+  const tables=['project_files','assets','revisions','objects','instances','canvas_groups','revision_assets','revision_files',
+    'project_covers','image_operations','image_attempts','image_results','sessions','runs','session_entries','memory_revisions','memory_state'];
+  db.exec(initialSchema+projectMigrations.filter(m=>m.version<=8).map(m=>m.sql).join(''));
+  db.prepare('INSERT INTO project VALUES(?,?)').run(projectId,'Schema eight');
+  db.exec('BEGIN');
+  db.prepare('INSERT INTO assets VALUES(?,?,?,?,?,?)').run(assetId,'generated/old.png','morpho_output','image/png',10,'b'.repeat(64));
+  db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?)').run(fileId,'generated/old.png','old.png','png',10,100,'available',assetId);
+  db.prepare('INSERT INTO revisions VALUES(?,?,?)').run(revisionId,objectId,JSON.stringify(content()));
+  db.prepare('INSERT INTO revision_assets VALUES(?,?,?)').run(revisionId,assetId,'original');
+  db.prepare('INSERT INTO revision_files VALUES(?,?,?)').run(revisionId,fileId,'source');
+  db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active) VALUES (?,?,?,4,1)').run(objectId,'image',revisionId);
+  db.prepare("INSERT INTO canvas_groups(id,kind,title,geometry,row_version,removed) VALUES (?,'section','Reference',?,2,0)").run(sectionId,JSON.stringify(geometry));
+  db.prepare('INSERT INTO instances(id,object_id,fixed_revision_id,geometry,row_version,removed,hidden,sectionId) VALUES(?,?,?,?,8,0,1,?)').run(instanceId,objectId,revisionId,JSON.stringify(geometry),sectionId);
+  db.prepare("INSERT INTO project_covers VALUES ('manual','keep-cover',?)").run(Buffer.from('same cover'));
+  db.prepare("INSERT INTO sessions(id,projectId,name,selected,updated) VALUES (?,?,'Session',1,100)").run(sessionId,projectId);
+  db.prepare("INSERT INTO runs(id,sessionId,started,ended,status) VALUES (?,?,1,2,'completed')").run(runId,sessionId);
+  db.prepare("INSERT INTO session_entries VALUES (?,1,?,?)").run(sessionId,runId,JSON.stringify({message:{role:'user',content:'retained',timestamp:1}}));
+  db.prepare("INSERT INTO memory_revisions(id,project_id,version,content,actor,source_kind,created_at) VALUES (?,?,1,'saved memory','user','user_edit',2)").run(memoryId,projectId);
+  db.prepare('INSERT INTO memory_state VALUES (?,?,1,2)').run(projectId,memoryId);
+  db.prepare("INSERT INTO image_operations(id,projectId,sessionId,runId,status,plan,authorizedAt) VALUES (?,?,?,?,'approved','{}',100)").run(op,projectId,sessionId,runId);
+  db.prepare('INSERT INTO image_slots(id,operationId,position) VALUES (?,?,0)').run(slot,op);
+  db.prepare("INSERT INTO image_attempts(id,slotId,identity,taskId,remote,credits,assetId,objectId,revisionId,instanceId) VALUES (?,?,'fixture','retained-task','succeeded',3,?,?,?,?)").run(attempt,slot,assetId,objectId,revisionId,instanceId);
+  db.prepare('INSERT INTO image_results VALUES (?,0,?,?,?)').run(attempt,assetId,objectId,revisionId);
+  db.exec('COMMIT');
+  const rows=tables.map(table=>db.prepare('SELECT * FROM '+table).all());
+  db.exec('PRAGMA user_version=8; PRAGMA application_id='+applicationId);
+  db.close();
+  expect((await ok({type:'open',path:location})).project?.schemaVersion).toBe(9);
+  const opened=service.context(projectId);
+  expect(tables.map(table=>opened.db.prepare('SELECT * FROM '+table).all())).toEqual(rows);
+  expect(opened.db.prepare('PRAGMA quick_check').get()).toMatchObject({quick_check:'ok'});
+  expect(opened.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(opened.workspace.canvas().nodes[0]).toMatchObject({instanceId,hidden:true,sectionId,fixedRevisionId:revisionId});
 });
 
 it('PM-11 keeps images moved inside an expanded stack and undoes detaching its last pair', async () => {

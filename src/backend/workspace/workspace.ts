@@ -31,6 +31,8 @@ function hashPublished(path: string) {
 type Entity = WorkspaceObject | CanvasInstance | CanvasGroup;
 type Saved = { table: 'objects' | 'instances' | 'canvas_groups'; before: Entity; after: Entity; expected: number };
 type History = { token: string; changes: Saved[] };
+type TrashedPlacement = { placement: CanvasInstance; stack?: CanvasGroup };
+type SavedStack = {stack:CanvasGroup;version:number;survivor?:CanvasInstance};
 function containsCenter(box: Geometry, placement: Geometry) {
   const x = placement.x + placement.width / 2, y = placement.y + placement.height / 2;
   return x >= box.x && y >= box.y && x <= box.x + box.width && y <= box.y + box.height;
@@ -42,6 +44,13 @@ export class WorkspaceService {
   private closed = false;
   constructor(private db: DatabaseSync, readonly projectId: string, private root: string) {}
   subscribe(listener: (change: Change) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
+  private notify(change: Change) {
+    for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error('Project subscriber failed:', error); } }
+  }
+  resourcesChanged(media = false, resourceError?: string, resourceAdded?:number) {
+    if (media) this.db.exec('UPDATE project_presentation SET canvasRevision=canvasRevision+1 WHERE id=1');
+    this.notify({ projectId: this.projectId, objects: [], instances: [], assets: [], resources: true, media, resourceError, resourceAdded });
+  }
   close() { this.closed = true; this.listeners.clear(); this.undo = []; this.redo = []; }
   private assertOpen() { if (this.closed) throw new ProjectError('closed', 'Project is closed'); }
   object(id: string): WorkspaceObject {
@@ -67,6 +76,85 @@ export class WorkspaceService {
   private sectionAt(geometry: Geometry, previousId?: string | null) {
     const sections = this.groups(true).filter(group => group.kind === 'section' && containsCenter(group.geometry, geometry));
     return sections.find(group => group.id === previousId)?.id ?? sections.sort((a, b) => b.geometry.order - a.geometry.order)[0]?.id ?? null;
+  }
+  historyRevisions() {
+    const ids = new Set<string>();
+    for (const history of [...this.undo, ...this.redo]) for (const change of history.changes) {
+      for (const entity of [change.before, change.after]) {
+        if ('headRevisionId' in entity) ids.add(entity.headRevisionId);
+        if ('objectId' in entity) ids.add(entity.fixedRevisionId ?? this.object(entity.objectId).headRevisionId);
+      }
+    }
+    return [...ids];
+  }
+  trashObject(id: string, expected: number) {
+    const object = this.object(id);
+    this.expect(object, expected);
+    if (!object.active) throw new ProjectError('invalid','内容已移出资源。');
+    const placements = this.db.prepare('SELECT id FROM instances WHERE object_id=? AND removed=0').all(id).map(row => this.instance(String(row.id)));
+    const saved = placements.map(placement => ({ placement, stack: placement.stackId ? this.group(placement.stackId) : undefined }));
+    const changed = new Set([id, ...placements.map(p => p.id)]);
+    const stacks:SavedStack[]=[];
+    transaction(this.db, () => {
+      for (const placement of placements) this.write({...placement, removed:true}, 'instances', placement.rowVersion);
+      for (const stack of new Map(saved.flatMap(p => p.stack ? [[p.stack.id,p.stack] as const] : [])).values()) {
+        const members = this.db.prepare('SELECT id FROM instances WHERE stackId=? AND removed=0').all(stack.id);
+        let survivor:CanvasInstance|undefined;
+        if (members.length === 1) {
+          const member = this.instance(String(members[0].id));
+          this.write({...member,stackId:null},'instances',member.rowVersion);
+          survivor=this.instance(member.id);
+          changed.add(member.id);
+        }
+        const coverId = members.some(m => m.id === stack.coverId) ? stack.coverId : null;
+        this.write({...stack,removed:members.length<2,coverId},'canvas_groups',stack.rowVersion);
+        stacks.push({stack,version:stack.rowVersion+1,survivor});
+        changed.add(stack.id);
+      }
+      this.write({...object,active:false},'objects',expected);
+      this.db.prepare("INSERT INTO resource_trash VALUES (?,'object',?,NULL,?,0,?)").run(id,this.revision(object.headRevisionId).content.title,Date.now(),JSON.stringify({saved,stacks}));
+    });
+    const valid = (history: History) => !history.changes.some(c => changed.has(c.after.id));
+    this.undo = this.undo.filter(valid);
+    this.redo = this.redo.filter(valid);
+    this.resourcesChanged(true);
+  }
+  restoreObject(id: string, details: string) {
+    const object = this.object(id), {saved,stacks}=JSON.parse(details) as {saved:TrashedPlacement[];stacks:SavedStack[]};
+    let adjusted = 0;
+    transaction(this.db, () => {
+      this.write({...object,active:true},'objects',object.rowVersion);
+      const originalSection=(placement:CanvasInstance)=>{
+        if(!placement.sectionId)return null;
+        const section=this.group(placement.sectionId);
+        return !section.removed&&containsCenter(section.geometry,placement.geometry)?section.id:null;
+      };
+      const rebuilt=new Set<string>();
+      for(const {stack,version,survivor} of stacks) {
+        const current=this.group(stack.id), member=survivor&&this.instance(survivor.id);
+        const restored=saved.filter(item=>item.placement.stackId===stack.id).map(item=>item.placement);
+        if(current.rowVersion!==version || (survivor && (!member||member.rowVersion!==survivor.rowVersion||member.removed)))continue;
+        if(restored.length+(member?1:0)<2&&current.removed)continue;
+        if(new Set([...restored.map(originalSection),...(member?[member.sectionId??null]:[])]).size>1)continue;
+        const hasCover=stack.coverId&&(restored.some(item=>item.id===stack.coverId)||member?.id===stack.coverId||
+          this.db.prepare('SELECT 1 FROM instances WHERE id=? AND stackId=? AND removed=0').get(stack.coverId,stack.id));
+        this.write({...stack,removed:false,coverId:hasCover?stack.coverId:null},'canvas_groups',current.rowVersion);
+        if(member)this.write({...member,stackId:stack.id},'instances',member.rowVersion);
+        rebuilt.add(stack.id);
+      }
+      for (const {placement,stack} of saved) {
+        const current = this.instance(placement.id);
+        const sectionId=originalSection(placement);
+        const liveStack = stack && this.group(stack.id);
+        const stackId=liveStack&&!liveStack.removed&&(rebuilt.has(liveStack.id)||
+          this.db.prepare('SELECT 1 FROM instances WHERE stackId=? AND removed=0 AND sectionId IS ?').get(liveStack.id,sectionId))?liveStack.id:null;
+        if ((placement.sectionId && !sectionId) || (placement.stackId && !stackId)) adjusted++;
+        this.write({...placement,sectionId,stackId},'instances',current.rowVersion);
+      }
+      this.db.prepare('DELETE FROM resource_trash WHERE id=?').run(id);
+    });
+    this.resourcesChanged(true);
+    return adjusted ? `${adjusted} 个摆放已恢复到原位置，原分区或叠卡已不可用。` : undefined;
   }
   revision(id: string): Revision {
     this.assertOpen();
@@ -95,8 +183,10 @@ export class WorkspaceService {
       instances: this.db.prepare('SELECT id FROM instances').all().map(row => this.instance(String(row.id))) };
   }
   private assetSummary(assetId: string): CanvasAssetSummary | null {
-    const row = this.db.prepare('SELECT * FROM assets WHERE id=?').get(assetId);
-    if (!row) return null;
+    const row = this.db.prepare(`SELECT a.id,a.ownership,a.mime,a.bytes,a.sha256,coalesce(a.path,(
+      SELECT s.path FROM located_assets s WHERE s.ownership='snapshot' AND s.sha256=a.sha256 AND s.path IS NOT NULL LIMIT 1
+      )) AS path FROM located_assets a WHERE a.id=?`).get(assetId);
+    if (!row?.path) return null;
     const asset = Asset.parse(row);
     const metaRow = this.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(assetId);
     const meta = metaRow ? Metadata.parse(JSON.parse(String(metaRow.metadata))) : undefined;
@@ -111,11 +201,11 @@ export class WorkspaceService {
     });
   }
   private fileSummary(fileId: string): CanvasFileSummary | null {
-    const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM project_files WHERE id=?').get(fileId);
+    const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM active_project_files WHERE id=coalesce((SELECT target_id FROM file_aliases WHERE file_id=?),?)').get(fileId,fileId);
     return row ? CanvasFileSummary.parse(row) : null;
   }
   private fileSummaryByAsset(assetId: string): CanvasFileSummary | null {
-    const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM project_files WHERE assetId=? LIMIT 1').get(assetId);
+    const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM active_project_files WHERE assetId=? LIMIT 1').get(assetId);
     return row ? CanvasFileSummary.parse(row) : null;
   }
   viewState(): CanvasViewState | null {
@@ -140,8 +230,8 @@ export class WorkspaceService {
       .map(row => this.instance(String(row.id)))
       .filter(inst => objectMap.has(inst.objectId))
       .sort((a, b) => a.geometry.order - b.geometry.order || a.id.localeCompare(b.id));
-    const placedCounts = new Map<string, number>();
-    for (const inst of activeInstances) placedCounts.set(inst.objectId, (placedCounts.get(inst.objectId) ?? 0) + 1);
+    const placements = new Map(this.db.prepare('SELECT object_id, sum(removed=0) AS placed, sum(removed=0 AND hidden=0) AS visible FROM instances GROUP BY object_id').all().map(row => [row.object_id, row]));
+    const modified = new Map(this.db.prepare('SELECT revision_id,created_at FROM revision_activity').all().map(row => [row.revision_id, row.created_at]));
     const resolveMedia = (rev: Revision, isFixed: boolean) => {
       const primary=rev.assets.find(a=>a.role==='entry')??rev.assets[0];
       const primaryAsset = primary ? this.assetSummary(primary.assetId) : null;
@@ -185,12 +275,26 @@ export class WorkspaceService {
         title: rev.content.title,
         text: rev.content.text,
         ...(rev.content.url !== undefined ? { url: rev.content.url } : {}),
-        placedCount: placedCounts.get(obj.id) ?? 0,
+        placedCount: Number(placements.get(obj.id)?.placed ?? 0),
+        visibleCount: Number(placements.get(obj.id)?.visible ?? 0),
+        previouslyPlaced: placements.has(obj.id),
+        origin: this.contentOrigin(obj.id),
+        modifiedAt: modified.get(rev.id) ?? null,
         primaryAsset,
         primaryFile
       });
     });
     return CanvasProjection.parse({ groups: this.groups(true), nodes, contents, viewState: this.viewState() });
+  }
+  private contentOrigin(objectId: string): NonNullable<WorkspaceContentSummary['origin']> {
+    const recorded=this.db.prepare('SELECT origin FROM resource_origins WHERE object_id=?').get(objectId);
+    if (recorded) return recorded.origin as NonNullable<WorkspaceContentSummary['origin']>;
+    if (this.db.prepare('SELECT 1 FROM image_results WHERE objectId=?').get(objectId)) return 'ai';
+    const first = this.db.prepare('SELECT id FROM revisions WHERE object_id=? ORDER BY rowid LIMIT 1').get(objectId);
+    if (!first) return 'unknown';
+    if (this.db.prepare('SELECT 1 FROM revision_files WHERE revision_id=?').get(first.id)) return 'import';
+    if (this.db.prepare('SELECT 1 FROM revision_memory_refs WHERE revision_id=?').get(first.id)) return 'ai';
+    return 'unknown';
   }
   private expect(entity: Entity, version: number) {
     if (entity.rowVersion !== version) throw new ProjectError('conflict', '已有新版', version, entity);
@@ -209,7 +313,7 @@ export class WorkspaceService {
   private addRevision(id: string, objectId: string, content: Revision['content'], assets: Revision['assets'], inputs: Revision['inputs'], files: Revision['files'], memoryRef?: Revision['memoryRef']) {
     if (this.db.prepare('SELECT id FROM revisions WHERE id=?').get(id)) throw new ProjectError('invalid', 'Revision ID already exists');
     for (const ref of assets) if (!this.db.prepare('SELECT id FROM assets WHERE id=?').get(ref.assetId)) throw new ProjectError('invalid', 'Unknown asset');
-    for (const ref of files) if (!this.db.prepare('SELECT id FROM project_files WHERE id=?').get(ref.fileId)) throw new ProjectError('invalid', 'Unknown project file');
+    for (const ref of files) if (!this.fileSummary(ref.fileId)) throw new ProjectError('invalid', 'Unknown or recycled project file');
     for (const ref of inputs) this.revision(ref.revisionId);
     if (memoryRef && memoryRef.memoryRevisionId) {
       const mem = this.db.prepare('SELECT project_id,version FROM memory_revisions WHERE id=?').get(memoryRef.memoryRevisionId);
@@ -289,6 +393,7 @@ export class WorkspaceService {
     if (action.type === 'create' || action.type === 'copy') {
       if (this.db.prepare('SELECT id FROM objects WHERE id=?').get(action.objectId)) throw new ProjectError('invalid', 'Object ID already exists');
       const source = action.type === 'copy' ? this.revision(action.sourceRevisionId) : undefined;
+      if (action.type==='copy' && source && !action.fixedSource && !this.object(source.objectId).active) throw new ProjectError('invalid','来源内容已移出资源。');
       const draft = action.type === 'create' ? action : { ...action, kind: this.object(source!.objectId).kind, content: source!.content, assets: source!.assets, inputs: [{ revisionId: source!.id, purpose: 'source', intent: 'derived_from' as const }], files: source!.files };
       if(action.type==='copy' && action.fixedSource && source){
         if(source.files.length && !source.assets.length)throw new ProjectError('invalid','固定修订没有可用的原始字节');
@@ -308,6 +413,8 @@ export class WorkspaceService {
       if (kind === 'link' && !content.url) throw new ProjectError('invalid', 'Link requires URL');
       this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? [], action.type === 'create' ? action.memoryRef : undefined);
       this.db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active,attributes) VALUES (?,?,?,1,1,?)').run(action.objectId, kind, action.revisionId, JSON.stringify(source ? this.object(source.objectId).attributes : {}));
+      const origin=action.type==='create'?(action.origin??(draft.files?.length?'import':undefined)):this.contentOrigin(source!.objectId);
+      if (origin && origin!=='unknown') this.db.prepare('INSERT INTO resource_origins VALUES (?,?)').run(action.objectId,origin);
       const after = this.object(action.objectId);
       changes.push({ table: 'objects', before: { ...after, active: false }, after, expected: 1 }); return;
     }
@@ -360,7 +467,7 @@ export class WorkspaceService {
     this.write(updated,'instances',before.rowVersion);
     changes.push({ table: 'instances', before, after: this.instance(before.id), expected: before.rowVersion + 1 });
   }
-  execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown; file?: ProjectFile }>(), generated?: { objectId:string; register:()=>void }): { change: Change; undoToken?: string } {
+  execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown; file?: ProjectFile }>(), generated?: { objectId?:string; register:()=>void; outsideUndo?: boolean }): { change: Change; undoToken?: string } {
     this.assertOpen();
     const command = WorkspaceCommand.parse(raw);
     const assets: string[] = [];
@@ -410,7 +517,10 @@ export class WorkspaceService {
           if (proof) {
             this.db.prepare('INSERT INTO asset_metadata VALUES (?,?,?,?)').run(id, JSON.stringify(proof.metadata), proof.mtime, proof.ctime);
             const f = proof.file;
-            if (f) this.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,type=excluded.type,bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status,assetId=excluded.assetId').run(f.id, f.path, f.name, f.type, f.bytes, f.mtime, f.status, id);
+            if (f) {
+              this.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,type=excluded.type,bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status,assetId=excluded.assetId').run(f.id, f.path, f.name, f.type, f.bytes, f.mtime, f.status, id);
+              this.db.prepare('INSERT OR REPLACE INTO file_observations SELECT id,? FROM project_files WHERE path=?').run(proof.ctime,f.path);
+            }
           }
         }
       } else {
@@ -443,7 +553,7 @@ export class WorkspaceService {
       throw error;
     }
     let token: string | undefined;
-    if (command.type === 'batch') {
+    if (command.type === 'batch' && !generated?.outsideUndo) {
       // One entity can be changed several times in a batch; undo restores its first state.
       const merged = new Map<string, Saved>();
       for (const item of changes) {
@@ -458,7 +568,7 @@ export class WorkspaceService {
         this.undo = this.undo.slice(-100);
         this.redo = [];
       }
-    } else {
+    } else if (command.type !== 'batch') {
       const source = command.type === 'undo' ? this.undo : this.redo;
       source.splice(source.indexOf(history!), 1);
       for (const changed of changes) {
@@ -479,7 +589,7 @@ export class WorkspaceService {
       groups: [...new Map(changes.filter(c => c.table === 'canvas_groups').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()],
       objects: [...new Map(changes.filter(c => c.table === 'objects').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()],
       instances: [...new Map(changes.filter(c => c.table === 'instances').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()], assets };
-    for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error('Project subscriber failed:', error); } }
+    this.notify(change);
     return { change, ...(token ? { undoToken: token } : {}) };
   }
 }

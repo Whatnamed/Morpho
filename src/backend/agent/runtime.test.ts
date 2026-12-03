@@ -162,7 +162,7 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
   config.change({type:'defaults',defaults:{...config.read().defaults,image:id,ratio:'1:1',resolution:'1K'}});
   const images=new ImageService(projects,assets,service,()=>{},grs.origin,30);
   let steps=0;
-  const explicit:ExplicitAiRef[]=[];
+  const explicit:import('../../shared/projects').ObjectAiRef[]=[];
   const sourceGeometry={...geometry,x:6200,y:-900};
   if(mode==='generate-only'){
     const file=join(p().info.path,'mutable.png');await writeFile(file,grs.bytes);
@@ -571,7 +571,7 @@ it('freezes explicit bytes and revision before admission, observes changing work
     .png()
     .toFile(image);
   const docs = await assets.scan(projectId);
-  const refs: ExplicitAiRef[] = [];
+  const refs: import('../../shared/projects').ObjectAiRef[] = [];
   for (const f of docs) {
     const revisionId = randomUUID(),
       objectId = randomUUID(),
@@ -764,7 +764,7 @@ it('migrates a populated schema 3 fixture and recovers a real unpaired call with
   db.exec('COMMIT');
   db.close();
   const opened = await projects.request({ type: 'open', path: old });
-  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 8 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 9 } } });
   const migrated = projects.context(id);
   expect(migrated.workspace.revision(rev)).toMatchObject({
     assets: [{ assetId: asset }],

@@ -33,7 +33,7 @@ import {
   nextOrder,
   type ExplicitAiRef
 } from './canvas/placement';
-import { ResourcesPanel } from './resources';
+import { materialKind, ResourcesPanel } from './resources';
 
 export interface ProjectUiState {
   editing: EditingTopic | null;
@@ -98,9 +98,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [delivery,setDelivery]=useState<{entry:ProjectFile;anchor:{x:number;y:number}}|null>(null);
   const [attachments,setAttachments]=useState<string[]>([]);
   const [files, setFiles] = useState<ProjectFile[]>([]);
+  const [directories, setDirectories] = useState<string[]>([]);
   const [skillCatalog, setSkillCatalog] = useState<SkillCatalog | null>(null);
   const [fileBusy, setFileBusy] = useState(false);
   const [fileError, setFileError] = useState('');
+  const [fileNotice,setFileNotice]=useState('');
   const [readerSource, setReaderSource] = useState<Source | null>(null);
   const [mediaNonce, setMediaNonce] = useState(0);
   const aiInput = useRef<HTMLTextAreaElement>(null);
@@ -164,13 +166,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     }
   }, [project.id, onFailedCommands, onMessage, updateUi]);
 
-  const scanFiles = useCallback(async (bumpMedia = false) => {
+  const scanFiles = useCallback(async (scan = true) => {
     const seq = ++scanSeqRef.current;
     const targetId = project.id;
-    setFileBusy(true);
-    setFileError('');
+    if (scan) setFileError('');
     try {
-      const res = await window.morpho.asset({ type: 'scan', projectId: targetId });
+      const res = await window.morpho.asset({ type: scan?'scan':'listFiles', projectId: targetId });
       if (seq !== scanSeqRef.current || activeProjectIdRef.current !== targetId) return;
       if (!res.ok) {
         if (res.saveFailed) onSaveFailure(targetId, res.error);
@@ -178,24 +179,23 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         return;
       }
       setFiles(res.value.files ?? []);
-      if (bumpMedia) setMediaNonce(v => v + 1);
+      setDirectories(res.value.directories ?? []);
 
     } catch (err) {
       if (seq === scanSeqRef.current && activeProjectIdRef.current === targetId) setFileError(String(err));
-    } finally {
-      if (seq === scanSeqRef.current && activeProjectIdRef.current === targetId) { setFileBusy(false); if (bumpMedia || !initializedRef.current) await loadCanvas(); }
     }
-  }, [project.id, onSaveFailure, loadCanvas]);
+  }, [project.id, onSaveFailure]);
 
   useEffect(() => {
     if (!ready) return;
-    void scanFiles(true);
+    void loadCanvas();
+    void scanFiles();
     void window.morpho.skills({ type: 'list', projectId: project.id }).then(res => {
       if (res.ok && activeProjectIdRef.current === project.id) setSkillCatalog(res.value);
     }).catch(() => undefined);
     const onFocus = () => {
       if (!activeRef.current) return;
-      void scanFiles(true);
+      void scanFiles();
       void window.morpho.skills({ type: 'refresh', projectId: project.id }).then(res => {
         if (res.ok && activeProjectIdRef.current === project.id) setSkillCatalog(res.value);
       }).catch(() => undefined);
@@ -212,11 +212,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   useEffect(() => {
     if (!ready) return;
     return window.morpho.onProjectChange(change => {
-      if (change.projectId === project.id && (change.objects.length || change.instances.length || change.groups?.length)) {
-        void loadCanvas();
-      }
+      if (change.projectId!==project.id) return;
+      if (change.resourceError) setFileError(change.resourceError);
+      else if (change.resources || change.assets.length) void scanFiles(false);
+      if (change.resourceAdded) setFileNotice('发现 '+change.resourceAdded+' 个新文件。');
+      if (change.media) setMediaNonce(v=>v+1);
+      if (change.media || change.objects.length || change.instances.length || change.groups?.length) void loadCanvas();
     });
-  }, [project.id, ready, loadCanvas]);
+  }, [project.id, ready, loadCanvas, scanFiles]);
 
   const saveViewState = useCallback(async (viewState: CanvasViewState) => {
     if (!ready || activeProjectIdRef.current !== project.id) return;
@@ -346,101 +349,58 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     }
   }, [project.id, updateUi, onSaveFailure, onMessage, placeImportedResults, scanFiles]);
 
-  const handlePlaceFile = useCallback(async (file: ProjectFile, anchor?: { x: number; y: number }) => {
-    if (file.status === 'missing') {
-      onMessage(`文件缺失，无法放置：${file.path}`);
-      return;
-    }
-    const rawPoint = anchor ?? viewportBridgeRef.current?.center() ?? { x: 240, y: 180 };
-    const point = anchor ? rawPoint : cascadeAnchor(rawPoint, projectionRef.current?.nodes ?? []);
-    const existing = projectionRef.current?.contents.find(
-      c => c.primaryFile?.id === file.id || (file.assetId && c.primaryAsset?.id === file.assetId)
-    );
-    const baseOrder = nextOrder(projectionRef.current?.nodes ?? []);
-    if (existing) {
-      const size = existing.kind === 'image'
-        ? imageInitialSize(existing.primaryAsset?.width, existing.primaryAsset?.height)
-        : DEFAULT_DOC_SIZE;
-      const geometry = layoutPlacementGeometries([size], point, baseOrder)[0];
-      if (existing.placedCount === 0) {
-        await runCommand({ type: 'batch', actions: [{ type: 'place', instanceId: crypto.randomUUID(), objectId: existing.objectId, geometry }] });
-      } else {
-        const objectId = crypto.randomUUID();
-        const revisionId = crypto.randomUUID();
-        await runCommand({
-          type: 'batch',
-          actions: [
-            { type: 'copy', sourceRevisionId: existing.headRevisionId, objectId, revisionId },
-            { type: 'place', instanceId: crypto.randomUUID(), objectId, geometry }
-          ]
-        });
-      }
-      return;
-    }
-
-    if(deliveryMime(file.name)==='text/html'){setAttachments([]);setDelivery({entry:file,anchor:point});return;}
+  const placeResources = useCallback(async (selected: Array<ProjectFile | WorkspaceContentSummary>, anchor?: {x:number;y:number}, folder = false) => {
+    if (!selected.length) { onMessage('没有可放置的文件。'); return; }
+    if (selected.length > MAX_BATCH_ACTIONS) { onMessage('选择的项目超出单次放置上限，请缩小选区。'); return; }
+    const nodes=projectionRef.current?.nodes??[];
+    const raw=anchor??viewportBridgeRef.current?.center()??{x:240,y:180};
+    const point=anchor?raw:cascadeAnchor(raw,nodes);
     setFileBusy(true);
     try {
-      const readRes = await window.morpho.asset({ type: 'read', projectId: project.id, source: { kind: 'file', id: file.id }, start: 1, count: 1 });
-      if (!readRes.ok) {
-        onMessage(`无法读取文件：${readRes.error}`);
-        return;
+      const drafts: {id:string;size:{width:number;height:number};actions:WorkspaceAction[]}[]=[];
+      const errors: string[]=[];
+      const used = new Set<string>();
+      const addContent=(item:WorkspaceContentSummary) => {
+        const size=item.kind==='image'?imageInitialSize(item.primaryAsset?.width,item.primaryAsset?.height):
+          item.kind==='link'?DEFAULT_LINK_SIZE:item.kind==='topic'?DEFAULT_TOPIC_SIZE:DEFAULT_DOC_SIZE;
+        const copy=item.placedCount>0 || used.has(item.objectId);
+        used.add(item.objectId);
+        const id=copy?crypto.randomUUID():item.objectId;
+        drafts.push({id,size,actions:copy?[{type:'copy',sourceRevisionId:item.headRevisionId,objectId:id,revisionId:crypto.randomUUID()}]:[]});
+      };
+      for (const item of selected) {
+        if ('objectId' in item) { addContent(item); continue; }
+        if (item.status==='missing') { errors.push(item.path+'：文件缺失'); continue; }
+        const existing=projectionRef.current?.contents.find(c=>c.primaryFile?.id===item.id || (item.assetId && c.primaryAsset?.id===item.assetId));
+        if (existing) { addContent(existing); continue; }
+        if (deliveryMime(item.name)==='text/html') {
+          if (selected.length===1 && !folder) { setAttachments([]);setDelivery({entry:item,anchor:point});return; }
+          errors.push(item.path+'：请单独选择 HTML 入口及附件');
+          continue;
+        }
+        const kind=materialKind(item);
+        if (!kind) { errors.push(item.path+'：不支持放上画布'); continue; }
+        const result=await window.morpho.asset({type:'read',projectId:project.id,source:{kind:'file',id:item.id},start:1,count:1});
+        if (!result.ok) { errors.push(item.path+'：'+result.error); continue; }
+        const meta=result.value.metadata;
+        const size=kind==='image'?imageInitialSize(meta?.width,meta?.height):DEFAULT_DOC_SIZE;
+        const id=crypto.randomUUID();
+        drafts.push({id,size,actions:[{type:'create',objectId:id,revisionId:crypto.randomUUID(),kind,
+          content:{version:1,title:item.name,text:''},assets:item.assetId&&item.status==='available'?[{assetId:item.assetId,role:'original'}]:[],
+          files:[{fileId:item.id,role:'source'}],inputs:[]}]});
       }
-      const meta = readRes.value.metadata;
-      const mime = meta?.mime ?? '';
-      const kind = mime.startsWith('image/') ? 'image' : 'document';
-      const size = kind === 'image' ? imageInitialSize(meta?.width, meta?.height) : DEFAULT_DOC_SIZE;
-      const geometry = layoutPlacementGeometries([size], point, baseOrder)[0];
-      const objectId = crypto.randomUUID();
-      const revisionId = crypto.randomUUID();
-      const assets = file.assetId && file.status === 'available' ? [{ assetId: file.assetId, role: 'original' }] : [];
-      await runCommand({
-        type: 'batch',
-        actions: [
-          {
-            type: 'create',
-            objectId,
-            revisionId,
-            kind,
-            content: { version: 1, title: file.name, text: '' },
-            assets,
-            files: [{ fileId: file.id, role: 'source' }],
-            inputs: []
-          },
-          { type: 'place', instanceId: crypto.randomUUID(), objectId, geometry }
-        ]
-      });
-    } finally {
-      setFileBusy(false);
-    }
-  }, [project.id, onMessage, runCommand]);
-
-  const handlePlaceContent = useCallback(async (item: WorkspaceContentSummary, anchor?: { x: number; y: number }) => {
-    const rawPoint = anchor ?? viewportBridgeRef.current?.center() ?? { x: 240, y: 180 };
-    const point = anchor ? rawPoint : cascadeAnchor(rawPoint, projectionRef.current?.nodes ?? []);
-    const size = item.kind === 'image'
-      ? imageInitialSize(item.primaryAsset?.width, item.primaryAsset?.height)
-      : item.kind === 'document'
-        ? DEFAULT_DOC_SIZE
-        : item.kind === 'link'
-          ? DEFAULT_LINK_SIZE
-          : DEFAULT_TOPIC_SIZE;
-    const geometry = layoutPlacementGeometries([size], point, nextOrder(projectionRef.current?.nodes ?? []))[0];
-    if (item.placedCount === 0) {
-      await runCommand({ type: 'batch', actions: [{ type: 'place', instanceId: crypto.randomUUID(), objectId: item.objectId, geometry }] });
-    } else {
-      const objectId = crypto.randomUUID();
-      const revisionId = crypto.randomUUID();
-      await runCommand({
-        type: 'batch',
-        actions: [
-          { type: 'copy', sourceRevisionId: item.headRevisionId, objectId, revisionId },
-          { type: 'place', instanceId: crypto.randomUUID(), objectId, geometry }
-        ]
-      });
-    }
-  }, [runCommand]);
-
+      if (!drafts.length) { if(errors.length) onMessage(errors.join('；')); return; }
+      const geometries=layoutPlacementGeometries(drafts.map(d=>d.size),point,nextOrder(nodes));
+      const instanceIds=drafts.map(()=>crypto.randomUUID());
+      const actions=drafts.flatMap((draft,index):WorkspaceAction[]=>[...draft.actions,
+        {type:'place',objectId:draft.id,instanceId:instanceIds[index],geometry:geometries[index]}]);
+      const placed=await runCommand({type:'batch',actions});
+      if (errors.length) onMessage(errors.join('；'));
+      if (placed && instanceIds.length>=3 && activeRef.current && !document.activeElement?.closest('aside,dialog,input,textarea,[contenteditable]')) {
+        viewportBridgeRef.current?.selectImported(instanceIds);
+      }
+    } finally { setFileBusy(false); }
+  }, [project.id,onMessage,runCommand]);
   const handleCopyContent = useCallback(async (item: WorkspaceContentSummary) => {
     const objectId = crypto.randomUUID();
     const revisionId = crypto.randomUUID();
@@ -496,7 +456,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         await runCommand({
           type: 'batch',
           actions: [
-            { type: 'create', objectId, revisionId, kind: 'link', content: { version: 1, title: pasted.title, text: '', url: pasted.url }, assets: [], inputs: [], files: [] },
+            { type: 'create', objectId, revisionId, kind: 'link', origin:'manual', content: { version: 1, title: pasted.title, text: '', url: pasted.url }, assets: [], inputs: [], files: [] },
             { type: 'place', instanceId: crypto.randomUUID(), objectId, geometry }
           ]
         });
@@ -510,7 +470,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       await runCommand({
         type: 'batch',
         actions: [
-          { type: 'create', objectId, revisionId, kind: 'topic', content: { version: 1, title, text: pasted.text }, assets: [], inputs: [], files: [] },
+          { type: 'create', objectId, revisionId, kind: 'topic', origin:'manual', content: { version: 1, title, text: pasted.text }, assets: [], inputs: [], files: [] },
           { type: 'place', instanceId: crypto.randomUUID(), objectId, geometry }
         ]
       });
@@ -615,7 +575,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if(!node.primaryFile&&!node.primaryAsset){onMessage('该文档对象缺少可读取的文件或资产引用');return;}
     viewportBridgeRef.current?.remember();
     updateUi(prev => ({ ...prev, resourcesOpen: true, resourcesTouched: true }));
-    if (node.fixedRevisionId !== null && node.primaryAsset) {
+    if (node.primaryAsset && (node.fixedRevisionId !== null || node.primaryAsset.ownership!=='user_file')) {
       setReaderSource({ kind: 'asset', id: node.primaryAsset.id });
     } else if (node.primaryFile) {
       setReaderSource({ kind: 'file', id: node.primaryFile.id });
@@ -716,21 +676,26 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       <div className="m-workbench-body">
         <ResourcesPanel
           hiddenNodes={projection?.nodes.filter(n=>n.hidden)??[]} onLocateObject={id=>{const n=projection?.nodes.find(n=>n.objectId===id&&!n.hidden);if(n)viewportBridgeRef.current?.locate(n.instanceId);else onMessage('无可见摆放');}}
-          onRestore={async(n,locate)=>{if(locate)pendingLocate.current=n.instanceId;if(await runCommand({type:'batch',actions:[{type:'organize',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,hidden:false}]})){
-            return;
-          }pendingLocate.current=null;}} open={resourcesOpen}
+          onRestore={async(nodes,locate)=>{
+            if(locate)pendingLocate.current=nodes[0]?.instanceId??null;
+            if(!await runCommand({type:'batch',actions:nodes.map(n=>({type:'organize',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,hidden:false}))}))pendingLocate.current=null;
+          }} open={resourcesOpen}
           projectId={project.id}
           files={files}
+          directories={directories}
           imports={imports}
           contents={projection?.contents ?? []}
           busy={busy || fileBusy}
           error={fileError}
+          notice={fileNotice}
           activeReaderSource={readerSource}
           onRefreshFiles={() => scanFiles(true)}
           onImportFiles={() => handleImportFiles()}
-          onPlaceFile={f => handlePlaceFile(f)}
-          onPlaceContent={c => handlePlaceContent(c)}
+          onPlaceFiles={placeResources}
+          onPlaceContents={placeResources}
           onCopyContent={c => handleCopyContent(c)}
+          onRenameContent={(item,title)=>runCommand({type:'batch',actions:[{type:'editText',objectId:item.objectId,
+            expectedRowVersion:item.rowVersion,revisionId:crypto.randomUUID(),title}]})}
           onAskAi={handleAskAi}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onClearReader={() => setReaderSource(null)}
@@ -761,13 +726,13 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 onCommand={runCommand}
                 onImportFiles={handleImportFiles}
                 onDropExternalFiles={handleDropExternalFiles}
-                onDropResourceFile={(fileId, anchor) => {
-                  const file = files.find(f => f.id === fileId);
-                  return file ? handlePlaceFile(file, anchor) : Promise.resolve();
+                onDropResourceFile={(fileIds, anchor, folder) => {
+                  const ids=new Set(fileIds);
+                  return placeResources(files.filter(file=>ids.has(file.id)),anchor,folder);
                 }}
-                onDropResourceObject={(objectId, anchor) => {
-                  const content = projection.contents.find(c => c.objectId === objectId);
-                  return content ? handlePlaceContent(content, anchor) : Promise.resolve();
+                onDropResourceObject={(objectIds, anchor) => {
+                  const ids=new Set(objectIds);
+                  return placeResources(projection.contents.filter(content=>ids.has(content.objectId)),anchor);
                 }}
                 onPasteClipboard={handlePasteClipboard}
                 onAskAi={handleAskAi}

@@ -473,6 +473,7 @@ export class ImageService {
     const actions: WorkspaceAction[] = [
       {
         type: 'create',
+        origin: 'ai',
         kind: 'image',
         objectId: a.objectId,
         revisionId: a.revisionId,

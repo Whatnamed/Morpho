@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 8;
+export const schemaVersion = 9;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -189,6 +189,29 @@ export const projectMigrations: Migration[] = [
       OR EXISTS(SELECT 1 FROM instances i WHERE i.object_id=o.id AND i.removed=0 AND i.hidden=0));
     ${['INSERT','UPDATE'].map(event => `CREATE TRIGGER group_${event} AFTER ${event} ON canvas_groups BEGIN
       UPDATE project_presentation SET updatedAt=max(coalesce(updatedAt,0),${activityTime}),canvasRevision=canvasRevision+1; END;`).join('')}
+  ` },
+  { version: 9, irreversible: false, sql: `
+    CREATE TABLE file_observations(file_id TEXT PRIMARY KEY REFERENCES project_files(id), ctime REAL NOT NULL) STRICT;
+    CREATE TABLE file_aliases(file_id TEXT PRIMARY KEY REFERENCES project_files(id), target_id TEXT NOT NULL REFERENCES project_files(id), CHECK(file_id!=target_id)) STRICT;
+    CREATE TABLE asset_locations(asset_id TEXT PRIMARY KEY REFERENCES assets(id), path TEXT) STRICT;
+    CREATE VIEW located_assets AS SELECT a.id,CASE WHEN l.asset_id IS NULL THEN a.path ELSE l.path END AS path,
+      a.ownership,a.mime,a.bytes,a.sha256 FROM assets a LEFT JOIN asset_locations l ON l.asset_id=a.id;
+    CREATE TABLE resource_trash(id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('file','folder','object')),
+      name TEXT NOT NULL, original TEXT, deleted_at INTEGER NOT NULL, purged INTEGER NOT NULL DEFAULT 0 CHECK(purged IN (0,1)),
+      details TEXT NOT NULL CHECK(json_valid(details))) STRICT;
+    CREATE TABLE resource_trash_files(file_id TEXT PRIMARY KEY REFERENCES project_files(id), trash_id TEXT NOT NULL REFERENCES resource_trash(id)) STRICT;
+    CREATE TABLE resource_excluded_files(file_id TEXT PRIMARY KEY REFERENCES project_files(id)) STRICT;
+    CREATE VIEW indexed_project_files AS SELECT f.* FROM project_files f WHERE
+      NOT EXISTS(SELECT 1 FROM resource_trash_files t WHERE t.file_id=f.id) AND NOT EXISTS(SELECT 1 FROM file_aliases a WHERE a.file_id=f.id);
+    CREATE VIEW active_project_files AS SELECT f.* FROM indexed_project_files f WHERE
+      NOT EXISTS(SELECT 1 FROM resource_excluded_files e WHERE e.file_id=f.id);
+    CREATE TABLE resource_move(id TEXT PRIMARY KEY, source TEXT NOT NULL, destination TEXT NOT NULL, temporary TEXT,
+      device TEXT NOT NULL, inode TEXT NOT NULL, operation TEXT NOT NULL) STRICT;
+    CREATE TABLE revision_activity(revision_id TEXT PRIMARY KEY REFERENCES revisions(id), created_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE resource_origins(object_id TEXT PRIMARY KEY REFERENCES objects(id), origin TEXT NOT NULL
+      CHECK(origin IN ('import','ai','manual'))) STRICT;
+    CREATE TRIGGER revision_activity_insert AFTER INSERT ON revisions BEGIN
+      INSERT INTO revision_activity VALUES(NEW.id,${activityTime}); END;
   ` }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {

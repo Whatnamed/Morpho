@@ -22,8 +22,8 @@ export type Pixel = {
   purpose?: string;
 };
 export type FrozenInput = {
-  objectId: string;
-  revisionId: string;
+  objectId?: string;
+  revisionId?: string;
   kind: string;
   fixed: boolean;
   title: string;
@@ -212,7 +212,7 @@ export function entryView(
           .filter(Boolean)
           .join('\n');
   const references = inputs
-    ?.map((input) => `${input.title} · ${input.revisionId}${input.purpose ? `（用途：${input.purpose}）` : ''}`)
+    ?.map((input) => `${input.title} · ${input.revisionId ?? input.fileId}${input.purpose ? `（用途：${input.purpose}）` : ''}`)
     .join('\n');
   const details =
     message.role === 'toolResult' && message.details && typeof message.details === 'object'

@@ -1,16 +1,17 @@
 import { deliveryMime } from '../../shared/deliverables';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
-import { createReadStream } from 'node:fs';
+import { createReadStream, watch, type FSWatcher } from 'node:fs';
 import { open, stat, lstat, mkdir, readdir, unlink, link, rename, readFile } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { ProjectService } from '../projects/service';
-import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath, pathKey } from '../storage/project-paths';
+import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath, pathKey, resourcePath, resourceName } from '../storage/project-paths';
 import { transaction } from '../storage/database';
 import { Asset, type WorkspaceAction } from '../../shared/projects';
 import { AssetRequest, AssetResult, ProjectFile, type Source, type AssetValue, Metadata } from '../../shared/assets';
+import { ResourceFiles, resourceFile } from './resource-files';
 
 sharp.cache({files:0});
 const workerPath = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './reader-worker.ts' : './reader-worker.js', import.meta.url));
@@ -65,58 +66,201 @@ const statIfPresent = (path: string) => lstat(path).catch((error: NodeJS.ErrnoEx
   if (error.code !== 'ENOENT') throw error;
   return null;
 });
+type Project = ReturnType<ProjectService['context']>;
+type FileState = {
+  tail: Promise<unknown>; reads: Set<Promise<unknown>>; generation: number; ticket: number; committed: number;
+  directories: string[]; watcher?: FSWatcher; timer?: ReturnType<typeof setTimeout>; watching: boolean; closing: boolean;
+};
 export class AssetService {
   private verified = new Map<string,{mtime:number;ctime:number}>();
   private frozen = new Map<string, { projectId: string; root: string; path: string; name: string }>();
-  private publishGeneration = new Map<string, number>();
-  private publishedAt = new Map<string, Map<string, number>>();
-  constructor(private projects: ProjectService) {}
+  private states = new WeakMap<Project, FileState>();
+  private resources: ResourceFiles;
+  constructor(private projects: ProjectService, activeRun: (p:Project)=>boolean = () => false) {
+    this.resources = new ResourceFiles(projects,hashFile,activeRun);
+  }
+  private state(p: Project) {
+    let state = this.states.get(p);
+    if (!state) {
+      state = {tail:Promise.resolve(),reads:new Set(),generation:0,ticket:0,committed:0,directories:[],watching:false,closing:false};
+      this.states.set(p,state);
+    }
+    return state;
+  }
+  private mutate<T>(p: Project, work: () => Promise<T> | T, exclusiveRead = false) {
+    const state = this.state(p);
+    if (state.closing) return Promise.reject(new Error('项目正在关闭。'));
+    const task = state.tail.then(async ()=>{
+      if (this.projects.context(p.info.id)!==p) throw new Error('项目已关闭。');
+      if (exclusiveRead && state.reads.size) throw new Error('正在打开或读取资料，请稍后重试。');
+      state.generation++;
+      try { return await work(); }
+      finally { state.generation++; }
+    });
+    state.tail = task.catch(()=>{});
+    return task;
+  }
+  trackProject(p: Project) {
+    const state = this.state(p);
+    state.closing=false;
+    if (state.watching) return;
+    state.watching=true;
+    const issues=this.resources.recoverMoves(p);
+    if (issues.length) p.workspace.resourcesChanged(false,issues.join('；'));
+    const schedule = () => {
+      if (state.closing || state.timer) return;
+      state.timer=setTimeout(()=>{
+        state.timer=undefined;
+        void this.scan(p.info.id).catch(error=>{
+          if (!state.closing) p.workspace.resourcesChanged(false,String(error));
+        });
+      },220);
+    };
+    try {
+      state.watcher=watch(p.info.path,{recursive:true,persistent:false},(_event,path)=>{
+        if (!path || !/^\.morpho(?:[\\/]|$)/i.test(path)) schedule();
+      });
+      state.watcher.on('error',()=>{state.watcher?.close();state.watcher=undefined;});
+    } catch { /* Refocus and manual refresh still scan the project. */ }
+    schedule();
+  }
+  async drainProject(p: Project) {
+    const state=this.state(p);
+    state.closing=true;
+    state.watching=false;
+    state.watcher?.close();
+    if (state.timer) clearTimeout(state.timer);
+    state.timer=undefined;
+    await Promise.allSettled([state.tail,...state.reads]);
+  }
   async releaseProject(projectId: string) {
     for(const key of this.verified.keys()) if(key.startsWith(projectId+':')) this.verified.delete(key);
-    this.publishGeneration.delete(projectId);
-    this.publishedAt.delete(projectId);
     for (const [id,f] of this.frozen) if(f.projectId === projectId) { try { await unlink(temporaryPath(f.root, f.path)); this.frozen.delete(id); } catch(error) { if((error as NodeJS.ErrnoException).code === 'ENOENT') this.frozen.delete(id); else console.error('Frozen input cleanup failed', error); } }
   }
   async request(raw: AssetRequest): Promise<AssetResult> {
-    try { const request = AssetRequest.parse(raw), context = this.projects.context(request.projectId); const value = await this.dispatch(request); if (request.type !== 'import' && request.type !== 'persist' && this.projects.context(request.projectId) !== context) throw new Error('Project closed during operation'); return AssetResult.parse({ok:true,value}); }
+    try {
+      const request=AssetRequest.parse(raw), context=this.projects.context(request.projectId), state=this.state(context);
+      if (state.closing) throw new Error('项目正在关闭。');
+      let value: AssetValue;
+      if (request.type==='read' || request.type==='resolve' || request.type==='freeze' || request.type==='resourceShell') {
+        const read=state.tail.then(()=>this.dispatch(request));
+        state.reads.add(read);
+        try { value=await read; } finally { state.reads.delete(read); }
+      } else if (request.type==='persist') value=await this.mutate(context,()=>this.dispatch(request));
+      else value=await this.dispatch(request);
+      if (this.projects.context(request.projectId)!==context) throw new Error('Project closed during operation');
+      return AssetResult.parse({ok:true,value});
+    }
     catch (error) { return { ok: false, error: `${raw?.type === 'import' && typeof raw.path === 'string' ? `${basename(raw.path)}: ` : ''}${error instanceof Error ? error.message : String(error)}`, ...(error instanceof AssetSaveError ? {saveFailed:true,publishedPath:error.publishedPath} : {}) }; }
   }
   private async walkFiles(root: string, protectedPaths: string[]) {
-    const found: { path: string; bytes: number; mtime: number }[] = [];
+    const files: { path: string; bytes: number; mtime: number; ctime: number }[] = [], directories: string[] = [];
     const walk = async (dir: string) => {
       for (const entry of await readdir(projectPath(root, dir), { withFileTypes: true })) {
         const path = dir ? `${dir}/${entry.name}` : entry.name;
         if (entry.name.toLowerCase() === '.morpho' || entry.name.toLowerCase().endsWith('.morpho')) continue;
         const actual = projectPath(root, path);
         if (isInternalMaterial(root, actual, protectedPaths)) continue;
-        const info = await stat(actual);
-        if (entry.isDirectory()) await walk(path);
-        else if (info.isFile()) found.push({ path, bytes: info.size, mtime: info.mtimeMs });
+        if (entry.isSymbolicLink()) continue;
+        const info = await lstat(actual);
+        if (info.isDirectory()) {
+          if (await statIfPresent(join(actual,'.morpho'))) continue;
+          directories.push(path);
+          await walk(path);
+        } else if (info.isFile()) {
+          if (info.nlink>1) resourcePath(root,path);
+          files.push({ path, bytes: info.size, mtime: info.mtimeMs, ctime:info.ctimeMs });
+        }
       }
     };
     await walk('');
-    return found;
+    return {files,directories};
+  }
+  private scanResult(p: Project, directories: string[]) {
+    const root=p.info.path, protectedPaths=[...internalMaterialPaths(root),...this.projects.nestedProjectRoots(root)];
+    return {directories,files:p.db.prepare('SELECT * FROM active_project_files ORDER BY path COLLATE NOCASE,path').all().filter(f=>{
+      try { return !isInternalMaterial(root,projectPath(root,String(f.path)),protectedPaths); }
+      catch { return false; }
+    }).map(f=>ProjectFile.parse(f))};
   }
   async scan(projectId: string) {
-    const context = this.projects.context(projectId), root = context.info.path;
-    const startGen = this.publishGeneration.get(projectId) ?? 0;
-    const protectedPaths = internalMaterialPaths(root);
-    const found = await this.walkFiles(root, protectedPaths);
-    if (this.projects.context(projectId) !== context) throw new Error('Project closed during scan');
-    transaction(context.db, () => {
-      const published = this.publishedAt.get(projectId);
-      const preserved = new Set<string>();
-      if (published) for (const [pubPath, gen] of published) if (gen > startGen) preserved.add(pubPath);
-      const previous = new Map(context.db.prepare('SELECT * FROM project_files').all().map(f=>[String(f.path),f]));
-      for (const [prevPath] of previous) if (!preserved.has(prevPath)) context.db.prepare("UPDATE project_files SET status='missing' WHERE path=?").run(prevPath);
-      for (const f of found) {
-        if (preserved.has(f.path)) continue;
-        const prior = previous.get(f.path);
-        const status = prior && (prior.bytes !== f.bytes || prior.mtime !== f.mtime || prior.status === 'changed') ? 'changed' : 'available';
-        context.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT(path) DO UPDATE SET bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status').run(prior?.id ?? randomUUID(), f.path, basename(f.path), extname(f.path).slice(1).toLowerCase(), f.bytes, f.mtime, status);
+    const p=this.projects.context(projectId), root=p.info.path, state=this.state(p), ticket=++state.ticket;
+    for (let attempt=0; attempt<3; attempt++) {
+      await state.tail;
+      const generation=state.generation;
+      if (state.closing || this.projects.context(projectId)!==p) throw new Error('Project closed during scan');
+      if (ticket<state.committed) break;
+      const pendingRecovery=this.resources.moveIssues(p);
+      if(pendingRecovery) throw new Error(pendingRecovery);
+      const protectedPaths=[...internalMaterialPaths(root),...this.projects.nestedProjectRoots(root)];
+      let observed;
+      try { observed=await this.walkFiles(root,protectedPaths); }
+      catch (error) { if (['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException).code??'')) continue; throw error; }
+      await state.tail;
+      if (state.closing || this.projects.context(projectId)!==p) throw new Error('Project closed during scan');
+      if (ticket<state.committed) break;
+      if (generation!==state.generation) continue;
+      const directories=observed.directories.sort((a,b)=>pathKey(a).localeCompare(pathKey(b)) || a.localeCompare(b));
+      let changed=JSON.stringify(directories)!==JSON.stringify(state.directories), media=false, added=0;
+      const previous=new Map(p.db.prepare(`SELECT f.*,o.ctime AS observed,e.file_id AS excluded FROM indexed_project_files f
+        LEFT JOIN file_observations o ON o.file_id=f.id LEFT JOIN resource_excluded_files e ON e.file_id=f.id`).all().map(f=>[pathKey(String(f.path)),f]));
+      const present=new Set(observed.files.map(file=>pathKey(file.path))), excluded=new Set();
+      for (const [key,row] of previous) if(!present.has(key)) {
+        try { resourcePath(root,String(row.path),protectedPaths); }
+        catch(error) {
+          const code=(error as NodeJS.ErrnoException).code;
+          if(code==='EACCES'||code==='EPERM')throw error;
+          if(code==='ENOENT'||code==='ENOTDIR')continue;
+          excluded.add(row.id);
+        }
       }
-    });
-    return context.db.prepare('SELECT * FROM project_files ORDER BY path').all().filter(f => !isInternalMaterial(root, projectPath(root, String(f.path)), protectedPaths)).map(f => ProjectFile.parse(f));
+      transaction(p.db,()=>{
+        const record=p.db.prepare('INSERT OR REPLACE INTO file_observations VALUES (?,?)');
+        for (const f of observed.files) {
+          const key=pathKey(f.path), prior=previous.get(key), id=String(prior?.id??randomUUID());
+          previous.delete(key);
+          const edited=!!prior && (prior.bytes!==f.bytes || prior.mtime!==f.mtime || (prior.observed!==null && prior.observed!==f.ctime));
+          const status=edited || prior?.status==='changed' ? 'changed':'available';
+          if (!prior) {
+            p.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,NULL)').run(id,f.path,basename(f.path),extname(f.path).slice(1).toLowerCase(),f.bytes,f.mtime,status);
+            changed=true;
+            added++;
+          } else if (edited || prior.status!==status || prior.path!==f.path) {
+            p.db.prepare('UPDATE project_files SET path=?,name=?,bytes=?,mtime=?,status=? WHERE id=?').run(f.path,basename(f.path),f.bytes,f.mtime,status,id);
+            changed=media=true;
+          }
+          if (prior?.observed!==f.ctime) record.run(id,f.ctime);
+          if (prior?.excluded) {
+            p.db.prepare('DELETE FROM resource_excluded_files WHERE file_id=?').run(id);
+            changed=media=true;
+          }
+        }
+        for (const row of previous.values()) {
+          if (excluded.has(row.id)) {
+            if (!row.excluded) {
+              p.db.prepare('INSERT INTO resource_excluded_files VALUES (?)').run(row.id!);
+              changed=media=true;
+            }
+            continue;
+          }
+          if (row.excluded) {
+            p.db.prepare('DELETE FROM resource_excluded_files WHERE file_id=?').run(row.id!);
+            changed=media=true;
+          }
+          if (row.status!=='missing') {
+            p.db.prepare("UPDATE project_files SET status='missing' WHERE id=?").run(row.id!);
+            changed=media=true;
+          }
+        }
+      });
+      state.directories=directories;
+      const notifyAdded=state.committed ? added : 0;
+      state.committed=ticket;
+      if (changed) p.workspace.resourcesChanged(media,undefined,notifyAdded||undefined);
+      return this.scanResult(p,directories).files;
+    }
+    if (ticket<state.committed) return this.scanResult(p,state.directories).files;
+    throw new Error('文件列表在扫描期间仍在变化，请稍后刷新。');
   }
   async source(projectId: string, source: Source): Promise<{path:string;name:string;asset?:Asset}> {
     const p = this.projects.context(projectId), root = p.info.path;
@@ -125,23 +269,42 @@ export class AssetService {
       return { path: temporaryPath(root, f.path), name: f.name };
     }
     if (source.kind === 'asset') {
-      const row = p.db.prepare('SELECT * FROM assets WHERE id=?').get(source.id); if (!row) throw new Error('Unknown asset');
-      const asset = Asset.parse(row), path = materialPath(root, asset.path, true), info = await stat(path);
+      const row=p.db.prepare('SELECT * FROM located_assets WHERE id=?').get(source.id);
+      if (!row) throw new Error('Unknown asset');
+      const original=Asset.parse(p.db.prepare('SELECT * FROM assets WHERE id=?').get(source.id));
+      const fallback=async () => {
+        if (original.ownership!=='snapshot') for (const candidate of p.db.prepare("SELECT id FROM assets WHERE ownership='snapshot' AND sha256=?").all(original.sha256)) {
+          try {
+            const resolved=await this.source(projectId,{kind:'asset',id:String(candidate.id)});
+            return {...resolved,name:basename(original.path),asset:{...original,path:resolved.asset!.path}};
+          } catch { /* Keep searching for matching readable snapshot bytes. */ }
+        }
+        throw new Error('Asset changed or missing; fixed version unavailable');
+      };
+      if (!row.path) return fallback();
+      const asset=Asset.parse(row);
+      const path=asset.path.startsWith('.morpho/') ? materialPath(root,asset.path,true) : resourcePath(root,asset.path,this.projects.nestedProjectRoots(root));
+      const info=await statIfPresent(path);
+      if (!info?.isFile()) return fallback();
       const key = `${projectId}:${asset.id}`;
       const saved = this.verified.get(key) ?? p.db.prepare('SELECT mtime,ctime FROM asset_metadata WHERE asset_id=?').get(asset.id);
-      if (info.size !== asset.bytes) throw new Error('Asset changed; fixed version unavailable');
+      if (info.size !== asset.bytes) return fallback();
       if (!saved || info.mtimeMs !== saved.mtime || info.ctimeMs !== saved.ctime) {
-        if (await hashFile(path) !== asset.sha256) throw new Error('Asset changed; fixed version unavailable');
+        if (await hashFile(path) !== asset.sha256) return fallback();
         this.verified.set(key,{mtime:info.mtimeMs,ctime:info.ctimeMs});
       }
       return { path, name: basename(asset.path), asset };
     }
-    const file = p.db.prepare('SELECT * FROM project_files WHERE id=?').get(source.id); if (!file) throw new Error('Unknown project file');
-    const path = materialPath(root, String(file.path)), name = String(file.name);
+    const file=resourceFile(p,source.id);
+    const path=resourcePath(root,file.path,this.projects.nestedProjectRoots(root)), name=file.name;
+    if (!(await statIfPresent(path))?.isFile()) throw new Error('项目文件已缺失。');
     if (file.assetId) {
-      const row = p.db.prepare('SELECT * FROM assets WHERE id=?').get(file.assetId);
-      if (row && materialPath(root, String(row.path), true) === path) {
-        try { return await this.source(projectId, {kind:'asset',id:String(file.assetId)}); }
+      const row = p.db.prepare('SELECT path FROM located_assets WHERE id=?').get(file.assetId);
+      if (row?.path && pathKey(String(row.path))===pathKey(file.path)) {
+        try {
+          const fixed=await this.source(projectId,{kind:'asset',id:file.assetId});
+          if (fixed.path===path) return fixed;
+        }
         catch { /* Ordinary files keep current-byte semantics after an external edit. */ }
       }
     }
@@ -150,7 +313,11 @@ export class AssetService {
   }
   // Host-authorized source only. Renderer cannot call this with a free path.
   async publish(projectId: string, source: string, name: string, folder: 'sources'|'generated'|'deliverables'|'.morpho/snapshots', expectedSha256?: string) {
-    const p = this.projects.context(projectId), root = p.info.path;
+    const p=this.projects.context(projectId);
+    return this.mutate(p,()=>this.publishFile(p,source,name,folder,expectedSha256));
+  }
+  private async publishFile(p: Project, source: string, name: string, folder: 'sources'|'generated'|'deliverables'|'.morpho/snapshots', expectedSha256?: string) {
+    const {id:projectId,path:root}=p.info;
     name = basename(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || 'material';
     if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) name = `file-${name}`;
     const tmpDir = projectPath(root, '.morpho/tmp'); await mkdir(tmpDir, { recursive: true });
@@ -170,7 +337,7 @@ export class AssetService {
       for (let i = 0;; i++) {
         path = `${directory}/${i ? `${stem} (${i})${ext}` : name}`;
         if (occupied.has(pathKey(path))) continue;
-        try { await link(temp, materialPath(root, path, true)); break; }
+        try { await link(temp, folder.startsWith('.morpho/')?materialPath(root,path,true):resourcePath(root,path,this.projects.nestedProjectRoots(root))); break; }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
       }
       await unlink(temp);
@@ -185,21 +352,19 @@ export class AssetService {
         this.projects.recordAssetFailure(projectId, path, message);
         throw new AssetSaveError(message, path);
       }
-      if (file) {
-        const gen = (this.publishGeneration.get(projectId) ?? 0) + 1;
-        this.publishGeneration.set(projectId, gen);
-        let paths = this.publishedAt.get(projectId);
-        if (!paths) { paths = new Map(); this.publishedAt.set(projectId, paths); }
-        paths.set(file.path, gen);
-      }
       return {asset,metadata:meta,...(file ? {file} : {})};
     } finally { await unlink(temp).catch(() => {}); }
   }
   async publishResult(projectId:string, ids:{objectId:string;assetId:string;digest:string;format:string}, bytes:Buffer|undefined,
     actions:()=>WorkspaceAction[], commit:()=>void) {
-    const p=this.projects.context(projectId), root=p.info.path;
+    const p=this.projects.context(projectId);
+    return this.mutate(p,()=>this.publishImageResult(p,ids,bytes,actions,commit));
+  }
+  private async publishImageResult(p: Project, ids:{objectId:string;assetId:string;digest:string;format:string}, bytes:Buffer|undefined,
+    actions:()=>WorkspaceAction[], commit:()=>void) {
+    const {id:projectId,path:root}=p.info;
     if (!['png','jpeg','webp'].includes(ids.format) || !/^[a-f0-9-]{36}$/.test(ids.assetId)) throw new Error('无效的图像文件身份。');
-    const path='generated/'+ids.assetId+'.'+ids.format, actual=materialPath(root,path);
+    const path='generated/'+ids.assetId+'.'+ids.format, actual=resourcePath(root,path,this.projects.nestedProjectRoots(root));
     const tmp=projectPath(root,'.morpho/tmp'), stage=join(tmp,ids.assetId);
     const info=await statIfPresent(actual), staged=await statIfPresent(stage);
     if (!info) {
@@ -227,17 +392,53 @@ export class AssetService {
     const file=ProjectFile.parse({id:p.db.prepare('SELECT id FROM project_files WHERE path=?').get(path)?.id??randomUUID(),
       path,name:basename(path),type:ids.format,bytes:published.size,mtime:published.mtimeMs,status:'available',assetId:ids.assetId});
     p.workspace.execute({type:'batch',actions:[{type:'asset',asset},...actions()]},new Map([[asset.id,{asset,mtime:published.mtimeMs,ctime:published.ctimeMs,metadata:meta,file}]]),{objectId:ids.objectId,register:commit});
-    const gen=(this.publishGeneration.get(projectId)??0)+1;
-    this.publishGeneration.set(projectId,gen);
-    const paths=this.publishedAt.get(projectId)??new Map<string,number>();
-    paths.set(path,gen); this.publishedAt.set(projectId,paths);
     await unlink(stage).catch(()=>{});
     return true;
   }
   private async dispatch(r: AssetRequest): Promise<AssetValue> {
     const p = this.projects.context(r.projectId), root = p.info.path;
-    if (r.type === 'scan') return { files: await this.scan(r.projectId) };
+    if (r.type === 'scan') return {files:await this.scan(r.projectId),directories:this.state(p).directories};
+    if (r.type === 'listFiles') return this.scanResult(p,this.state(p).directories);
+    if (r.type === 'listTrash') return {trash:this.resources.list(p),notice:this.resources.moveIssues(p)};
     if (r.type === 'import') return this.publish(r.projectId, r.path, basename(r.path), 'sources');
+    if (r.type === 'chooseRelink') throw new Error('需要由应用选择文件。');
+    if (r.type === 'resourceShell') return {path:r.action==='directory' && r.target.kind==='folder' && !r.target.path
+      ? this.resources.directory(p,'') : this.resources.target(p,r.target).disk};
+    if (r.type==='adopt' || r.type==='relink' || r.type==='relinkExternal' || r.type==='mkdir' ||
+        r.type==='rename' || r.type==='move' || r.type==='trashFiles' || r.type==='trashObject' ||
+        r.type==='restoreTrash' || r.type==='purgeTrash') return this.mutate(p,async()=>{
+      const issues=this.resources.recoverMoves(p);
+      if (issues.length) throw new Error(issues.join('；'));
+      let value: AssetValue={};
+      if (r.type==='mkdir') this.resources.mkdir(p,r.parent,r.name);
+      else if (r.type==='rename') {
+        const {path}=this.resources.target(p,r.target), parent=dirname(path);
+        await this.resources.move(p,r.target,(parent==='.'?'':parent.replaceAll('\\','/')+'/')+resourceName(r.name));
+      } else if (r.type==='move' || r.type==='trashFiles') value={outcomes:await this.resources.batch(p,r.targets,r.type==='move'?r.parent:undefined)};
+      else if (r.type==='trashObject') {
+        this.resources.assertTask(p,r.objectId);
+        p.workspace.trashObject(r.objectId,r.expectedRowVersion);
+        return {trash:this.resources.list(p)};
+      } else if (r.type==='restoreTrash') {
+        const object=p.db.prepare("SELECT 1 FROM resource_trash WHERE id=? AND kind='object'").get(r.id);
+        value={notice:await this.resources.restore(p,r.id,r.parent,r.name)};
+        if(object)return {...value,trash:this.resources.list(p)};
+      }
+      else if (r.type==='purgeTrash') value={outcomes:this.resources.purge(p,r.ids)};
+      else if (r.type==='adopt') value=await this.adopt(p,r);
+      else {
+        const from=resourceFile(p,r.fileId);
+        if (r.type==='relinkExternal') {
+          if (from.status!=='missing' || await statIfPresent(resourcePath(root,from.path))) throw new Error('原路径已有文件，请先刷新。');
+          if (from.type!==extname(r.path).slice(1).toLowerCase()) throw new Error('新文件类型与原资料不一致。');
+        }
+        const to=r.type==='relink'?resourceFile(p,r.targetId):(await this.publishFile(p,r.path,basename(r.path),'sources')).file!;
+        value={notice:await this.resources.relink(p,from,to)};
+      }
+      p.workspace.resourcesChanged(r.type==='rename'||r.type==='restoreTrash'||r.type==='relink'||r.type==='relinkExternal'||
+        ((r.type==='move'||r.type==='trashFiles')&&!!value.outcomes?.some(item=>!item.error)));
+      return {...value,trash:this.resources.list(p)};
+    },true);
     const s = await this.source(r.projectId, r.source);
     if (r.type === 'freeze') {
       if (s.asset && s.asset.ownership !== 'user_file') return { source: {kind:'asset',id:s.asset.id} };
@@ -252,7 +453,7 @@ export class AssetService {
     }
     if (r.type === 'persist') {
       if (s.asset && s.asset.ownership !== 'user_file') return { asset: s.asset };
-      return this.publish(r.projectId, s.path, s.name, '.morpho/snapshots', s.asset?.sha256);
+      return this.publishFile(p, s.path, s.name, '.morpho/snapshots', s.asset?.sha256);
     }
     if(r.type === 'resolve' && r.variant === 'original') return {path:s.path,asset:s.asset};
     const stored = s.asset ? p.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(s.asset.id) : undefined;
@@ -289,5 +490,49 @@ export class AssetService {
     try { await link(temporary,target); } catch(error) { if((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     return {path:cachePath(root, cacheName),metadata:meta};
     } finally { await unlink(temporary).catch(()=>{}); }
+  }
+  private async adopt(p: Project,r: Extract<AssetRequest,{type:'adopt'}>): Promise<AssetValue> {
+    const f=resourceFile(p,r.fileId);
+    if (f.status!=='changed') throw new Error('当前文件没有待采用的新版，请先刷新。');
+    const target=this.resources.target(p,{kind:'file',id:f.id});
+    const object=r.objectId?p.workspace.object(r.objectId):undefined;
+    const head=object?p.workspace.revision(object.headRevisionId):undefined;
+    const linked=(id:string)=>{try{return resourceFile(p,id).id===f.id;}catch{return false;}};
+    const legacyBinding=!!f.assetId && !!head?.assets.find(ref=>ref.assetId===f.assetId) &&
+      p.db.prepare("SELECT 1 FROM assets WHERE id=? AND ownership='user_file'").get(f.assetId);
+    const binding=head?.files.find(ref=>linked(ref.fileId)) ?? (legacyBinding?{fileId:f.id,role:'source'}:undefined);
+    if (!object || !head) {
+      const bound=p.db.prepare('SELECT rf.file_id FROM revision_files rf JOIN objects o ON o.active=1 AND o.head_revision_id=rf.revision_id').all();
+      const legacy=f.assetId && p.db.prepare(`SELECT 1 FROM objects o JOIN revision_assets r ON r.revision_id=o.head_revision_id
+        JOIN assets a ON a.id=r.asset_id WHERE o.active=1 AND r.asset_id=? AND a.ownership='user_file'`).get(f.assetId);
+      if (legacy || bound.some(row=>linked(String(row.file_id)))) throw new Error('请选择一个要采用新版的内容对象。');
+      let assetId:string|null=null;
+      if (f.assetId) {
+        const proof=await this.source(p.info.id,{kind:'asset',id:f.assetId}).catch(()=>null);
+        if (proof?.path===target.disk) assetId=f.assetId;
+      }
+      const current=await statIfPresent(target.disk);
+      if (!current || current.ino!==target.info.ino || current.mtimeMs!==target.info.mtimeMs || current.ctimeMs!==target.info.ctimeMs)
+        throw new Error('文件在确认期间发生变化，请刷新。');
+      transaction(p.db,()=>{
+        p.db.prepare("UPDATE project_files SET bytes=?,mtime=?,status='available',assetId=? WHERE id=?").run(target.info.size,target.info.mtimeMs,assetId,f.id);
+        p.db.prepare('INSERT OR REPLACE INTO file_observations VALUES (?,?)').run(f.id,target.info.ctimeMs);
+      });
+      return {notice:'已确认文件的当前版本。'};
+    }
+    if (!object.active || object.rowVersion!==r.expectedRowVersion || !binding || object.kind==='deliverable') throw new Error('内容已变化或与文件不匹配，请刷新后重试。');
+    const digest=await hashFile(target.disk);
+    const current=await statIfPresent(target.disk);
+    if (!current || current.ino!==target.info.ino || current.mtimeMs!==target.info.mtimeMs || current.ctimeMs!==target.info.ctimeMs) throw new Error('文件在采用期间发生变化，请刷新。');
+    const frozen=await this.publishFile(p,target.disk,f.name,'.morpho/snapshots',digest);
+    const mime=frozen.metadata.mime;
+    if (object.kind==='image' ? !mime.startsWith('image/') : !['application/pdf','text/markdown'].includes(mime)) throw new Error('新文件实际格式与内容类型不一致。');
+    const role=binding.role, old=head.assets.find(a=>a.role===role)??head.assets[0];
+    if (old?.assetId===frozen.asset.id) return {notice:'此内容已采用这一版。'};
+    p.workspace.execute({type:'batch',actions:[{type:'edit',objectId:object.id,revisionId:randomUUID(),expectedRowVersion:object.rowVersion,
+      content:head.content,assets:[{assetId:frozen.asset.id,role},...head.assets.filter(a=>a!==old&&a.role!==role)],
+      files:head.files.some(ref=>linked(ref.fileId))?head.files:[binding,...head.files],
+      inputs:[{revisionId:head.id,purpose:'previous_revision',intent:'derived_from'}]}]});
+    return {notice:'已为指定内容保存新版修订。'};
   }
 }

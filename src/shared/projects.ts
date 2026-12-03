@@ -4,7 +4,7 @@ export const Id = z.uuid();
 const Version = z.number().int().positive();
 export const Content = z.strictObject({ version: z.literal(1), title: z.string().max(1000), text: z.string().max(1_000_000), url: z.url().optional() });
 export const ObjectKind = z.enum(['image', 'document', 'topic', 'link', 'deliverable']);
-export const ExplicitAiRef = z.strictObject({
+const ObjectAiRef = z.strictObject({
   key: z.string().max(200),
   objectId: Id,
   instanceId: Id.optional(),
@@ -16,6 +16,11 @@ export const ExplicitAiRef = z.strictObject({
   fileId: Id.optional(),
   purpose: z.string().trim().max(80).optional()
 });
+export const ExplicitAiRef = z.union([ObjectAiRef, z.strictObject({
+  key:ObjectAiRef.shape.key, title:ObjectAiRef.shape.title, purpose:ObjectAiRef.shape.purpose,
+  kind:z.enum(['image','document']), fileId:Id, isFixedRevision:z.literal(false),
+  objectId:z.never().optional(), revisionId:z.never().optional(), instanceId:z.never().optional(), assetId:z.never().optional()
+})]);
 export const MemoryProvenance = z.strictObject({
   memoryRevisionId: Id.nullable(),
   memoryVersion: z.number().int().nonnegative(),
@@ -105,6 +110,10 @@ export const WorkspaceContentSummary = z.strictObject({
   text: z.string(),
   url: z.url().optional(),
   placedCount: z.number().int().nonnegative(),
+  visibleCount: z.number().int().nonnegative().optional(),
+  previouslyPlaced: z.boolean().optional(),
+  origin: z.enum(['import','ai','manual','unknown']).optional(),
+  modifiedAt: z.number().nullable().optional(),
   primaryAsset: CanvasAssetSummary.nullable(),
   primaryFile: CanvasFileSummary.nullable()
 });
@@ -120,7 +129,8 @@ const Refs = {
 };
 export const MAX_BATCH_ACTIONS = 2048;
 export const WorkspaceAction = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
+  z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional(),
+    origin:z.enum(['import','ai','manual']).optional() }),
   z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
   z.strictObject({ type: z.literal('editText'), objectId: Id, revisionId: Id, expectedRowVersion: Version, title: Content.shape.title, text: Content.shape.text.optional() }),
   z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, fixedSource:z.boolean().optional(), objectId: Id, revisionId: Id }),
@@ -167,7 +177,7 @@ export const CatalogRecord = z.strictObject({
 export const CatalogItem = CatalogRecord.extend({ availability: z.enum(['available', 'missing', 'unavailable']) });
 export const ProjectActivity = z.enum(['running', 'attention', 'idle']);
 export type ProjectActivity = z.infer<typeof ProjectActivity>;
-export const Change = z.strictObject({ groups: z.array(z.strictObject({ id: Id, rowVersion: Version })).optional(), projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id) });
+export const Change = z.strictObject({ groups: z.array(z.strictObject({ id: Id, rowVersion: Version })).optional(), projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id), resources: z.boolean().optional(), media: z.boolean().optional(), resourceError: z.string().optional(), resourceAdded:z.number().int().positive().optional() });
 export const SelectionIdentity = z.strictObject({projectId:Id,objectId:Id,revisionId:Id,instanceId:Id.optional()});
 export type SelectionIdentity = z.infer<typeof SelectionIdentity>;
 export const ObjectDetails = z.strictObject({
@@ -216,6 +226,7 @@ export const ProjectResult = z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(false), error: z.strictObject({ code: z.enum(['conflict', 'invalid', 'closed', 'corrupt', 'newer-schema', 'storage', 'identity', 'not-project']), message: z.string(), baseline: z.number().optional(), current: z.union([WorkspaceObject, CanvasInstance, CanvasGroup]).optional() }) })
 ]);
 export type ExplicitAiRef = z.infer<typeof ExplicitAiRef>;
+export type ObjectAiRef = z.infer<typeof ObjectAiRef>;
 export type Content = z.infer<typeof Content>;
 export type Asset = z.infer<typeof Asset>;
 export type FileRef = z.infer<typeof FileRef>;

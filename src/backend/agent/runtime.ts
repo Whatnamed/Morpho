@@ -418,6 +418,9 @@ export class AgentRuntime {
     this.projects.checkFailedCommands(p, discard);
     this.projects.checkpoint(p);
   }
+  hasRunningProject(p: Project) {
+    return [...this.jobs.values()].some(job=>job.project===p);
+  }
   async prepareShutdown(discard: CommandDiscards = []) {
     const opened = this.projects.connections();
     try {
@@ -447,13 +450,14 @@ export class AgentRuntime {
       for (const job of jobs) this.stop(job, 'stopped', '关闭项目，已停止。');
       await Promise.all(jobs.map((j) => j.done));
       this.checkClose(p, discard);
+      await this.assets.drainProject(p);
       const result = await this.projects.request({ type: 'close', projectId, discard });
       if (result.ok) {
         this.skills.closeProject(projectId);
         this.retries.delete(p);
         this.memory.clearProject(projectId);
         await this.assets.releaseProject(projectId);
-      }
+      } else if (!p.background) this.assets.trackProject(p);
       return result;
     } catch (error) {
       const e = failure(error);
