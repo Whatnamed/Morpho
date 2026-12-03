@@ -19,7 +19,7 @@
 - `npm run lint`、`npm run typecheck`、`npm test`
 - `npm run build` 后执行 `npm run test:e2e -- tests/workspace-canvas.spec.ts`
 - `npm run package` 后执行 `npm run test:e2e:package -- tests/workspace-canvas.spec.ts`
-- Windows Quality CI 从干净安装执行完整开发态、构建态和打包态套件。[任务分支 CI](https://github.com/Whatnamed/Morpho/actions?query=branch%3Acodex%2Fpm-11-workspace-canvas)
+- Windows Quality CI 从干净安装执行完整开发态、构建态和打包态套件。[主体实施 CI 47065666430](https://github.com/Whatnamed/Morpho/actions/runs/47065666430)
 
 ## 网页端复审定点修复
 
@@ -35,6 +35,15 @@
 
 存储验收的抢救断言同步检查 `editText`，验证两笔真实 SQLite 写入失败各自保留原正文，并覆盖重试、放弃、关闭和重启。两项 PM-11 用例在首轮 Windows 运行中通过，存储用例在旧断言失败后的清理阶段超时，更新断言后已通过本地构建态复跑。[首轮 CI](https://github.com/Whatnamed/Morpho/actions/runs/47073657184)
 
+## 最终验收
+
+2026-12-03 网页端最终复审通过，接受实现提交 [`37bd4288ae4ec8d39fb35093c331076108a45a05`](https://github.com/Whatnamed/Morpho/commit/37bd4288ae4ec8d39fb35093c331076108a45a05)。
+
+- Windows Quality CI 47075226764 第 1 次运行在构建态 PM-10 用例重命名示例项目目录时遇到 `EPERM`，该次运行失败。[第 1 次运行](https://github.com/Whatnamed/Morpho/actions/runs/47075226764/attempts/1)
+- 同一 SHA 的第 2 次运行通过。干净安装、lint、typecheck、140 项 Vitest、1 项开发态 Electron 及构建态和打包态 Electron 各 19 项全数通过，构建、打包和产物上传成功。[第 2 次运行](https://github.com/Whatnamed/Morpho/actions/runs/47075226764/attempts/2)
+
+收尾仅更新验收文档，沿用上述验证结果。
+
 ## 当前范围
 
-画布采用真实工程内的临时 UI。交付卡可导入单份 HTML，也可从项目文件中登记 HTML 及同目录、子目录中明确选定的附件。单次预览资料上限为 64 MiB。跨项目画布剪贴板会提示本次仅支持同项目复制。正式视觉及后续模块接入按 Program Map 独立推进。PM-10 的 Windows 默认应用注册仍由负责人在当前账户人工验收。[Program Map](program-map.md#pm-11主画布组织对象详情与公共交互)
+画布采用真实工程内的临时 UI。交付卡可导入单份 HTML，也可从项目文件中登记 HTML 及同目录、子目录中明确选定的附件。单次预览资料上限为 64 MiB。跨项目画布剪贴板会提示本次仅支持同项目复制。正式视觉及后续模块接入按 Program Map 独立推进。PM-10 的 Windows 默认应用注册仍由负责人在当前账户人工验收。[Program Map](program-map.md#pm-11主画布组织对象详情与公共交互--accepted)

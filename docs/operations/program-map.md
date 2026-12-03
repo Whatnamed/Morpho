@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-03 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10 已通过网页端最终复审（accepted）。
+> 2026-12-03 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10、PM-11 已通过网页端最终复审（accepted）。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -109,8 +109,8 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **主要依赖**：PM-02/04；关闭运行任务接 PM-06/08；复制/备份按钮由 PM-22 提供同一命令。
 - **完成标准**：多项目切换保留现场和后台任务、重复打开聚焦已有项目；目录缺失可重关联，重命名不移动磁盘；删除确认实际目录并进入系统回收站；首次示例为独立可编辑副本，重建不覆盖用户项目。
 
-### PM-11｜主画布组织、对象详情与公共交互
-- **状态**：待网页端复审 · Codex · [Implementation Plan](https://github.com/Whatnamed/Morpho-Notes/blob/298b0f7edc2b6d12f192cfa9578bc5f52052c1c0/drafts/2026-12-03-pm-11-implementation-plan.md) · [任务分支](https://github.com/Whatnamed/Morpho/tree/codex/pm-11-workspace-canvas) · [验收记录](pm-11-workspace-canvas-validation.md)
+### PM-11｜主画布组织、对象详情与公共交互 — accepted
+- **验收证据**：[Implementation Plan](https://github.com/Whatnamed/Morpho-Notes/blob/298b0f7edc2b6d12f192cfa9578bc5f52052c1c0/drafts/2026-12-03-pm-11-implementation-plan.md) · [主体实施及定点修复验收记录](pm-11-workspace-canvas-validation.md) · [最终实现 `37bd428`](https://github.com/Whatnamed/Morpho/commit/37bd4288ae4ec8d39fb35093c331076108a45a05) · [最终 Windows CI 47075226764 第 2 次通过](https://github.com/Whatnamed/Morpho/actions/runs/47075226764/attempts/2)
 - **目标/范围**：补齐五类节点（含已有交付文件的卡片/隔离预览）、独立复制、分区/叠卡、隐藏/移出、锁定/层级、吸附/整理、多选菜单；对象详情、可选路线/视角/CMF/轮次属性、真实来源/记忆关联与临时关系线；焦点/Esc/返回历史。
 - **实施时处理**：批量动作上限、工作台焦点与重复的画布查询。
 - **主要依赖**：PM-04/07；交付区由 PM-26 接入同一分区能力，预览与同步看图接 PM-20。
@@ -258,6 +258,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10 已 accepted。
+**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10、PM-11 已 accepted。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。
