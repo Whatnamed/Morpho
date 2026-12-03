@@ -420,7 +420,7 @@ function App() {
 
   function showTabMenu(event: MouseEvent, item: ProjectInfo) {
     event.preventDefault();
-    if (!ready || busy) return;
+    if (!ready) return;
     const ids = openedRef.current.map(project => project.id), index = ids.indexOf(item.id);
     setTabMenu({ x: event.clientX, y: event.clientY, actions: [
       { label: '打开所在文件夹', run: () => { void window.morpho.desktopProject({ type: 'folder', projectId: item.id }).catch(error => setMessage(String(error))); } },
@@ -552,7 +552,7 @@ function App() {
           />
         </div>
       </main>
-      {tabMenu && <ProjectMenu menu={tabMenu} onClose={() => setTabMenu(undefined)} />}
+      {tabMenu && <ProjectMenu menu={tabMenu} disabled={busy} onClose={() => setTabMenu(undefined)} />}
       {newOpen && <ProjectNameDialog title="新建项目" initial="" location={location} onChoose={chooseLocation} busy={busy || choosingLocation} error={message}
         onCancel={() => { if (!busy && !choosingLocation) setNewOpen(false); }} onSave={name => {
           if (location?.parent) void runHomeRequest({ type: 'create', parent: location.parent, name }).then(ok => { if (ok) setNewOpen(false); });

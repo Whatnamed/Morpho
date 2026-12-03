@@ -39,14 +39,16 @@ export function ProjectNameDialog({ title, initial, location, initializePath, on
 
 export type MenuAction = { label: string; run: () => void; disabled?: boolean };
 
-export function ProjectMenu({ menu, onClose }: { menu: { x: number; y: number; actions: MenuAction[] }; onClose: () => void }) {
+export function ProjectMenu({ menu, disabled, onClose }: { menu: { x: number; y: number; actions: MenuAction[] }; disabled?: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) onClose(); };
     window.addEventListener('pointerdown', onDown);
-    ref.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
     return () => window.removeEventListener('pointerdown', onDown);
-  }, [menu, onClose]);
+  }, [onClose]);
+  useEffect(() => {
+    if (!disabled) ref.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
+  }, [menu, disabled]);
   return <div className="m-project-menu" ref={ref} role="menu" aria-label="项目操作"
     style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 230)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 36 * menu.actions.length - 16)) }}
     onKeyDown={event => {
@@ -58,6 +60,6 @@ export function ProjectMenu({ menu, onClose }: { menu: { x: number; y: number; a
         items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
       }
     }}>
-    {menu.actions.map(action => <button key={action.label} type="button" role="menuitem" disabled={action.disabled} onClick={() => { onClose(); action.run(); }}>{action.label}</button>)}
+    {menu.actions.map(action => <button key={action.label} type="button" role="menuitem" disabled={disabled || action.disabled} onClick={() => { onClose(); action.run(); }}>{action.label}</button>)}
   </div>;
 }
