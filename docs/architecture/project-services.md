@@ -33,6 +33,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 | instances | UUID、对象、可选固定修订、geometry、独立 row_version、removed |
 | view_settings | Schema 3 新增：轻量视图恢复记录（如 `key='canvas'` 存视口 x/y/zoom、工作位置与基础工作台偏好），不混入对象版本或撤销栈 |
 | canvas_groups / instances | Schema 8。分区与叠卡各有 UUID 和 rowVersion。实例引用 sectionId、stackId，保存位置、隐藏和锁定。变更成员关系在同一事务推进容器版本。旧摆放迁移时保留身份、尺寸及层序。 |
+| 项目资源 | Schema 9 加表。记录文件观测、固定字节位置、重新关联、回收状态、磁盘移动恢复及新内容的来源和修订时间。详见 [资产服务](asset-services.md#文件生命周期pm-12)。 |
 | objects.attributes | 路线、角色、CMF、轮次和基准使用对象版本。内容修订与布局作用于各自的实体。 |
 | project_presentation / project_covers | Schema 7 新增。内容事务同步写入最近实际更新时间及画布修订计数。列表刷新或关闭时按变化生成小尺寸画布 PNG，手动封面优先。仅视口或浏览变更不会推动项目更新时间。 |
 

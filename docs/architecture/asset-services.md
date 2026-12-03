@@ -6,7 +6,7 @@ PM-03 已通过网页端最终复审（accepted，[`46761bd`](https://github.com
 
 - `AssetService(ProjectService)` 位于 `src/backend/assets/service.ts`，业务无 Electron 依赖，PDF 使用 Node worker_threads；Main 只负责系统选择和流式协议响应。
 - 生产 Schema 2 通过顺序迁移从 accepted PM-02 Schema 1 增加 `project_files` 和 `asset_metadata`。这是加表迁移，不改原对象、修订、引用或布局；沿用 PM-02 不可逆迁移的一致备份机制，本次可逆加表不产生无意义备份。
-- ProjectFile：稳定 `id`、POSIX `path`、`name/type/bytes/mtime/status/assetId`。目录扫描不创建内容对象、修订或摆放。按路径保留身份、缺失记录和已有绑定；资源查询用 `scan`，失败返回错误，不以空目录冒充成功。
+- ProjectFile：稳定 `id`、POSIX `path`、`name/type/bytes/mtime/status/assetId`。`scan` 核对磁盘并发布 `available/changed/missing` 事实，`listFiles` 读取最近提交的索引和目录树。扫描保留缺失记录和绑定，权限异常保留上一次索引并返回实际原因。
 - Asset 沿用原合同 `{id,path,ownership,mime,bytes,sha256}`；尺寸、PDF 页数及登记时的文件状态在 `asset_metadata`，不可变资产、元数据与本次公开文件索引/assetId 绑定在同一领域事务提交；snapshot 不登记普通 ProjectFile。
 - 普通目录扫描与每次按 ID 读取均排除实际数据库/sidecar、入口及内部存储（包括 `.morpho` 或数据库合法项目内重定向后的实际路径别名）；旧索引中的受保护 ID 也拒读。冻结引用保存项目相对临时路径，读取、释放及关闭清理重新执行项目边界检查，越界不读取/删除。
 - 普通目录扫描排除入口和内部文件；路径输入和 realpath 都核对项目边界。越界 symlink/junction 拒绝；不跟随目录链接递归，以免目录循环。合法根目录大小写别名仍由 ProjectService 处理。
@@ -61,8 +61,15 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 - 普通可变文件使用 `file-original/file-thumb/file-page/<projectId>/<fileId>`；临时冻结使用 `frozen-original/frozen-thumb/frozen-page/<projectId>/<frozenId>`，page 末尾附真实页号。它们都只接受已登记 ID，无任意路径参数。PDF 资产使用 `page/<projectId>/<assetId>/<页号>`，后端也可直接 resolve asset/page。
 - 协议只挂载工作台 session，Main 核对当前可信工作台仍有效，再交后端解析；关闭、断连后新请求拒绝。原件由 net.fetch 流式输出，不经 Base64 IPC。响应 no-store，避免浏览器缓存掩盖固定版本已变化。
 - 缩略图和页图缓存绑定资产哈希或普通文件路径与真实状态；命中与写入均通过 `cacheDirectory/cachePath` 核对 `.morpho/cache` realpath 与普通文件身份，拒绝经符号链接或目录 junction 指向数据库、sidecar、入口、临时冻结或非缓存目录。临时生成后原子发布，检查生成期间源未变化；并发生成不会暴露半个缓存文件，删除缓存可重建。
-- `scan` 记录开始时的发布代次，目录遍历结束后不将遍历期间新发布的文件误标 `missing` 或覆写其较新索引状态；Renderer 并发刷新以序号保护防止旧扫描覆盖新结果。
+- 每个实际打开的连接维护扫描序号和文件写入代次。旧扫描迟到时读取已提交状态，期间发生文件写入时有界重扫。`fs.watch` 合并递归事件后核对磁盘，打开、回焦和手动刷新为同一入口。
 - 资料请求不进入 ProjectService 的串行链，PDF 专用 worker 不占 SQLite 事务；Main 资料请求上限 300 秒，PDF worker 240 秒。超时不自动重放写入，调用者应查询实际状态。普通小请求维持原有 5 秒超时。
-- 当前真实 UI 仅为临时资料操作入口：打开/回焦扫描、显式刷新、导入、按范围读取、原图/缩略图/PDF 页、冻结和固化。完整资源面板、画布、正式阅读器、Agent、ImageService 仍归后续任务。
+- PM-12 资源面板接入目录、文件操作、采用新版、重新关联、隐藏和项目回收站。已有按范围读取、冻结、固化及 HTML 隔离预览继续可用。文件可以按真实读取类型显式带入 Agent，无需先创建对象。
+
+## 文件生命周期（PM-12）
+
+- Schema 9 保持 PM-03/04 的旧记录和外键。`file_observations` 补充 ctime，`asset_locations` 记录重新校验的固定字节位置，`file_aliases` 将重新关联前的普通文件引用解析到唯一当前行。原修订与原 Asset 登记不改写。
+- 文件移动以同卷真实操作和 SQLite 短事务完成。`resource_move` 持久记录源、目的地与磁盘身份，提交失败按实际情况安全回移。无法回移时，记录保留并在项目重开或再次操作时重查。
+- `active_project_files` 排除回收站、被替代及已发现的受保护文件。能匹配既有固定副本时按已登记 SHA-256 读取。普通文件采用新版可确认索引，或为选定对象追加含前序修订与新快照的版本。
+- Main 仅接受项目和资源标识后解析已验证的路径。打开原文件使用类型白名单，复制路径由 Main 写系统剪贴板，外部重新关联通过系统选择器。回收站没有普通资料协议入口，HTML 附件仍按已登记交付修订授权。
 
 发布登记失败会记录到 ProjectService 现有进程内 saveError/failures，独立成功操作不清除；rescue 的 report.json.saveFailures 保留全部失败说明和未引用已发布路径，文件仍在原项目。真实 UI 逐项保留本次打开期间各批导入成败，刷新不清除；保存失败复用已有持续告警及抢救导出入口。超时/断连显示结果未确认，不自动重放导入。

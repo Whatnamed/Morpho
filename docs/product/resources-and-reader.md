@@ -1,6 +1,6 @@
 # 项目资源、搜索与文档阅读
 
-> 桌面端目标规格（已确认，尚未实施）。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
+> 桌面端已确认规格。PM-12 实施状态见[资源验证](../operations/pm-12-resources-validation.md)。完整项目搜索与阅读器按各自任务实施。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
 
 ## 资源与搜索
 
