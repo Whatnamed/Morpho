@@ -1,6 +1,6 @@
 import { ImageRequest, ImageResult, ImageEvent } from './images';
 import { SessionRequest, SessionResult, SessionEvent } from './sessions';
-import { AssetRequest, AssetResult } from './assets';
+import { AssetEvent, AssetRequest, AssetResult, AdoptObjectTarget, FileTarget } from './assets';
 import { PreferencesRequest, PreferencesResult } from './preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from './memory';
 import { SkillRequest, SkillResult } from './skills';
@@ -56,6 +56,7 @@ export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('sessionEvent'), value: SessionEvent }),
   z.strictObject({ type: z.literal('memoryEvent'), value: MemoryChangeEvent }),
   z.strictObject({ type: z.literal('diagnostic'), value: DiagnosticEvent }),
+  z.strictObject({ type: z.literal('assetEvent'), value: AssetEvent }),
   z.strictObject({ type: z.literal('change'), value: Change }),
   z.strictObject({ type: z.literal('failure'), id: z.string(), error: z.string() }),
   z.strictObject({ type: z.literal('closed'), id: z.string() })
@@ -73,6 +74,18 @@ export const PasteResult = z.discriminatedUnion('kind', [
 ]);
 export type PasteResult = z.infer<typeof PasteResult>;
 export const SelectionAction=SelectionIdentity.extend({action:z.enum(['preview','browser','cover','folder','open'])});
+export const FileShellAction = z.strictObject({
+  projectId: Id,
+  action: z.enum(['open', 'folder', 'copyPath']),
+  target: FileTarget
+});
+export type FileShellAction = z.infer<typeof FileShellAction>;
+export const RelinkExternalRequest = z.strictObject({
+  projectId: Id,
+  fileId: Id,
+  targets: z.array(AdoptObjectTarget).max(500).optional()
+});
+export type RelinkExternalRequest = z.infer<typeof RelinkExternalRequest>;
 export const DesktopProjectAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('location') }),
   z.strictObject({ type: z.literal('chooseLocation') }),
@@ -86,7 +99,8 @@ export const DesktopProjectValue = z.strictObject({ parent: z.string().optional(
 export type DesktopProjectAction = z.infer<typeof DesktopProjectAction>;
 export type DesktopProjectValue = z.infer<typeof DesktopProjectValue>;
 export const channels = {
-  asset: 'asset:request', importFiles: 'asset:import-files', importDropped: 'asset:import-dropped',
+  asset: 'asset:request', assetChanged: 'asset:changed', importFiles: 'asset:import-files', importDropped: 'asset:import-dropped',
+  fileShellAction: 'asset:file-shell-action', relinkExternal: 'asset:relink-external',
   selectionAction:'canvas:selection-action', copyCanvas: 'canvas:copy', pasteClipboard: 'asset:paste-clipboard', openExternal: 'shell:open-external',
   state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
   project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory',
@@ -113,6 +127,9 @@ export interface DesktopApi {
   skills(request: SkillRequest): Promise<SkillResult>;
   mountSkillDirectory(projectId?: string): Promise<SkillResult | null>;
   asset(request: AssetRequest): Promise<AssetResult>;
+  onAssetChange(listener: (event: AssetEvent) => void): () => void;
+  fileShellAction(request: FileShellAction): Promise<void>;
+  relinkExternalFile(request: RelinkExternalRequest): Promise<AssetResult | null>;
   importFiles(projectId: string): Promise<AssetResult[]>;
   importDroppedFiles(projectId: string, files: File[]): Promise<AssetResult[]>;
   selectionAction(value:z.infer<typeof SelectionAction>):Promise<string|undefined>;

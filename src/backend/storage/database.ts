@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 8;
+export const schemaVersion = 9;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -189,6 +189,46 @@ export const projectMigrations: Migration[] = [
       OR EXISTS(SELECT 1 FROM instances i WHERE i.object_id=o.id AND i.removed=0 AND i.hidden=0));
     ${['INSERT','UPDATE'].map(event => `CREATE TRIGGER group_${event} AFTER ${event} ON canvas_groups BEGIN
       UPDATE project_presentation SET updatedAt=max(coalesce(updatedAt,0),${activityTime}),canvasRevision=canvasRevision+1; END;`).join('')}
+  ` },
+  { version: 9, irreversible: false, sql: `
+    CREATE TABLE project_file_meta (
+      file_id TEXT PRIMARY KEY REFERENCES project_files(id) ON DELETE CASCADE,
+      ctime REAL NOT NULL DEFAULT 0
+    ) STRICT;
+    ALTER TABLE objects ADD COLUMN trashed_at INTEGER;
+    ALTER TABLE objects ADD COLUMN purged_at INTEGER;
+    ALTER TABLE objects ADD COLUMN created_at INTEGER;
+    ALTER TABLE objects ADD COLUMN updated_at INTEGER;
+    ALTER TABLE objects ADD COLUMN source_origin TEXT CHECK(source_origin IS NULL OR source_origin IN ('import','ai','manual'));
+    CREATE TABLE asset_state (
+      asset_id TEXT PRIMARY KEY REFERENCES assets(id),
+      current_path TEXT UNIQUE,
+      trashed_at INTEGER,
+      purged_at INTEGER,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE trash_items (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK(kind IN ('file','directory','object')),
+      target_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      item_type TEXT NOT NULL,
+      original_path TEXT,
+      trash_path TEXT,
+      asset_id TEXT REFERENCES assets(id),
+      asset_sha256 TEXT,
+      bytes INTEGER,
+      deleted_at INTEGER NOT NULL,
+      restore_state TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(restore_state)),
+      state TEXT NOT NULL DEFAULT 'trashed' CHECK(state IN ('trashed','purging','purge_failed')),
+      last_error TEXT
+    ) STRICT;
+    CREATE INDEX trash_items_kind_target ON trash_items(kind,target_id);
+    DROP VIEW discoverable_objects;
+    CREATE VIEW discoverable_objects AS SELECT o.rowid AS sort_id,o.* FROM objects o
+      WHERE o.active=1 AND o.trashed_at IS NULL AND o.purged_at IS NULL AND
+      (NOT EXISTS(SELECT 1 FROM instances i WHERE i.object_id=o.id AND i.removed=0)
+      OR EXISTS(SELECT 1 FROM instances i WHERE i.object_id=o.id AND i.removed=0 AND i.hidden=0));
   ` }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {

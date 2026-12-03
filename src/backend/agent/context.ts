@@ -253,12 +253,78 @@ export async function freezeInputs(
 
   for (const ref of refs) {
     guard();
+    // Direct unplaced project file reference (PM-12: ask AI on files without creating canvas placement)
+    if (!ref.objectId || !ref.revisionId) {
+      if (!ref.fileId || (ref.kind !== 'image' && ref.kind !== 'document')) {
+        throw new ProjectError('invalid', '该文件引用不可读取，请重新选择受支持的资料文件。');
+      }
+      if (ref.kind === 'image' && !vision) {
+        throw new ModelError('vision-required', '该模型不支持图片，请选择视觉模型。');
+      }
+      const fileRow = p.db
+        .prepare("SELECT id,name,status FROM project_files WHERE id=? AND status NOT IN ('trashed','purged')")
+        .get(ref.fileId);
+      if (!fileRow || fileRow.status === 'missing') {
+        throw new ProjectError('invalid', '引用文件缺失或已移入回收站，请先重新关联或还原。');
+      }
+      const projectId = p.info.id;
+      const source: Source = { kind: 'file', id: ref.fileId };
+      const frozen = (await assetRequest(assets, { type: 'freeze', projectId, source })).source!;
+      try {
+        guard();
+        if (inspect && frozen.kind !== 'asset') {
+          throw new ModelError('context', '检查需要项目内已有的固定资料资产。');
+        }
+        const persisted = await assetRequest(assets, { type: 'persist', projectId, source: frozen, reason: 'attachment' });
+        const asset = persisted.asset!;
+        const meta = persisted.metadata;
+        const mime = meta?.mime ?? asset.mime;
+        if (ref.kind === 'image' && !mime.startsWith('image/')) {
+          throw new ProjectError('invalid', '所选文件不是受支持的图片格式。');
+        }
+        if (ref.kind === 'document' && mime !== 'application/pdf' && mime !== 'text/markdown') {
+          throw new ProjectError('invalid', '所选文件当前不支持文档读取（仅支持 PDF 与 Markdown）。');
+        }
+        const input: FrozenInput = {
+          kind: ref.kind,
+          fixed: false,
+          title: ref.title || String(fileRow.name),
+          text: '',
+          assetId: asset.id,
+          fileId: ref.fileId,
+          ...(ref.purpose ? { purpose: ref.purpose } : {})
+        };
+        if (ref.kind === 'image') {
+          const metaRow = p.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(asset.id);
+          const storedMeta = metaRow ? (JSON.parse(String(metaRow.metadata)) as { width?: number; height?: number }) : meta;
+          if (storedMeta?.width) input.originalWidth = storedMeta.width;
+          if (storedMeta?.height) input.originalHeight = storedMeta.height;
+          pixels.push({
+            assetId: asset.id,
+            variant: explicitVariant,
+            page: 1,
+            maxSide: explicitMaxSide,
+            ...(storedMeta?.width ? { originalWidth: storedMeta.width } : {}),
+            ...(storedMeta?.height ? { originalHeight: storedMeta.height } : {}),
+            ...(ref.purpose ? { purpose: ref.purpose } : {})
+          });
+        }
+        inputs.push(input);
+      } finally {
+        if (frozen.kind === 'frozen') await assetRequest(assets, { type: 'release', projectId, source: frozen });
+      }
+      continue;
+    }
+
     const object = p.workspace.object(ref.objectId);
+    const life = p.db.prepare('SELECT trashed_at,purged_at FROM objects WHERE id=?').get(ref.objectId);
     const rev = p.workspace.revision(ref.revisionId);
     const instance = ref.instanceId ? p.workspace.instance(ref.instanceId) : undefined;
     const fixed = Boolean(instance?.fixedRevisionId);
     if (
       !object.active ||
+      life?.trashed_at !== null ||
+      life?.purged_at !== null ||
       rev.objectId !== object.id ||
       ref.kind !== object.kind ||
       ref.isFixedRevision !== fixed ||
@@ -403,7 +469,13 @@ export async function materialize(
 
 export function projectFacts(p: Project, prefs?: AppPreferencesService) {
   const totalObjects = Number(p.db.prepare('SELECT COUNT(*) AS count FROM discoverable_objects').get()?.count ?? 0);
-  const totalPlacements = Number(p.db.prepare('SELECT COUNT(*) AS count FROM instances WHERE removed=0 AND hidden=0').get()?.count ?? 0);
+  const totalPlacements = Number(
+    p.db
+      .prepare(
+        'SELECT COUNT(*) AS count FROM instances i JOIN objects o ON o.id=i.object_id WHERE i.removed=0 AND i.hidden=0 AND o.active=1 AND o.trashed_at IS NULL AND o.purged_at IS NULL'
+      )
+      .get()?.count ?? 0
+  );
   const objects = p.db
     .prepare(
       `SELECT o.id,o.kind,o.head_revision_id AS revisionId,o.row_version AS rowVersion,
@@ -414,7 +486,7 @@ export function projectFacts(p: Project, prefs?: AppPreferencesService) {
     .all();
   const placements = p.db
     .prepare(
-      'SELECT id,object_id AS objectId,fixed_revision_id AS fixedRevisionId,row_version AS rowVersion FROM instances WHERE removed=0 AND hidden=0 ORDER BY rowid DESC LIMIT 20'
+      'SELECT i.id,i.object_id AS objectId,i.fixed_revision_id AS fixedRevisionId,i.row_version AS rowVersion FROM instances i JOIN objects o ON o.id=i.object_id WHERE i.removed=0 AND i.hidden=0 AND o.active=1 AND o.trashed_at IS NULL AND o.purged_at IS NULL ORDER BY i.rowid DESC LIMIT 20'
     )
     .all();
   const projSettings = prefs ? prefs.getProjectInstructions(p.info.id) : null;
@@ -453,10 +525,22 @@ export function buildDynamicTail(params: {
 
   // Compare frozen inputs with current live workspace state so frozen snapshot and live facts coexist honestly.
   const frozenWithStatus = (input.inputs ?? []).map((item) => {
+    if (!item.objectId) {
+      const fRow = item.fileId ? p.db.prepare('SELECT status,path FROM project_files WHERE id=?').get(item.fileId) : undefined;
+      const fileStatus = fRow ? String(fRow.status) : 'missing';
+      const changedSinceFreeze = fileStatus !== 'available';
+      return {
+        ...item,
+        changedSinceFreeze,
+        ...(changedSinceFreeze ? { currentFileStatus: fileStatus } : {})
+      };
+    }
     try {
       const liveObj = p.workspace.object(item.objectId);
+      const life = p.db.prepare('SELECT trashed_at,purged_at FROM objects WHERE id=?').get(item.objectId);
+      const liveActive = liveObj.active && life?.trashed_at === null && life?.purged_at === null;
       const changedSinceFreeze =
-        !liveObj.active ||
+        !liveActive ||
         liveObj.headRevisionId !== item.revisionId ||
         (item.rowVersion !== undefined && liveObj.rowVersion !== item.rowVersion);
       return {
@@ -466,7 +550,7 @@ export function buildDynamicTail(params: {
               changedSinceFreeze: true,
               currentHeadRevisionId: liveObj.headRevisionId,
               currentRowVersion: liveObj.rowVersion,
-              currentActive: liveObj.active
+              currentActive: liveActive
             }
           : { changedSinceFreeze: false })
       };

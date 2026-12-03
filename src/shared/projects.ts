@@ -6,16 +6,19 @@ export const Content = z.strictObject({ version: z.literal(1), title: z.string()
 export const ObjectKind = z.enum(['image', 'document', 'topic', 'link', 'deliverable']);
 export const ExplicitAiRef = z.strictObject({
   key: z.string().max(200),
-  objectId: Id,
+  objectId: Id.optional(),
   instanceId: Id.optional(),
   kind: ObjectKind,
   title: z.string().max(1000),
-  revisionId: Id,
+  revisionId: Id.optional(),
   isFixedRevision: z.boolean(),
   assetId: Id.optional(),
   fileId: Id.optional(),
   purpose: z.string().trim().max(80).optional()
-});
+}).refine(
+  ref => Boolean((ref.objectId && ref.revisionId) || (!ref.objectId && !ref.revisionId && ref.fileId && (ref.kind === 'image' || ref.kind === 'document'))),
+  'Explicit AI reference requires an object revision or a readable project file'
+);
 export const MemoryProvenance = z.strictObject({
   memoryRevisionId: Id.nullable(),
   memoryVersion: z.number().int().nonnegative(),
@@ -96,6 +99,10 @@ export const CanvasNodeProjection = z.strictObject({
   primaryAsset: CanvasAssetSummary.nullable(),
   primaryFile: CanvasFileSummary.nullable()
 });
+export const ContentOrigin = z.enum(['import', 'ai', 'manual', 'unknown']);
+export type ContentOrigin = z.infer<typeof ContentOrigin>;
+export const PlacementState = z.enum(['placed', 'hidden', 'unplaced', 'removed']);
+export type PlacementState = z.infer<typeof PlacementState>;
 export const WorkspaceContentSummary = z.strictObject({
   objectId: Id,
   kind: ObjectKind,
@@ -105,6 +112,12 @@ export const WorkspaceContentSummary = z.strictObject({
   text: z.string(),
   url: z.url().optional(),
   placedCount: z.number().int().nonnegative(),
+  visiblePlacedCount: z.number().int().nonnegative().optional(),
+  hiddenPlacedCount: z.number().int().nonnegative().optional(),
+  placementState: PlacementState.optional(),
+  origin: ContentOrigin.optional(),
+  updatedAt: z.number().nullable().optional(),
+  sortOrder: z.number().int().optional(),
   primaryAsset: CanvasAssetSummary.nullable(),
   primaryFile: CanvasFileSummary.nullable()
 });
@@ -120,7 +133,7 @@ const Refs = {
 };
 export const MAX_BATCH_ACTIONS = 2048;
 export const WorkspaceAction = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
+  z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional(), origin: z.enum(['import', 'ai', 'manual']).optional() }),
   z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
   z.strictObject({ type: z.literal('editText'), objectId: Id, revisionId: Id, expectedRowVersion: Version, title: Content.shape.title, text: Content.shape.text.optional() }),
   z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, fixedSource:z.boolean().optional(), objectId: Id, revisionId: Id }),

@@ -238,6 +238,18 @@ export class ProjectService {
     } catch (error) { db.close(); throw error; }
   }
   connections() { return [...this.opened.values()]; }
+  knownProjectPaths(excludeProjectId?: string): string[] {
+    const out = new Set<string>();
+    for (const p of this.opened.values()) {
+      if (p.info.id !== excludeProjectId) out.add(p.info.path);
+    }
+    try {
+      for (const item of this.catalog()) {
+        if (item.id !== excludeProjectId) out.add(item.path);
+      }
+    } catch { /* Catalog may be temporarily unreadable; active connections still apply. */ }
+    return [...out];
+  }
   async settleRequests() { await this.tail; }
   async openPendingImages() {
     for (const item of this.catalog()) {
@@ -536,9 +548,9 @@ export class ProjectService {
           JOIN image_slots s ON s.id=a.slotId JOIN image_operations o ON o.id=s.operationId WHERE r.revisionId=?`).get(provenance.id);
         const memoryRef = provenance.memoryRef ?? null;
         const mem=request.includeMemoryContent && memoryRef?.memoryRevisionId && p.db.prepare('SELECT content FROM memory_revisions WHERE id=?').get(memoryRef.memoryRevisionId);
-        const asset=rev.assets[0] && p.db.prepare('SELECT bytes FROM assets WHERE id=?').get(rev.assets[0].assetId);
+        const asset=rev.assets[0] && p.db.prepare('SELECT a.bytes,s.purged_at AS purgedAt,s.trashed_at AS trashedAt FROM assets a LEFT JOIN asset_state s ON s.asset_id=a.id WHERE a.id=?').get(rev.assets[0].assetId);
         return {details:{fixed:request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:true,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),provenanceRevisionId:provenance.id,memoryRef,memoryContent:mem?String(mem.content):null,
-          bytes:asset?Number(asset.bytes):null,generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};
+          bytes:asset && asset.purgedAt===null && asset.trashedAt===null ? Number(asset.bytes) : null,generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};
       }
       case 'canvas': { const p = this.get(request.projectId); return { project: { ...p.info }, canvas: p.workspace.canvas(), failedCommands: this.failedCommands(p) }; }
       case 'saveViewState': { const p = this.get(request.projectId); return { project: { ...p.info }, viewState: p.workspace.saveViewState(request.viewState) }; }

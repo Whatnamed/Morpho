@@ -119,7 +119,8 @@ function resolveProjectMaterialSource(
       };
     }
     const obj = p.workspace.object(target.objectId);
-    if (!obj.active) throw new ProjectError('invalid', '目标对象不可用。');
+    const life = p.db.prepare('SELECT trashed_at,purged_at FROM objects WHERE id=?').get(target.objectId);
+    if (!obj.active || life?.trashed_at !== null || life?.purged_at !== null) throw new ProjectError('invalid', '目标对象不可用或已移入回收站。');
     const rev = p.workspace.revision(target.revisionId ?? obj.headRevisionId);
     if (rev.objectId !== obj.id) throw new ProjectError('invalid', '修订不属于目标对象。');
     const assetId = rev.assets[0]?.assetId;
@@ -177,8 +178,8 @@ function resolveProjectMaterialSource(
       fileId: target.fileId
     };
   }
-  const fileRow = p.db.prepare('SELECT id FROM project_files WHERE id=?').get(target.fileId!);
-  if (!fileRow) throw new ProjectError('invalid', '该项目内不存在此文件 ID。');
+  const fileRow = p.db.prepare("SELECT id,status FROM project_files WHERE id=? AND status NOT IN ('trashed','purged')").get(target.fileId!);
+  if (!fileRow) throw new ProjectError('invalid', '该项目内不存在此活动文件 ID，或文件已移入回收站。');
   return {
     source: { kind: 'file', id: target.fileId! },
     sourceKind: 'current-file',
@@ -196,14 +197,14 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
   const text = z.string().max(16000);
 
   for (const ref of host.inputs) {
-    if (ref.rowVersion) observed.set(ref.objectId, { revisionId: ref.revisionId, version: ref.rowVersion });
-    host.verifiedSources.set(ref.revisionId, { revisionId: ref.revisionId, assetId: ref.assetId });
+    if (ref.objectId && ref.revisionId && ref.rowVersion) observed.set(ref.objectId, { revisionId: ref.revisionId, version: ref.rowVersion });
+    if (ref.revisionId) host.verifiedSources.set(ref.revisionId, { revisionId: ref.revisionId, assetId: ref.assetId });
   }
 
   function sourceRefs(ids: string[] = []) {
     const sources = [...new Set(ids)].map((id) => {
       const explicit = host.inputs.find((input) => input.revisionId === id);
-      if (explicit) return { revisionId: explicit.revisionId, assetId: explicit.assetId };
+      if (explicit && explicit.revisionId) return { revisionId: explicit.revisionId, assetId: explicit.assetId };
       const verified = host.verifiedSources.get(id);
       if (verified) return verified;
       throw new ProjectError('invalid', '来源必须经过本轮显式带入或实际读取验证。');
@@ -278,7 +279,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
               `SELECT o.id,o.kind,o.head_revision_id AS revisionId,o.row_version AS rowVersion,
                       json_extract(r.content,'$.title') AS title
                FROM ${args.includeHidden ? 'objects' : 'discoverable_objects'} o JOIN revisions r ON r.id=o.head_revision_id
-               WHERE o.active=1 ORDER BY o.${args.includeHidden ? 'rowid' : 'sort_id'} DESC`
+               WHERE o.active=1 AND o.trashed_at IS NULL AND o.purged_at IS NULL ORDER BY o.${args.includeHidden ? 'rowid' : 'sort_id'} DESC`
             )
             .all()
             .filter((row) => {
@@ -294,7 +295,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         if (args.scope === 'all' || args.scope === 'placements') {
           const all = p.db
             .prepare(
-              `SELECT id,object_id AS objectId,fixed_revision_id AS fixedRevisionId,row_version AS rowVersion FROM instances WHERE removed=0 ${args.includeHidden ? '' : 'AND hidden=0'} ORDER BY rowid DESC`
+              `SELECT i.id,i.object_id AS objectId,i.fixed_revision_id AS fixedRevisionId,i.row_version AS rowVersion FROM instances i JOIN objects o ON o.id=i.object_id WHERE i.removed=0 AND o.active=1 AND o.trashed_at IS NULL AND o.purged_at IS NULL ${args.includeHidden ? '' : 'AND i.hidden=0'} ORDER BY i.rowid DESC`
             )
             .all();
           out.placementsTotal = all.length;
@@ -303,7 +304,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         }
         if (args.scope === 'all' || args.scope === 'files') {
           const all = p.db
-            .prepare('SELECT id,path,name,type,bytes,status,assetId FROM project_files ORDER BY path')
+            .prepare("SELECT id,path,name,type,bytes,status,assetId FROM project_files WHERE status NOT IN ('trashed','purged') ORDER BY path")
             .all()
             .filter((row) => {
               if (!needle) return true;
@@ -330,17 +331,20 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         host.onReading?.([args.objectId], '读取对象');
         try {
           const obj = ws.object(args.objectId);
+          const life = p.db.prepare('SELECT trashed_at,purged_at FROM objects WHERE id=?').get(args.objectId);
           const place = args.instanceId ? ws.instance(args.instanceId) : undefined;
           const rev = ws.revision(args.revisionId ?? place?.fixedRevisionId ?? obj.headRevisionId);
           if (
             !obj.active ||
+            life?.trashed_at !== null ||
+            life?.purged_at !== null ||
             rev.objectId !== obj.id ||
             (place &&
               (place.removed ||
                 place.objectId !== obj.id ||
                 (place.fixedRevisionId && place.fixedRevisionId !== rev.id)))
           )
-            throw new ProjectError('invalid', '对象或摆放不匹配。');
+            throw new ProjectError('invalid', '对象或摆放不匹配，或对象已移入回收站。');
           if (!place?.fixedRevisionId && rev.id === obj.headRevisionId)
             observed.set(obj.id, { revisionId: rev.id, version: obj.rowVersion });
           if (place) placements.set(place.id, place.rowVersion);
@@ -707,6 +711,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
               revisionId,
               content: { version: 1, title: args.title, text: args.text },
               ...sourceRefs(args.sources),
+              origin: 'ai',
               ...(memoryRef ? { memoryRef } : {})
             },
             {

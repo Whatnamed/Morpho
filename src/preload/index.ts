@@ -1,11 +1,11 @@
 import { ImageRequest,ImageResult,ImageEvent } from '../shared/images';
 import { SessionRequest, SessionResult, SessionEvent } from '../shared/sessions';
-import { AssetRequest, AssetResult } from '../shared/assets';
+import { AssetEvent, AssetRequest, AssetResult } from '../shared/assets';
 import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
 import { SkillRequest, SkillResult } from '../shared/skills';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
+import { SelectionAction, FileShellAction, RelinkExternalRequest, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, ProjectResult } from '../shared/projects';
 import { CredentialRequest, DiagnosticEvent, ModelRequest, ModelResult } from '../shared/model-config';
@@ -55,6 +55,16 @@ const api: DesktopApi = {
     return res === null ? null : SkillResult.parse(res);
   },
   asset: async input => AssetResult.parse(await ipcRenderer.invoke(channels.asset, AssetRequest.parse(input))),
+  onAssetChange(listener) {
+    const receive = (_event: unknown, value: unknown) => listener(AssetEvent.parse(value));
+    ipcRenderer.on(channels.assetChanged, receive);
+    return () => { ipcRenderer.removeListener(channels.assetChanged, receive); };
+  },
+  fileShellAction: async input => { await ipcRenderer.invoke(channels.fileShellAction, FileShellAction.parse(input)); },
+  relinkExternalFile: async input => {
+    const res = await ipcRenderer.invoke(channels.relinkExternal, RelinkExternalRequest.parse(input));
+    return res === null ? null : AssetResult.parse(res);
+  },
   importFiles: async projectId => z.array(AssetResult).parse(await ipcRenderer.invoke(channels.importFiles, z.uuid().parse(projectId))),
   importDroppedFiles: async (projectId, files) => {
     const id = z.uuid().parse(projectId);

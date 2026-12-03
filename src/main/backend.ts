@@ -74,6 +74,8 @@ export class Backend extends EventEmitter {
             this.emit('memoryEvent', message.value);
           } else if (message.type === 'diagnostic') {
             this.emit('diagnostic', message.value);
+          } else if (message.type === 'assetEvent') {
+            this.emit('assetEvent', message.value);
           } else if (message.type === 'capability') {
             void this.capability(message.input).catch(() => ({ kind: 'unavailable' as const })).then(value => {
               if (this.child === child && !this.stopping) {

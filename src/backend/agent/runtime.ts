@@ -68,6 +68,7 @@ type Job = {
   agent?: Agent;
   batch?: boolean;
   trace?: DebugTrace;
+  inputs?: import('./store').FrozenInput[];
   live: {
     runId: string;
     version: number;
@@ -115,6 +116,24 @@ export class AgentRuntime {
     this.preferences = options.preferences ?? new AppPreferencesService(projects.dataDirectory, projects);
     this.memory = options.memory ?? new MemoryService(projects);
     this.skills = options.skills ?? new SkillService(projects.dataDirectory, projects, this.preferences);
+  }
+  activeProtection(projectId: string) {
+    const objectIds = new Set<string>();
+    const revisionIds = new Set<string>();
+    const assetIds = new Set<string>();
+    const fileIds = new Set<string>();
+    let activeRuns = 0;
+    for (const job of this.jobs.values()) {
+      if (job.project.info.id !== projectId) continue;
+      activeRuns++;
+      for (const item of job.inputs ?? []) {
+        if (item.objectId) objectIds.add(item.objectId);
+        if (item.revisionId) revisionIds.add(item.revisionId);
+        if (item.assetId) assetIds.add(item.assetId);
+        if (item.fileId) fileIds.add(item.fileId);
+      }
+    }
+    return { objectIds, revisionIds, assetIds, fileIds, activeRuns };
   }
   private async reviewImages(p:Project,op:ReturnType<typeof operation>,sessionId:string,manual:boolean):Promise<SessionResult> {
     if(op.sessionId!==sessionId || p.background || this.closing.has(p.info.id))throw new ModelError('inactive','请打开原项目与会话。');
@@ -516,6 +535,7 @@ export class AgentRuntime {
     const j = this.reserve(p, s.id);
     try {
       const { connection, input, prompt } = await this.prepareInput(j, s, draft, observation?.id);
+      j.inputs = input.inputs;
       const messageSeq = new WeakMap<Message, number>();
       const agent = await this.agent(j, input, connection, prompt, messageSeq, workPoint);
       this.guard(j);

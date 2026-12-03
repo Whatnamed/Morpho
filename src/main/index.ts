@@ -2,7 +2,7 @@ import { closePreviews, selectionAction } from './delivery-preview';
 import { randomUUID } from 'node:crypto';
 import { ImageRequest, type ImageEvent } from '../shared/images';
 import { SessionRequest, type SessionEvent } from '../shared/sessions';
-import { AssetRequest, type AssetResult } from '../shared/assets';
+import { AssetRequest, type AssetEvent, type AssetResult } from '../shared/assets';
 import { PreferencesRequest } from '../shared/preferences';
 import { MemoryRequest, type MemoryChangeEvent } from '../shared/memory';
 import { SkillRequest } from '../shared/skills';
@@ -11,11 +11,11 @@ import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, protocol
 import { lstatSync, statSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame } from './security';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
+import { SelectionAction, FileShellAction, RelinkExternalRequest, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, type ProjectResult } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult } from '../shared/model-config';
 import { Credentials } from './credentials';
@@ -97,6 +97,13 @@ if (!app.requestSingleInstanceLock()) {
         });
       }
       if (!z.uuid().safeParse(projectId).success || !z.uuid().safeParse(id).success) return new Response(null,{status:403});
+      if (url.hostname === 'trash-thumb') {
+        const result = await backend.asset({ type: 'resolveTrashThumb', projectId, trashId: id }).catch(() => null);
+        if (!result?.ok || !result.value.path) return new Response(null, { status: 403 });
+        const response = await net.fetch(pathToFileURL(result.value.path).href);
+        const headers = new Headers(response.headers); headers.set('Access-Control-Allow-Origin', '*'); headers.set('Cache-Control', 'no-store');
+        return new Response(response.body, { status: response.status, headers });
+      }
       const result = await backend.asset({ type:'resolve',projectId,source:{kind:url.hostname.startsWith('file-') ? 'file' : url.hostname.startsWith('frozen-') ? 'frozen' : 'asset',id},variant:url.hostname.endsWith('page') ? 'page' : url.hostname.endsWith('thumb') ? 'thumb' : 'original',page:Number(page ?? 1) }).catch(() => null);
       if (!result?.ok || !result.value.path) return new Response(null,{status:403});
       if (url.hostname.endsWith('original') && !/\.(?:png|jpe?g|webp|tiff?|avif|gif|md|pdf)$/i.test(result.value.path)) return new Response(null,{status:403});
@@ -240,8 +247,52 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle(channels.asset, async (event, input: unknown) => {
       trusted(event); const request = AssetRequest.parse(input);
-      if (request.type === 'import' || request.type === 'resolve') throw new Error('Host-only file capability');
+      if (['import', 'resolve', 'relinkExternal', 'resolveEntry', 'resolveTrashThumb'].includes(request.type)) {
+        throw new Error('Host-only file capability');
+      }
       return backend.asset(request);
+    });
+    ipcMain.handle(channels.fileShellAction, async (event, input: unknown) => {
+      trusted(event);
+      const { projectId, action, target } = FileShellAction.parse(input);
+      const resolved = await backend.asset({ type: 'resolveEntry', projectId, target });
+      if (!resolved.ok || !resolved.value.path) throw new Error(resolved.ok ? '目标不可用' : resolved.error);
+      const targetPath = resolved.value.path;
+      if (action === 'copyPath') {
+        clipboard.writeText(targetPath);
+        return;
+      }
+      if (action === 'folder') {
+        if (target.kind === 'file') {
+          shell.showItemInFolder(targetPath);
+        } else {
+          const err = await shell.openPath(targetPath);
+          if (err) throw new Error(err);
+        }
+        return;
+      }
+      if (target.kind !== 'file') throw new Error('请选择文件打开');
+      if (!['.png', '.jpg', '.jpeg', '.webp', '.pdf', '.md', '.avif', '.tiff', '.gif'].includes(extname(targetPath).toLowerCase())) {
+        throw new Error('此文件类型无法直接打开');
+      }
+      const err = await shell.openPath(targetPath);
+      if (err) throw new Error(err);
+    });
+    ipcMain.handle(channels.relinkExternal, async (event, input: unknown) => {
+      trusted(event);
+      const { projectId, fileId, targets } = RelinkExternalRequest.parse(input);
+      const selected = await dialog.showOpenDialog(window!, {
+        properties: ['openFile'],
+        filters: [{ name: '资料', extensions: ['png', 'jpg', 'jpeg', 'webp', 'tiff', 'gif', 'avif', 'pdf', 'md', 'html', 'htm'] }]
+      });
+      if (selected.canceled || !selected.filePaths[0]) return null;
+      return backend.asset({
+        type: 'relinkExternal',
+        projectId,
+        fileId,
+        sourcePath: selected.filePaths[0],
+        ...(targets ? { targets } : {})
+      });
     });
     ipcMain.handle(channels.importFiles, async (event, input: unknown) => {
       trusted(event); const projectId = z.uuid().parse(input);
@@ -470,6 +521,9 @@ if (!app.requestSingleInstanceLock()) {
     });
     backend.on('diagnostic', (event: DiagnosticEvent) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.diagnostic, event);
+    });
+    backend.on('assetEvent', (event: AssetEvent) => {
+      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.assetChanged, event);
     });
     backend.on('state', (state: ConnectionState) => {
       if(state.status!=='ready')closePreviews();

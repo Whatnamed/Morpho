@@ -98,11 +98,12 @@ export class WorkspaceService {
     const row = this.db.prepare('SELECT * FROM assets WHERE id=?').get(assetId);
     if (!row) return null;
     const asset = Asset.parse(row);
+    const state = this.db.prepare('SELECT current_path,trashed_at,purged_at FROM asset_state WHERE asset_id=?').get(assetId);
     const metaRow = this.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(assetId);
     const meta = metaRow ? Metadata.parse(JSON.parse(String(metaRow.metadata))) : undefined;
     return CanvasAssetSummary.parse({
       id: asset.id,
-      path: asset.path,
+      path: state?.current_path ? String(state.current_path) : asset.path,
       ownership: asset.ownership,
       mime: meta?.mime ?? asset.mime,
       ...(meta?.width !== undefined ? { width: meta.width } : {}),
@@ -111,12 +112,31 @@ export class WorkspaceService {
     });
   }
   private fileSummary(fileId: string): CanvasFileSummary | null {
-    const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM project_files WHERE id=?').get(fileId);
+    const row = this.db.prepare("SELECT id,path,name,type,status,assetId FROM project_files WHERE id=? AND status NOT IN ('trashed','purged')").get(fileId);
     return row ? CanvasFileSummary.parse(row) : null;
   }
   private fileSummaryByAsset(assetId: string): CanvasFileSummary | null {
-    const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM project_files WHERE assetId=? LIMIT 1').get(assetId);
+    const row = this.db.prepare("SELECT id,path,name,type,status,assetId FROM project_files WHERE assetId=? AND status NOT IN ('trashed','purged') LIMIT 1").get(assetId);
     return row ? CanvasFileSummary.parse(row) : null;
+  }
+  undoProtectedEntities() {
+    const objectIds = new Set<string>();
+    const instanceIds = new Set<string>();
+    for (const item of [...this.undo, ...this.redo]) {
+      for (const c of item.changes) {
+        if (c.table === 'objects') objectIds.add(c.after.id);
+        else if (c.table === 'instances') {
+          instanceIds.add(c.after.id);
+          objectIds.add((c.after as CanvasInstance).objectId);
+        }
+      }
+    }
+    return { objectIds, instanceIds };
+  }
+  notifyChange(change: Change) {
+    for (const listener of this.listeners) {
+      try { listener(change); } catch (error) { console.error('Project subscriber failed:', error); }
+    }
   }
   viewState(): CanvasViewState | null {
     this.assertOpen();
@@ -134,14 +154,29 @@ export class WorkspaceService {
   }
   canvas(): CanvasProjection {
     this.assertOpen();
-    const activeObjects = this.db.prepare('SELECT id FROM objects WHERE active=1').all().map(row => this.object(String(row.id)));
+    const rawObjects = this.db.prepare('SELECT id,rowid AS sortOrder,created_at AS createdAt,updated_at AS updatedAt,source_origin AS sourceOrigin FROM objects WHERE active=1 AND trashed_at IS NULL AND purged_at IS NULL').all();
+    const objectMeta = new Map(rawObjects.map(row => [String(row.id), {
+      sortOrder: Number(row.sortOrder),
+      updatedAt: row.updatedAt !== null ? Number(row.updatedAt) : row.createdAt !== null ? Number(row.createdAt) : null,
+      sourceOrigin: row.sourceOrigin ? String(row.sourceOrigin) as 'import' | 'ai' | 'manual' : null
+    }]));
+    const activeObjects = rawObjects.map(row => this.object(String(row.id)));
     const objectMap = new Map(activeObjects.map(o => [o.id, o]));
     const activeInstances = this.db.prepare('SELECT id FROM instances WHERE removed=0').all()
       .map(row => this.instance(String(row.id)))
       .filter(inst => objectMap.has(inst.objectId))
       .sort((a, b) => a.geometry.order - b.geometry.order || a.id.localeCompare(b.id));
     const placedCounts = new Map<string, number>();
-    for (const inst of activeInstances) placedCounts.set(inst.objectId, (placedCounts.get(inst.objectId) ?? 0) + 1);
+    const visibleCounts = new Map<string, number>();
+    const hiddenCounts = new Map<string, number>();
+    for (const inst of activeInstances) {
+      placedCounts.set(inst.objectId, (placedCounts.get(inst.objectId) ?? 0) + 1);
+      if (inst.hidden) hiddenCounts.set(inst.objectId, (hiddenCounts.get(inst.objectId) ?? 0) + 1);
+      else visibleCounts.set(inst.objectId, (visibleCounts.get(inst.objectId) ?? 0) + 1);
+    }
+    const removedObjectIds = new Set(this.db.prepare('SELECT DISTINCT object_id AS id FROM instances WHERE removed=1').all().map(r => String(r.id)));
+    const aiResultObjects = new Set(this.db.prepare('SELECT objectId AS id FROM image_results').all().map(r => String(r.id)));
+    const aiMemoryObjects = new Set(this.db.prepare('SELECT DISTINCT r.object_id AS id FROM revisions r JOIN revision_memory_refs m ON m.revision_id=r.id WHERE m.run_id IS NOT NULL').all().map(r => String(r.id)));
     const resolveMedia = (rev: Revision, isFixed: boolean) => {
       const primary=rev.assets.find(a=>a.role==='entry')??rev.assets[0];
       const primaryAsset = primary ? this.assetSummary(primary.assetId) : null;
@@ -177,6 +212,16 @@ export class WorkspaceService {
     const contents = activeObjects.map(obj => {
       const rev = this.revision(obj.headRevisionId);
       const { primaryAsset, primaryFile } = resolveMedia(rev, false);
+      const meta = objectMeta.get(obj.id)!;
+      const placedCount = placedCounts.get(obj.id) ?? 0;
+      const visiblePlacedCount = visibleCounts.get(obj.id) ?? 0;
+      const hiddenPlacedCount = hiddenCounts.get(obj.id) ?? 0;
+      const placementState = visiblePlacedCount > 0 ? 'placed' : hiddenPlacedCount > 0 ? 'hidden' : removedObjectIds.has(obj.id) ? 'removed' : 'unplaced';
+      let origin: 'import' | 'ai' | 'manual' | 'unknown' = meta.sourceOrigin ?? 'unknown';
+      if (origin === 'unknown') {
+        if (aiResultObjects.has(obj.id) || aiMemoryObjects.has(obj.id)) origin = 'ai';
+        else if (primaryFile || primaryAsset?.ownership === 'user_file') origin = 'import';
+      }
       return WorkspaceContentSummary.parse({
         objectId: obj.id,
         kind: obj.kind,
@@ -185,7 +230,13 @@ export class WorkspaceService {
         title: rev.content.title,
         text: rev.content.text,
         ...(rev.content.url !== undefined ? { url: rev.content.url } : {}),
-        placedCount: placedCounts.get(obj.id) ?? 0,
+        placedCount,
+        visiblePlacedCount,
+        hiddenPlacedCount,
+        placementState,
+        origin,
+        updatedAt: meta.updatedAt,
+        sortOrder: meta.sortOrder,
         primaryAsset,
         primaryFile
       });
@@ -196,7 +247,10 @@ export class WorkspaceService {
     if (entity.rowVersion !== version) throw new ProjectError('conflict', '已有新版', version, entity);
   }
   private validateAsset(asset: Asset) {
-    const path = asset.path;
+    const state = this.db.prepare('SELECT current_path,trashed_at,purged_at FROM asset_state WHERE asset_id=?').get(asset.id);
+    if (state?.trashed_at !== null && state?.trashed_at !== undefined) throw new ProjectError('invalid', 'Asset is in project trash');
+    if (state?.purged_at !== null && state?.purged_at !== undefined) throw new ProjectError('invalid', 'Asset has been permanently purged');
+    const path = state?.current_path ? String(state.current_path) : asset.path;
     if (path.includes('\\') || path.includes(':') || isAbsolute(path) || path.split('/').some(part => !part || part === '.' || part === '..')) throw new ProjectError('invalid', 'Invalid published asset path');
     const real = materialPath(this.root, path, true);
     const reserved = (path: string) => { const p = pathKey(path); return p === '.morpho/tmp' || p.startsWith('.morpho/tmp/') || p.startsWith('.morpho/project.sqlite'); };
@@ -243,7 +297,7 @@ export class WorkspaceService {
     }
     const inst = entity as CanvasInstance;
     const result = table === 'objects'
-      ? this.db.prepare('UPDATE objects SET attributes=?,head_revision_id=?,active=?,row_version=row_version+1 WHERE id=? AND row_version=?').run(JSON.stringify((entity as WorkspaceObject).attributes ?? {}),(entity as WorkspaceObject).headRevisionId, Number((entity as WorkspaceObject).active), entity.id, expected)
+      ? this.db.prepare('UPDATE objects SET attributes=?,head_revision_id=?,active=?,updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?').run(JSON.stringify((entity as WorkspaceObject).attributes ?? {}),(entity as WorkspaceObject).headRevisionId, Number((entity as WorkspaceObject).active), Date.now(), entity.id, expected)
       : this.db.prepare('UPDATE instances SET hidden=?,locked=?,sectionId=?,stackId=?,geometry=?,removed=?,row_version=row_version+1 WHERE id=? AND row_version=?').run(Number(!!inst.hidden),Number(!!inst.locked),inst.sectionId ?? null,inst.stackId ?? null,JSON.stringify(inst.geometry), Number((entity as CanvasInstance).removed), entity.id, expected);
     if (result.changes !== 1) this.expect(this.get(table, entity.id), expected);
   }
@@ -307,7 +361,11 @@ export class WorkspaceService {
       const { kind, content, assets, inputs, files } = draft;
       if (kind === 'link' && !content.url) throw new ProjectError('invalid', 'Link requires URL');
       this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? [], action.type === 'create' ? action.memoryRef : undefined);
-      this.db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active,attributes) VALUES (?,?,?,1,1,?)').run(action.objectId, kind, action.revisionId, JSON.stringify(source ? this.object(source.objectId).attributes : {}));
+      const now = Date.now();
+      const sourceOrigin = action.type === 'create'
+        ? (action.origin ?? (action.memoryRef?.runId ? 'ai' : (files?.length || assets.length) ? 'import' : null))
+        : (source ? (this.db.prepare('SELECT source_origin FROM objects WHERE id=?').get(source.objectId)?.source_origin ?? null) : null);
+      this.db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active,attributes,created_at,updated_at,source_origin) VALUES (?,?,?,1,1,?,?,?,?)').run(action.objectId, kind, action.revisionId, JSON.stringify(source ? this.object(source.objectId).attributes : {}), now, now, sourceOrigin);
       const after = this.object(action.objectId);
       changes.push({ table: 'objects', before: { ...after, active: false }, after, expected: 1 }); return;
     }
@@ -410,11 +468,23 @@ export class WorkspaceService {
           if (proof) {
             this.db.prepare('INSERT INTO asset_metadata VALUES (?,?,?,?)').run(id, JSON.stringify(proof.metadata), proof.mtime, proof.ctime);
             const f = proof.file;
-            if (f) this.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,type=excluded.type,bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status,assetId=excluded.assetId').run(f.id, f.path, f.name, f.type, f.bytes, f.mtime, f.status, id);
+            if (f) {
+              this.db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name,type=excluded.type,bytes=excluded.bytes,mtime=excluded.mtime,status=excluded.status,assetId=excluded.assetId').run(f.id, f.path, f.name, f.type, f.bytes, f.mtime, f.status, id);
+              const persistedFile = this.db.prepare('SELECT id FROM project_files WHERE path=?').get(f.path);
+              if (persistedFile) this.db.prepare('INSERT INTO project_file_meta VALUES (?,?) ON CONFLICT(file_id) DO UPDATE SET ctime=excluded.ctime').run(String(persistedFile.id), proof.ctime);
+            }
           }
         }
       } else {
-        for (const change of history!.changes) this.expect(this.get(change.table, change.after.id), change.expected);
+        for (const change of history!.changes) {
+          if (change.table === 'objects') {
+            const life = this.db.prepare('SELECT trashed_at,purged_at FROM objects WHERE id=?').get(change.after.id);
+            if (life?.trashed_at !== null && life?.trashed_at !== undefined || life?.purged_at !== null && life?.purged_at !== undefined) {
+              throw new ProjectError('conflict', '对象已移入回收站或已永久清理，无法撤销/重做', change.expected, this.object(change.after.id));
+            }
+          }
+          this.expect(this.get(change.table, change.after.id), change.expected);
+        }
         for (const change of history!.changes) {
           const before = this.get(change.table, change.after.id);
           this.write(command.type === 'undo' ? change.before : change.after, change.table, change.expected);

@@ -24,7 +24,13 @@ const projects = new ProjectService(process.env.MORPHO_DATA_DIRECTORY, async pat
   const result = await capability({ type: 'trashProject', path });
   if (result.kind !== 'trash' || result.error) throw new ProjectError('storage', result.kind === 'trash' ? result.error! : '无法调用系统回收站。');
 });
-const assets = new AssetService(projects);
+const assets: AssetService = new AssetService(projects, {
+  onEvent: value => send({ type: 'assetEvent', value }),
+  protection: {
+    agent: (projectId): ReturnType<AgentRuntime['activeProtection']> => agent.activeProtection(projectId),
+    images: (projectId): ReturnType<ImageService['activeProtection']> => images.activeProtection(projectId)
+  }
+});
 const preferences = new AppPreferencesService(projects.dataDirectory, projects);
 const memory = new MemoryService(projects, (value) => send({ type: 'memoryEvent', value }));
 const skills = new SkillService(projects.dataDirectory, projects, preferences);
@@ -91,7 +97,10 @@ function projectRequest(input: ProjectRequest) {
     }
     const foreground = new Set(projects.connections().filter(p => !p.background).map(p => p.info.id));
     const result=await projects.request(input);
-    if (result.ok && result.value.project && !foreground.has(result.value.project.id)) images.resume(projects.context(result.value.project.id));
+    if (result.ok && result.value.project) {
+      assets.watchProject(result.value.project.id);
+      if (!foreground.has(result.value.project.id)) images.resume(projects.context(result.value.project.id));
+    }
     return result;
   }).catch(closeFailure);
   lifecycle=run;return run;
