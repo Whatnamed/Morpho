@@ -21,6 +21,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 button.is-active { background: #22302a; color: #fff; border-color: #22302a; }
 .m-btn-primary { background: #265442; color: #fff; border-color: #265442; }
 .m-btn-primary:hover:not(:disabled) { background: #1f4637; }
+.m-btn-danger { background: #9c241d; color: #fff; border-color: #9c241d; }
+.m-btn-danger:hover:not(:disabled) { background: #7f1b15; }
 .m-btn-sm { padding: 3px 8px; font-size: 12px; }
 
 input, textarea, select { font: inherit; padding: 6px 8px; border: 1px solid #c5c9c0; border-radius: 6px; background: #fff; max-width: 100%; }
@@ -217,3 +219,18 @@ textarea { display: block; width: 100%; resize: vertical; }
 .m-full-topic{width:min(620px,85vw)}.m-full-topic input,.m-full-topic textarea{display:block;width:100%}.m-full-topic textarea{height:45vh}.m-topic-image{max-height:42%;object-fit:contain}
 
 .m-group.section header{position:absolute;bottom:100%;left:0}
+
+/* PM-12 Resources */
+.m-filter-bar { display: flex; flex-direction: column; gap: 6px; }
+.m-filter-bar input[type="search"] { width: 100%; }
+.m-filter-bar select { font-size: 12px; padding: 3px 6px; }
+.m-batch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; background: #eef3ef; border: 1px solid #cdd9d0; border-radius: 6px; font-size: 12px; }
+.m-resource-list.is-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.m-resource-thumb { width: 100%; max-height: 96px; object-fit: contain; border-radius: 4px; background: #f0f1ed; border: 1px solid #e3e5df; }
+.m-folder-item { background: #f3f4f0 !important; }
+.m-resources-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid #e3e5df; background: #f8f8f6; flex-shrink: 0; }
+.m-resource-notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; background: #eef3ef; border-bottom: 1px solid #cdd9d0; font-size: 12px; }
+.m-panel-feedback { margin: 0; padding: 6px 12px; font-size: 12px; background: #f4f6f2; border-bottom: 1px solid #dfe3dc; }
+.m-reader-dock { margin: 8px 12px; max-height: 45%; overflow-y: auto; flex-shrink: 0; }
+.m-blocker-box { margin: 6px 12px; padding: 6px 8px; background: #fffbeb; border: 1px solid #f59e0b; border-radius: 6px; font-size: 12px; }
+.m-blocker-box ul { margin: 4px 0 0; padding-left: 18px; }

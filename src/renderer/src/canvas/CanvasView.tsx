@@ -77,7 +77,10 @@ interface CanvasViewProps {
   onImportFiles: (anchor: { x: number; y: number }) => Promise<void>;
   onDropExternalFiles: (files: File[], anchor: { x: number; y: number }) => Promise<void>;
   onDropResourceFile: (fileId: string, anchor: { x: number; y: number }) => Promise<void>;
+  onDropResourceFiles: (fileIds: string[], anchor: { x: number; y: number }) => Promise<void>;
+  onDropResourceFolder: (dirPath: string, anchor: { x: number; y: number }) => Promise<void>;
   onDropResourceObject: (objectId: string, anchor: { x: number; y: number }) => Promise<void>;
+  onDropResourceObjects: (objectIds: string[], anchor: { x: number; y: number }) => Promise<void>;
   onPasteClipboard: (anchor: { x: number; y: number }) => Promise<void>;
   onAskAi: (refs: ExplicitAiRef[]) => void;
   onOpenDocument: (projection: CanvasNodeProjection) => void;
@@ -120,7 +123,7 @@ export function CanvasView(props: CanvasViewProps) {
   const {
     projectId, projection, disabled, mediaNonce, readingObjectIds, resourcesOpen, tool, onToolChange,
     editing, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit,
-    onCommand, onImportFiles, onDropExternalFiles, onDropResourceFile, onDropResourceObject,
+    onCommand, onImportFiles, onDropExternalFiles, onDropResourceFile, onDropResourceFiles, onDropResourceFolder, onDropResourceObject, onDropResourceObjects,
     onPasteClipboard, onAskAi, onOpenDocument, onOpenExternal, onSaveViewState, registerViewportBridge
   } = props;
 
@@ -397,7 +400,7 @@ export function CanvasView(props: CanvasViewProps) {
     const ok = await onCommand({
       type: 'batch',
       actions: [
-        { type: 'create', objectId, revisionId, kind: 'topic', content: { version: 1, title: '主题卡', text: '' }, assets: [], inputs: [], files: [] },
+        { type: 'create', objectId, revisionId, kind: 'topic', origin: 'manual', content: { version: 1, title: '主题卡', text: '' }, assets: [], inputs: [], files: [] },
         { type: 'place', instanceId, objectId, geometry }
       ]
     });
@@ -550,16 +553,41 @@ export function CanvasView(props: CanvasViewProps) {
       void onDropExternalFiles(Array.from(event.dataTransfer.files), point);
       return;
     }
+    const folderPath = event.dataTransfer.getData('application/x-morpho-folder');
+    if (folderPath) {
+      void onDropResourceFolder(folderPath, point);
+      return;
+    }
+    const fileIdsRaw = event.dataTransfer.getData('application/x-morpho-files');
+    if (fileIdsRaw) {
+      try {
+        const parsed = JSON.parse(fileIdsRaw) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(x => typeof x === 'string')) {
+          void onDropResourceFiles(parsed, point);
+          return;
+        }
+      } catch { /* fallback */ }
+    }
     const fileId = event.dataTransfer.getData('application/x-morpho-file');
     if (fileId) {
       void onDropResourceFile(fileId, point);
       return;
     }
+    const objectIdsRaw = event.dataTransfer.getData('application/x-morpho-objects');
+    if (objectIdsRaw) {
+      try {
+        const parsed = JSON.parse(objectIdsRaw) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(x => typeof x === 'string')) {
+          void onDropResourceObjects(parsed, point);
+          return;
+        }
+      } catch { /* fallback */ }
+    }
     const objectId = event.dataTransfer.getData('application/x-morpho-object');
     if (objectId) {
       void onDropResourceObject(objectId, point);
     }
-  }, [disabled, rf, onDropExternalFiles, onDropResourceFile, onDropResourceObject]);
+  }, [disabled, rf, onDropExternalFiles, onDropResourceFile, onDropResourceFiles, onDropResourceFolder, onDropResourceObject, onDropResourceObjects]);
 
   const occupied = visibleNodes.map(n=>n.data.projection.geometry);
   for(const stack of groups.filter(g=>g.kind==='stack'&&!expanded.has(g.id))){
