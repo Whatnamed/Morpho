@@ -18,5 +18,11 @@
 
 ## 本地与 CI 复跑记录
 
-- 完整验证与 Windows Quality CI 结果待本分支推送后补充精确 SHA 与 CI 链接。
+- **最终实现提交**：`c4a0ced92e785690ba4227b15c2af4b717218fdc`（分支 `gemini/pm-12-resources-high`，基线 `642ece8358a2a4805b2f55481be34766e195d99f`）。
+- **Windows Quality CI（全绿）**：[CI Run 47176683854](https://github.com/Whatnamed/Morpho/actions/runs/47176683854)（6m57s）—— `npm ci`、`lint`、`typecheck`、`Vitest` 15 个文件 145/145、`test:e2e:dev` 1/1、`build`、`test:e2e`（built Electron）20/20、`package`、`test:e2e:package`（packaged Electron）20/20 与产物上传全数通过。
+- **本地 Windows 验证**：`lint`、`typecheck`、`npm test -- --maxWorkers=2`（15/15 文件、145/145 用例）、`build`、`package`、构建态与打包态 `tests/pm12-resources.spec.ts` / `tests/workbench.spec.ts` / `tests/materials.spec.ts` / `tests/workspace-canvas.spec.ts` / `tests/desktop-projects.spec.ts` / `tests/pm07-context-memory-skills.spec.ts` 均通过；真实付费 Provider 调用为 0。
+- **CI 迭代与修复记录**：
+  - [Run 47164613132](https://github.com/Whatnamed/Morpho/actions/runs/47164613132)（`12f3cf7`）：`test:e2e:dev` 中 `tests/desktop.spec.ts` 的 `window.morpho` 严格白名单未包含新增窄桥接 `fileShellAction`/`onAssetChange`/`relinkExternalFile`，已在 `5c593fb` 更新白名单。
+  - [Run 47165596539](https://github.com/Whatnamed/Morpho/actions/runs/47165596539)（`5c593fb`）、[Run 47170743264](https://github.com/Whatnamed/Morpho/actions/runs/47170743264)（`2834f6c`）与 [Run 47174625302](https://github.com/Whatnamed/Morpho/actions/runs/47174625302)（`6b3b475`）：在慢速 Windows CI runner 下连续暴露既有的 `CanvasView`/`TopicNode` 焦点与键盘竞态（`Escape` 被 `busy` 吞掉；React Flow 经 Zustand 子 effect 卸载 `.m-topic-editor` 晚于父组件 effect 导致焦点停留在 `body` 使紧随保存后的 `Ctrl+Z` 丢失）。已在 `2834f6c`、`6b3b475`、`c4a0ced` 修复并通过全绿 CI；另记录 `47170743264` 打包态 `pm07-context-memory-skills.spec.ts` 与 `47174625302` 构建态 `desktop-projects.spec.ts` 各出现 1 次 Windows CI 瞬态窗口/菜单竞态超时，最终 CI 均一次全绿通过。
+- 收尾提交仅更新本验收记录，沿用上述已验证实现 SHA 与全绿 CI 结果。
 - 保留事项：PM-10 Windows 当前账户 `.morpho` 默认应用注册与资源管理器双击仍由负责人人工验收；本轮未实现 PM-13 完整阅读器、PM-14 FTS5 全项目搜索、PM-21/22 完整导出备份等后续模块。
