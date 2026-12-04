@@ -844,7 +844,7 @@ it('V06: folds stale large tool results and past pixels under tight budget witho
 
   // Tighten contextWindow so folding kicks in without compacting or losing current turn
   memory.saveManual(projectId, 0, '约束记录：' + 'M'.repeat(4000));
-  config.change({ type: 'model', model: { ...profile, contextWindow: 6500 } });
+  config.change({ type: 'model', model: { ...profile, contextWindow: 6800 } });
   await send('short follow up');
   expect(await settled()).toMatchObject({ status: 'completed' });
 
@@ -902,7 +902,7 @@ it('F02: keeps explicit material and the complete user input when memory text mu
       assets: [], inputs: [] }
   ] });
   // Keep the same 12k window at the point where the declared tools leave no room for memory.
-  const text = '请核对显式材料 ' + 'a'.repeat(12_126);
+  const text = '请核对显式材料 ' + 'a'.repeat(11_438);
   const runId = await send(text, [{ key: objectId, objectId, revisionId, kind: 'topic', title, isFixedRevision: false }]);
   const run = await settled();
   expect(run.status, run.reason ?? undefined).toBe('completed');

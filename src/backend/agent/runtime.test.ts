@@ -717,7 +717,7 @@ it('appends checkpoints only after a complete auxiliary summary; preserves raw t
   await settled();
   await send('long-two' + 'y'.repeat(6000));
   await settled();
-  config.change({ type: 'model', model: { ...profile, contextWindow: 9100 } });
+  config.change({ type: 'model', model: { ...profile, contextWindow: 9450 } });
   const before = fixture.requests.length;
   await send('auto');
   await settled();
