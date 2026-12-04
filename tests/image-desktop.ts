@@ -182,10 +182,17 @@ export async function imageDesktop(
     await panel.locator(`[data-session-id="${sessionId}"]`).getByRole('button',{name:'删除',exact:true}).click();
     await panel.getByRole('button',{name:'确认删除'}).click();
     await expect(panel.getByLabel('当前会话')).not.toHaveValue(sessionId);
+    if (app) await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 650));
     await page.getByText('生图结果',{exact:true}).click();
-    await expect(page.locator('.m-image-results').getByText('绿色外壳',{exact:true})).toBeVisible();
+    const resultMenu = page.locator('.m-image-results > div');
+    await expect(resultMenu.getByText('绿色外壳',{exact:true})).toBeVisible();
     await expect(page.getByTestId('canvas-node')).toHaveCount(3);
-    await page.getByRole('button', { name: '关闭项目', exact: true }).click();
+    const closeProject = page.getByRole('button', { name: '关闭项目', exact: true });
+    await expect.poll(async () => {
+      const [menu, close] = await Promise.all([resultMenu.boundingBox(), closeProject.boundingBox()]);
+      return !!menu && !!close && menu.y >= close.y + close.height;
+    }).toBe(true);
+    await closeProject.click();
     const home = page.getByTestId('home-view');
     await expect(home).toBeVisible();
     expect(await page.evaluate(() => window.morpho.project({ type: 'list' }))).toMatchObject({
