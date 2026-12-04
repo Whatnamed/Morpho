@@ -635,10 +635,19 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     setReader(null);
     document.querySelector<HTMLElement>(`[data-project-id="${project.id}"] .m-canvas-host`)?.focus({preventScroll:true});
   }
+  function projectedDocument(item:CanvasNodeProjection|WorkspaceContentSummary):DocumentTarget|null {
+    const source=projectedMaterial(item);
+    if(!source)return null;
+    const placed='instanceId' in item;
+    return {source,name:item.primaryFile?.name,identity:{
+      fileId:item.primaryFile?.id ?? (placed&&item.fixedRevisionId ? item.files[0]?.fileId : undefined),
+      revisionId:placed?item.revisionId:item.headRevisionId,instanceId:placed?item.instanceId:undefined
+    }};
+  }
   function handleOpenDocument(node: CanvasNodeProjection) {
-    const source=projectedMaterial(node);
-    if(!source){onMessage('该文档对象缺少可读取的文件或资产引用');return;}
-    openReader({source,name:node.primaryFile?.name,identity:{fileId:node.primaryFile?.id,revisionId:node.revisionId,instanceId:node.instanceId}});
+    const target=projectedDocument(node);
+    if(!target){onMessage('该文档对象缺少可读取的文件或资产引用');return;}
+    openReader(target);
   }
 
   const handleOpenExternal = useCallback((url: string) => {
@@ -722,27 +731,28 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       showCanvas();return true;
     }
     if(node?.hidden){showResource({tab:'hidden',focus:node.instanceId});return true;}
-    const media=projectedMaterial(node??content!);
     if(action==='locate' || node && hit.category==='canvas' && !hit.document) {
       if(!node)return false;
       bridge?.locate(node.instanceId);showCanvas();return true;
     }
-    if(hit.document) {
-      if(!media || media.kind!==hit.document.source.kind || media.id!==hit.document.source.id)return false;
-      openReader({...hit.document,name:hit.title,identity:{revisionId:target.revisionId,instanceId:node?.instanceId,fileId:media.kind==='file'?media.id:undefined},fromSearch:true});
-      return true;
+    if(hit.document || target.objectKind==='document') {
+      const reading=projectedDocument(node??content!);
+      if(hit.document) {
+        if(!reading || reading.source.kind!==hit.document.source.kind || reading.source.id!==hit.document.source.id)return false;
+        openReader({...reading,...hit.document,name:reading.name??hit.title,fromSearch:true});
+        return true;
+      }
+      if(reading){openReader({...reading,name:reading.name??hit.title});return true;}
     }
     if(target.objectKind==='deliverable') {
       await window.morpho.selectionAction({action:'preview',projectId:project.id,objectId:target.objectId,revisionId:target.revisionId,instanceId:node?.instanceId});
       return current();
     }
-    if(target.objectKind==='document'&&media) {
-      openReader({source:media,name:hit.title,identity:{revisionId:target.revisionId,instanceId:node?.instanceId,fileId:media.kind==='file'?media.id:undefined}});
-    } else if(target.objectKind==='image' && node && hit.category==='exploration') {
+    if(target.objectKind==='image' && node && hit.category==='exploration') {
       bridge?.locate(node.instanceId);showCanvas();
     } else if(target.objectKind==='link' && (node?.content.url||content?.url)) {
       await window.morpho.openExternal((node?.content.url??content?.url)!);
-    } else showResource({tab:'contents',focus:target.objectId,preview:target.objectKind==='image'?media??undefined:undefined});
+    } else showResource({tab:'contents',focus:target.objectId,preview:target.objectKind==='image'?projectedMaterial(node??content!)??undefined:undefined});
     return true;
   }
 

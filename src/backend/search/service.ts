@@ -134,42 +134,45 @@ export class SearchService {
     function objectEntry(objectId: string, revisionId: string, kind: Extract<SearchTarget,{kind:'object'}>['objectKind'],
       title: string, text: string, previouslyPlaced: boolean, main: boolean, source: SearchSource | null) {
       const key = `${objectId}:${revisionId}`, placements = nodes.get(key) ?? [];
-      const node = placements.find(n=>!n.hidden && (!main || !n.fixedRevisionId)) ?? placements.find(n=>!n.hidden) ?? placements[0];
-      const state = node ? node.hidden ? 'hidden' : 'visible' : previouslyPlaced ? 'removed' : 'unplaced';
+      const preferred = (items: typeof placements): (typeof placements)[number] | undefined => items.find(n=>!n.hidden) ?? items[0];
+      const ordinary = preferred(placements.filter(n=>!n.fixedRevisionId)), fixed = preferred(placements.filter(n=>!!n.fixedRevisionId));
+      const node = ordinary && !ordinary.hidden ? ordinary : preferred(placements);
       const generatedResult = generated.get(objectId);
       const operationId = generatedResult && (main || generatedResult.revisionId===revisionId) ? String(generatedResult.operationId) : undefined;
-      const categories: SearchCategory[] = [kind==='deliverable'?'delivery':operationId?'exploration':node?'canvas':'resources'];
-      if (node && !categories.includes('canvas')) categories.push('canvas');
-      if (main && state!=='hidden' && !categories.includes('resources')) categories.push('resources');
-      const target: SearchTarget = { kind:'object', objectId, revisionId, objectKind:kind, instanceId:node?.instanceId,
-        fixed:!!node?.fixedRevisionId, operationId, state };
-      const section = node?.sectionId && sectionNames.get(node.sectionId);
-      const entry = { target, categories, title, detail:[section,node?.fixedRevisionId && `固定版本 ${revisionId.slice(0, 8)}`].filter(Boolean).join(' · ') || undefined,
-        agent:discoverable.has(objectId) && state!=='hidden' };
+      const entryFor = (placement: typeof node, canvasOnly = false): Entry => {
+        const state = placement ? placement.hidden ? 'hidden' : 'visible' : previouslyPlaced ? 'removed' : 'unplaced';
+        const categories: SearchCategory[] = [kind==='deliverable'?'delivery':operationId?'exploration':placement?'canvas':'resources'];
+        if (placement && !categories.includes('canvas')) categories.push('canvas');
+        if (main && state!=='hidden' && !canvasOnly && !categories.includes('resources')) categories.push('resources');
+        const target: SearchTarget = { kind:'object', objectId, revisionId, objectKind:kind, instanceId:placement?.instanceId,
+          fixed:!!placement?.fixedRevisionId, operationId, state };
+        const section = placement?.sectionId && sectionNames.get(placement.sectionId);
+        return {target,categories,title,detail:[section,placement?.fixedRevisionId && `固定版本 ${revisionId.slice(0, 8)}`].filter(Boolean).join(' · ') || undefined,
+          agent:discoverable.has(objectId) && state!=='hidden'};
+      };
+      const entry = entryFor(node);
       add(`object:${key}`, revisionId, entry, [title,text]);
-      if ((kind==='document'||kind==='deliverable') && source) addDocument(source, entry);
+      if (kind!=='document' && kind!=='deliverable') return;
+      const ordinarySource = ordinary && materialSource(ordinary.primaryAsset,ordinary.primaryFile?.id);
+      const fixedSource = fixed && materialSource(fixed.primaryAsset,undefined,true);
+      // An adopted asset can back both kinds of placement; show that source only once.
+      if (ordinarySource && fixedSource && documentKey(ordinarySource)===documentKey(fixedSource)) {
+        addDocument(ordinarySource,entry);
+      } else {
+        if (ordinarySource) addDocument(ordinarySource,entryFor(ordinary));
+        if (fixedSource) addDocument(fixedSource,entryFor(fixed,kind==='document' && !!ordinary));
+        if (!node && source) addDocument(source,entry);
+      }
     }
 
     for (const content of canvas.contents) {
-      const placements = nodes.get(`${content.objectId}:${content.headRevisionId}`) ?? [];
-      const fixedOnly = placements.length > 0 && placements.every(node=>!!node.fixedRevisionId);
-      const source = materialSource(content.primaryAsset, content.primaryFile?.id, fixedOnly);
+      const source = materialSource(content.primaryAsset,content.primaryFile?.id);
       objectEntry(content.objectId,content.headRevisionId,content.kind,content.title,content.text,!!content.previouslyPlaced,true,source);
     }
     const headIds = new Set(canvas.contents.map(content=>content.headRevisionId));
     for (const placements of nodes.values()) {
       const node = placements[0];
-      if (headIds.has(node.revisionId)) {
-        if (node.kind==='document' && placements.some(n=>n.fixedRevisionId) && placements.some(n=>!n.fixedRevisionId) && node.primaryAsset) {
-          const entry = records.get(`object:${node.objectId}:${node.revisionId}`)!.entries[0];
-          const fixedNode = placements.find(n=>n.fixedRevisionId&&!n.hidden) ?? placements.find(n=>n.fixedRevisionId)!;
-          const target = { ...entry.target, instanceId:fixedNode.instanceId, fixed:true, state:fixedNode.hidden?'hidden':'visible' } as SearchTarget;
-          addDocument({kind:'asset', id:node.primaryAsset.id}, {...entry,target,categories:['canvas'],agent:entry.agent&&!fixedNode.hidden,
-            detail:`固定版本 ${node.revisionId.slice(0,8)}`});
-        }
-        continue;
-      }
-      objectEntry(node.objectId,node.revisionId,node.kind,node.content.title,node.content.text,true,false,materialSource(node.primaryAsset,undefined,true));
+      if (!headIds.has(node.revisionId)) objectEntry(node.objectId,node.revisionId,node.kind,node.content.title,node.content.text,true,false,null);
     }
     for (const [sectionId,title] of sectionNames) add(`section:${sectionId}`, title,
       { target:{kind:'section',sectionId}, categories:['canvas'],title,agent:true },[title]);

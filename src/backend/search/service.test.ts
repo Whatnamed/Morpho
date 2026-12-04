@@ -150,6 +150,46 @@ it('P14-02 keeps file observations, adopted bytes, recovery, committed edits and
   expect((await query('冻结版独有内容')).hits.some(hit=>hit.document?.source.id===source.id)).toBe(false);
 },60_000);
 
+it('P14-02 associates live and fixed bytes with their own placements and discovery visibility',async()=>{
+  const shared='共用字符串', fixedText=`${shared} 固定版专有`, liveText=`${shared} 新版独有正文`;
+  const input=join(root,'Paired.md');await writeFile(input,fixedText);
+  const imported=await assets.publish(projectId,input,'Paired.md','sources');
+  const file=imported.file!, fileSource={kind:'file' as const,id:file.id}, fixedSource={kind:'asset' as const,id:imported.asset.id};
+  await asset({type:'persist',projectId,source:fileSource,reason:'derived-source'});
+  const spy=vi.spyOn(assets,'indexDocument'), objectId=randomUUID(), revisionId=randomUUID();
+  const ordinary=randomUUID(), fixed=randomUUID(), duplicate=randomUUID();
+  run({type:'create',objectId,revisionId,kind:'document',content:{version:1,title:'双摆放文档',text:''},
+      assets:[{assetId:imported.asset.id,role:'source'}],files:[{fileId:file.id,role:'source'}],inputs:[]},
+    {type:'place',objectId,instanceId:ordinary,geometry},
+    {type:'place',objectId,instanceId:fixed,fixedRevisionId:revisionId,geometry:{...geometry,order:2}},
+    {type:'place',objectId,instanceId:duplicate,fixedRevisionId:revisionId,geometry:{...geometry,order:3}},
+    {type:'organize',instanceId:ordinary,expectedRowVersion:1,hidden:true});
+  await writeFile(join(location,file.path),liveText);await assets.scan(projectId);await done();
+  const hits=(text:string, agent=false)=>search.request({projectId,query:text,category:'canvas'},agent).then(result=>result.hits);
+  for (const [term,source,instanceId,state,version] of [
+    ['新版独有正文',fileSource,ordinary,'hidden',liveText],['固定版专有',fixedSource,fixed,'visible',fixedText]
+  ] as const) {
+    const matches=await hits(term);
+    expect(matches).toEqual([expect.objectContaining({target:expect.objectContaining({objectId,revisionId,instanceId,state,fixed:source.kind==='asset'}),
+      document:expect.objectContaining({source})})]);
+    const document=matches[0].document!;
+    const read=await asset({type:'read',projectId,source:document.source,version:document.version,start:1,count:1});
+    expect(read.parts?.[0].text).toBe(version);
+  }
+  expect(await hits('新版独有正文',true)).toEqual([]);
+  expect((await query('新版独有正文',true)).hits).toEqual([expect.objectContaining({target:expect.objectContaining({kind:'file',fileId:file.id})})]);
+  expect(await hits('固定版专有',true)).toHaveLength(1);
+  expect(await hits(shared)).toHaveLength(2);
+  expect(spy.mock.calls.map(call=>call[1])).toEqual([fileSource,fixedSource]);
+  run({type:'organize',instanceId:ordinary,expectedRowVersion:2,hidden:false});
+  expect(await hits('新版独有正文',true)).toEqual([expect.objectContaining({target:expect.objectContaining({instanceId:ordinary,state:'visible'})})]);
+  expect(await hits('固定版专有',true)).toHaveLength(1);
+  run({type:'organize',instanceId:fixed,expectedRowVersion:1,hidden:true},
+    {type:'organize',instanceId:duplicate,expectedRowVersion:1,hidden:true});
+  expect(await hits('固定版专有',true)).toEqual([]);
+  expect(await hits('固定版专有')).toEqual([expect.objectContaining({target:expect.objectContaining({instanceId:fixed,state:'hidden'})})]);
+},40_000);
+
 it('P14-02 ignores late parses, drains close and reuses unchanged cache across reopen',async()=>{
   const path=join(location,'Race.md');await writeFile(path,'旧观察词 OldObservation');
   const extract=assets.indexDocument.bind(assets), observed=latch(), release=latch();

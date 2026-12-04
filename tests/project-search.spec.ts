@@ -131,3 +131,97 @@ test('P14 real host project search, versioned document hits and return to the wo
     await rm(profile,{recursive:true,force:true,maxRetries:6,retryDelay:150});
   }
 });
+
+test('P14 search excerpts preserve the real file binding of adopted and historical documents',async({},info)=>{
+  test.skip(info.project.name==='dev','Built and packaged cover the complete search chain.');
+  test.setTimeout(100_000);
+  const profile=await mkdtemp(join(tmpdir(),'morpho-pm14-excerpt-')),packaged=info.project.name==='packaged';
+  const app=await electron.launch({...(packaged?{executablePath:join(process.cwd(),'dist/win-unpacked/Morpho.exe')}:{}),
+    args:[...(packaged?[]:['.']),`--user-data-dir=${profile}`],
+    env:{...process.env,MORPHO_DATA_DIRECTORY:join(profile,'catalog'),ELECTRON_RENDERER_URL:''}});
+  try {
+    const page=await app.firstWindow(), bench=activeWorkbench(page);
+    await expect(page.getByRole('status')).toHaveAttribute('data-status','ready');
+    await app.evaluate(({dialog},dir)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[dir]});},profile);
+    await createProject(page,'SearchExcerpts14',true);
+    await expect(bench).toHaveAttribute('aria-label','项目工作台：SearchExcerpts14');
+    const opened=await page.evaluate(()=>window.morpho.project({type:'list'}));
+    if(!opened.ok||!opened.value.opened?.length)throw new Error('Search project is unavailable');
+    const {path:root,id:projectId}=opened.value.opened[0], objectId=randomUUID(), unbound=randomUUID();
+    const history='历史快照专有片段', adopted='采用新版专有片段', live='磁盘现版专有片段', independent='独立文档专有片段';
+    await writeFile(join(root,'Bound.md'),history);await writeFile(join(root,'Independent.md'),independent);
+    const fileId=await page.evaluate(async ({projectId,objectId,unbound})=>{
+      const files=await window.morpho.asset({type:'scan',projectId});
+      if(!files.ok)throw new Error(files.error);
+      const bound=files.value.files!.find(f=>f.name==='Bound.md')!, separate=files.value.files!.find(f=>f.name==='Independent.md')!;
+      const stored=await window.morpho.asset({type:'persist',projectId,source:{kind:'file',id:separate.id},reason:'derived-source'});
+      if(!stored.ok)throw new Error(stored.error);
+      const fixedRevisionId=crypto.randomUUID(), geometry={x:60,y:100,width:260,height:150,order:1};
+      const result=await window.morpho.project({type:'command',projectId,command:{type:'batch',actions:[
+        {type:'create',kind:'document',objectId,revisionId:crypto.randomUUID(),content:{version:1,title:'有文件来源',text:''},
+          assets:[],inputs:[],files:[{fileId:bound.id,role:'source'}]},
+        {type:'place',objectId,instanceId:crypto.randomUUID(),geometry},
+        {type:'create',kind:'document',objectId:unbound,revisionId:fixedRevisionId,content:{version:1,title:'独立快照',text:''},
+          assets:[{assetId:stored.value.asset!.id,role:'source'}],inputs:[]},
+        {type:'place',objectId:unbound,instanceId:crypto.randomUUID(),fixedRevisionId,geometry:{...geometry,x:360,order:2}}
+      ]}});
+      if(!result.ok)throw new Error(result.error.message);
+      return bound.id;
+    },{projectId,objectId,unbound});
+    const adopt=()=>page.evaluate(async ({projectId,fileId,objectId})=>{
+      const scan=await window.morpho.asset({type:'scan',projectId});if(!scan.ok)throw new Error(scan.error);
+      const version=await window.morpho.asset({type:'fileVersion',projectId,fileId});
+      if(!version.ok)throw new Error(version.error);
+      const binding=version.value.fileVersion!.bindings.find(b=>b.objectId===objectId)!;
+      const result=await window.morpho.asset({type:'adopt',projectId,fileId,objectId,expectedRowVersion:binding.rowVersion,
+        sha256:version.value.fileVersion!.current!.sha256});
+      if(!result.ok)throw new Error(result.error);
+      const canvas=await window.morpho.project({type:'canvas',projectId});
+      if(!canvas.ok)throw new Error(canvas.error.message);
+      return canvas.value.canvas!.contents.find(c=>c.objectId===objectId)!.headRevisionId;
+    },{projectId,fileId,objectId});
+    const historicalId=await adopt();
+    const pin=(fixedRevisionId:string,order:number)=>page.evaluate(({projectId,objectId,fixedRevisionId,order})=>window.morpho.project({
+      type:'command',projectId,command:{type:'batch',actions:[{type:'place',objectId,instanceId:crypto.randomUUID(),fixedRevisionId,
+        geometry:{x:650,y:100*order,width:260,height:150,order}}]}}),{projectId,objectId,fixedRevisionId,order});
+    expect((await pin(historicalId,3)).ok).toBe(true);
+    await writeFile(join(root,'Bound.md'),adopted);const adoptedId=await adopt();
+    expect(adoptedId).not.toBe(historicalId);
+    expect((await pin(adoptedId,4)).ok).toBe(true);
+    await writeFile(join(root,'Bound.md'),live);
+    const scanned=await page.evaluate(projectId=>window.morpho.asset({type:'scan',projectId}),projectId);
+    expect(scanned.ok).toBe(true);
+
+    const dialog=page.getByRole('dialog',{name:'项目搜索'}), input=dialog.getByRole('combobox');
+    const reader=bench.getByTestId('document-reader');
+    for (const [term, revisionId, expectedFileId] of [
+      [adopted,adoptedId,fileId],[history,historicalId,fileId],[independent,undefined,undefined],[live,undefined,fileId]
+    ] as const) {
+      await bench.getByRole('button',{name:'搜索',exact:true}).click();
+      if(term!==live)await dialog.getByRole('button',{name:'画布',exact:true}).click();
+      await input.fill(term);
+      await expect(dialog.getByRole('option').filter({hasText:'第 1 段'})).toHaveCount(1);
+      await input.press('Enter');
+      const mark=reader.locator('mark[data-reader-hit="active"]');
+      await expect(mark).toHaveText(term);
+      await mark.evaluate(el=>{
+        const range=document.createRange();range.selectNodeContents(el);window.getSelection()!.removeAllRanges();window.getSelection()!.addRange(range);
+        el.dispatchEvent(new PointerEvent('pointerup',{bubbles:true}));
+      });
+      await reader.getByRole('button',{name:'摘录到画布'}).click();
+      await expect(reader.getByRole('status').filter({hasText:'已摘录到画布'})).toBeVisible();
+      const excerpt=await page.evaluate(async ({projectId,term})=>{
+        const canvas=await window.morpho.project({type:'canvas',projectId});
+        if(!canvas.ok)throw new Error(canvas.error.message);
+        return canvas.value.canvas!.contents.find(item=>item.title===term)?.excerpt;
+      },{projectId,term});
+      expect(excerpt?.fileId,term).toBe(expectedFileId);
+      if(term!==independent)expect(excerpt?.revisionId,term).toBe(revisionId);
+      else expect(excerpt?.revisionId).toBeDefined();
+      await reader.getByRole('button',{name:'关闭查看'}).click();
+    }
+  } finally {
+    await app.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:6,retryDelay:150});
+  }
+});
