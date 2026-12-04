@@ -91,7 +91,7 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
       await page.mouse.up();
     };
     const header = (await panel().getByTestId('ai-drag-handle').boundingBox())!;
-    await drag(header.x+3,header.y+3,-90,-25);
+    await drag(header.x+header.width/2,header.y+header.height/2,-90,-25);
     await expect.poll(async () => (await panel().boundingBox())!.x).toBeLessThan(initial.x-50);
     for (const [edge, dx, dy] of [['nw',8,8],['ne',-8,8],['sw',8,-8],['se',-8,-8],
       ['n',0,8],['s',0,-8],['e',-8,0],['w',8,0]] as const) {
@@ -103,14 +103,22 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
       if (dy) expect(resized.height,edge).toBeLessThan(rect.height);
     }
     const restored = (await panel().boundingBox())!;
-    await layout('贴靠右侧');
-    await expect(panel()).toHaveAttribute('data-layout','dock-right');
+    const body = (await page.locator('.m-workbench-body').boundingBox())!;
+    const movedHeader = (await panel().getByTestId('ai-drag-handle').boundingBox())!;
+    await drag(movedHeader.x+movedHeader.width/2,movedHeader.y+movedHeader.height/2,body.x+12-(movedHeader.x+movedHeader.width/2),0);
+    await expect(panel()).toHaveAttribute('data-layout','dock-left');
     await layout('左半屏');
     await expect(panel()).toHaveAttribute('data-layout','half-left');
     await layout('全屏');
     await expect(panel().getByLabel('搜索会话名')).toBeVisible();
     await layout('自由浮窗');
     expect(await panel().boundingBox()).toEqual(restored);
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(940,650));
+    await expect.poll(async () => {
+      const area = (await page.locator('.m-workbench-body').boundingBox())!, rect = (await panel().boundingBox())!;
+      return rect.x >= area.x && rect.y >= area.y && rect.x+rect.width <= area.x+area.width && rect.y+rect.height <= area.y+area.height;
+    }).toBe(true);
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(1280,800));
     await input().fill('独立草稿 A');
     await app.evaluate(({dialog}, path) => {
       dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[path] });
@@ -124,6 +132,17 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     await panel().getByLabel('project brief.md',{exact:true}).check();
     await button('添加所选资源').click();
     await expect(panel().getByTestId('ai-ref-item')).toHaveCount(1);
+    const dropped = join(profile,'dropped brief.md');
+    await writeFile(dropped,'# Dropped into chat');
+    const cdp = await page.context().newCDPSession(page);
+    const position = (await input().boundingBox())!;
+    const x = Math.round(position.x+position.width/2), y = Math.round(position.y+position.height/2);
+    for (const type of ['dragEnter','dragOver','drop'] as const)
+      await cdp.send('Input.dispatchDragEvent',{ type,x,y,data:{items:[],files:[dropped],dragOperationsMask:1} });
+    await cdp.detach();
+    await expect(panel().getByTestId('ai-ref-item')).toHaveCount(2);
+    await expect(page.getByTestId('canvas-node')).toHaveCount(0);
+    await button('移除 dropped brief.md').click();
     await button('新建会话').click();
     await expect(current()).not.toHaveValue(first);
     const second = await current().inputValue();
@@ -195,6 +214,15 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     await expect(page.getByTestId('canvas-node')).toHaveCount(2);
     await expect(page.getByTestId('canvas-node').filter({hasText:'手动新版'})).toBeVisible();
     await expect(page.getByTestId('canvas-node').filter({hasText:'拟议内容'})).toBeVisible();
+    await layout('贴靠左侧');
+    await page.getByTestId('canvas-node').filter({hasText:'手动新版'}).click();
+    await button('添加内容').click();
+    await button('当前画布选区').click();
+    await expect(panel().getByTestId('ai-ref-item')).toContainText('手动新版');
+    await button('移除 手动新版').click();
+    await page.getByTitle('拖到 AI 输入区').dragTo(input());
+    await expect(panel().getByTestId('ai-ref-item')).toContainText('手动新版');
+    await button('移除 手动新版').click();
 
     fixture.setMode('gate');
     const long = ('历史段落 PM15 '.repeat(16)+'\n').repeat(36);

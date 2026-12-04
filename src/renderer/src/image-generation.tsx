@@ -212,7 +212,7 @@ export function SlotActions({
   projectId: string;
   card: ImageCard;
   slot: ImageCard['slots'][number];
-  onLocate?: (objectId: string, assetId?: string) => void;
+  onLocate?: (objectId: string, assetId?: string, preview?: boolean) => void;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const { act, busy, error } = useImageAction();
@@ -249,7 +249,10 @@ export function SlotActions({
                 {a.remote === 'unknown' ? '确认重新生成（可能重复扣费）' : '重新生成此张'}
               </button>
             )}
-            {a.saved && a.objectId && onLocate && <button onClick={() => onLocate(a.objectId!, a.assetId ?? undefined)}>查看 / 定位结果</button>}
+            {a.saved && a.objectId && onLocate && <>
+              <button onClick={() => onLocate(a.objectId!, a.assetId ?? undefined, true)}>预览结果</button>
+              <button onClick={() => onLocate(a.objectId!, a.assetId ?? undefined)}>定位结果</button>
+            </>}
             {a.saved && (
               <button onClick={() => void act({ type: 'place', projectId, attemptId: a.id, workPoint: getWorkPoint() })}>放上画布</button>
             )}
@@ -273,7 +276,7 @@ export function ImageOperationCard({
   parameters?: ImageParameters;
   onParameters?: (value: ImageParameters) => void;
   onSettings?: () => void;
-  onLocate?: (objectId: string, assetId?: string) => void;
+  onLocate?: (objectId: string, assetId?: string, preview?: boolean) => void;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const [local, change] = useState(card.plan.parameters);
@@ -282,7 +285,7 @@ export function ImageOperationCard({
   const credential = model && settings?.credentials[model.providerId];
   const compatible = model?.kind === 'image' && model.ratios.includes(value.ratio) && model.resolutions.includes(value.resolution)
     && (credential === 'saved' || credential === 'temporary')
-    && (card.plan.refs.length === 0 || model.edits !== false && (model.maxReferences === null || model.maxReferences >= card.plan.refs.length));
+    && (card.plan.refs.length === 0 || model.edits === true && (model.maxReferences === null || model.maxReferences >= card.plan.refs.length));
   const { act, busy, error } = useImageAction();
   return (
     <article className="m-image-card" aria-label="图像任务">

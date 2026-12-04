@@ -3,7 +3,7 @@ import { ReactFlowProvider } from '@xyflow/react';
 import { deliveryMime,deliveryPath } from '../../shared/deliverables';
 import { MAX_BATCH_ACTIONS } from '../../shared/projects';
 import { copyPlacements } from './canvas/organization';
-import type { AssetResult, ProjectFile } from '../../shared/assets';
+import type { AssetResult, ProjectFile, Source } from '../../shared/assets';
 import { scopeUsesVision } from '../../shared/documents';
 import type { SearchHit } from '../../shared/search';
 import type {
@@ -34,6 +34,7 @@ import {
   cascadeAnchor,
   imageInitialSize,
   layoutPlacementGeometries,
+  materialUrl,
   nextOrder,
   projectedMaterial,
   toExplicitAiRef,
@@ -42,6 +43,7 @@ import {
 import { materialKind, ResourcesPanel, type ResourceLocation } from './resources';
 import { DocumentReader, originalDocument, type DocumentTarget } from './document-reader';
 import { ProjectSearch, type SearchAction, type SearchCommand } from './project-search';
+import { clearPlacement, collapsedCanvasCards } from '../../shared/canvas-placement';
 
 export interface ProjectUiState {
   editing: EditingTopic | null;
@@ -114,11 +116,17 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [fileError, setFileError] = useState('');
   const [fileNotice,setFileNotice]=useState('');
   const [reader, setReader] = useState<{target:DocumentTarget;key:number;fileStamp?:string}|null>(null);
-  const [sourcePreview, setSourcePreview] = useState<{ title: string; text: string } | null>(null);
+  const [sourcePreview, setSourcePreview] = useState<{ title: string; text?: string; image?: Source } | null>(null);
   const sourceDialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (sourcePreview && !sourceDialog.current?.open) sourceDialog.current?.showModal();
   }, [sourcePreview]);
+  useEffect(() => {
+    const source = sourcePreview?.image;
+    return () => {
+      if (source?.kind === 'frozen') void window.morpho.asset({ type:'release', projectId:project.id, source }).catch(() => undefined);
+    };
+  }, [project.id, sourcePreview?.image]);
   const [memoryView,setMemoryView]=useState<{hit?:MemoryMatch}|null>(null);
   const [resourceLocation,setResourceLocation]=useState<ResourceLocation>({tab:'contents'});
   const [searchOpen,setSearchOpen]=useState(false);
@@ -804,10 +812,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     else if (node) { viewportBridgeRef.current?.locate(instanceId); revealCanvas(); }
     else onMessage('该摆放已移出画布，请在项目资料中查看原对象。');
   }
-  function locateResultObject(objectId: string, assetId?: string) {
+  function locateResultObject(objectId: string, assetId?: string, preview = false) {
     const node = projection?.nodes.find(item => item.objectId === objectId && !item.hidden)
       ?? projection?.nodes.find(item => item.objectId === objectId);
-    if (node) locateResult(node.instanceId);
+    if (node && !preview) locateResult(node.instanceId);
     else {
       const available = projection?.contents.some(item => item.objectId === objectId);
       if (!available && !assetId) { onMessage('原对象已移出项目资料。'); return; }
@@ -849,6 +857,13 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         fallback('该消息未保存原文件的版本，无法定位到历史字节。'); return;
       }
       if (material?.kind === 'file' && source.version) {
+        if (source.image) {
+          const frozen = await window.morpho.asset({ type:'freeze', projectId:project.id, source:material, version:source.version });
+          if (!frozen.ok || !frozen.value.source) { fallback(frozen.ok ? '原图不可用。' : frozen.error); return; }
+          if (stillHere()) setSourcePreview({ title:source.title, image:frozen.value.source });
+          else await window.morpho.asset({ type:'release', projectId:project.id, source:frozen.value.source });
+          return;
+        }
         const info = await window.morpho.asset({ type: 'fileVersion', projectId: project.id, fileId: material.id });
         if (!stillHere()) return;
         if (!info.ok || info.value.fileVersion?.current?.sha256 !== source.version) {
@@ -886,7 +901,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     refs: Pick<Extract<WorkspaceAction,{type:'create'}>, 'inputs'|'assets'|'files'|'memoryRef'>) {
     const point = viewportBridgeRef.current?.center() ?? { x: 240, y: 180 };
     const objectId = crypto.randomUUID(), instanceId = crypto.randomUUID();
-    const [geometry] = layoutPlacementGeometries([DEFAULT_TOPIC_SIZE], point, nextOrder(projectionRef.current?.nodes ?? []));
+    const canvas = projectionRef.current;
+    const [initial] = layoutPlacementGeometries([DEFAULT_TOPIC_SIZE], point, nextOrder(canvas?.nodes ?? []));
+    const geometry = clearPlacement(initial, 'x', canvas ? collapsedCanvasCards(canvas).map(node => node.geometry) : [], 24);
     if (await runCommand({ type: 'batch', actions: [
       { type: 'create', kind: 'topic', origin: 'ai', objectId, revisionId: crypto.randomUUID(), content, ...refs },
       { type: 'place', objectId, instanceId, geometry }
@@ -1199,7 +1216,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           }}
         />
         {sourcePreview && <dialog ref={sourceDialog} className="m-chat-source" onClose={() => setSourcePreview(null)}>
-          <strong>{sourcePreview.title}</strong><pre>{sourcePreview.text}</pre>
+          <strong>{sourcePreview.title}</strong>
+          {sourcePreview.image
+            ? <img alt={sourcePreview.title} src={materialUrl(project.id, sourcePreview.image, 'original') ?? undefined} />
+            : <pre>{sourcePreview.text}</pre>}
           <form method="dialog"><button>关闭来源</button></form>
         </dialog>}
         {reader&&<DocumentReader key={reader.key} projectId={project.id} target={reader.target} active={active}

@@ -178,7 +178,9 @@ it('PM-15 migrates a populated Schema 11 database and retains only referenced se
     db.prepare("INSERT INTO revision_memory_refs(revision_id,memory_revision_id,memory_version,coverage,session_id,run_id) VALUES(?,?,1,'full',?,?)").run(revision,memory,old,run);
     db.prepare('UPDATE objects SET head_revision_id=? WHERE id=?').run(revision,object);
     db.exec('COMMIT');
-    db.prepare('INSERT INTO image_operations(id,projectId,sessionId,runId,status,plan) VALUES(?,?,?,?,?,?)').run(operationId,projectId,old,run,'approved','{}');
+    db.prepare('INSERT INTO image_operations(id,projectId,sessionId,runId,status,plan) VALUES(?,?,?,?,?,?)').run(operationId,projectId,old,run,'approved',JSON.stringify({
+      prompt:'Fixture output',parameters:{profileId:profile.id,ratio:'1:1',resolution:'1K',count:1},refs:[],review:false
+    }));
     const slot = randomUUID(), attempt = randomUUID();
     db.prepare('INSERT INTO image_slots(id,operationId,position) VALUES(?,?,0)').run(slot,operationId);
     db.prepare("INSERT INTO image_attempts(id,slotId,identity,taskId,remote,assetId,objectId,revisionId,instanceId) VALUES(?,?,?,?,'succeeded',?,?,?,?)")

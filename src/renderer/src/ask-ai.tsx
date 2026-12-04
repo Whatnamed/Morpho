@@ -70,7 +70,7 @@ export function AskAiPanel({
   onSource: (source: ChatSource) => void;
   onPlaceReply: (entry: ChatEntry) => void;
   onSaveConflict: (conflict: TopicConflict) => void;
-  onLocateObject: (objectId: string, assetId?: string) => void;
+  onLocateObject: (objectId: string, assetId?: string, preview?: boolean) => void;
   open: boolean;
   inputRef: Ref<HTMLTextAreaElement>;
   chat: Chat;
@@ -133,7 +133,14 @@ export function AskAiPanel({
   }, [open,activeProject]);
   useEffect(() => () => clearTimeout(imeTimer.current), []);
   const needle = finding ? query.trim().toLocaleLowerCase() : '';
-  const hits = useMemo(() => (view?.entries ?? []).filter(entry => matchesEntry(entry,needle)), [view?.entries,needle]);
+  const hits = useMemo(() => {
+    const entries = (view?.entries ?? []).filter(entry => matchesEntry(entry,needle));
+    const live = view?.live;
+    return live && needle && [live.text, live.reasoning, live.tool, live.readingLabel]
+      .some(text => text?.toLocaleLowerCase().includes(needle))
+      ? [...entries, { seq: 0, runId: live.runId }]
+      : entries;
+  }, [view?.entries, view?.live, needle]);
   const currentHit = hits[hit % hits.length];
   const runs = view?.runs ?? [];
   const neededRuns = new Set(imageCards.filter(card => card.sessionId === session?.id && (
@@ -146,8 +153,9 @@ export function AskAiPanel({
     if (finding) findInput.current?.focus({preventScroll:true});
   }, [finding]);
   useLayoutEffect(() => {
-    if (!hitSeq || !history.history.current) return;
-    const rows = [...history.history.current.querySelectorAll<HTMLElement>(`[data-entry-seq="${hitSeq}"]`)];
+    if (hitSeq === undefined || !history.history.current) return;
+    const selector = hitSeq === 0 ? '[data-testid="chat-live"]' : `[data-entry-seq="${hitSeq}"]`;
+    const rows = [...history.history.current.querySelectorAll<HTMLElement>(selector)];
     const row = rows.find(candidate => candidate.querySelector('mark')) ?? rows[0];
     const details = row?.closest('details');
     if (details) details.open = true;
@@ -336,8 +344,9 @@ export function AskAiPanel({
         else if (memoryOpen) { onMemoryView(null); requestAnimationFrame(focusInput); }
         else rollUp();
       }}>
-      <header className="m-chat-header" data-testid="ai-drag-handle" {...panel.gesture('')}>
+      <header className="m-chat-header" {...panel.gesture('')}>
         <div className="actions">
+          {layout.mode !== 'full' && <span className="m-chat-grip" data-testid="ai-drag-handle" title="拖动会话窗口" aria-label="移动会话窗口">⋮⋮</span>}
           <select aria-label="当前会话" value={session?.id ?? ''} disabled={busy || !session}
             onChange={event => void navigate({ projectId, sessionId: event.target.value, type: 'select' })}>
             {items.map(item => <option key={item.id} value={item.id}>{item.name}{item.running ? ' · 运行中' : item.approval ? ' · 等待确认' : ''}</option>)}
@@ -433,7 +442,7 @@ export function AskAiPanel({
           </section>;
         })}
         {view?.checkpoint && <p className="m-muted">上下文已压缩至消息 #{view.checkpoint}，原消息仍可查看。</p>}
-        {view?.live && <div data-testid="chat-live">
+        {view?.live && <div data-testid="chat-live" className={hitSeq === 0 ? 'm-chat-hit' : undefined}>
           {view.live.reasoning && <details open><summary>思考中</summary>{highlighted(view.live.reasoning,needle)}</details>}
           <p>{highlighted(view.live.text,needle)}</p>
           {view.live.readingLabel && <small data-testid="live-reading">{view.live.readingLabel}</small>}

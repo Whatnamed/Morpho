@@ -245,6 +245,19 @@ export const projectMigrations: Migration[] = [
     CREATE TRIGGER session_activity_run AFTER UPDATE OF ended ON runs BEGIN
       UPDATE sessions SET updated=max(updated,NEW.ended) WHERE id=NEW.sessionId;
     END;
+    CREATE TRIGGER session_activity_checkpoint AFTER INSERT ON compaction_checkpoints BEGIN
+      UPDATE sessions SET updated=max(updated,${activityTime}) WHERE id=NEW.sessionId;
+    END;
+    CREATE TRIGGER session_activity_image_operation AFTER UPDATE OF status ON image_operations
+      WHEN NEW.sessionId IS NOT NULL AND OLD.status!=NEW.status BEGIN
+      UPDATE sessions SET updated=max(updated,${activityTime}) WHERE id=NEW.sessionId AND deleted=0;
+    END;
+    CREATE TRIGGER session_activity_image_result AFTER INSERT ON image_results BEGIN
+      UPDATE sessions SET updated=max(updated,${activityTime}) WHERE deleted=0 AND id=(
+        SELECT o.sessionId FROM image_operations o JOIN image_slots s ON s.operationId=o.id
+        JOIN image_attempts a ON a.slotId=s.id WHERE a.id=NEW.attemptId
+      );
+    END;
     DROP TRIGGER immutable_entries_delete;
     CREATE TRIGGER immutable_entries_delete BEFORE DELETE ON session_entries
       WHEN (SELECT deleted FROM sessions WHERE id=OLD.sessionId)=0

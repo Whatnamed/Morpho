@@ -735,11 +735,6 @@ export function CanvasView(props: CanvasViewProps) {
         {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>粘贴</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>导入资料</button>
           <button onClick={()=>void createTopicAt(rf.screenToFlowPosition(menu))}>新建主题卡</button><button onClick={()=>onToolChange('section')}>绘制分区</button>
           <button onClick={()=>void fitAll()}>适应全画布</button><button onClick={selectAllVisible}>全选</button></>:<>
-          {!!selected.length && !selected.some(n => n.kind === 'deliverable') && <span draggable title="拖到 AI 输入区"
-            onDragStart={event => {
-              event.dataTransfer.effectAllowed = 'copy';
-              event.dataTransfer.setData('application/x-morpho-placement', selected.map(n => n.instanceId).join(','));
-            }}>拖入 AI</span>}
           {!selected.some(n=>n.kind==='deliverable')&&<button onClick={()=>onAskAi(selected.map(toExplicitAiRef))}>问 AI</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button onClick={()=>setQuick({...menu,instanceId:selected[0].instanceId,revisionId:selected[0].revisionId})}>快速生图</button>}
           {selected.length===1&&selected[0].kind==='topic'&&!selected[0].fixedRevisionId&&<button onClick={()=>onStartEdit(selected[0])}>编辑主题卡</button>}
@@ -766,6 +761,12 @@ export function CanvasView(props: CanvasViewProps) {
           <button
             type="button"
             className="m-btn-sm m-btn-primary"
+            title="拖到 AI 输入区"
+            draggable={!selected.some(n=>n.kind==='deliverable')}
+            onDragStart={event => {
+              event.dataTransfer.effectAllowed = 'copy';
+              event.dataTransfer.setData('application/x-morpho-placement', selected.map(n => n.instanceId).join(','));
+            }}
             disabled={selected.some(n=>n.kind==='deliverable')} onClick={() => onAskAi(selected.map(toExplicitAiRef))}
           >
             问 AI

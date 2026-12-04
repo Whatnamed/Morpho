@@ -132,6 +132,7 @@ export function canApprovePlan(db: DatabaseSync, runId: string | null, operation
     SELECT 1 FROM runs r JOIN session_entries e ON e.runId=r.id WHERE r.id=? AND r.status='awaiting_approval'
     AND json_extract(e.payload,'$.message.role')='toolResult'
     AND json_extract(e.payload,'$.message.toolName')='propose_image'
+    AND coalesce(json_extract(e.payload,'$.message.isError'),0)=0
     AND json_extract(e.payload,'$.message.details.operationId')=?
   `).get(runId, operationId);
 }

@@ -647,7 +647,7 @@ export function collectAuthorizedUserSources(history: Stored[]): Array<{ seq: nu
 export function estimate(messages: Message[]) {
   return (
     Math.ceil(Buffer.byteLength(JSON.stringify(messages, (key, value) =>
-      key === 'data' || key === 'chatSource' ? undefined : value)) / 2) +
+      key === 'data' || key === 'chatSource' || key === 'topicConflict' ? undefined : value)) / 2) +
     messages.reduce(
       (sum, m) => sum + (Array.isArray(m.content) ? m.content.filter((p) => p.type === 'image').length * 1600 : 0),
       0
