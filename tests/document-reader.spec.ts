@@ -66,7 +66,12 @@ test('P13 real host reader, Office navigation, PDF selection, clipboard and fixe
     await reader.getByRole('button',{name:'导览'}).click();
     await reader.getByRole('button',{name:/Actual rotated page/}).click();
     await expect(reader.getByAltText('PDF 页面 2',{exact:true})).toBeVisible();
-    await reader.getByRole('button',{name:'导览'}).click();
+    await reader.getByRole('button',{name:'页面缩略图'}).click();
+    const secondThumb=reader.getByRole('navigation',{name:'阅读导览'}).getByRole('button',{name:'第 2 页',exact:true}).locator('img');
+    await expect(secondThumb).toHaveAttribute('src',/^morpho-asset:\/\/frozen-thumb\/[^/]+\/[^/]+\/2$/);
+    await reader.getByRole('button',{name:'关闭查看'}).click();
+    await document.getByRole('button',{name:'查看文档'}).click();
+    await expect(reader.getByRole('spinbutton',{name:'页码'})).toHaveValue('2');
     await reader.getByText('阅读选项',{exact:true}).click();
     await reader.getByRole('button',{name:'适应页面'}).click();
     await reader.getByText('阅读选项',{exact:true}).click();
@@ -133,6 +138,13 @@ test('P13 real host reader, Office navigation, PDF selection, clipboard and fixe
     await resources.getByTestId('workspace-object').filter({hasText:'First real page'}).getByRole('button',{name:'查看原文'}).click();
     await expect(reader).toContainText('固定版本');
     await expect(reader.locator('[data-reader-unit="1"] mark[data-reader-hit="active"]')).toContainText('First real page');
+    await app.evaluate(({shell},projectRoot)=>{
+      shell.openPath=async path=>path.startsWith(projectRoot)||!path.endsWith('.pdf')?'Expected an isolated PDF viewing copy':'';
+    },root);
+    await reader.getByText('阅读选项',{exact:true}).click();
+    await reader.getByRole('button',{name:'外部打开'}).click();
+    await expect(reader.getByRole('status').filter({hasText:'临时副本'})).toBeVisible();
+    await reader.getByText('阅读选项',{exact:true}).click();
     await reader.getByRole('button',{name:'下一页'}).click();
     await expect(reader.getByRole('spinbutton',{name:'页码'})).toHaveValue('2');
     await reader.getByRole('button',{name:'关闭查看'}).click();

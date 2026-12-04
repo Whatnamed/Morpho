@@ -423,6 +423,8 @@ export function DocumentReader(props:Props) {
     if((event.ctrlKey||event.metaKey)&&key==='c'&&selection&&!(event.target as HTMLElement).closest('input')) {
       event.preventDefault();void perform('copyDocumentSelection');return;
     }
+    if (event.target===root.current && event.key==='ArrowUp') {event.preventDefault();scroll.current?.scrollBy(0,-42);return;}
+    if (event.target===root.current && event.key==='ArrowDown') {event.preventDefault();scroll.current?.scrollBy(0,42);return;}
     if(event.key!=='Escape')return;
     event.preventDefault();
     const popup=root.current?.querySelector('details[open]');
@@ -518,7 +520,9 @@ export function DocumentReader(props:Props) {
         <div className="m-tabs"><button aria-pressed={guide==='navigation'} onClick={()=>setGuide('navigation')}>导航</button>
           <button aria-pressed={guide==='excerpts'} onClick={()=>setGuide('excerpts')}>摘录</button></div>
         {guide==='navigation'&&<>
-          {pdf&&read.info.outline.length>0&&<button onClick={()=>setThumbs(!thumbs)}>{thumbs?'查看书签':'页面缩略图'}</button>}
+          {read.info.outline.length>0&&<button onClick={()=>setThumbs(!thumbs)}>
+            {pdf?(thumbs?'查看书签':'页面缩略图'):(thumbs?'查看章节':`查看${unitLabel==='段'?'段落':unitLabel}`)}
+          </button>}
           {!thumbs&&read.info.outline.length>0?read.info.outline.map((entry,i)=><button key={i} style={{paddingInlineStart:8+entry.depth*10}} onClick={()=>jump(entry.unit,{unit:entry.unit,pagePoint:entry.pagePoint})}>
             {entry.title} · {unitName(entry.unit)}</button>):Array.from({length:read.info.total},(_,i)=><button key={i} onClick={()=>jump(i+1)} aria-current={position.unit===i+1?'location':undefined}>
             {pdf&&Math.abs(i+1-position.unit)<=5&&<img loading="lazy" alt="" src={materialUrl(projectId,read.source,'thumb',i+1)??undefined}/>}

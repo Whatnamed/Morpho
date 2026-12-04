@@ -127,7 +127,8 @@ export function materialUrl(
   const host=source.kind==='asset'?variant:`${source.kind}-${variant}`;
   // Chromium can reuse an already decoded image even when its response used no-store.
   const version=source.kind==='file' && mediaNonce!==undefined?'?v='+mediaNonce:'';
-  return `morpho-asset://${host}/${projectId}/${source.id}${variant==='page'?'/'+page:''}${version}`;
+  const numbered = variant==='page' || variant==='thumb' && page!==1;
+  return `morpho-asset://${host}/${projectId}/${source.id}${numbered?'/'+page:''}${version}`;
 }
 
 export function resolveNodeMediaUrl(projectId:string,node:CanvasNodeProjection,variant:'thumb'|'original'|'page',page=1,mediaNonce?:number) {

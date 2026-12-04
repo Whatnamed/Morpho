@@ -1,5 +1,5 @@
 import { afterEach,beforeEach,expect,it } from 'vitest';
-import { mkdtemp,mkdir,writeFile,rm } from 'node:fs/promises';
+import { mkdtemp,mkdir,readFile,writeFile,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -72,6 +72,33 @@ it('P13-01 rejects invalid package identity, unsafe XML, external slide, ambiguo
     const result=await assets.request({type:'document',projectId,source});
     expect(result,name).toMatchObject({ok:false,error:expect.any(String)});
   }
+},30000);
+
+it('P13-01 imports, adopts and reads Office contents and their history without mixing current-file bytes',async()=>{
+  const staged=join(root,'source.docx');
+  await writeFile(staged,officeZip(wordParts()));
+  const imported=await asset({type:'import',projectId,path:staged}), file=imported.file!, original=imported.asset!;
+  expect(original.mime).toBe(documentMime('docx'));
+  const source={kind:'file',id:file.id} as const, objectId=randomUUID(), revisionId=randomUUID();
+  const project=projects.context(projectId);
+  project.workspace.execute({type:'batch',actions:[{
+    type:'create',objectId,revisionId,kind:'document',content:{version:1,title:file.name,text:''},
+    assets:[{assetId:original.id,role:'original'}],files:[{fileId:file.id,role:'source'}],inputs:[]
+  }]});
+  await asset({type:'persist',projectId,source,reason:'history'});
+  const disk=join(path,file.path);
+  await writeFile(disk,officeZip(wordParts('<w:p><w:r><w:t>Adopted Office text</w:t></w:r></w:p>')));
+  await assets.scan(projectId);
+  const version=(await asset({type:'fileVersion',projectId,fileId:file.id})).fileVersion!;
+  expect(version.bindings).toMatchObject([{canAdopt:true,historyAssetId:original.id,historyRevisionId:revisionId}]);
+  await asset({type:'adopt',projectId,fileId:file.id,sha256:version.current!.sha256,objectId,expectedRowVersion:1});
+  const adopted=project.workspace.revision(project.workspace.object(objectId).headRevisionId);
+  const used=project.workspace.revisionMediaSource(adopted,false)!;
+  expect(used.kind).toBe('asset');
+  await writeFile(disk,officeZip(wordParts('<w:p><w:r><w:t>Live Office text</w:t></w:r></w:p>')));
+  expect((await read(source,2,1)).parts![0].text).toBe('Live Office text');
+  expect((await read(used,2,1)).parts![0].text).toBe('Adopted Office text');
+  expect((await read({kind:'asset',id:version.bindings[0].historyAssetId!},2,1)).parts![0].text).toBe('Paragraph 中 & text');
 },30000);
 
 it('P13-03 keeps source coordinates, actual rotated pixels, fixed bytes and undo in the same workspace',async()=>{
@@ -151,4 +178,18 @@ it('P13-04 migrates populated Schema 9, preserving file, trash, revision, sessio
   expect(all(migrated)).toEqual(before);
   expect(migrated.prepare('PRAGMA quick_check').get()).toMatchObject({quick_check:'ok'});
   expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+it('P13-03 rolls back failed excerpt registration and retains the published source for rescue',async()=>{
+  const source=await file('loose.md','# Selected text from disk');
+  const info=await describe(source), project=projects.context(projectId);
+  project.db.exec("CREATE TRIGGER fail_excerpt BEFORE INSERT ON revision_excerpts BEGIN SELECT RAISE(FAIL,'fixture excerpt save failure'); END");
+  const result=await assets.request({type:'createExcerpt',projectId,source,version:info.version,
+    selection:{kind:'text',from:{unit:1,offset:2},to:{unit:1,offset:15}},identity:{},anchor:{x:10,y:10}});
+  expect(result).toMatchObject({ok:false,saveFailed:true,error:expect.stringContaining('fixture excerpt save failure')});
+  expect(project.workspace.canvas().nodes).toEqual([]);
+  expect(project.db.prepare('SELECT * FROM assets').all()).toEqual([]);
+  expect(project.info.saveError).toContain('fixture excerpt save failure');
+  if(result.ok||!result.publishedPath)throw new Error('Published recovery path missing');
+  expect(await readFile(join(path,result.publishedPath!),'utf8')).toBe('# Selected text from disk');
 });
