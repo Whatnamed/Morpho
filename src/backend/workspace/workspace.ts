@@ -242,6 +242,16 @@ export class WorkspaceService {
     const fileId = rev.files[0]?.fileId ?? (asset?.ownership==='user_file' ? this.fileSummaryByAsset(asset.id)?.id : undefined);
     return materialSource(asset,fileId,fixed);
   }
+  fileIdentity(fileId:string):string {
+    const row=this.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(fileId);
+    return row ? String(row.target_id) : fileId;
+  }
+  hasExcerptSource(assetId:string, revisionId?:string, fileId?:string):boolean {
+    const file=fileId ? this.fileIdentity(fileId) : null;
+    return !!this.db.prepare(`SELECT 1 FROM revision_excerpts e LEFT JOIN file_aliases f ON f.file_id=e.file_id
+      WHERE e.asset_id=? AND e.source_revision_id IS ? AND (? IS NULL OR coalesce(f.target_id,e.file_id)=?) LIMIT 1`)
+      .get(assetId,revisionId??null,file,file);
+  }
   viewState(): CanvasViewState | null {
     this.assertOpen();
     const row = this.db.prepare("SELECT value FROM view_settings WHERE key='canvas'").get();

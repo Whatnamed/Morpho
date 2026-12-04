@@ -218,6 +218,37 @@ export async function imagePart(assets: AssetService, projectId: string, pixel: 
   return rendered.content;
 }
 
+function scopedDocumentSource(p:Project,ref:Extract<ExplicitAiRef,{documentScope:unknown}>) {
+  const workspace=p.workspace;
+  const source=ref.assetId ? {kind:'asset' as const,id:ref.assetId} : {kind:'file' as const,id:ref.fileId!};
+  const mismatch=()=>new ProjectError('invalid','文档来源与对象、修订或摆放不匹配，请重新带入。');
+  if (ref.isFixedRevision!==(source.kind==='asset') || !ref.revisionId && (ref.objectId || ref.instanceId)) throw mismatch();
+  const fileId=ref.fileId ? workspace.fileIdentity(ref.fileId) : undefined;
+  const recorded=source.kind==='asset' && workspace.hasExcerptSource(source.id,ref.revisionId,fileId);
+  if (!ref.revisionId) {
+    if (source.kind==='file') return {source,fileId:resourceFile(p,source.id).id};
+    if (fileId && !recorded && !p.db.prepare('SELECT 1 FROM project_files WHERE id=? AND assetId=?').get(fileId,source.id))
+      throw mismatch();
+    return {source,fileId};
+  }
+
+  const revision=workspace.revision(ref.revisionId), object=workspace.object(revision.objectId);
+  const instance=ref.instanceId ? workspace.instance(ref.instanceId) : undefined;
+  if (object.kind!=='document' || ref.objectId && ref.objectId!==object.id ||
+      instance && (instance.removed || instance.objectId!==object.id || (instance.fixedRevisionId??object.headRevisionId)!==revision.id))
+    throw mismatch();
+  const live=workspace.revisionMediaSource(revision,false);
+  if (source.kind==='file') {
+    if (!object.active || object.headRevisionId!==revision.id || instance?.fixedRevisionId ||
+        live?.kind!=='file' || workspace.fileIdentity(live.id)!==fileId) throw mismatch();
+  } else if (!recorded) {
+    const boundFile=revision.files[0]?.fileId ?? (live?.kind==='file' ? live.id : undefined);
+    if (workspace.revisionMediaSource(revision,true)?.id!==source.id ||
+        fileId && (!boundFile || workspace.fileIdentity(boundFile)!==fileId)) throw mismatch();
+  }
+  return {source,fileId,objectId:object.id,rowVersion:object.rowVersion};
+}
+
 export async function freezeInputs(
   p: Project,
   assets: AssetService,
@@ -299,18 +330,9 @@ export async function freezeInputs(
     if ('documentScope' in ref) {
       const scope = ref.documentScope, visual = scopeUsesVision(scope);
       if (visual && !vision) throw new ModelError('vision-required','此 PDF 选区需要视觉模型。');
-      const source: Source = ref.assetId ? {kind:'asset',id:ref.assetId} : {kind:'file',id:ref.fileId!};
-      let objectId: string | undefined, rowVersion: number | undefined;
-      if (ref.revisionId) {
-        const revision = p.workspace.revision(ref.revisionId);
-        const object = p.workspace.object(revision.objectId);
-        if (object.kind !== 'document' || ref.objectId && object.id !== ref.objectId)
-          throw new ProjectError('invalid','所选文档与修订不匹配。');
-        objectId = object.id;
-        rowVersion = object.rowVersion;
-      }
+      const {source,fileId,objectId,rowVersion} = scopedDocumentSource(p,ref);
       const input: FrozenInput = {kind:'document',fixed:source.kind==='asset',title:ref.title,text:'',objectId,revisionId:ref.revisionId,
-        rowVersion,fileId:ref.fileId,instanceId:ref.instanceId};
+        rowVersion,fileId,instanceId:ref.instanceId};
       const asset = await freezeMaterial(input,source,ref.documentVersion);
       const stable: Source = {kind:'asset',id:asset.id};
       const {document} = await assetRequest(assets,{type:'document',projectId:p.info.id,source:stable});

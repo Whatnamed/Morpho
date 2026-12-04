@@ -2,7 +2,7 @@
 
 基线 `5dcc5025c5c5031c9f2d8e9ae160e4ded5bb87a2`（PM-12 accepted）。任务分支 `codex/pm-13-document-reader`。真实 Provider 付费请求 0 次。
 
-验证状态为待网页端复审。最终受测提交 [`74daa79`](https://github.com/Whatnamed/Morpho/commit/74daa79404c7102928cde2b35a9f342d51d04bc2) 的 [Windows Quality 47336758317（第 2 次）](https://github.com/Whatnamed/Morpho/actions/runs/47336758317/attempts/2) 全部通过。该提交与 [`3e31220`](https://github.com/Whatnamed/Morpho/commit/3e312208006e4b57954729ec7a65007176d40399) 的生产代码相同，后者也有[完整成功记录](https://github.com/Whatnamed/Morpho/actions/runs/47336401156)。第 1 次运行的唯一失败是既有 PM-08 图像编辑单测触及 5 秒超时，本地定点和同 SHA 重跑均通过，图像测试断言原样保留。
+主体复审前的受测提交 [`74daa79`](https://github.com/Whatnamed/Morpho/commit/74daa79404c7102928cde2b35a9f342d51d04bc2) 的 [Windows Quality 47336758317（第 2 次）](https://github.com/Whatnamed/Morpho/actions/runs/47336758317/attempts/2) 全部通过。该提交与 [`3e31220`](https://github.com/Whatnamed/Morpho/commit/3e312208006e4b57954729ec7a65007176d40399) 的生产代码相同，后者也有[完整成功记录](https://github.com/Whatnamed/Morpho/actions/runs/47336401156)。第 1 次运行的唯一失败是既有 PM-08 图像编辑单测触及 5 秒超时，本地定点和同 SHA 重跑均通过，图像测试断言原样保留。
 
 | 验收组 | 验证入口 |
 | --- | --- |
@@ -16,3 +16,8 @@
 ## 复审边界
 
 正式视觉待负责人定案。Office 提供文本视图，版式和嵌入对象可通过系统应用查看。扫描页保留真实像素。文字选区最多跨 8 个单元并包含 16,000 字符，矩形选区在同一 PDF 页内。Windows 默认应用选择及 Explorer 双击仍属于 PM-10 手工验收。
+
+## 网页端主体复审修正
+
+- P13-04 固定资产文档改名后，导览按来源对象及实际资产关联找回原摘录。定点测试用两份共用同一固定资产的独立文档，分别检查改名前的摘录和当前导览结果。
+- P13-05 范围引用在冻结前核对对象、修订、适用摆放和资料身份。允许普通文件、采用版、历史修订、固定摆放和原件已移除的摘录反跳。定点测试覆盖无关文件、无关资产、已移出或不匹配的摆放及错误的版本。

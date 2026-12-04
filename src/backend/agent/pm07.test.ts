@@ -30,6 +30,7 @@ import { SkillService } from '../skills/service';
 import { AgentRuntime } from './runtime';
 import { checkpoint, entries, readDelivery } from './store';
 import { workspaceTools } from './tools';
+import { freezeInputs } from './context';
 
 let root: string;
 let projects: ProjectService;
@@ -85,6 +86,91 @@ function wire(options: ConstructorParameters<typeof AgentRuntime>[4] = {}) {
     ...options
   });
 }
+
+it('P13-05 verifies scoped document identities from live files, adopted assets, history and excerpt links',async()=>{
+  const dir=p().info.path;
+  await writeFile(join(dir,'document.md'),'Original document text');
+  await writeFile(join(dir,'independent.md'),'Unrelated document text');
+  const files=await assets.scan(projectId);
+  const fileId=files.find(f=>f.name==='document.md')!.id, otherFile=files.find(f=>f.name==='independent.md')!.id;
+  const source={kind:'file' as const,id:fileId};
+  async function persist(fileId:string) {
+    const result=await assets.request({type:'persist',projectId,source:{kind:'file',id:fileId},reason:'history'});
+    if(!result.ok)throw new Error(result.error);
+    return result.value.asset!;
+  }
+  const historical=await persist(fileId), unrelated=await persist(otherFile);
+  const objectId=randomUUID(), revisionId=randomUUID(), unrelatedObject=randomUUID(), unrelatedRev=randomUUID();
+  const instanceId=randomUUID(), otherInstance=randomUUID(), fixedInstance=randomUUID(), removedInstance=randomUUID();
+  const geometry={x:0,y:0,width:240,height:180,order:0}, workspace=p().workspace;
+  workspace.execute({type:'batch',actions:[
+    {type:'create',objectId,revisionId,kind:'document',content:{version:1,title:'Document',text:''},
+      assets:[],files:[{fileId,role:'source'}],inputs:[]},
+    {type:'create',objectId:unrelatedObject,revisionId:unrelatedRev,kind:'document',content:{version:1,title:'Independent',text:''},
+      assets:[{assetId:unrelated.id,role:'original'}],files:[{fileId:otherFile,role:'source'}],inputs:[]},
+    {type:'place',objectId,instanceId,geometry},
+    {type:'place',objectId:unrelatedObject,instanceId:otherInstance,geometry},
+    {type:'place',objectId,instanceId:removedInstance,geometry},
+    {type:'remove',instanceId:removedInstance,expectedRowVersion:1}
+  ]});
+  const base={kind:'document',key:'ref',title:'Document',documentMime:'text/markdown',
+    documentScope:{kind:'text',from:{unit:1,offset:0},to:{unit:1,offset:8}}} as const;
+  const direct={...base,fileId,documentVersion:historical.sha256,isFixedRevision:false};
+  const live={...direct,objectId,revisionId,instanceId};
+  async function accept(ref:ExplicitAiRef,text:string) {
+    const {inputs}=await freezeInputs(p(),assets,[ref],true,()=>{});
+    expect(inputs).toMatchObject([{text,documentRequest:{version:'documentVersion' in ref?ref.documentVersion:undefined}}]);
+  }
+  async function reject(ref:ExplicitAiRef) {
+    await expect(freezeInputs(p(),assets,[ref],true,()=>{})).rejects.toThrow();
+  }
+  await accept(direct,'Original');
+  await accept(live,'Original');
+  await reject({...live,fileId:otherFile,documentVersion:unrelated.sha256});
+  await reject({...live,instanceId:otherInstance});
+  await reject({...live,instanceId:removedInstance});
+  await reject({...direct,objectId});
+  await reject({...direct,instanceId});
+  await reject({...direct,assetId:unrelated.id,documentVersion:unrelated.sha256,isFixedRevision:true});
+
+  await writeFile(join(dir,'document.md'),'Excerpted live revision');
+  const liveVersion=(await assets.request({type:'document',projectId,source}));
+  if(!liveVersion.ok)throw new Error(liveVersion.error);
+  const excerpt=await assets.request({type:'createExcerpt',projectId,source,identity:{revisionId,instanceId},
+    version:liveVersion.value.document!.version,selection:base.documentScope,anchor:{x:200,y:200}});
+  expect(excerpt).toMatchObject({ok:true});
+  const linked=workspace.canvas().nodes.find(node=>node.excerpt)?.excerpt;
+  if(!linked)throw new Error('No persisted excerpt source');
+  const back={...base,revisionId,fileId,assetId:linked.assetId,documentVersion:linked.version,isFixedRevision:true};
+
+  const fixedRev=randomUUID(), adoptedRev=randomUUID();
+  workspace.execute({type:'batch',actions:[
+    {type:'edit',objectId,revisionId:fixedRev,expectedRowVersion:1,content:{version:1,title:'Pinned old document',text:''},
+      assets:[{assetId:historical.id,role:'original'}],files:[{fileId,role:'source'}],inputs:[]},
+    {type:'place',objectId,instanceId:fixedInstance,fixedRevisionId:fixedRev,geometry},
+    {type:'edit',objectId,revisionId:adoptedRev,expectedRowVersion:2,content:{version:1,title:'Adopted document',text:''},
+      assets:[{assetId:linked.assetId,role:'original'}],files:[{fileId,role:'source'}],inputs:[]}
+  ]});
+  const fixed={...base,objectId,revisionId:fixedRev,fileId,assetId:historical.id,documentVersion:historical.sha256,isFixedRevision:true};
+  const adopted={...fixed,revisionId:adoptedRev,instanceId,assetId:linked.assetId,documentVersion:linked.version};
+  await accept(fixed,'Original');
+  await accept({...fixed,instanceId:fixedInstance},'Original');
+  await accept(adopted,'Excerpte');
+  await rm(join(dir,'document.md'));
+  await accept(back,'Excerpte');
+  await reject({...fixed,assetId:unrelated.id,documentVersion:unrelated.sha256});
+  await reject({...fixed,fileId:otherFile});
+  await reject({...fixed,isFixedRevision:false});
+  await reject({...fixed,objectId:unrelatedObject});
+  await reject({...fixed,documentVersion:unrelated.sha256});
+  await reject({...adopted,instanceId:fixedInstance});
+  await reject({...back,revisionId:unrelatedRev});
+  expect(await assets.request({type:'createExcerpt',projectId,source:{kind:'file',id:otherFile},identity:{},
+    version:unrelated.sha256,selection:base.documentScope,anchor:{x:250,y:200}})).toMatchObject({ok:true});
+  await rm(join(dir,'independent.md'));
+  await accept({...base,fileId:otherFile,assetId:unrelated.id,documentVersion:unrelated.sha256,isFixedRevision:true},'Unrelate');
+  expect(fixture.requests).toEqual([]);
+},30000);
 
 it('P13-05 sends scoped document text, continuation, Office order and actual PDF pixels through loopback',async()=>{
   const dir=p().info.path, markdown=join(dir,'long.md');

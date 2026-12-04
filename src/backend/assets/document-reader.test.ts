@@ -36,6 +36,33 @@ async function file(name:string,content:Buffer|string) {
 const describe=(source:Source)=>asset({type:'document',projectId,source}).then(r=>r.document!);
 const read=(source:Source,start=1,count=20,offset?:number,limit?:number)=>asset({type:'read',projectId,source,start,count,offset,limit});
 
+it('P13-04 finds fixed-document excerpts after a title revision and keeps independent documents apart',async()=>{
+  const fileSource=await file('same.md','# Excerpt from the same bytes');
+  const fixed=(await asset({type:'persist',projectId,source:fileSource,reason:'history'})).asset!;
+  const source={kind:'asset',id:fixed.id} as const;
+  const workspace=projects.context(projectId).workspace;
+  const first={objectId:randomUUID(),revisionId:randomUUID()}, second={objectId:randomUUID(),revisionId:randomUUID()};
+  workspace.execute({type:'batch',actions:[first,second].map((identity,i)=>({
+    ...identity,type:'create',kind:'document',content:{version:1,title:`Document ${i+1}`,text:''},
+    assets:[{assetId:fixed.id,role:'original'}],inputs:[]
+  }))});
+  const selection={kind:'text',from:{unit:1,offset:2},to:{unit:1,offset:9}} as const;
+  for (const {revisionId} of [first,second]) await asset({type:'createExcerpt',projectId,source,identity:{revisionId},
+    version:fixed.sha256,selection,anchor:{x:240,y:180}});
+  const newRevision=randomUUID();
+  workspace.execute({type:'batch',actions:[{type:'editText',objectId:first.objectId,revisionId:newRevision,expectedRowVersion:1,title:'Renamed document'}]});
+  for (const [revisionId,expected] of [[newRevision,first.revisionId],[second.revisionId,second.revisionId]]) {
+    const listed=await asset({type:'excerpts',projectId,source,identity:{revisionId},version:fixed.sha256});
+    expect(listed.excerpts?.map(entry=>entry.excerpt.revisionId)).toEqual([expected]);
+  }
+  const standalone=await asset({type:'excerpts',projectId,source,identity:{},version:fixed.sha256});
+  expect(standalone.excerpts).toEqual([]);
+  const otherFile=await file('independent.md','Different material');
+  const other=(await asset({type:'persist',projectId,source:otherFile,reason:'history'})).asset!;
+  const mismatch=await asset({type:'excerpts',projectId,source:{kind:'asset',id:other.id},identity:{revisionId:first.revisionId},version:other.sha256});
+  expect(mismatch.excerpts).toEqual([]);
+},30000);
+
 it('P13-01 parses real Office types, stable paragraph and relationship order, with bounded resumable text',async()=>{
   const word=await file('word.docx',officeZip(wordParts()));
   const slides=await file('slides.pptx',officeZip(slideParts()));

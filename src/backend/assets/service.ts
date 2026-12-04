@@ -585,12 +585,25 @@ export class AssetService {
   }
   private excerpts(p: Project,r: Extract<AssetRequest,{type:'excerpts'}>): AssetValue {
     const rawFile = r.source.kind === 'file' ? r.source.id : r.identity.fileId ?? null;
-    const fileId = p.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(rawFile)?.target_id ?? rawFile;
+    const fileId = rawFile ? p.workspace.fileIdentity(rawFile) : null;
+    const revisionId = r.identity.revisionId ?? null;
+    let documentId: string | null = null;
+    if (!fileId && revisionId && r.source.kind==='asset') {
+      const revision=p.workspace.revision(revisionId);
+      if (p.workspace.revisionMediaSource(revision,true)?.id!==r.source.id && !p.workspace.hasExcerptSource(r.source.id,revisionId))
+        return {excerpts:[]};
+      documentId=revision.objectId;
+    }
     const rows = p.db.prepare(`SELECT o.id,o.head_revision_id AS revisionId FROM objects o
-      JOIN revision_excerpts e ON e.revision_id=o.head_revision_id WHERE o.active=1 AND
-      (coalesce((SELECT target_id FROM file_aliases WHERE file_id=e.file_id),e.file_id)=?
-      OR e.source_revision_id=? OR (? IS NULL AND ? IS NULL AND e.asset_id=?))`)
-      .all(fileId,r.identity.revisionId ?? null,fileId,r.identity.revisionId ?? null,r.source.id);
+      JOIN revision_excerpts e ON e.revision_id=o.head_revision_id
+      LEFT JOIN revisions origin ON origin.id=e.source_revision_id WHERE o.active=1 AND
+      (coalesce((SELECT target_id FROM file_aliases WHERE file_id=e.file_id),e.file_id)=:fileId
+      OR e.source_revision_id=:revisionId
+      OR (e.file_id IS NULL AND origin.object_id=:documentId AND (e.asset_id=:assetId OR EXISTS (
+        SELECT 1 FROM revision_assets a WHERE a.revision_id=origin.id AND a.asset_id=:assetId
+      )))
+      OR (:fileId IS NULL AND :revisionId IS NULL AND e.file_id IS NULL AND e.source_revision_id IS NULL AND e.asset_id=:assetId))`)
+      .all({fileId,revisionId,documentId,assetId:r.source.id});
     const placed = p.db.prepare('SELECT hidden FROM instances WHERE object_id=? AND removed=0');
     const excerpts = rows.map(row => {
       const objectId = String(row.id), rev = p.workspace.revision(String(row.revisionId)), instances = placed.all(objectId);
@@ -609,8 +622,7 @@ export class AssetService {
       const revision = p.workspace.revision(revisionId);
       const instance = r.identity.instanceId ? p.workspace.instance(r.identity.instanceId) : undefined;
       const versionMatch = revision.assets.some(ref => p.db.prepare('SELECT 1 FROM assets WHERE id=? AND sha256=?').get(ref.assetId,r.version));
-      const fromRecordedExcerpt = p.db.prepare('SELECT 1 FROM revision_excerpts WHERE source_revision_id=? AND asset_id=?')
-        .get(revision.id,origin.id);
+      const fromRecordedExcerpt = origin.kind==='asset' && p.workspace.hasExcerptSource(origin.id,revision.id);
       const fileMatch = origin.kind === 'file' && (revision.files.some(ref => ref.fileId===fileId ||
         p.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(ref.fileId)?.target_id===fileId)
         || p.workspace.revisionMediaSource(revision,false)?.id === fileId);
