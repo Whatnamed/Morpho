@@ -125,6 +125,8 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
   let backendPid: number | undefined;
   try {
     const page = app ? await app.firstWindow() : browser!.contexts()[0].pages()[0];
+    // A CDP-attached context does not inherit the runner's action timeout.
+    if (dev) page.context().setDefaultTimeout(30_000);
     await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
     const info = await page.evaluate(() => window.morpho.getRuntime());
     console.log(JSON.stringify(info, null, 2));

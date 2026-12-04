@@ -116,6 +116,7 @@ export function AskAiPanel({
   const [shortcut, setShortcut] = useState<SendShortcut>('enter');
   const [feedback, setFeedback] = useState('');
   const [reviewParams, setReviewParams] = useState<Record<string, ImageParameters>>({});
+  const [processOpen, setProcessOpen] = useState<Record<string, boolean>>({});
   const [savedWork,setSavedWork] = useState<{ id: string; location: WorkLocation }>();
   const findInput = useRef<HTMLInputElement>(null), focusBeforeFind = useRef<HTMLElement|null>(null);
   const composing = useRef(false), imeTimer = useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
@@ -186,7 +187,13 @@ export function AskAiPanel({
   const navigate = async (request: Parameters<typeof action>[0]) => {
     try { await history.flush(); await rememberWork(); }
     catch (e) { setFeedback(String(e)); }
-    if (await action(request)) { setMenu(null); setManager(null); setFinding(false); setLimit(24); setPicked([]); }
+    if (await action(request)) {
+      setMenu(current => current === 'layout' ? current : null);
+      setManager(null);
+      setFinding(false);
+      setLimit(24);
+      setPicked([]);
+    }
   };
   const submit = async () => {
     if (!session || busy || preparing || (!draft.text.trim() && !draft.refs.length)) return;
@@ -424,10 +431,13 @@ export function AskAiPanel({
           const entries = byRun.get(item.id) ?? [];
           const cards = imageCards.filter(c => c.runId === item.id && c.sessionId === session?.id);
           const process = entries.filter(e => e.role === 'toolResult' || e.reasoning || e.calls?.length);
+          const processExpanded = processOpen[item.id] ?? (item.status === 'running' || process.some(e => e.isError));
           return <section key={item.id} data-chat-run={item.id}>
             {entries.filter(e => e.role !== 'toolResult' && (e.role !== 'assistant' || e.text)).map(e => renderEntry(e))}
-            {!!process.length && <details key={item.status} className="m-chat-process"
-              open={item.status === 'running' || process.some(e => e.isError) || undefined}>
+            {!!process.length && <details className="m-chat-process" open={processExpanded} onToggle={event => {
+              const open = event.currentTarget.open;
+              if (open !== processExpanded) setProcessOpen(previous => ({ ...previous, [item.id]: open }));
+            }}>
               <summary>执行过程 · {process.filter(e => e.role === 'toolResult').length} 项工具结果</summary>
               {process.map(e => renderEntry(e, true))}
             </details>}

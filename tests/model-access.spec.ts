@@ -1,5 +1,6 @@
 import { createProject } from './project-ui';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { ModelConfigService } from '../src/backend/config/model-config';
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
@@ -178,6 +179,19 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     await page.keyboard.press('Alt+ArrowLeft');
     await expect(page.getByTestId('document-reader')).toHaveCount(0);
     await expect(input()).toHaveValue('');
+    const viewport = page.locator('.react-flow__viewport');
+    const transform = () => viewport.evaluate(node => (node as HTMLElement).style.transform);
+    const originalWork = await transform();
+    const canvas = (await page.locator('.m-canvas-host').boundingBox())!;
+    await page.mouse.move(canvas.x+180,canvas.y+200);
+    await page.mouse.wheel(0,-100);
+    await expect.poll(transform).not.toBe(originalWork);
+    await button('回到工作位置').click();
+    await expect(panel()).toBeHidden();
+    await expect.poll(transform).toBe(originalWork);
+    await page.keyboard.press('Alt+ArrowLeft');
+    await expect(panel()).toBeVisible();
+    await expect.poll(transform).not.toBe(originalWork);
     const assistant = history().locator('article[data-entry-role=assistant]').filter({hasText:'fixture completed'}).first();
     await assistant.getByRole('button',{name:'复制',exact:true}).click();
     await expect.poll(() => app!.evaluate(({ clipboard }) => clipboard.readText())).toBe('fixture completed');
@@ -220,16 +234,22 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     await button('当前画布选区').click();
     await expect(panel().getByTestId('ai-ref-item')).toContainText('手动新版');
     await button('移除 手动新版').click();
-    await page.getByTitle('拖到 AI 输入区').dragTo(input());
+    const transfer = await page.evaluateHandle(() => new DataTransfer());
+    await page.getByTitle('拖到 AI 输入区').dispatchEvent('dragstart',{dataTransfer:transfer});
+    await input().dispatchEvent('drop',{dataTransfer:transfer});
+    await transfer.dispose();
     await expect(panel().getByTestId('ai-ref-item')).toContainText('手动新版');
     await button('移除 手动新版').click();
 
+    const scrollBottom = () => history().evaluate(node => node.scrollHeight-node.clientHeight-node.scrollTop);
+    const backToBottom = panel().getByRole('button',{name:/回到底部/});
+    if (await backToBottom.isVisible()) await backToBottom.click();
+    await expect.poll(scrollBottom).toBeLessThan(30);
     fixture.setMode('gate');
     const long = ('历史段落 PM15 '.repeat(16)+'\n').repeat(36);
     await input().fill(long);
     await input().press('Control+Enter');
     await expect(panel().getByTestId('chat-live')).toContainText('fixture ');
-    const scrollBottom = () => history().evaluate(node => node.scrollHeight-node.clientHeight-node.scrollTop);
     await expect.poll(scrollBottom).toBeLessThan(30);
     await history().evaluate(node => { node.scrollTop=85; });
     await expect(panel().getByRole('button',{name:/回到底部/})).toBeVisible();
@@ -272,7 +292,12 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     await expect(panel().getByLabel('发送快捷键')).toHaveValue('ctrl-enter');
     await expect(page.getByTestId('canvas-node')).toHaveCount(2);
   } finally {
-    await app?.close().catch(()=>undefined);
+    if (app && app.process().exitCode === null && app.process().signalCode === null) {
+      const child = app.process();
+      const exit = once(child,'exit');
+      await app.evaluate(({app:host}) => { setImmediate(() => host.exit(0)); }).catch(() => child.kill());
+      await exit;
+    }
     await fixture.close();
     await rm(profile,{recursive:true,force:true});
   }
