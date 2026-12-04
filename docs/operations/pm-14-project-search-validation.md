@@ -1,8 +1,8 @@
 # PM-14 项目检索与统一定位验证
 
-**状态：来源关联定点修复已验证，待网页端最终复审，尚未 accepted。**
+**状态：已通过网页端最终复审（accepted）。**
 
-任务分支 `codex/pm-14-project-search`；基线 `0a9915b37344b59acf2d85aa6f7b9fbd9f48e061`（PM-13 accepted）。真实 Provider 付费请求 0 次。
+任务分支 `codex/pm-14-project-search`；基线 `0a9915b37344b59acf2d85aa6f7b9fbd9f48e061`（PM-13 accepted）。网页端复审接受候选 [`d53ab88`](https://github.com/Whatnamed/Morpho/commit/d53ab88455b282298f39574793227eb9c3f37ab2)，其与受测实现 `c56a9fa` 之间只有验收记录变更。正式收尾仅修改文档，复用最终实现的完整 Windows Quality。真实 Provider 付费请求 0 次。
 
 主体受测提交 [`8b3d305`](https://github.com/Whatnamed/Morpho/commit/8b3d305c54e62f10cf61f978e6f6e11f0efc3249) 的 [Windows Quality 47357041745](https://github.com/Whatnamed/Morpho/actions/runs/47357041745) 完整通过。Vitest 17 文件 / 167 用例，Electron dev 1 项、built 23 项、packaged 23 项。
 
