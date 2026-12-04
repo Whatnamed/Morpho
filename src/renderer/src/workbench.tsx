@@ -653,7 +653,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     }
     const identity = (ref: ExplicitAiRef) => 'documentScope' in ref
       ? JSON.stringify([ref.assetId ?? ref.fileId, ref.revisionId, ref.documentVersion, ref.documentScope])
-      : `${ref.revisionId ?? ref.key}:${ref.fileId ?? ref.assetId ?? ''}`;
+      : `${ref.revisionId ?? ref.key}:${refSource(ref)?.id ?? ''}`;
     let reason = '会话已切换或正在保存，内容尚未带入。';
     const added = chat.change(draft => {
       const keys = new Set(draft.refs.map(identity));
@@ -683,31 +683,41 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const kind = materialKind(file);
     return kind ? [{ key: 'file:' + file.id, fileId: file.id, kind, title: file.name, isFixedRevision: false }] : [];
   };
-  const contentRefs = (projection?.contents ?? []).flatMap(content => {
-    if (content.kind === 'deliverable') return [];
-    return [{ key: `${content.objectId}:${content.headRevisionId}:object`, objectId: content.objectId,
-      revisionId: content.headRevisionId, kind: content.kind, title: content.title || '未命名', isFixedRevision: false,
-      assetId: content.primaryAsset?.id, fileId: content.primaryFile?.id } satisfies ExplicitAiRef];
-  });
+  const contentRefs = (projection?.contents ?? []).filter(content => content.kind !== 'deliverable').map(toExplicitAiRef);
+  const refProjection = (ref: ExplicitAiRef) => ref.instanceId
+    ? projection?.nodes.find(node => node.instanceId === ref.instanceId && node.revisionId === ref.revisionId)
+    : ref.objectId ? projection?.contents.find(content => content.objectId === ref.objectId && content.headRevisionId === ref.revisionId) : undefined;
+  const refSource = (ref: ExplicitAiRef): Exclude<Source, { kind: 'frozen' }> | null => {
+    // Older object drafts could store both the primary asset and the bound file.
+    if (ref.assetId && ref.fileId && !('documentScope' in ref)) {
+      const item = refProjection(ref);
+      if (item) return projectedMaterial(item);
+    }
+    return ref.assetId ? { kind: 'asset', id: ref.assetId } : ref.fileId ? { kind: 'file', id: ref.fileId } : null;
+  };
+  const missingFiles = new Set(files.filter(file => file.status === 'missing').map(file => file.id));
+  const readableSource = (source: ReturnType<typeof refSource>): source is NonNullable<ReturnType<typeof refSource>> =>
+    !!source && (source.kind === 'asset' || !missingFiles.has(source.id));
   const chatAttachments = [
-    ...files.flatMap(file => refForFile(file).map(ref => ({ ref, available: file.status !== 'missing' }))),
-    ...contentRefs.map(ref => ({ ref, available: !ref.fileId || !files.some(f => f.id === ref.fileId && f.status === 'missing') }))
-  ];
-  const refSource = (ref: ExplicitAiRef) => !ref.isFixedRevision && ref.fileId ? { kind: 'file' as const, id: ref.fileId }
-    : ref.assetId ? { kind: 'asset' as const, id: ref.assetId } : null;
+    ...files.flatMap(refForFile), ...contentRefs
+  ].map(ref => ({ ref, available: ref.kind !== 'image' && ref.kind !== 'document' || readableSource(refSource(ref)) }));
 
   async function attachToChat(refs: ExplicitAiRef[], sessionId = chat.currentSession()) {
     if (!refs.length) { onMessage('没有可带入的内容。'); return false; }
     try {
       const prepared = await Promise.all(refs.map(async ref => {
-        if (ref.kind !== 'document' || 'documentScope' in ref) return ref;
+        if (ref.kind !== 'image' && ref.kind !== 'document') return ref;
         const source = refSource(ref);
-        if (!source) throw new Error(`「${ref.title}」缺少可读取的资料。`);
+        if (!readableSource(source)) throw new Error(`「${ref.title}」缺少可读取的资料。`);
+        if (ref.kind !== 'document' || 'documentScope' in ref) return ref;
+        const item = refProjection(ref);
+        const identity = item && projectedDocument(item)?.identity;
         const result = await window.morpho.asset({ type: 'document', projectId: project.id, source });
         if (!result.ok || !result.value.document) throw new Error(result.ok ? `「${ref.title}」没有可读取的文档版本。` : result.error);
         const { mime, version } = result.value.document;
         return { ...ref, key: ref.key + ':' + version, kind: 'document' as const, isFixedRevision: source.kind === 'asset',
-          assetId: source.kind === 'asset' ? source.id : undefined, documentVersion: version, documentMime: mime,
+          assetId: source.kind === 'asset' ? source.id : undefined, fileId: source.kind === 'file' ? source.id : identity?.fileId,
+          documentVersion: version, documentMime: mime,
           documentScope: { kind: 'whole' as const } };
       }));
       if (!activeRef.current) { onMessage('项目已切换，内容尚未带入。'); return false; }
@@ -749,7 +759,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     event.preventDefault(); event.stopPropagation();
     const ids = new Set((placed || objects || fileIds).split(','));
     const refs = placed ? (projection?.nodes ?? []).filter(node => ids.has(node.instanceId) && !node.hidden).map(toExplicitAiRef)
-      : objects ? contentRefs.filter(ref => ids.has(ref.objectId))
+      : objects ? contentRefs.filter(ref => ref.objectId && ids.has(ref.objectId))
       : files.filter(file => ids.has(file.id) && file.status !== 'missing').flatMap(refForFile);
     void attachToChat(refs);
   }
@@ -833,7 +843,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const source = refSource(ref);
     if (ref.kind === 'document' && source) {
       const scope = 'documentScope' in ref ? ref.documentScope : undefined;
-      readChatDocument({ source, name: ref.title, identity: { fileId: ref.fileId, revisionId: ref.revisionId, instanceId: ref.instanceId },
+      const item = refProjection(ref);
+      const identity = item && projectedDocument(item)?.identity;
+      readChatDocument({ source, name: ref.title, identity: { fileId: ref.fileId ?? identity?.fileId, revisionId: ref.revisionId, instanceId: ref.instanceId },
         version: 'documentVersion' in ref ? ref.documentVersion : undefined,
         locator: scope?.kind === 'range' ? { unit: scope.start } : scope?.kind === 'text' || scope?.kind === 'region' ? scope : undefined });
     } else if (ref.kind === 'image' && source) {
@@ -1189,6 +1201,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           getWorkLocation={() => viewportBridgeRef.current?.workLocation()}
           onWorkLocation={work => { viewportBridgeRef.current?.goToWork(work); revealCanvas(); }}
           attachments={chatAttachments}
+          attachmentSource={refSource} mediaNonce={mediaNonce}
           onAttach={refs => void attachToChat(refs ?? viewportBridgeRef.current?.selection().map(toExplicitAiRef) ?? [])}
           onImport={() => void importChatFiles()}
           onDrop={dropInChat}

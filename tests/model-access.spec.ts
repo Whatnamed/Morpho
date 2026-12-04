@@ -1,5 +1,5 @@
 import { createProject } from './project-ui';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { ModelConfigService } from '../src/backend/config/model-config';
@@ -8,6 +8,7 @@ import { test, expect, _electron as electron, type ElectronApplication, type Pag
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import sharp from 'sharp';
 import { canary, httpProxy, modelId, responseFixture } from './model-fixtures';
 
 async function openSettings(page: Page) {
@@ -317,6 +318,165 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     }
     await fixture.close();
     await rm(profile,{recursive:true,force:true});
+  }
+});
+
+test('PM-15 attachments use adopted document and image bytes after the files change or go missing', async ({}, info) => {
+  test.skip(info.project.name === 'dev', 'Built and packaged attachment acceptance.');
+  const profile = await mkdtemp(join(tmpdir(), 'morpho-pm15-attachments-'));
+  const data = join(profile, 'catalog');
+  const fixture = await responseFixture();
+  const packaged = info.project.name === 'packaged';
+  let app: ElectronApplication | undefined;
+  try {
+    const config = new ModelConfigService(data);
+    const provider = config.change({ type:'provider', provider:{ name:'Offline', protocol:'openai-responses', baseUrl:fixture.baseUrl } }).providers[0];
+    const model = { id:randomUUID(), providerId:provider.id, kind:'reasoning' as const, modelId,
+      contextWindow:32000, maxOutputTokens:1024, supportsVision:true, supportsReasoning:false,
+      thinkingLevels:[], supportsToolResultImages:false, promptCacheMode:'implicit' as const };
+    config.change({ type:'model', model });
+    config.change({ type:'defaults', defaults:{ ...config.read().defaults, chat:model.id } });
+    config.change({ type:'network', network:{ mode:'direct' } });
+    app = await electron.launch({ ...(packaged ? { executablePath:resolve('dist/win-unpacked/Morpho.exe') } : {}),
+      args:[...(packaged ? [] : ['.']), '--user-data-dir='+profile],
+      env:{ ...process.env, MORPHO_DATA_DIRECTORY:data, ELECTRON_RENDERER_URL:'' } });
+    const page = await app.firstWindow();
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+    await app.evaluate(({dialog}, directory) => {
+      dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[directory] });
+    }, profile);
+    await createProject(page, 'Attachment Versions', true);
+    await openSettings(page);
+    await enterKey(app, page, true);
+    await page.getByRole('button',{ name:'关闭设置', exact:true }).click();
+
+    const bench = page.getByTestId('project-workbench');
+    const projectId = (await bench.getAttribute('data-project-id'))!;
+    const root = join(profile,'Attachment Versions');
+    const documentPath = join(root,'brief.md'), imagePath = join(root,'reference.png');
+    const writeVersion = async (text: string, width: number) => {
+      await writeFile(documentPath, text);
+      await sharp({ create:{ width, height:18, channels:3, background:'#344d7b' } }).png().toFile(imagePath);
+    };
+    await writeVersion('Source V1', 19);
+    const seed = [
+      { name:'brief.md', title:'Adopted brief', kind:'document', objectId:randomUUID() },
+      { name:'reference.png', title:'Adopted image', kind:'image', objectId:randomUUID() }
+    ] as const;
+    const bound = await page.evaluate(async ({ projectId, seed }) => {
+      const scan = await window.morpho.asset({ type:'scan', projectId });
+      if (!scan.ok) throw new Error(scan.error);
+      const bound = seed.map(item => ({ ...item, fileId:scan.value.files!.find(file => file.name === item.name)!.id }));
+      const change = await window.morpho.project({ type:'command', projectId, command:{ type:'batch', actions:bound.map(item => ({
+        type:'create', kind:item.kind, objectId:item.objectId, revisionId:crypto.randomUUID(),
+        content:{ version:1, title:item.title, text:'' }, inputs:[], assets:[], files:[{ fileId:item.fileId, role:'source' }]
+      })) } });
+      if (!change.ok) throw new Error(change.error.message);
+      return bound;
+    }, { projectId, seed });
+    const adoptedText = 'Adopted V2 document bytes';
+    const adoptedDocumentVersion = createHash('sha256').update(adoptedText).digest('hex');
+    await writeVersion(adoptedText, 31);
+    const adopted = await page.evaluate(async ({ projectId, bound }) => {
+      for (const { objectId, fileId } of bound) {
+        const version = await window.morpho.asset({ type:'fileVersion', projectId, fileId });
+        if (!version.ok) throw new Error(version.error);
+        const binding = version.value.fileVersion!.bindings.find(item => item.objectId === objectId)!;
+        const result = await window.morpho.asset({ type:'adopt', projectId, fileId, objectId, expectedRowVersion:binding.rowVersion,
+          sha256:version.value.fileVersion!.current!.sha256 });
+        if (!result.ok) throw new Error(result.error);
+      }
+      const result = await window.morpho.project({ type:'canvas', projectId });
+      if (!result.ok) throw new Error(result.error.message);
+      return bound.map(item => {
+        const content = result.value.canvas!.contents.find(content => content.objectId === item.objectId)!;
+        return { ...item, revisionId:content.headRevisionId, assetId:content.primaryAsset!.id };
+      });
+    }, { projectId, bound });
+    const [doc, image] = adopted;
+    await writeVersion('Different V3 bytes on disk', 57);
+
+    const panel = bench.getByTestId('ask-ai-panel');
+    const input = panel.getByLabel('问 AI 输入');
+    const button = (name: string) => panel.getByRole('button',{ name, exact:true });
+    const refs = panel.getByTestId('ai-ref-item');
+    const checkAttachments = async () => {
+      await expect(refs).toHaveCount(2);
+      const thumbnail = refs.filter({ hasText:image.title }).locator('img');
+      await expect(thumbnail).toHaveAttribute('src', `morpho-asset://thumb/${projectId}/${image.assetId}`);
+      await expect.poll(() => thumbnail.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(31);
+      await button(doc.title).click();
+      const reader = bench.getByTestId('document-reader');
+      await expect(reader).toContainText(adoptedText);
+      await expect(reader).toContainText('固定版本');
+      await reader.getByRole('button',{ name:'关闭查看', exact:true }).click();
+      await button(image.title).click();
+      const preview = bench.getByAltText('资料原图');
+      await expect.poll(() => preview.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(31);
+      await bench.getByTestId('basic-reader').getByRole('button',{ name:'关闭查看' }).click();
+      await page.keyboard.press('Control+l');
+      await expect(input).toBeFocused();
+    };
+    const openPicker = async () => {
+      await button('添加内容').click();
+      await panel.getByText('项目资源',{ exact:true }).click();
+    };
+    await page.keyboard.press('Control+l');
+    await expect(input).toBeFocused();
+    await openPicker();
+    await panel.getByLabel(doc.title,{ exact:true }).check();
+    await panel.getByLabel(image.title,{ exact:true }).check();
+    await button('添加所选资源').click();
+    await checkAttachments();
+    await button('移除 '+doc.title).click();
+    await button('移除 '+image.title).click();
+
+    await rm(documentPath);
+    await rm(imagePath);
+    await openPicker();
+    await expect(panel.getByLabel(doc.name+' · 文件缺失',{ exact:true })).toBeDisabled();
+    await expect(panel.getByLabel(image.name+' · 文件缺失',{ exact:true })).toBeDisabled();
+    await expect(panel.getByLabel(doc.title,{ exact:true })).toBeEnabled();
+    await expect(panel.getByLabel(image.title,{ exact:true })).toBeEnabled();
+    await button('添加内容').click();
+    const dataTransfer = await page.evaluateHandle(ids => {
+      const data = new DataTransfer();
+      data.setData('application/x-morpho-object', ids.join(','));
+      return data;
+    }, [doc.objectId,image.objectId]);
+    await input.dispatchEvent('drop',{ dataTransfer });
+    await dataTransfer.dispose();
+    await checkAttachments();
+
+    const sessionId = await panel.getByLabel('当前会话').inputValue();
+    const session = () => page.evaluate(async ({ projectId, sessionId }) => {
+      const result = await window.morpho.session({ type:'get', projectId, sessionId });
+      if (result.kind !== 'session') throw new Error(JSON.stringify(result));
+      return result.view;
+    }, { projectId, sessionId });
+    await expect.poll(async () => (await session()).session.draft.refs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ assetId:doc.assetId, fileId:doc.fileId, revisionId:doc.revisionId,
+        documentVersion:adoptedDocumentVersion, documentScope:{ kind:'whole' }, isFixedRevision:true }),
+      expect.objectContaining({ assetId:image.assetId, revisionId:image.revisionId })
+    ]));
+    fixture.tool('read_material',{ fileId:doc.fileId, start:1, count:1 });
+    await input.fill('Read the adopted brief and reference image');
+    await button('发送').click();
+    await expect.poll(async () => (await session()).runs.at(-1)?.status).toBe('completed');
+    expect((await session()).entries.find(entry => entry.role === 'user')?.sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ assetId:doc.assetId, fileId:doc.fileId, revisionId:doc.revisionId,
+        version:adoptedDocumentVersion, scope:{ kind:'whole' } }),
+      expect.objectContaining({ assetId:image.assetId, revisionId:image.revisionId, image:true })
+    ]));
+    expect(fixture.requests).toHaveLength(2);
+    expect(JSON.stringify(fixture.requests[1].body?.input)).toContain(adoptedText);
+    const pixel = fixture.requests[0].body?.input.find(item => item.role === 'user')?.content?.find(part => part.type === 'input_image');
+    const delivered = await sharp(Buffer.from(pixel!.image_url!.split(',')[1],'base64')).metadata();
+    expect(delivered.width).toBe(31);
+  } finally {
+    await app?.close();
+    await fixture.close();
+    await rm(profile,{ recursive:true, force:true, maxRetries:5 });
   }
 });
 

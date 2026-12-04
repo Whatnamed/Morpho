@@ -214,9 +214,7 @@ export function ResourcesPanel(props:Props) {
               {item.placedCount>0&&<button onClick={()=>props.onLocateObject(item.objectId)}>定位摆放</button>}
               <button disabled={disabled} onClick={()=>void onPlaceContents([item])}>{item.placedCount?'放置独立副本':'重新放上画布'}</button>
               <button disabled={disabled} onClick={()=>void onCopyContent(item)}>独立复制</button>
-              {item.kind!=='deliverable'&&<button onClick={()=>onAskAi([{key:item.objectId+':'+item.headRevisionId+':object',
-                objectId:item.objectId,kind:item.kind,title:item.title||'未命名',revisionId:item.headRevisionId,isFixedRevision:false,
-                ...(media?.kind==='asset'?{assetId:media.id}:media?.kind==='file'?{fileId:media.id}:{})}])}>问 AI</button>}
+              {item.kind!=='deliverable'&&<button onClick={()=>onAskAi([toExplicitAiRef(item)])}>问 AI</button>}
               {(item.kind==='deliverable'||media)&&<button onClick={()=>preview(item,media)}>{item.kind==='document'?'阅读':'预览'}</button>}
               {item.excerpt&&<button onClick={()=>onReadDocument(originalDocument(item.excerpt!))}>查看原文</button>}
               {item.kind==='link'&&item.url&&<button onClick={()=>void window.morpho.openExternal(item.url!).catch(err=>setFeedback(String(err)))}>打开链接</button>}

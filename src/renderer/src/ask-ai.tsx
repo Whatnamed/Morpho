@@ -1,4 +1,5 @@
 import { scopeLabel, scopeUsesVision } from '../../shared/documents';
+import type { Source } from '../../shared/assets';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type Ref } from 'react';
 import { autoCompactRatio, inputBudget, type ModelSettings } from '../../shared/model-config';
 import type { MemoryState } from '../../shared/memory';
@@ -53,7 +54,7 @@ export function AskAiPanel({
   onSettings,
   onLocate,
   getWorkPoint, activeProject, layout, onLayout, onBeforeLeave, getWorkLocation, onWorkLocation,
-  attachments, onAttach, onImport, onDrop, onPreviewRef, onSource, onPlaceReply, onSaveConflict, onLocateObject
+  attachments, attachmentSource, mediaNonce, onAttach, onImport, onDrop, onPreviewRef, onSource, onPlaceReply, onSaveConflict, onLocateObject
 }: {
   imageCards:ImageCard[];
   activeProject: boolean;
@@ -63,6 +64,8 @@ export function AskAiPanel({
   getWorkLocation: () => WorkLocation | undefined;
   onWorkLocation: (location: WorkLocation) => void;
   attachments: { ref: ExplicitAiRef; available: boolean }[];
+  attachmentSource: (ref: ExplicitAiRef) => Exclude<Source, { kind: 'frozen' }> | null;
+  mediaNonce: number;
   onAttach: (refs?: ExplicitAiRef[]) => void;
   onImport: () => void;
   onDrop: (event: DragEvent) => void;
@@ -292,6 +295,13 @@ export function AskAiPanel({
     }
     return map;
   }, [view?.entries]);
+  function renderAttachmentThumbnail(ref: ExplicitAiRef) {
+    if (!imageRef(ref)) return null;
+    const scope = 'documentScope' in ref ? ref.documentScope : undefined;
+    const page = scope?.kind === 'range' ? scope.start : scope?.kind === 'region' ? scope.region.page : 1;
+    const thumb = materialUrl(projectId, attachmentSource(ref), 'thumb', page, mediaNonce);
+    return thumb && <img alt="" src={thumb} />;
+  }
   function renderEntry(e: ChatEntry, process = false) {
     const body = process && e.role === 'assistant' ? [e.reasoning, ...(e.calls ?? [])].filter(Boolean).join('\n') : e.text;
     const actions = !process && (e.role === 'user' || e.role === 'assistant') && Boolean(e.text.trim());
@@ -477,9 +487,7 @@ export function AskAiPanel({
               >
                 <div>
                   <button className="m-chat-attachment" onClick={() => onPreviewRef(ref)}>
-                    {imageRef(ref) && ((!ref.isFixedRevision && ref.fileId) || ref.assetId) &&
-                      <img alt="" src={materialUrl(projectId, !ref.isFixedRevision && ref.fileId
-                        ? { kind: 'file', id: ref.fileId } : { kind: 'asset', id: ref.assetId! }, 'thumb') ?? undefined} />}
+                    {renderAttachmentThumbnail(ref)}
                     <strong>{ref.title}</strong>
                   </button>
                   <small>

@@ -1,4 +1,4 @@
-import type { CanvasNodeProjection, Geometry } from '../../../shared/projects';
+import type { CanvasNodeProjection, Geometry, WorkspaceContentSummary } from '../../../shared/projects';
 import { materialSource, type Source } from '../../../shared/assets';
 
 export const DEFAULT_TOPIC_SIZE = { width: 260, height: 150 } as const;
@@ -135,16 +135,19 @@ export function resolveNodeMediaUrl(projectId:string,node:CanvasNodeProjection,v
   return materialUrl(projectId,projectedMaterial(node),variant,page,mediaNonce);
 }
 
-export function toExplicitAiRef(node: CanvasNodeProjection): ExplicitAiRef {
-  const source=projectedMaterial(node);
+export function toExplicitAiRef(item: CanvasNodeProjection | WorkspaceContentSummary): ExplicitAiRef {
+  const source=projectedMaterial(item);
+  const placed='instanceId' in item;
+  const revisionId=placed ? item.revisionId : item.headRevisionId;
+  const content=placed ? item.content : item;
   return {
-    key: `${node.objectId}:${node.revisionId}:${node.instanceId}`,
-    objectId: node.objectId,
-    instanceId: node.instanceId,
-    kind: node.kind,
-    title: node.content.title || (node.kind === 'link' ? node.content.url ?? '链接' : '未命名'),
-    revisionId: node.revisionId,
-    isFixedRevision: node.fixedRevisionId !== null,
+    key: `${item.objectId}:${revisionId}:${placed ? item.instanceId : 'object'}`,
+    objectId: item.objectId,
+    ...(placed ? { instanceId: item.instanceId } : {}),
+    kind: item.kind,
+    title: content.title || (placed && item.kind === 'link' ? content.url ?? '链接' : '未命名'),
+    revisionId,
+    isFixedRevision: placed && item.fixedRevisionId !== null,
     ...(source?.kind==='asset'?{assetId:source.id}:source?.kind==='file'?{fileId:source.id}:{})
   };
 }
