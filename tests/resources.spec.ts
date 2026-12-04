@@ -70,6 +70,9 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await row('renamed.md').getByRole('button',{name:'问 AI'}).click();
     await expect(bench.getByTestId('ai-ref-item')).toContainText('renamed.md');
     await expect(bench.getByTestId('canvas-node')).toHaveCount(0);
+    const chat=bench.getByTestId('ask-ai-panel');
+    await chat.getByRole('button',{name:'收起',exact:true}).click();
+    await expect(chat).toBeHidden();
     await row('renamed.md').getByRole('button',{name:'读取'}).click();
     await expect(bench.getByTestId('document-reader')).toContainText('Loose file');
     await bench.getByTestId('document-reader').getByRole('button',{name:'关闭查看'}).click();
