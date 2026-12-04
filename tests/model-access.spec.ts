@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { ModelConfigService } from '../src/backend/config/model-config';
+import { append } from '../src/backend/agent/store';
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -316,6 +317,96 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     }
     await fixture.close();
     await rm(profile,{recursive:true,force:true});
+  }
+});
+
+test('PM-15 restores an older message anchor after switching sessions and reopening a project', async ({}, info) => {
+  test.skip(info.project.name === 'dev', 'Built and packaged history acceptance.');
+  const profile = await mkdtemp(join(tmpdir(), 'morpho-pm15-history-'));
+  const packaged = info.project.name === 'packaged';
+  const app = await electron.launch({ ...(packaged ? { executablePath:resolve('dist/win-unpacked/Morpho.exe') } : {}),
+    args:[...(packaged ? [] : ['.']), '--user-data-dir='+profile],
+    env:{ ...process.env, MORPHO_DATA_DIRECTORY:join(profile,'catalog'), ELECTRON_RENDERER_URL:'' } });
+  try {
+    const page = await app.firstWindow();
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+    await app.evaluate(({dialog}, directory) => {
+      dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[directory] });
+    }, profile);
+    await createProject(page,'Long History',true);
+    const bench = page.getByTestId('project-workbench');
+    const projectId = (await bench.getAttribute('data-project-id'))!;
+    const panel = bench.getByTestId('ask-ai-panel');
+    const current = panel.getByLabel('当前会话');
+    await page.keyboard.press('Control+l');
+    await expect(current).toBeEnabled();
+    const first = await current.inputValue();
+    await panel.getByRole('button',{ name:'新建会话' }).click();
+    await expect(current).not.toHaveValue(first);
+    const second = await current.inputValue();
+    await current.selectOption(first);
+    const home = page.getByTestId('home-view');
+    const closeProject = async () => {
+      await page.getByRole('button',{ name:'关闭项目', exact:true }).click();
+      await expect(home).toBeVisible();
+    };
+    const reopenProject = async () => {
+      await page.getByTestId('project-catalog').getByRole('button',{ name:'Long History', exact:true }).click();
+      await expect(current).toHaveValue(first);
+    };
+    await closeProject();
+    const db = new DatabaseSync(join(profile,'Long History','.morpho','project.sqlite'));
+    let seq = 0, toolSeq = 0;
+    try {
+      const insert = db.prepare("INSERT INTO runs(id,sessionId,started,ended,status) VALUES(?,?,?,?,'completed')");
+      for (let index = 1; index <= 30; index++) {
+        const runId = randomUUID();
+        insert.run(runId,first,index,index);
+        const next = append(db,first,runId,{ message:{ role:'user', content:`Historical message ${index}`, timestamp:index } });
+        if (index === 4) seq = next;
+        if (index === 3) toolSeq = append(db,first,runId,{ message:{ role:'toolResult', toolCallId:'history-test',
+          toolName:'read_material', content:[{ type:'text', text:'Historical tool result' }], isError:false, timestamp:index } });
+      }
+    } finally { db.close(); }
+
+    await reopenProject();
+    const history = panel.getByLabel('消息历史');
+    const row = history.locator(`[data-entry-seq="${seq}"]`);
+    await expect(history.locator('[data-chat-run]')).toHaveCount(24);
+    await expect(row).toHaveCount(0);
+    await history.getByRole('button',{ name:'加载更早轮次' }).click();
+    await expect(row).toContainText('Historical message 4');
+    const offset = (entry: typeof row) => entry.evaluate(el => Math.round(el.getBoundingClientRect().top - el.closest('.m-chat-history')!.getBoundingClientRect().top));
+    const anchor = async (entry: typeof row, seq: number) => {
+      await entry.evaluate(el => {
+        const scroller = el.closest('.m-chat-history')!;
+        scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 8;
+      });
+      await expect.poll(() => offset(entry)).toBe(-8);
+      await expect.poll(() => page.evaluate(async ({ projectId, sessionId }) => {
+        const result = await window.morpho.session({ type:'get', projectId, sessionId });
+        const scroll = result.kind === 'session' ? result.view.session.position?.scroll : undefined;
+        return scroll && { ...scroll, offset:Math.round(scroll.offset ?? Infinity) };
+      }, { projectId, sessionId:first })).toMatchObject({ bottom:false, seq, offset:-8 });
+    };
+    await anchor(row,seq);
+    await current.selectOption(second);
+    await expect(history.locator('[data-chat-run]')).toHaveCount(0);
+    await current.selectOption(first);
+    await expect(row).toHaveText(/Historical message 4/);
+    await expect.poll(() => offset(row)).toBe(-8);
+    await history.getByRole('button',{ name:'加载更早轮次' }).click();
+    await history.getByText('执行过程 · 1 项工具结果').click();
+    const toolRow = history.locator(`[data-entry-seq="${toolSeq}"]`);
+    await anchor(toolRow,toolSeq);
+    await closeProject();
+    await reopenProject();
+    await expect(toolRow).toBeVisible();
+    await expect(toolRow).toHaveText(/Historical tool result/);
+    await expect.poll(() => offset(toolRow)).toBe(-8);
+  } finally {
+    await app.close();
+    await rm(profile,{ recursive:true, force:true, maxRetries:5 });
   }
 });
 

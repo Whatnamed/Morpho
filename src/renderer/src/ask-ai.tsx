@@ -112,7 +112,6 @@ export function AskAiPanel({
   const [rename, setRename] = useState('');
   const [picked, setPicked] = useState<ExplicitAiRef[]>([]);
   const [finding, setFinding] = useState(false), [query, setQuery] = useState(''), [hit,setHit] = useState(0);
-  const [limit, setLimit] = useState(24);
   const [shortcut, setShortcut] = useState<SendShortcut>('enter');
   const [feedback, setFeedback] = useState('');
   const [reviewParams, setReviewParams] = useState<Record<string, ImageParameters>>({});
@@ -120,8 +119,8 @@ export function AskAiPanel({
   const [savedWork,setSavedWork] = useState<{ id: string; location: WorkLocation }>();
   const findInput = useRef<HTMLInputElement>(null), focusBeforeFind = useRef<HTMLElement|null>(null);
   const composing = useRef(false), imeTimer = useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
-  const historyRevision = useMemo(() => ({ view, imageCards, limit }), [view,imageCards,limit]);
-  const history = useChatHistory({ session, open: open && activeProject && !memoryOpen, revision: historyRevision,
+  const historyRevision = useMemo(() => ({ view, imageCards }), [view,imageCards]);
+  const history = useChatHistory({ view, open: open && activeProject && !memoryOpen, revision: historyRevision,
     savePosition: chat.savePosition, onError: setFeedback });
   onBeforeLeave(history.flush);
   useEffect(() => {
@@ -147,7 +146,7 @@ export function AskAiPanel({
   const neededRuns = new Set(imageCards.filter(card => card.sessionId === session?.id && (
     card.status === 'pending' || card.slots.some(slot => !slot.cancelled && (!slot.attempts.length || !slot.attempts.at(-1)?.saved))
   )).map(card => card.runId));
-  const firstRun = Math.max(0, runs.length - limit);
+  const { firstRun } = history;
   const visibleRuns = runs.filter((run, index) => index >= firstRun || neededRuns.has(run.id) || currentHit?.runId === run.id);
   const hitSeq = currentHit?.seq;
   useLayoutEffect(() => {
@@ -190,7 +189,6 @@ export function AskAiPanel({
       setMenu(current => current === 'layout' ? current : null);
       setManager(null);
       setFinding(false);
-      setLimit(24);
       setPicked([]);
     }
   };
@@ -425,7 +423,7 @@ export function AskAiPanel({
       </div>}
       <div className="m-chat-history" ref={history.history} onScroll={history.onScroll} aria-label="消息历史" hidden={memoryOpen}>
         <div>
-        {firstRun > 0 && <button onClick={() => setLimit(n => n + 24)}>加载更早轮次</button>}
+        {firstRun > 0 && <button onClick={history.loadOlder}>加载更早轮次</button>}
         {visibleRuns.map(item => {
           const entries = byRun.get(item.id) ?? [];
           const cards = imageCards.filter(c => c.runId === item.id && c.sessionId === session?.id);
