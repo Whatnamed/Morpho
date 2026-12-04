@@ -27,7 +27,9 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 
 ## 工具、Tier 1 授权与 PM-08/09 接口
 
-`workspaceTools` 固定顺序注册 11 个工具：`list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（链接附未联网说明）、`read_material`（项目内 PDF 页/扫描页图与 Markdown 段落，支持 `assetId/fileId/objectId`，本轮冻结引用优先，普通可变 PDF 页图记录观察时 SHA-256 防源文件变更后冒充历史，文本读取不强制建永久快照，未接入格式如实拒读）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
+`workspaceTools` 固定顺序注册 11 个工具：`list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（链接附未联网说明）、`read_material`（真实 PDF 页、Markdown/DOCX 段和 PPTX 幻灯片，PDF 可读原页像素）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
+
+阅读器在会话草稿内记录实际版本及期望范围。发送时从文件或已固定资产冻结，普通原件已变则要求重新带入。同源的多个范围按 `refKey` 分别解析。`read_material` 仍支持 `assetId/fileId/objectId`，一次最多读取 8 个单元、合计 4000 字符，返回真实送达及 `next.unit/offset`，全文请求可逐批补读。显式文字选区随冻结引用送达。页图及区域截图走现有像素预算和会话重放，以实际送达宽高标识。纯文本模型不会接收显式图片，历史像素可沿用已验收的文字化继续路径。
 
 - **Tier 2 图像提案**：生产工具 `propose_image` 仅持久化计划。Pi 的工具结果和 Run 挂起均已保存后，Renderer 才可授权；回执、轮询与落盘由独立 [ImageService](image-service.md) 负责。按需评阅使用原会话 Pi 内核，结果观察单列展示，不构成记忆授权来源。
 - **Tier 0 记忆补读**：`memory_read` 默认从头读取，单次最多 1,024 个 UTF-16 代码单元。`startChar` 从 0 起算，`endChar` 为下次起点，切片保持完整字符。指定的 `version` 已过期时，返回当前版本、`revisionId` 与从头重读提示。会话保留实际返回的正文和范围，折叠旧工具正文时保留版本及范围。动态尾部送达记录仅对应当步附带的记忆前缀。

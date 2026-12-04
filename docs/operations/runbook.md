@@ -27,7 +27,7 @@ npm.cmd run dev
 ## 宿主诊断与边界
 
 - `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange/skills/mountSkillDirectory` 及 `image/onImage`。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
-- 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中；请求有 ID、普通请求 5 秒超时，资料请求 300 秒、PDF worker 240 秒，启动握手上限 15 秒，模型诊断推理上限 45 秒、获取模型列表上限 25 秒。后端断开时拒绝在途请求；重连清理旧宿主且不重放请求。
+- 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中。普通请求 5 秒超时，资料请求 300 秒，PDF worker 60 秒，文本/Office worker 15 秒。启动握手上限 15 秒，模型诊断推理上限 45 秒，获取模型列表上限 25 秒。后端断开时拒绝在途请求，重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。关闭项目和窗口时先等待聊天草稿与画布视口保存结果，若存在未保存工作或待抢救后台图像，提示对应项目与处理入口。异常会在 Main 日志中明确报告。
 - 默认单窗口、单后端。重复启动聚焦已有窗口，并交付有效的 `.morpho` 入口。`morpho-asset://thumb|original/<projectId>/<assetId>` 依打开项目、真实资产记录与有效源文件授权。`morpho-asset://cover/<projectId>/<revision>` 支持已关闭项目的指定封面，校验真实列表和库身份。非法路径参数返回 400。[资产服务](../architecture/asset-services.md)
 - `--compatibility-probe` 是显式离线诊断参数：在真实 utilityProcess 中导入 Pi、创建临时 SQLite 文件库、验证后删除；报告位于 `getRuntime().probe`，日常启动没有该字段。例：`npm.cmd run dev -- -- --compatibility-probe`，或 `.\dist\win-unpacked\Morpho.exe --compatibility-probe`。零 Provider 请求。
@@ -36,6 +36,7 @@ npm.cmd run dev
 ## 当前桌面操作入口
 
 - **项目与工作台**支持从主页或标签栏 `+` 新建。用「导入 → 本地文件夹」或拖入目录打开项目或确认原地初始化。主页可搜索、排序、置顶、归档、重定位、改名、更换封面、移出列表和回收项目。单窗口内可切换与拖动标签，右键可关闭其他或右侧标签。资料、画布与问 AI 保留在各自工作台。
+- **阅读与摘录**可从文档节点、资源内容/文件页、保留版本和摘录的「查看原文」打开。阅读器内 `Ctrl+F` 检索，`Alt+←` 返回上次跨区工作位置。PDF 可选原页文字或截图，Markdown、DOCX 和 PPTX 使用可选择的文本视图。外部打开所读版本时使用临时副本。[PM-13 实施验证](pm-13-document-reader-validation.md)
 - **项目和文件设置**可通过主页或 `Ctrl+,` 打开。默认父目录优先使用可写的非系统固定盘，回退至用户目录的 `Morpho Projects`。手动选择存入 `preferences.json`。首次正常启动创建可编辑的便携工作灯示例，设置提供重新创建入口。
 - **Windows 文件关联**可在打包版设置的「项目和文件」中显式注册当前用户候选程序。确认后系统打开默认应用设置。在 Windows 中为 `.morpho` 选择 Morpho，再双击真实项目入口。自动化验证直接用解析后的 Windows argv 运行两个进程。账户的默认应用选择与资源管理器双击见 PM-10 人工验收项。[PM-10 实施验证](pm-10-desktop-projects-validation.md)
 - **保存失败与抢救**：真实保存失败逐项保留未保存命令并持续告警，可明确「重试保存」或「放弃此未保存操作」。抢救导出包含已提交 Workspace JSON、一致 DB、单独标记为 `uncommitted` 的未保存命令及草稿（`draft`/`chatDraft`/`memoryDraft`）与缺失说明；打不开的库可通过「导出所选目录原始数据库」保留原始文件。断连重连不自动重放写入。

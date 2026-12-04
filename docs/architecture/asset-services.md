@@ -43,7 +43,7 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 
 导入不强制创建对象或摆放。PM-04 可用既有 create/edit 命令，在修订 assets 中引用返回的 assetId；固定来源使用 revision_inputs，布局仍使用独立 place 命令。PM-08 的 generated/deliverables 产物 ownership=morpho_output，直接复用其资产，不再复制 snapshot。
 
-## 阅读与稳定输入（PM-06 / PM-07）
+## 阅读与稳定输入（PM-06 / PM-07 / PM-13）
 
 - 普通文件直接按当前磁盘读取，不建立永久快照。有效 ProjectFile.assetId 绑定经真实路径及资产状态核验后可复用；未变化的 Morpho 产物经 file/asset 两种身份 freeze/persist 均直接返回该资产。外部改写后普通文件读取当前字节，固定资产拒绝错误版本。
 - 显式 freeze 从稳定句柄复制到 `.morpho/tmp`；冻结后原文件修改不改变本次内容。调用者在完成/取消后 release；正常关闭项目或退出清理已知冻结。崩溃遗留文件不自动清扫，重连也不复用旧冻结身份。
@@ -51,8 +51,9 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 - 针对固定资产进行复制时，stableCopy 计算的实际 SHA-256 必须匹配预期资产版本，freeze 和 persist 都验证，不另行重复哈希。
 - 固定资产读取使用大小、mtime/ctime 检测；状态异常或旧 Schema 无状态时针对性流式核验 SHA-256，匹配后进程内复用核验状态；不在每次普通读取全量哈希。
 - 图片 metadata 给出有效方向下宽高；实际像素通过受限协议/后端 resolve 读取。read 不把文字描述当图像，不做模型编码。
-- PDF 原页文本与栅格化用 pdfjs-dist 6.5.438；`parts.position` 为真实页码，`noText:true` 明确无文字层。按范围返回原文，总文本预算 64,000 字符，返回 truncated；超出页数报错。PDF 解析、加密错误保留实际原因。扫描页用 @napi-rs/canvas 1.2.1 实际栅格化，1.5 倍页面尺寸，缓存可重建，无 OCR。
-- Markdown 严格 UTF-8 校验，以空行分段，标题保留为原文段落；position 是实际段落编号，没有 PDF 页码。范围/截断规则同上。
+- `document` 返回实际字节 SHA-256、格式、单元总量及可定位的目录项。`read` 按 PDF 页、Markdown/DOCX 段或 PPTX 幻灯片读取，单次 1–20 单元、最多 64,000 字符。`next.unit/offset` 指向下一处未读正文，偏移采用 UTF-16。空白页/幻灯片以 `noText` 标识。普通文件打开阅读时临时冻结，关闭后释放。阅读与搜索共用打开时的版本，原文件变更可显式刷新。
+- PDF 原页与文字坐标用 pdfjs-dist 6.5.438。页面和缩略图按需生成，页图默认 1.5 倍。区域坐标按 PDF 内在旋转后的页面从左上角归一化。@napi-rs/canvas 1.2.1 在原页空间以最高 4 像素/点重新栅格化，长边上限 4096、像素预算约 8 MP，返回有效宽高。
+- Markdown 严格 UTF-8 校验，正文统一换行并以空行分段，标题保留在原文，阅读器按文本显示，不执行内嵌内容。DOCX 按 XML 文档顺序读段落、标题及表格文字，PPTX 以 presentation 关系顺序读幻灯片。OOXML worker 使用 yauzl 3.4.0 与 saxes 6.0.0。校验内容类型、部件关系、路径、重复项与 CRC，限制 ZIP 大小、条目数和实际解压量。DTD 和外部部件不可进入正文读取链。
 - sharp 0.35.6 按需生成最长边 512 的方向校正 PNG 缩略图，支持 JPEG/PNG/WebP/TIFF/GIF/AVIF。关闭文件句柄缓存，使 Windows 外部编辑可用；没有第二套图像 fallback。
 
 ## 协议和执行边界
@@ -62,7 +63,8 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 - 协议只挂载工作台 session，Main 核对当前可信工作台仍有效，再交后端解析。关闭、断连后新请求拒绝。原件由 net.fetch 流式输出，不经 Base64 IPC。响应使用 no-store，可变文件的媒体地址增加数字刷新标记，避免 Chromium 重用已解码的旧图。标记不参与路径或权限判定。
 - 缩略图和页图缓存绑定资产哈希或普通文件路径与真实状态；命中与写入均通过 `cacheDirectory/cachePath` 核对 `.morpho/cache` realpath 与普通文件身份，拒绝经符号链接或目录 junction 指向数据库、sidecar、入口、临时冻结或非缓存目录。临时生成后原子发布，检查生成期间源未变化；并发生成不会暴露半个缓存文件，删除缓存可重建。
 - 每个实际打开的连接维护扫描序号和文件写入代次。旧扫描迟到时读取已提交状态，期间发生文件写入时有界重扫。`fs.watch` 合并递归事件后核对磁盘，打开、回焦和手动刷新为同一入口。
-- 资料请求不进入 ProjectService 的串行链，PDF 专用 worker 不占 SQLite 事务；Main 资料请求上限 300 秒，PDF worker 240 秒。超时不自动重放写入，调用者应查询实际状态。普通小请求维持原有 5 秒超时。
+- 资料请求不进入 ProjectService 的串行链，文档 worker 不占 SQLite 事务。Main 资料请求上限 300 秒，PDF worker 60 秒，文本/Office worker 15 秒。超时不自动重放写入，调用者应查询实际状态。普通小请求维持原有 5 秒超时。
+- Main 复制真实选择文字或 PNG，仅接受受信项目/Source、版本及选区。固定文档在外部应用打开经过哈希验证的临时副本。
 - PM-12 资源面板接入目录、文件操作、采用新版、重新关联、隐藏和项目回收站。已有按范围读取、冻结、固化及 HTML 隔离预览继续可用。文件可以按真实读取类型显式带入 Agent，无需先创建对象。
 
 ## 文件生命周期（PM-12）
