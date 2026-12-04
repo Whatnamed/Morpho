@@ -34,6 +34,7 @@ test('PM-11 canvas organization, system clipboard, focus and isolated registered
     await bench.getByLabel('主题卡标题', { exact: true }).fill('材料');
     await bench.getByRole('button', { name: '保存修改' }).click();
     const nodes = bench.getByTestId('canvas-node');
+    await expect(nodes.first()).toContainText('材料');
     await nodes.first().click();
     await page.keyboard.press('Control+c');
     await page.keyboard.press('Control+v');

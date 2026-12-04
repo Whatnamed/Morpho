@@ -779,7 +779,6 @@ export function CanvasView(props: CanvasViewProps) {
           主题卡 (T)
         </button>
         <button aria-pressed={tool==='section'} onClick={()=>onToolChange('section')}>分区 (S)</button>
-        {history.current.length>0&&<button onClick={back}>返回上一位置</button>}
         <button type="button" disabled={disabled} onClick={e=>setQuick({x:e.clientX,y:e.clientY-200})}>文字生图</button>
         <button type="button" disabled={disabled} onClick={() => void createTopicAt(getViewportCenter())}>新建主题卡</button>
         <span className="m-sep" />
