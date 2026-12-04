@@ -1,8 +1,10 @@
 # PM-14 项目检索与统一定位验证
 
-**状态：实施候选，最终 Windows Quality 及网页端复审待核对。**
+**状态：待网页端复审，尚未 accepted。**
 
 任务分支 `codex/pm-14-project-search`；基线 `0a9915b37344b59acf2d85aa6f7b9fbd9f48e061`（PM-13 accepted）。真实 Provider 付费请求 0 次。
+
+受测提交 [`8b3d305`](https://github.com/Whatnamed/Morpho/commit/8b3d305c54e62f10cf61f978e6f6e11f0efc3249) 的 [Windows Quality 47357041745](https://github.com/Whatnamed/Morpho/actions/runs/47357041745) 完整通过。Vitest 17 文件 / 167 用例，Electron dev 1 项、built 23 项、packaged 23 项。当前文档补录不改变受测实现与测试。
 
 | 验收 | 验证入口 |
 | --- | --- |
@@ -11,7 +13,13 @@
 | P14-03 搜索 UI | `tests/project-search.spec.ts` 从实际 Electron 主窗口验证按钮和 Ctrl+K、焦点、中文输入法组合、键盘选择、默认排序去重、分类、现有命令、无模型与项目隔离。 |
 | P14-04 真实定位 | 同一 Electron 用例核对真实 PDF 第 2 页、Markdown 长段后部、DOCX 表格段、PPTX 实际关系顺序、文字高亮、分区、显式隐藏恢复、资源文件找回及记忆命中；返回能恢复真实阅读位置和窗口状态，不覆盖已有 AI 草稿。版本、变更及固定身份也见 P14-02/05 和 PM-13 回归。 |
 | P14-05 Agent | `pm07.test.ts` 使用 Responses 回环服务发现部分索引文件名、过滤已隐藏/回收对象与其他 Session，按命中的文件 ID、版本、单元及 offset 调用 `read_material`；版本变化拒绝原范围，普通检索未创建资产。 |
-| P14-06 Windows 宿主 | 以最终实现 SHA 的 Windows Quality 结果为准，核对 lint、typecheck、Vitest、Electron dev、build、built、打包与 packaged。 |
+| P14-06 Windows 宿主 | 最终实现 SHA 的 lint、typecheck、Vitest、Electron dev、build、built、打包与 packaged 全部通过，built 与 packaged 均实际执行 PM-14 搜索和定位。Agent Lab 的本地 scripted 场景通过。 |
+
+## 早期验证与修正
+
+- [47353418990](https://github.com/Whatnamed/Morpho/actions/runs/47353418990)：新增工具合同改变固定上下文开销，三个紧预算 fixture 超限。按新工具声明校准 fixture，保留原预算行为断言。
+- [47353902286](https://github.com/Whatnamed/Morpho/actions/runs/47353902286) 第一次仅既有 PM-08 V10 图像编辑单测触及 5 秒超时；本机定点与同 SHA 重跑通过。第二次达到 Electron dev，发现桌面桥精确合同尚缺 `search`，补齐固定白名单断言，未放宽桥接。
+- [47355975462](https://github.com/Whatnamed/Morpho/actions/runs/47355975462) 的 built 门禁发现 PM-11 导航同时出现两个返回入口。合并为项目共享返回按钮；剪贴板回归在复制前显式等待保存提交，不改变复制语义。
 
 ## 索引限额和未纳入范围
 
