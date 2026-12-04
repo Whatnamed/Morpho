@@ -1,6 +1,8 @@
 # PM-15 会话工作体验验证
 
-实施基线 `68b89d131ad086462cd727d134165cc62fc6937a`。任务分支 `codex/pm-15-ai-conversation` 已完成网页端主体复审，待最终复审。真实 Provider 付费调用为 0。回环 Responses、模拟 GrsAI、测试凭证和临时项目用于验证。
+**状态：已通过网页端最终复审（accepted）。**
+
+实施基线 `68b89d131ad086462cd727d134165cc62fc6937a`（PM-14 accepted）。网页端复审接受任务分支 `codex/pm-15-ai-conversation` 候选 [`0a196f7`](https://github.com/Whatnamed/Morpho/commit/0a196f7313633f8a92ee7b880dfeac4bca3e4d60)，其与最终受测实现 [`7a0a49c`](https://github.com/Whatnamed/Morpho/commit/7a0a49c656f60185272ad4ac46c7a4c0f5a4c302) 之间只有文档变更。正式收尾仅修改文档，复用最终实现的完整 Windows Quality。真实 Provider 付费调用为 0。回环 Responses、模拟 GrsAI、测试凭证和临时项目用于验证。
 
 主体实现 `d4056ce0f056fb28d889aaae9c5bc67c1d864ee3` 的 Windows Quality 第 1 次完整通过。`npm ci`、lint、typecheck、Vitest（17 文件、171 项）、Electron dev（1 项）、生产构建、Electron built（25 项）、Windows 打包、Electron packaged（25 项）及证据上传均成功。PM-15 会话主链在 built 和 packaged 各执行一次。[Windows Quality 47440190335](https://github.com/Whatnamed/Morpho/actions/runs/47440190335/attempts/1) · [桌面验证证据](https://github.com/Whatnamed/Morpho/actions/runs/47440190335/artifacts/15898391157)
 
