@@ -1,6 +1,6 @@
 # PM-14 项目检索与统一定位验证
 
-**状态：来源关联定点修复，待网页端最终复审，尚未 accepted。**
+**状态：来源关联定点修复已验证，待网页端最终复审，尚未 accepted。**
 
 任务分支 `codex/pm-14-project-search`；基线 `0a9915b37344b59acf2d85aa6f7b9fbd9f48e061`（PM-13 accepted）。真实 Provider 付费请求 0 次。
 
@@ -13,9 +13,11 @@
 | P14-03 搜索 UI | `tests/project-search.spec.ts` 从实际 Electron 主窗口验证按钮和 Ctrl+K、焦点、中文输入法组合、键盘选择、默认排序去重、分类、现有命令、无模型与项目隔离。 |
 | P14-04 真实定位 | 同一 Electron 用例核对真实 PDF 第 2 页、Markdown 长段后部、DOCX 表格段、PPTX 实际关系顺序、文字高亮、分区、显式隐藏恢复、资源文件找回及记忆命中；返回能恢复真实阅读位置和窗口状态，不覆盖已有 AI 草稿。版本、变更及固定身份也见 P14-02/05 和 PM-13 回归。 |
 | P14-05 Agent | `pm07.test.ts` 使用 Responses 回环服务发现部分索引文件名、过滤已隐藏/回收对象与其他 Session，按命中的文件 ID、版本、单元及 offset 调用 `read_material`；版本变化拒绝原范围，普通检索未创建资产。 |
-| P14-06 Windows 宿主 | 最终实现 SHA 的 lint、typecheck、Vitest、Electron dev、build、built、打包与 packaged 全部通过，built 与 packaged 均实际执行 PM-14 搜索和定位。Agent Lab 的本地 scripted 场景通过。 |
+| P14-06 Windows 宿主 | 主体及定点修复均通过各自实现 SHA 的完整 Windows Quality。built 与 packaged 均实际执行 PM-14 搜索与定位；修复后的回归也在两种运行方式通过。主体的 Agent Lab 本地 scripted 场景通过。 |
 
 ## 最终复审定点修复
+
+最终实现 [`c56a9fa`](https://github.com/Whatnamed/Morpho/commit/c56a9fa564c945d049ed4dd1b295643c24b20896) 的 [Windows Quality 47364555556](https://github.com/Whatnamed/Morpho/actions/runs/47364555556) 第二次完整通过：lint、typecheck、Vitest 17 文件 / 168 用例、Electron dev 1 项、build、built 24 项、打包、packaged 24 项及产物上传。第一次仅既有 PM-08 V10 图像编辑测试触及 5 秒超时，其余 167 项单测通过；本机单独通过，同一 SHA 第二次重新运行通过，未改动该测试。此处为验证记录补录，不改变受测实现或测试。
 
 - `search/service.test.ts` 用同一对象、同一修订的隐藏普通摆放与可见固定摆放复现错绑；改写原文件后，正文命中分别带回实际摆放、可见状态、来源和版本，并按版本实际回读两份不同的字节。默认 Agent 发现仅排除隐藏摆放的内容命中，仍可通过项目资源找到独立原文件。同类重复摆放不增加正文提取与结果。
 - `tests/project-search.spec.ts` 从真实 Electron 搜索命中进入阅读器并摘录，验证采用版和固定历史保留真实的原文件与修订身份，独立固定文档不填造 `fileId`，普通文件仍保留文件身份。索引架构、解析器、搜索 UI 和统一返回机制不变。
