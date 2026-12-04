@@ -208,10 +208,17 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     baseline.close();
     const starting = fixture.requests.length;
     fixture.tool('read_object',{objectId,instanceId});
+    fixture.tool('read_material',{fileId:file.id,start:2,count:1});
     fixture.gateTool('edit_topic',{objectId,revisionId,expectedRowVersion:1,title:'拟议内容',text:'真实拟议修改'});
+    const shortcut = panel().getByLabel('发送快捷键');
+    await shortcut.selectOption('enter');
+    await expect(shortcut).toHaveValue('enter');
     await input().fill('并发修改这张主题卡');
-    await input().press('Control+Enter');
-    await expect.poll(() => fixture.requests.length).toBe(starting+2);
+    await input().press('Shift+Enter');
+    await expect(input()).toHaveValue('并发修改这张主题卡\n');
+    expect(fixture.requests).toHaveLength(starting);
+    await input().press('Enter');
+    await expect.poll(() => fixture.requests.length).toBe(starting+3);
     expect(JSON.stringify(fixture.requests.at(-1)?.body?.input)).toContain('fixture completed');
     const edit = await page.evaluate(({projectId,objectId,revisionId}) => window.morpho.project({
       type:'command',projectId,command:{type:'batch',actions:[{
@@ -228,6 +235,15 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     await expect(page.getByTestId('canvas-node')).toHaveCount(2);
     await expect(page.getByTestId('canvas-node').filter({hasText:'手动新版'})).toBeVisible();
     await expect(page.getByTestId('canvas-node').filter({hasText:'拟议内容'})).toBeVisible();
+    await writeFile(join(profile,'Conversation Studio',file.path),'# Original source\n\nReplaced bytes.');
+    await history().getByRole('button',{name:/^查看来源 · 第/}).last().click();
+    const oldSource = page.locator('.m-chat-source');
+    await expect(oldSource).toContainText('原文件已变化');
+    await expect(oldSource).toContainText('PM15 fixed reading bytes');
+    await expect(oldSource).not.toContainText('Replaced bytes');
+    await oldSource.getByRole('button',{name:'关闭来源'}).click();
+    await shortcut.selectOption('ctrl-enter');
+    await expect(shortcut).toHaveValue('ctrl-enter');
     await layout('贴靠左侧');
     await page.getByTestId('canvas-node').filter({hasText:'手动新版'}).click();
     await button('添加内容').click();
