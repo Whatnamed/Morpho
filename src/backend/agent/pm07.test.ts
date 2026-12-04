@@ -8,6 +8,8 @@ import type { TranscriptContext } from '@earendil-works/pi-ai';
 import { call, scripted } from '../../../tests/scripted-agent';
 import sharp from 'sharp';
 import { pdfFixture } from '../../../tests/material-fixtures';
+import { officeZip, slideParts } from '../../../tests/office-fixtures';
+import { documentMime } from '../../shared/documents';
 import { canary, responseFixture } from '../../../tests/model-fixtures';
 import type { ModelProfile } from '../../shared/model-config';
 import type { ExplicitAiRef, SessionEvent, SessionRequest } from '../../shared/sessions';
@@ -83,6 +85,73 @@ function wire(options: ConstructorParameters<typeof AgentRuntime>[4] = {}) {
     ...options
   });
 }
+
+it('P13-05 sends scoped document text, continuation, Office order and actual PDF pixels through loopback',async()=>{
+  const dir=p().info.path, markdown=join(dir,'long.md');
+  await writeFile(markdown,'# One\n\n'+ 'a'.repeat(4200)+'CONTINUED ORIGINAL\n\nSelected truth');
+  await writeFile(join(dir,'diagram.pdf'),await pdfFixture(true));
+  await writeFile(join(dir,'presentation.pptx'),officeZip(slideParts()));
+  const files=await assets.scan(projectId);
+  async function reference(name:string,scope:Extract<ExplicitAiRef,{documentScope:unknown}>['documentScope'],key:string) {
+    const file=files.find(f=>f.name===name)!;
+    const document=await assets.request({type:'document',projectId,source:{kind:'file',id:file.id}});
+    if(!document.ok)throw new Error(document.error);
+    return {kind:'document' as const,key,title:file.name,fileId:file.id,isFixedRevision:false,
+      documentMime:document.value.document!.mime,documentVersion:document.value.document!.version,documentScope:scope};
+  }
+  const whole=await reference('long.md',{kind:'whole'},'whole');
+  const range={...whole,key:'range',documentScope:{kind:'range',start:2,end:2} as const};
+  const text={...whole,key:'selection',documentScope:{kind:'text',from:{unit:3,offset:0},to:{unit:3,offset:14}} as const};
+  const office=await reference('presentation.pptx',{kind:'range',start:1,end:2},'slides');
+  const region=await reference('diagram.pdf',{kind:'region',region:{page:2,x:.05,y:.025,width:.25,height:.125}},'crop');
+  const scan={...region,key:'scan',documentScope:{kind:'range',start:3,end:3,visual:true} as const};
+  const draft={text:'Read the cited parts',refs:[whole,range,text,office,region,scan]};
+  await req({type:'draft',projectId,sessionId,draft});
+  expect((await view()).session.draft.refs.map(ref=>ref.key)).toEqual(draft.refs.map(ref=>ref.key));
+  fixture.tool('read_material',{refKey:'whole',start:2,count:2});
+  fixture.tool('read_material',{refKey:'range',start:2,count:1,offset:4000});
+  fixture.tool('read_material',{refKey:'slides',start:1,count:2});
+  fixture.tool('read_material',{fileId:whole.fileId,start:1,count:1});
+  fixture.tool('read_material',{refKey:'range',start:3,count:1});
+  const runId=await send(draft.text,draft.refs);
+  await writeFile(markdown,'# New bytes, cannot substitute');
+  expect(await settled()).toMatchObject({status:'completed'});
+  const hit=fixture.requests.filter(request=>request.url==='/v1/responses');
+  expect(hit).toHaveLength(6);
+  const wire=JSON.stringify(hit[0].body!.input);
+  expect(wire).toContain('Selected truth');
+  expect(wire).toContain('其他文档正文尚未送达');
+  expect(wire).not.toContain('CONTINUED ORIGINAL');
+  const images=hit[0].body!.input.flatMap(message=>message.content??[]).filter(part=>part.type==='input_image');
+  expect(images).toHaveLength(2);
+  const raster=await sharp(Buffer.from(images[0].image_url!.split(',')[1],'base64')).raw().toBuffer({resolveWithObject:true});
+  expect(raster.info).toMatchObject({width:240,height:200});
+  expect([...raster.data.subarray(0,3)]).toEqual([0,191,0]);
+  const outputs=hit.map(req=>JSON.stringify(req.body!.input));
+  expect(outputs[1]).toContain('offset 4000');
+  expect(outputs[2]).toContain('CONTINUED ORIGINAL');
+  expect(outputs[2]).not.toContain('New bytes');
+  expect(outputs[3]).toContain('First in relationship order');
+  expect(outputs[3]).toContain(documentMime('pptx'));
+  expect(outputs[4]).toContain('请提供对应 refKey');
+  expect(outputs[5]).toContain('超出用户指定的阅读范围');
+  const entry=entries(p().db,sessionId).find(e=>e.runId===runId&&e.message.role==='user')!;
+  expect(entry.pixels).toHaveLength(2);
+  expect(entry.inputs?.filter(input=>input.fileId===whole.fileId).map(input=>input.assetId)).toEqual(Array(3).fill(entry.inputs![0].assetId));
+  expect(await runtime.inspect(projectId,sessionId,{text:'Old selection',refs:[text]})).toMatchObject({status:'rejected'});
+  const directory=p().info.path;
+  expect(await runtime.close(projectId)).toMatchObject({ok:true});
+  expect(await projects.request({type:'open',path:directory})).toMatchObject({ok:true});
+  expect(entries(p().db,sessionId).find(e=>e.seq===entry.seq)?.pixels).toEqual(entry.pixels);
+  config.change({type:'model',model:{...profile,supportsVision:false}});
+  const requests=fixture.requests.length;
+  const refused=await runtime.request({type:'send',projectId,sessionId,draft:{text:'Pixels',refs:[region]}});
+  expect(refused).toMatchObject({kind:'sessionError',code:'vision-required'});
+  expect(fixture.requests).toHaveLength(requests);
+  await send('Continue in text');
+  expect(await settled()).toMatchObject({status:'completed'});
+  expect(JSON.stringify(fixture.requests.at(-1)?.body?.input)).not.toContain('data:image/');
+},45000);
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'morpho-pm07-'));
@@ -201,7 +270,7 @@ it('V01: migrates populated Schema 4 to Schema 5 preserving all records, model c
   const modelBefore = config.read();
   prefs.setGlobalInstructions('Keep metric units');
   const opened = await projects.request({ type: 'open', path: legacyDir });
-  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 9 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 10 } } });
 
   const ctx = projects.context(projId);
   expect(ctx.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -421,7 +490,7 @@ it('V04: discovers items beyond recent 20 via list_workspace, reads PDF/MD/link/
     ]
   });
 
-  // Add real PDF, Markdown, and unsupported .docx files
+  // Add real PDF and Markdown and a deliberately invalid DOCX.
   await writeFile(join(p().info.path, 'spec.pdf'), await pdfFixture());
   await writeFile(join(p().info.path, 'notes.md'), '# First\n\nSecond paragraph real text');
   await writeFile(join(p().info.path, 'unsupported.docx'), 'fake docx binary');
@@ -472,7 +541,7 @@ it('V04: discovers items beyond recent 20 via list_workspace, reads PDF/MD/link/
         expect(JSON.stringify(results[3])).toContain('Second distinct page');
         expect(JSON.stringify(results[4])).toContain('Second paragraph real text');
         expect(results[5]).toMatchObject({ isError: true });
-        expect(JSON.stringify(results[5])).toContain('尚未接入');
+        expect(JSON.stringify(results[5])).toContain('Office');
         expect(results[6]).toMatchObject({ isError: true });
         // Now create a topic card citing the actively read object revision!
         return [
@@ -680,7 +749,8 @@ it('F02: keeps explicit material and the complete user input when memory text mu
     { type: 'create', kind: 'topic', objectId, revisionId, content: { version: 1, title, text: sourceText },
       assets: [], inputs: [] }
   ] });
-  const text = '请核对显式材料 ' + 'a'.repeat(12_324);
+  // Keep the same 12k window at the point where the declared tools leave no room for memory.
+  const text = '请核对显式材料 ' + 'a'.repeat(12_126);
   const runId = await send(text, [{ key: objectId, objectId, revisionId, kind: 'topic', title, isFixedRevision: false }]);
   const run = await settled();
   expect(run.status, run.reason ?? undefined).toBe('completed');

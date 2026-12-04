@@ -130,7 +130,7 @@ test('PM-04 I0 workbench loop: projects, nodes, imports, drag/resize, edit/remov
       const pdfNode = activeWorkbench(page).locator('[data-testid="canvas-node"][data-node-kind="document"]').filter({ hasText: 'spec.pdf' });
       await expect(pdfNode).toContainText('3 页');
       await pdfNode.getByRole('button', { name: '查看文档', exact: true }).click();
-      await expect(activeWorkbench(page).getByTestId('basic-reader')).toContainText('First real page');
+      await expect(activeWorkbench(page).getByTestId('document-reader')).toContainText('First real page');
       await page.getByRole('button', { name: '关闭查看', exact: true }).click();
       await activeWorkbench(page).getByTestId('resources-panel').getByRole('button', { name: '收起', exact: true }).click();
 

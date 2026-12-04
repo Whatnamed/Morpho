@@ -1,20 +1,21 @@
 import { closePreviews, selectionAction } from './delivery-preview';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ImageRequest, type ImageEvent } from '../shared/images';
 import { SessionRequest, type SessionEvent } from '../shared/sessions';
-import { AssetRequest, type AssetResult } from '../shared/assets';
+import { AssetRequest, type AssetResult, type Source } from '../shared/assets';
 import { PreferencesRequest } from '../shared/preferences';
 import { MemoryRequest, type MemoryChangeEvent } from '../shared/memory';
 import { SkillRequest } from '../shared/skills';
+import { documentFormats, documentMime } from '../shared/documents';
 import { z } from 'zod';
 import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, net } from 'electron';
-import { lstatSync, statSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createReadStream, lstatSync, statSync } from 'node:fs';
+import { copyFile, lstat, mkdir, mkdtemp, realpath, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
-import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame } from './security';
+import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame, materialExtensions } from './security';
 import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, type ProjectResult } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult } from '../shared/model-config';
@@ -45,6 +46,40 @@ const backend = new Backend(async input => {
 let window: BrowserWindow | undefined;
 let quitting = false;
 let preparingQuit = false;
+const documentCopies = new Map<string,string>();
+async function removeDocumentCopy(path: string, directory: string) {
+  await unlink(path).catch(()=>{});
+  await rmdir(directory).catch(()=>{});
+  documentCopies.delete(path);
+}
+async function openDocumentCopy(projectId:string,source:Source,version?:string):Promise<AssetResult> {
+  if (!version) {
+    const read=await backend.asset({type:'document',projectId,source});
+    if (!read.ok) return read;
+    version=read.value.document?.version;
+    if (!version) return {ok:false,error:'无可打开的文档。'};
+  }
+  const result = await backend.asset({type:'openDocumentExternal',projectId,source,version});
+  if (!result.ok) return result;
+  const extension = documentFormats.find(ext=>documentMime(ext)===result.value.metadata?.mime);
+  if (!extension || !result.value.path) return {ok:false,error:'无可打开的文档。'};
+  const directory = await mkdtemp(join(tmpdir(),'morpho-document-'));
+  const name = basename(result.value.documentName ?? '文档',extname(result.value.documentName ?? '')).slice(0,120);
+  const path = join(directory,`${name.replace(/[<>:"/\\|?*]/g,'_')}.${extension}`);
+  documentCopies.set(path,directory);
+  try {
+    await copyFile(result.value.path,path);
+    const hash = createHash('sha256');
+    for await (const bytes of createReadStream(path)) hash.update(bytes);
+    if (hash.digest('hex')!==version) throw new Error('原文版本已变化，请重新打开阅读。');
+    const error = await shell.openPath(path);
+    if (error) throw new Error(error);
+    return {ok:true,value:{notice:'已在系统应用打开当前所读版本的临时副本。'}};
+  } catch (error) {
+    await removeDocumentCopy(path,directory);
+    return {ok:false,error:error instanceof Error?error.message:String(error)};
+  }
+}
 async function flushWindow() {
   if (!window || window.isDestroyed()) return { risks: [], discard: [] };
   const contents=window.webContents;
@@ -242,6 +277,19 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle(channels.asset, async (event, input: unknown) => {
       trusted(event); const request = AssetRequest.parse(input);
       if (request.type === 'import' || request.type === 'resolve' || request.type==='relinkExternal') throw new Error('Host-only file capability');
+      if (request.type === 'copyDocumentSelection') {
+        const result = await backend.asset({...request,type:'documentSelection'});
+        if (!result.ok) return result;
+        if (result.value.imageData) {
+          const png = Uint8Array.from(Buffer.from(result.value.imageData,'base64'));
+          await clipboard.write([new ClipboardItem({'image/png':new Blob([png],{type:'image/png'})})]);
+        } else if (result.value.text) clipboard.writeText(result.value.text);
+        else return {ok:false,error:'没有可复制的选区。'};
+        return {ok:true,value:{notice:'已复制。'}};
+      }
+      if (request.type === 'openDocumentExternal') {
+        return openDocumentCopy(request.projectId,request.source,request.version);
+      }
       if (request.type==='chooseRelink') {
         const selected=await dialog.showOpenDialog(window!,{properties:['openFile']});
         if (selected.canceled || !selected.filePaths[0]) return {ok:true,value:{cancelled:true}};
@@ -255,7 +303,7 @@ if (!app.requestSingleInstanceLock()) {
         const actual=await realpath(path).catch(()=>null);
         if (!info || info.isSymbolicLink() || !actual || pathKey(actual)!==pathKey(path)) return {ok:false,error:'文件位置已变化，请刷新。'};
         if (request.action==='copy') { clipboard.writeText(path); return {ok:true,value:{notice:'已复制路径。'}}; }
-        if (request.action==='open' && info.isFile() && !['.png','.jpg','.jpeg','.webp','.gif','.avif','.tiff','.pdf','.md','.txt','.docx','.pptx','.xlsx'].includes(extname(path).toLowerCase())) {
+        if (request.action==='open' && info.isFile() && !['.png','.jpg','.jpeg','.webp','.gif','.avif','.tiff','.txt','.xlsx',...documentFormats.map(ext=>'.'+ext)].includes(extname(path).toLowerCase())) {
           return {ok:false,error:'请从所在文件夹打开此类型，HTML 交付物可在 Morpho 中隔离预览。'};
         }
         const error=await shell.openPath(request.action==='directory' && info.isFile()?dirname(path):path);
@@ -265,7 +313,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle(channels.importFiles, async (event, input: unknown) => {
       trusted(event); const projectId = z.uuid().parse(input);
-      const selected = await dialog.showOpenDialog(window!, { properties:['openFile','multiSelections'], filters:[{name:'资料',extensions:['png','jpg','jpeg','webp','tiff','gif','avif','pdf','md','html','htm']}] });
+      const selected = await dialog.showOpenDialog(window!, { properties:['openFile','multiSelections'], filters:[{name:'资料',extensions:materialExtensions}] });
       if (selected.canceled) return [];
       if (selected.filePaths.length > MAX_BATCH_ACTIONS / 2) return [{ ok: false, error: `本次选中 ${selected.filePaths.length} 份文件，每次最多导入 ${MAX_BATCH_ACTIONS / 2} 份。` }];
       const results: AssetResult[] = [];
@@ -291,7 +339,7 @@ if (!app.requestSingleInstanceLock()) {
       return results;
     });
     ipcMain.handle(channels.selectionAction,async(event,input:unknown)=>{
-      trusted(event);return selectionAction(backend,window!,SelectionAction.parse(input));
+      trusted(event);return selectionAction(backend,window!,SelectionAction.parse(input),openDocumentCopy);
     });
     const clipboardMime = 'web application/x-morpho-canvas';
     ipcMain.handle(channels.copyCanvas, async (event,input:unknown) => {
@@ -518,6 +566,7 @@ if (!app.requestSingleInstanceLock()) {
         if(!result.ok) throw new Error(result.error.message);
       }
       await backend.stop();
+      await Promise.allSettled([...documentCopies].map(([path,directory])=>removeDocumentCopy(path,directory)));
       quitting=true;app.quit();
     })().catch(error=>{
       dialog.showErrorBox('退出未完成',error instanceof Error ? error.message : '请检查工作台的保存状态。');

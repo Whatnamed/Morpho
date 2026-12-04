@@ -1,0 +1,154 @@
+import { afterEach,beforeEach,expect,it } from 'vitest';
+import { mkdtemp,mkdir,writeFile,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import sharp from 'sharp';
+import { applicationId, initialSchema, projectMigrations } from '../storage/database';
+import { ProjectService } from '../projects/service';
+import { AssetService } from './service';
+import { documentMime } from '../../shared/documents';
+import { officeZip, wordParts, slideParts } from '../../../tests/office-fixtures';
+import { pdfFixture } from '../../../tests/material-fixtures';
+import type { AssetRequest, Source } from '../../shared/assets';
+
+let root:string,projects:ProjectService,assets:AssetService,projectId:string,path:string;
+beforeEach(async()=>{
+  root=await mkdtemp(join(tmpdir(),'morpho-p13-'));
+  projects=new ProjectService(join(root,'catalog'));assets=new AssetService(projects);
+  const result=await projects.request({type:'create',parent:root,name:'Documents'});
+  if(!result.ok)throw new Error(result.error.message);
+  ({id:projectId,path}=result.value.project!);
+});
+afterEach(async()=>{await assets.releaseProject(projectId);await projects.shutdown();await rm(root,{recursive:true,force:true,maxRetries:5});});
+
+async function asset(input:AssetRequest) {
+  const result=await assets.request(input);
+  if(!result.ok)throw new Error(result.error);
+  return result.value;
+}
+async function file(name:string,content:Buffer|string) {
+  await writeFile(join(path,name),content);
+  const files=await assets.scan(projectId);
+  return {kind:'file',id:files.find(file=>file.name===name)!.id} as const;
+}
+const describe=(source:Source)=>asset({type:'document',projectId,source}).then(r=>r.document!);
+const read=(source:Source,start=1,count=20,offset?:number,limit?:number)=>asset({type:'read',projectId,source,start,count,offset,limit});
+
+it('P13-01 parses real Office types, stable paragraph and relationship order, with bounded resumable text',async()=>{
+  const word=await file('word.docx',officeZip(wordParts()));
+  const slides=await file('slides.pptx',officeZip(slideParts()));
+  expect(await describe(word)).toMatchObject({mime:documentMime('docx'),total:3,outline:[{title:'Project heading',unit:1}]});
+  expect((await read(word)).parts?.map(part=>part.text)).toEqual(['Project heading','Paragraph 中 & text','Cell in table']);
+  expect((await read(slides)).parts).toMatchObject([{position:1,text:'First in relationship order'},
+    {position:2,text:'',noText:true}]);
+  const long='a'.repeat(64000)+'unique tail';
+  const markdown=await file('long.md',`# first\n\n${long}\n\nlast paragraph`);
+  const first=await read(markdown,2,2);
+  expect(first).toMatchObject({start:2,end:2,next:{unit:2,offset:64000},parts:[{position:2,length:long.length}]});
+  const next=await read(markdown,first.next!.unit,2,first.next!.offset);
+  expect(next.parts?.map(part=>part.text)).toEqual(['unique tail','last paragraph']);
+  expect(next.truncated).toBe(false);
+  const source=await file('encoding.docx',officeZip(wordParts().map(([part,data])=>part==='word/document.xml'
+    ? [part,Buffer.concat([Buffer.from([255,254]),Buffer.from('<?xml version="1.0" encoding="UTF-16"?>'+data,'utf16le')])]
+    : [part,data])));
+  expect((await read(source,2,1)).parts?.[0].text).toBe('Paragraph 中 & text');
+},30000);
+
+it('P13-01 rejects invalid package identity, unsafe XML, external slide, ambiguous paths and over-budget XML',async()=>{
+  const word=wordParts(), invalid=officeZip([['unrelated.xml','<unrelated/>']]);
+  const cases: Array<[string,Buffer]>=[
+    ['unrelated.docx',invalid], ['wrong.docx',officeZip(slideParts())],
+    ['doctype.docx',officeZip(word.map(([name,body])=>[name,name==='word/document.xml'?'<!DOCTYPE w:document>'+body:body]))],
+    ['external.pptx',officeZip(slideParts(true))],
+    ['duplicate.docx',officeZip([...word,['WORD/document.xml','other']])],
+    ['path.docx',officeZip([...word,['../other.xml','<other/>']])],
+    ['large.docx',officeZip(wordParts(' '.repeat(8*1024*1024)))],
+    ['broken.pptx',officeZip(slideParts()).subarray(0,-32)]
+  ];
+  for(const [name,bytes] of cases) {
+    const source=await file(name,bytes);
+    const result=await assets.request({type:'document',projectId,source});
+    expect(result,name).toMatchObject({ok:false,error:expect.any(String)});
+  }
+},30000);
+
+it('P13-03 keeps source coordinates, actual rotated pixels, fixed bytes and undo in the same workspace',async()=>{
+  const source=await file('drawing.pdf',await pdfFixture(true)), info=await describe(source);
+  expect(info.outline).toEqual([{title:'Actual rotated page',unit:2,depth:0}]);
+  const result=await asset({type:'read',projectId,source,start:2,count:2,layout:true});
+  expect(result.parts).toMatchObject([{position:2,page:{width:240,height:400,rotation:90,runs:[{text:'Second distinct page'}]}},
+    {position:3,noText:true}]);
+  const region={page:2,x:.05,y:.025,width:.25,height:.125};
+  const image=await asset({type:'crop',projectId,source,version:info.version,region});
+  const raster=await sharp(Buffer.from(image.imageData!,'base64')).raw().toBuffer({resolveWithObject:true});
+  expect(raster.info).toMatchObject({width:240,height:200});
+  expect([...raster.data.subarray(0,3)]).toEqual([0,191,0]);
+  const frozen=(await asset({type:'freeze',projectId,source,version:info.version})).source!;
+  await writeFile(join(path,'drawing.pdf'),await pdfFixture());
+  const selection={kind:'region',region} as const;
+  const request={type:'createExcerpt',projectId,source,version:info.version,selection,identity:{},anchor:{x:400,y:280}} as const;
+  expect(await assets.request(request)).toMatchObject({ok:false});
+  await asset({...request,source:frozen});
+  const project=projects.context(projectId), canvas=project.workspace.canvas(), original=canvas.nodes[0];
+  expect(original.excerpt).toMatchObject({version:info.version,fileId:source.id,selection});
+  expect(original.excerpt?.revisionId).toBeUndefined();
+  project.workspace.execute({type:'undo'});
+  expect(project.workspace.canvas().nodes).toHaveLength(0);
+  project.workspace.execute({type:'redo'});
+  const copyId=randomUUID();
+  project.workspace.execute({type:'batch',actions:[{type:'copy',objectId:copyId,revisionId:randomUUID(),sourceRevisionId:original.revisionId}]});
+  const copy=project.workspace.object(copyId);
+  project.workspace.execute({type:'batch',actions:[{type:'editText',objectId:copyId,revisionId:randomUUID(),expectedRowVersion:copy.rowVersion,title:'Edited title'}]});
+  await rm(join(path,'drawing.pdf'));
+  await assets.releaseProject(projectId);
+  await projects.request({type:'close',projectId});
+  expect(await projects.request({type:'open',path})).toMatchObject({ok:true});
+  const reopened=projects.context(projectId);
+  const excerpt=reopened.workspace.revision(reopened.workspace.object(copyId).headRevisionId).excerpt!;
+  expect(excerpt).toEqual(original.excerpt);
+  expect((await describe({kind:'asset',id:excerpt.assetId})).version).toBe(info.version);
+  expect((await asset({type:'excerpts',projectId,source:{kind:'asset',id:excerpt.assetId},version:info.version,identity:{fileId:source.id}})).excerpts)
+    .toMatchObject([{placement:'visible'},{title:'Edited title',placement:'unplaced'}]);
+  expect(reopened.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+},30000);
+
+it('P13-04 migrates populated Schema 9, preserving file, trash, revision, session, memory and image records',async()=>{
+  const legacy=join(root,'schema9'), database=join(legacy,'.morpho/project.sqlite');
+  await mkdir(join(legacy,'.morpho'),{recursive:true});
+  const db=new DatabaseSync(database), id=randomUUID(), a=randomUUID(), f=randomUUID(), o=randomUUID(), r=randomUUID(), s=randomUUID(),
+    run=randomUUID(), tr=randomUUID(), mem=randomUUID(), op=randomUUID();
+  const tables=['assets','project_files','file_observations','resource_trash','resource_trash_files','objects','revisions','revision_files',
+    'sessions','runs','session_entries','memory_revisions','image_operations','image_slots'];
+  function all(db:DatabaseSync){return tables.map(table=>db.prepare('SELECT * FROM '+table).all());}
+  let before:ReturnType<typeof all>;
+  try {
+    db.exec(initialSchema+projectMigrations.filter(m=>m.version<=9).map(m=>m.sql).join('\n'));
+    db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=9`);
+    db.prepare('INSERT INTO project VALUES (?,?)').run(id,'Legacy9');
+    db.prepare('INSERT INTO assets VALUES (?,?,?,?,?,?)').run(a,'old.md','user_file','text/markdown',3,'f'.repeat(64));
+    db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?)').run(f,'old.md','old.md','md',3,100,'missing',a);
+    db.prepare('INSERT INTO file_observations VALUES (?,?,1)').run(f,100);
+    db.prepare('INSERT INTO resource_trash VALUES (?,?,?,?,?,0,?)').run(tr,'file','old.md','old.md',100,'[]');
+    db.prepare('INSERT INTO resource_trash_files VALUES (?,?)').run(f,tr);
+    db.exec('BEGIN');
+    db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(r,o,'{"version":1,"title":"Old","text":""}');
+    db.prepare('INSERT INTO revision_files VALUES (?,?,?)').run(r,f,'source');
+    db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active) VALUES (?,?,?,1,1)').run(o,'document',r);
+    db.exec('COMMIT');
+    db.prepare('INSERT INTO sessions(id,projectId,name,selected,updated) VALUES (?,?,?,1,100)').run(s,id,'Prior session');
+    db.prepare("INSERT INTO runs(id,sessionId,started,ended,status) VALUES (?,?,100,101,'completed')").run(run,s);
+    db.prepare('INSERT INTO session_entries VALUES (?,?,?,?)').run(s,1,run,'{"message":{"role":"user","content":"Prior message","timestamp":100}}');
+    db.prepare(`INSERT INTO memory_revisions(id,project_id,version,content,actor,source_kind,created_at)
+      VALUES (?,?,1,'Prior memory','user','user_edit',100)`).run(mem,id);
+    db.prepare("INSERT INTO image_operations(id,projectId,sessionId,runId,status,plan) VALUES (?,?,?,?,'cancelled','{}')").run(op,id,s,run);
+    db.prepare('INSERT INTO image_slots(id,operationId,position,cancelled) VALUES (?,?,0,1)').run(randomUUID(),op);
+    before=all(db);
+  } finally {db.close();}
+  expect(await projects.request({type:'open',path:legacy})).toMatchObject({ok:true,value:{project:{id,schemaVersion:10}}});
+  const migrated=projects.context(id).db;
+  expect(all(migrated)).toEqual(before);
+  expect(migrated.prepare('PRAGMA quick_check').get()).toMatchObject({quick_check:'ok'});
+  expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});

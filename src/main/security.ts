@@ -1,3 +1,4 @@
+import { documentFormats } from '../shared/documents';
 export function isTrustedFrame(
   senderId: number, expectedId: number, frame: { url: string; parent: unknown } | null, entry: string
 ) {
@@ -11,7 +12,8 @@ export function assetStatus(raw: string): 400 | 403 {
   return match && (!match[2] || match[1].startsWith('file-')) ? 403 : 400;
 }
 
-const supportedMaterialExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.tiff', '.gif', '.avif', '.pdf', '.md', '.html', '.htm']);
+export const materialExtensions = ['png', 'jpg', 'jpeg', 'webp', 'tiff', 'gif', 'avif', ...documentFormats, 'html', 'htm'];
+const supportedMaterialExtensions = new Set(materialExtensions.map(ext => '.' + ext));
 
 export function isSupportedMaterialExtension(filePath: string): boolean {
   const dot = filePath.lastIndexOf('.');

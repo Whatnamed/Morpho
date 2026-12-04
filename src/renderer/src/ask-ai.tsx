@@ -1,3 +1,4 @@
+import { scopeLabel } from '../../shared/documents';
 import { useCallback, useEffect, useState, type Ref } from 'react';
 import type { ModelSettings } from '../../shared/model-config';
 import type { MemoryState } from '../../shared/memory';
@@ -350,7 +351,8 @@ export function AskAiPanel({
                   <strong>{ref.title}</strong>
                   <small>
                     {' '}
-                    {ref.revisionId ? 'rev '+ref.revisionId.slice(0,8) : '项目文件'}
+                    {'documentScope' in ref ? `${scopeLabel(ref.documentScope,ref.documentMime)} · ${ref.documentVersion.slice(0,8)}`
+                      : ref.revisionId ? 'rev '+ref.revisionId.slice(0,8) : '项目文件'}
                     {ref.isFixedRevision ? ' · 固定版本' : ''}
                   </small>
                   {ref.kind === 'image' && (

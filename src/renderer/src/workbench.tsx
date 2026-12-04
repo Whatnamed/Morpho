@@ -3,7 +3,8 @@ import { ReactFlowProvider } from '@xyflow/react';
 import { deliveryMime,deliveryPath } from '../../shared/deliverables';
 import { MAX_BATCH_ACTIONS } from '../../shared/projects';
 import { copyPlacements } from './canvas/organization';
-import type { AssetResult, ProjectFile, Source } from '../../shared/assets';
+import type { AssetResult, ProjectFile } from '../../shared/assets';
+import { scopeUsesVision } from '../../shared/documents';
 import type {
   CanvasNodeProjection,
   CanvasProjection,
@@ -35,6 +36,7 @@ import {
   type ExplicitAiRef
 } from './canvas/placement';
 import { materialKind, ResourcesPanel } from './resources';
+import { DocumentReader, originalDocument, type DocumentTarget } from './document-reader';
 
 export interface ProjectUiState {
   editing: EditingTopic | null;
@@ -104,7 +106,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [fileBusy, setFileBusy] = useState(false);
   const [fileError, setFileError] = useState('');
   const [fileNotice,setFileNotice]=useState('');
-  const [readerSource, setReaderSource] = useState<Source | null>(null);
+  const [reader, setReader] = useState<{target:DocumentTarget;key:number;fileStamp?:string}|null>(null);
+  const readerKey=useRef(0);
+  const readerFlush=useRef<()=>Promise<void>>(async()=>{});
+  const registerReaderFlush=useCallback((flush:()=>Promise<void>)=>{readerFlush.current=flush;},[]);
+  const fileStamp=(file?:ProjectFile)=>file?`${file.id}:${file.mtime}:${file.bytes}:${file.status}`:undefined;
   const [mediaNonce, setMediaNonce] = useState(()=>Date.now());
   const aiInput = useRef<HTMLTextAreaElement>(null);
   const focusAiWhenReady = useRef(false);
@@ -236,7 +242,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }, [project.id, ready, onSaveFailure, updateUi, aiOpen, settingsOpen]);
 
   const flushBeforeLeave = useCallback(async () => {
-    await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush()]);
+    await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush(),readerFlush.current()]);
   }, [flushChat]);
 
   useEffect(() => registerBeforeLeave(project.id, flushBeforeLeave), [project.id, registerBeforeLeave, flushBeforeLeave]);
@@ -562,9 +568,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const handleAskAi = (incoming: ExplicitAiRef[]) => {
     if (incoming.some(ref => ref.kind === 'deliverable')) {
       onMessage('HTML 交付物暂未接入问 AI。请单独选择可读取的内容。');
-      return;
+      return false;
     }
-    const identity = (ref: ExplicitAiRef) => `${ref.revisionId ?? ref.key}:${ref.fileId ?? ref.assetId ?? ''}:${ref.purpose ?? ''}`;
+    const identity = (ref: ExplicitAiRef) => 'documentScope' in ref
+      ? JSON.stringify([ref.assetId??ref.fileId,ref.revisionId,ref.documentVersion,ref.documentScope])
+      : `${ref.revisionId ?? ref.key}:${ref.fileId ?? ref.assetId ?? ''}:${ref.purpose ?? ''}`;
     const keys = new Set(chat.draft.refs.map(identity));
     const refs = [...chat.draft.refs];
     for (const ref of incoming) {
@@ -573,20 +581,30 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       keys.add(key);
       refs.push(ref);
     }
-    const imageCount=refs.filter(r=>r.kind==='image').length;
-    if(imageCount>8){onMessage(`已选 ${imageCount} 张图片，单轮最多带入 8 张`);return;}
-    if (refs.length>24) {onMessage(`已选引用共 ${refs.length} 项，当前每条消息最多带入 24 项`);return;}
+    const imageCount=refs.filter(r=>r.kind==='image'||'documentScope' in r&&scopeUsesVision(r.documentScope)).length;
+    if(imageCount>8){onMessage(`已选 ${imageCount} 张图片，单轮最多带入 8 张`);return false;}
+    if (refs.length>24) {onMessage(`已选引用共 ${refs.length} 项，当前每条消息最多带入 24 项`);return false;}
     chat.change({...chat.draft,refs});
+    const focus = incoming.some(ref=>'documentScope' in ref);
+    if (focus) focusAiWhenReady.current=true;
     updateUi(prev=>({...prev,aiOpen:true}));
+    if(focus&&aiOpen&&canFocusAi){focusAiWhenReady.current=false;requestAnimationFrame(()=>aiInput.current?.focus());}
+    return true;
   };
 
-  const handleOpenDocument = useCallback((node: CanvasNodeProjection) => {
+  function openReader(target:DocumentTarget, remember=true) {
+    if(remember)viewportBridgeRef.current?.remember();
+    setReader({target,key:++readerKey.current,fileStamp:target.source.kind==='file'?fileStamp(files.find(f=>f.id===target.source.id)):undefined});
+  }
+  function closeReader() {
+    setReader(null);
+    document.querySelector<HTMLElement>(`[data-project-id="${project.id}"] .m-canvas-host`)?.focus({preventScroll:true});
+  }
+  function handleOpenDocument(node: CanvasNodeProjection) {
     const source=projectedMaterial(node);
     if(!source){onMessage('该文档对象缺少可读取的文件或资产引用');return;}
-    viewportBridgeRef.current?.remember();
-    updateUi(prev => ({ ...prev, resourcesOpen: true, resourcesTouched: true }));
-    setReaderSource(source);
-  }, [onMessage, updateUi]);
+    openReader({source,name:node.primaryFile?.name,identity:{fileId:node.primaryFile?.id,revisionId:node.revisionId,instanceId:node.instanceId}});
+  }
 
   const handleOpenExternal = useCallback((url: string) => {
     void window.morpho.openExternal(url).catch(err => onMessage(`打开链接失败：${String(err)}`));
@@ -611,7 +629,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         return;
       }
       if(e.key==='Escape'&&el.closest('aside')){
-        if(el.closest('.m-resources-panel')){if(readerSource)setReaderSource(null);else updateUi(prev=>({...prev,resourcesOpen:false}));}
+        if(el.closest('.m-resources-panel'))updateUi(prev=>({...prev,resourcesOpen:false}));
         else if(el.closest('[data-testid="ask-ai-panel"]'))updateUi(prev=>({...prev,aiOpen:false}));
         else if(settingsOpen)updateUi(prev=>({...prev,settingsOpen:false}));
         e.preventDefault();e.currentTarget.querySelector<HTMLElement>('.m-canvas-host')?.focus();
@@ -691,7 +709,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           busy={busy || fileBusy}
           error={fileError}
           notice={fileNotice}
-          activeReaderSource={readerSource}
           onRefreshFiles={() => scanFiles(true)}
           onImportFiles={() => handleImportFiles()}
           onPlaceFiles={placeResources}
@@ -701,7 +718,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             expectedRowVersion:item.rowVersion,revisionId:crypto.randomUUID(),title}]})}
           onAskAi={handleAskAi}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
-          onClearReader={() => setReaderSource(null)}
+          onReadDocument={openReader}
           onClose={() => updateUi(prev => ({ ...prev, resourcesOpen: false, resourcesTouched: true }))}
         />
 
@@ -709,7 +726,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           {projection ? (
             <ReactFlowProvider key={project.id}>
               <CanvasView
-                capturePanels={()=>()=>{setReaderSource(readerSource);updateUi(prev=>({...prev,resourcesOpen,aiOpen,settingsOpen}));}}
+                capturePanels={()=>()=>{setReader(reader);updateUi(prev=>({...prev,resourcesOpen,aiOpen,settingsOpen}));}}
                 onMessage={onMessage} modalOpen={settingsOpen}
                 imageSettings={props.modelSettings} imageCards={images.cards}
                 projectId={project.id}
@@ -740,6 +757,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 onPasteClipboard={handlePasteClipboard}
                 onAskAi={handleAskAi}
                 onOpenDocument={handleOpenDocument}
+                onReadDocument={openReader}
+                onViewOriginal={excerpt=>openReader(originalDocument(excerpt))}
                 onOpenExternal={handleOpenExternal}
                 onSaveViewState={saveViewState}
                 registerViewportBridge={bridge => { viewportBridgeRef.current = bridge; }}
@@ -775,6 +794,24 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           getWorkPoint={()=>viewportBridgeRef.current?.center()}
           onClose={() => updateUi(prev => ({ ...prev, aiOpen: false }))}
         />
+        {reader&&<DocumentReader key={reader.key} projectId={project.id} target={reader.target} active={active}
+          changed={reader.target.source.kind==='file'&&reader.fileStamp!==fileStamp(files.find(f=>f.id===reader.target.source.id))}
+          changeToken={projection} onClose={closeReader} onBack={()=>viewportBridgeRef.current?.back()}
+          onRefresh={unit=>openReader({...reader.target,locator:{unit}},false)} onOpen={openReader} onAsk={handleAskAi}
+          onLocate={(id,state)=>{
+            const node=projection?.nodes.find(n=>n.objectId===id&&!n.hidden);
+            if(node){viewportBridgeRef.current?.locate(node.instanceId);closeReader();}
+            else {
+              updateUi(prev=>({...prev,resourcesOpen:true,resourcesTouched:true}));
+              onMessage(state==='hidden'?'摘录已隐藏，可在资源的隐藏页恢复。':'摘录未摆放，可从资源的内容页放置。');
+              closeReader();
+            }
+          }}
+          anchor={()=>{
+            const source=projection?.nodes.find(n=>n.instanceId===reader.target.identity?.instanceId&&!n.hidden);
+            const view=viewportBridgeRef.current?.center()??{x:400,y:260};
+            return source?{x:source.geometry.x+source.geometry.width+155,y:source.geometry.y+85}:view;
+          }} onFailure={message=>onSaveFailure(project.id,message)} registerFlush={registerReaderFlush}/>}
       </div>
     </section>
   );

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { AssetRequest, AssetResult, AssetValue, ProjectFile, Source, TrashEntry } from '../../shared/assets';
 import type { CanvasNodeProjection, ExplicitAiRef, ProjectValue, WorkspaceContentSummary } from '../../shared/projects';
 import { materialUrl, projectedMaterial, toExplicitAiRef } from './canvas/placement';
 import { ResourceFilesPanel, type ResourceRequest } from './resource-files';
+import { originalDocument, type DocumentTarget } from './document-reader';
 export { materialKind } from './resource-files';
 
 interface Props {
@@ -19,7 +20,6 @@ interface Props {
   busy:boolean;
   error:string;
   notice:string;
-  activeReaderSource:Source|null;
   onRefreshFiles:()=>Promise<void>;
   onImportFiles:()=>Promise<void>;
   onPlaceFiles:(files:ProjectFile[])=>Promise<void>;
@@ -28,7 +28,7 @@ interface Props {
   onRenameContent:(content:WorkspaceContentSummary,title:string)=>Promise<boolean>;
   onAskAi:(refs:ExplicitAiRef[])=>void;
   onSaveFailure:(message:string)=>void;
-  onClearReader:()=>void;
+  onReadDocument:(target:DocumentTarget)=>void;
   onClose:()=>void;
 }
 
@@ -40,14 +40,13 @@ type ContentDialog={type:'rename'|'trash';item:WorkspaceContentSummary}|{type:'r
 function toggle<T>(previous:Set<T>,id:T) {const next=new Set(previous);if(next.has(id))next.delete(id);else next.add(id);return next;}
 
 export function ResourcesPanel(props:Props) {
-  const {open,projectId,files,imports,contents,busy,error,activeReaderSource,onRefreshFiles,onImportFiles,
-    onPlaceFiles,onPlaceContents,onCopyContent,onAskAi,onSaveFailure,onClearReader,onClose}=props;
+  const {open,projectId,files,imports,contents,busy,error,onRefreshFiles,onImportFiles,
+    onPlaceFiles,onPlaceContents,onCopyContent,onAskAi,onSaveFailure,onReadDocument,onClose}=props;
   const [tab,setTab]=useState<'files'|'contents'|'hidden'|'trash'>('contents');
   const [source,setSource]=useState<Source>();
   const [result,setResult]=useState<AssetValue>();
   const [readerBusy,setReaderBusy]=useState(false);
   const [readerError,setReaderError]=useState('');
-  const [page,setPage]=useState(1);
   const [revision,setRevision]=useState(0);
   const readSequence=useRef(0);
   const [query,setQuery]=useState('');
@@ -105,17 +104,17 @@ export function ResourcesPanel(props:Props) {
       if(seq===readSequence.current){setReaderError(String(err));setResult(undefined);}
     } finally {if(seq===readSequence.current)setReaderBusy(false);}
   }
-  function openReader(value:Source) {
-    setSource(value);setResult(undefined);setPage(1);
+  function openReader(value:Source,document?:DocumentTarget) {
+    if(document){onReadDocument(document);return;}
+    setSource(value);setResult(undefined);
     void readAsset({type:'read',projectId,source:value,start:1,count:1});
   }
   function closeReader() {
-    readSequence.current++;setSource(undefined);setResult(undefined);setReaderBusy(false);onClearReader();
+    readSequence.current++;setSource(undefined);setResult(undefined);setReaderBusy(false);
   }
-  useEffect(()=>{if(activeReaderSource)openReader(activeReaderSource);},[activeReaderSource,projectId]);
 
   if(!open)return null;
-  const mediaUrl=(variant:'original'|'thumb'|'page')=>materialUrl(projectId,source??null,variant,page,Math.max(revision,props.mediaNonce))??undefined;
+  const mediaUrl=(variant:'original'|'thumb')=>materialUrl(projectId,source??null,variant,1,Math.max(revision,props.mediaNonce))??undefined;
   const needle=query.trim().toLowerCase();
   const rows=contents.filter(item=>(item.visibleCount??item.placedCount)>0||item.placedCount===0).filter(item=>
     (!kind||item.kind===kind)&&(!origin||(item.origin??'unknown')===origin)&&(!placement||placementOf(item)===placement)&&
@@ -138,6 +137,8 @@ export function ResourcesPanel(props:Props) {
   }
   function preview(item:WorkspaceContentSummary,media:Source|null) {
     if(item.kind==='deliverable')void window.morpho.selectionAction({action:'preview',projectId,objectId:item.objectId,revisionId:item.headRevisionId}).catch(err=>setFeedback(String(err)));
+    else if(item.kind==='document'&&media&&media.kind!=='frozen')onReadDocument({source:media,name:item.primaryFile?.name,
+      identity:{fileId:item.primaryFile?.id,revisionId:item.headRevisionId}});
     else if(media)openReader(media);
   }
   async function showDetails(item:WorkspaceContentSummary) {
@@ -198,6 +199,7 @@ export function ResourcesPanel(props:Props) {
                 objectId:item.objectId,kind:item.kind,title:item.title||'未命名',revisionId:item.headRevisionId,isFixedRevision:false,
                 ...(media?.kind==='asset'?{assetId:media.id}:media?.kind==='file'?{fileId:media.id}:{})}])}>问 AI</button>}
               {(item.kind==='deliverable'||media)&&<button onClick={()=>preview(item,media)}>{item.kind==='document'?'阅读':'预览'}</button>}
+              {item.excerpt&&<button onClick={()=>onReadDocument(originalDocument(item.excerpt!))}>查看原文</button>}
               {item.kind==='link'&&item.url&&<button onClick={()=>void window.morpho.openExternal(item.url!).catch(err=>setFeedback(String(err)))}>打开链接</button>}
               <details><summary>内容操作</summary><div className="actions">
                 <button disabled={disabled} onClick={()=>begin({type:'rename',item})}>重命名</button>
@@ -236,8 +238,6 @@ export function ResourcesPanel(props:Props) {
               </div>
               {readerError && <p role="alert">{readerError}</p>}
               <div className="actions">
-                <label className="m-inline-label">页或段落 <input type="number" min="1" value={page} onChange={e => setPage(Math.max(1, Number(e.target.value) || 1))} /></label>
-                <button type="button" className="m-btn-sm" disabled={readerBusy} onClick={() => void readAsset({ type: 'read', projectId, source, start: page, count: 1 })}>读取范围</button>
                 <button type="button" className="m-btn-sm" disabled={readerBusy} onClick={() => void readAsset({ type: 'freeze', projectId, source })}>冻结输入</button>
                 <button type="button" className="m-btn-sm" disabled={readerBusy} onClick={() => void readAsset({ type: 'persist', projectId, source, reason: 'history' }).then(v => { if (v?.asset) setSource({ kind: 'asset', id: v.asset.id }); })}>固化历史版本</button>
                 <button type="button" className="m-btn-sm" disabled={readerBusy || source.kind !== 'frozen'} onClick={() => void readAsset({ type: 'release', projectId, source }).then(() => setSource(undefined))}>释放冻结</button>
@@ -248,13 +248,6 @@ export function ResourcesPanel(props:Props) {
                   <img key={`original-${revision}`} alt="资料原图" src={mediaUrl('original')} style={{ maxWidth: '100%' }} />
                 </div>
               )}
-              {result?.metadata?.mime === 'application/pdf' && (
-                <div className="m-reader-media">
-                  <p>共 {result.metadata.pages} 页</p>
-                  <img key={`page-${revision}`} alt="PDF 页面" src={mediaUrl('page')} style={{ maxWidth: '100%' }} />
-                </div>
-              )}
-              {result && <pre className="m-reader-json">{result.parts?.map(item=>item.text).join('\n\n') || result.metadata?.mime}</pre>}
             </div>
           )}
     </div>
@@ -281,6 +274,7 @@ export function ResourcesPanel(props:Props) {
     </dialog>}
     {details&&<dialog aria-label="内容详情" ref={element=>{if(element&&!element.open)element.showModal();}} onCancel={()=>setDetails(null)}>
       <h3>{details.revision.content.title}</h3><p>{kinds[details.kind]} · 修订 {details.revision.id}</p>
+      {details.revision.excerpt&&<button onClick={()=>{onReadDocument(originalDocument(details.revision.excerpt!));setDetails(null);}}>查看原文</button>}
       {details.revision.content.text&&<p>{details.revision.content.text}</p>}
       {details.upstream.length>0&&<p>来源 {details.upstream.map(item=>item.title).join('、')}</p>}
       {details.bytes!==null&&<p>{details.bytes} bytes</p>}

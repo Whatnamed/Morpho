@@ -1,3 +1,4 @@
+import { documentFormats, documentMime } from '../../../shared/documents';
 import { createContext, memo, useRef, useContext, useEffect, useState } from 'react';
 import { NodeResizer, type Node, type NodeProps, type ResizeParams } from '@xyflow/react';
 import type { CanvasNodeProjection } from '../../../shared/projects';
@@ -100,6 +101,7 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
   const [detected, setDetected] = useState<{key:string;pages:number}>();
   const source=projectedMaterial(projection);
   const isPdf = source?.kind==='asset' ? projection.primaryAsset?.mime==='application/pdf' : projection.primaryFile?.type==='pdf';
+  const format = source?.kind==='asset' ? documentFormats.find(ext=>documentMime(ext)===projection.primaryAsset?.mime) : projection.primaryFile?.type;
   const missingFile = source?.kind==='file' && projection.primaryFile?.status === 'missing';
   const pageUrl = isPdf && !missingFile ? materialUrl(projectId,source,'page',1,mediaNonce) : null;
   const fileId=source?.kind==='file'?source.id:undefined;
@@ -144,7 +146,7 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
         onResizeEnd={(_event, params) => actions.onResizeEnd(projection, params)}
       />
       <div className="m-node-header">
-        <span className="m-badge">{isPdf ? 'PDF' : 'MD'}</span>
+        <span className="m-badge">{format?.toUpperCase() ?? '文档'}</span>
         {pages !== undefined && <span className="m-meta">{pages} 页</span>}
         {projection.kind==='image'&&projection.attributes?.benchmark&&<span className="m-badge">视觉基准</span>}
         {projection.fixedRevisionId && <span className="m-badge">{projection.headRevisionId!==projection.revisionId?'固定版本 · 有新版':'固定版本'}</span>}
@@ -166,7 +168,7 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
           />
         </div>
       ) : (
-        <div className="m-doc-sub">{isPdf ? (previewFailed ? 'PDF 预览不可用' : 'PDF 文档') : 'Markdown 文档'}</div>
+        <div className="m-doc-sub">{isPdf ? (previewFailed ? 'PDF 预览不可用' : 'PDF 文档') : '文本阅读'}</div>
       )}
       <div className="m-node-footer">
         <button type="button" className="m-btn-sm nodrag" onClick={(e) => { e.stopPropagation(); actions.onOpenDocument(projection); }}>查看文档</button>

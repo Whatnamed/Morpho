@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DocumentExcerpt, DocumentMime, DocumentScope, DocumentVersion } from './documents';
 
 export const Id = z.uuid();
 const Version = z.number().int().positive();
@@ -16,11 +17,16 @@ const ObjectAiRef = z.strictObject({
   fileId: Id.optional(),
   purpose: z.string().trim().max(80).optional()
 });
+export const DocumentAiRef = z.strictObject({
+  key:ObjectAiRef.shape.key, title:ObjectAiRef.shape.title, kind:z.literal('document'), purpose:ObjectAiRef.shape.purpose,
+  objectId:Id.optional(), revisionId:Id.optional(), instanceId:Id.optional(), assetId:Id.optional(), fileId:Id.optional(),
+  isFixedRevision:z.boolean(), documentMime:DocumentMime, documentVersion:DocumentVersion, documentScope:DocumentScope
+}).refine(ref => !!ref.assetId || !!ref.fileId, '缺少文档来源。');
 export const ExplicitAiRef = z.union([ObjectAiRef, z.strictObject({
   key:ObjectAiRef.shape.key, title:ObjectAiRef.shape.title, purpose:ObjectAiRef.shape.purpose,
   kind:z.enum(['image','document']), fileId:Id, isFixedRevision:z.literal(false),
   objectId:z.never().optional(), revisionId:z.never().optional(), instanceId:z.never().optional(), assetId:z.never().optional()
-})]);
+}), DocumentAiRef]);
 export const MemoryProvenance = z.strictObject({
   memoryRevisionId: Id.nullable(),
   memoryVersion: z.number().int().nonnegative(),
@@ -36,7 +42,8 @@ export const AssetRef = z.strictObject({ assetId: Id, role: z.string().min(1).ma
 export const FileRef = z.strictObject({ fileId: Id, role: z.string().min(1).max(100) });
 export const SourceRef = z.strictObject({ revisionId: Id, purpose: z.string().min(1).max(100), intent: z.enum(['directed_edit', 'variation', 'derived_from', 'cropped_from', 'sourced_from']) });
 export const PREVIOUS_REVISION_PURPOSE = 'previous_revision';
-export const Revision = z.strictObject({ id: Id, objectId: Id, content: Content, assets: z.array(AssetRef), inputs: z.array(SourceRef), files: z.array(FileRef).default([]), memoryRef: MemoryProvenance.nullable().optional() });
+export const Revision = z.strictObject({ id: Id, objectId: Id, content: Content, assets: z.array(AssetRef), inputs: z.array(SourceRef), files: z.array(FileRef).default([]),
+  memoryRef: MemoryProvenance.nullable().optional(), excerpt: DocumentExcerpt.optional() });
 export const DesignAttributes = z.strictObject({
   route: z.string().max(200).optional(), role: z.string().max(200).optional(), cmf: z.string().max(200).optional(),
   round: z.string().max(200).optional(), benchmark: z.boolean().optional()
@@ -95,6 +102,7 @@ export const CanvasNodeProjection = z.strictObject({
   fixedRevisionId: Id.nullable(),
   geometry: Geometry,
   content: Content,
+  excerpt: DocumentExcerpt.optional(),
   assets: z.array(AssetRef),
   inputs: z.array(SourceRef),
   files: z.array(FileRef),
@@ -115,7 +123,8 @@ export const WorkspaceContentSummary = z.strictObject({
   origin: z.enum(['import','ai','manual','unknown']).optional(),
   modifiedAt: z.number().nullable().optional(),
   primaryAsset: CanvasAssetSummary.nullable(),
-  primaryFile: CanvasFileSummary.nullable()
+  primaryFile: CanvasFileSummary.nullable(),
+  excerpt: DocumentExcerpt.optional()
 });
 export const CanvasProjection = z.strictObject({
   groups: z.array(CanvasGroup).optional(), nodes: z.array(CanvasNodeProjection),
@@ -130,7 +139,7 @@ const Refs = {
 export const MAX_BATCH_ACTIONS = 2048;
 export const WorkspaceAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional(),
-    origin:z.enum(['import','ai','manual']).optional() }),
+    excerpt: DocumentExcerpt.optional(), origin:z.enum(['import','ai','manual']).optional() }),
   z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
   z.strictObject({ type: z.literal('editText'), objectId: Id, revisionId: Id, expectedRowVersion: Version, title: Content.shape.title, text: Content.shape.text.optional() }),
   z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, fixedSource:z.boolean().optional(), objectId: Id, revisionId: Id }),

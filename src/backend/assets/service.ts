@@ -2,7 +2,7 @@ import { deliveryMime } from '../../shared/deliverables';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { createReadStream, watch, type FSWatcher } from 'node:fs';
-import { open, stat, lstat, mkdir, readdir, unlink, link, rename, readFile } from 'node:fs/promises';
+import { open, stat, lstat, mkdir, readdir, unlink, link, rename, writeFile, readFile } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
@@ -10,34 +10,44 @@ import { ProjectService } from '../projects/service';
 import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath, pathKey, resourcePath, resourceName } from '../storage/project-paths';
 import { transaction } from '../storage/database';
 import { Asset, type WorkspaceAction } from '../../shared/projects';
-import { AssetRequest, AssetResult, ProjectFile, type Source, type AssetValue, type FileVersion, Metadata } from '../../shared/assets';
+import { AssetRequest, AssetResult, ProjectFile, type Source, AssetValue, type FileVersion, Metadata } from '../../shared/assets';
 import { ResourceFiles, resourceFile } from './resource-files';
+import { DocumentMime, documentMime, documentMimes, documentUnit, locatorUnit, ReadingPosition, type DocumentSelection, type PdfRegion } from '../../shared/documents';
+import { clearPlacement, collapsedCanvasCards, nextOrder } from '../../shared/canvas-placement';
 
 sharp.cache({files:0});
 const workerPath = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './reader-worker.ts' : './reader-worker.js', import.meta.url));
 export async function hashFile(path: string) {
   const hash = createHash('sha256'); for await (const chunk of createReadStream(path)) hash.update(chunk); return hash.digest('hex');
 }
-function readPdf(path: string, start?: number, count?: number, output?: string): Promise<AssetValue> {
+function readDocument(path: string, name: string, mime: DocumentMime, options: {
+  read?: Pick<Extract<AssetRequest, {type:'read'}>, 'start'|'count'|'offset'|'limit'|'layout'>;
+  version?: string; page?: number; region?: PdfRegion; output?: string; describe?: boolean; thumbnail?: boolean;
+} = {}): Promise<AssetValue> {
   return new Promise((resolve,reject) => {
-    const worker = new Worker(workerPath,{workerData:{path,start,count,output}});
-    const timer = setTimeout(() => { void worker.terminate(); reject(new Error('PDF operation timed out')); },240_000);
-    worker.once('message', value => { clearTimeout(timer); if(value.error) reject(new Error(value.error)); else resolve(value.pages ? {metadata:{mime:'application/pdf',pages:value.pages}} : value); });
+    const worker = new Worker(workerPath,{workerData:{path,name,mime,...options}});
+    const timer = setTimeout(() => { void worker.terminate(); reject(new Error('文档读取超时。')); }, mime === 'application/pdf' ? 60_000 : 15_000);
+    worker.once('message', value => {
+      clearTimeout(timer);
+      const result = AssetValue.safeParse(value);
+      if (result.success) resolve(result.data);
+      else reject(new Error(value.error ?? '文档读取返回了无效数据。'));
+    });
     worker.once('error', error => {clearTimeout(timer);reject(error);});
-    worker.once('exit', code => {clearTimeout(timer);if(code)reject(new Error(`PDF worker exited (${code})`));});
+    worker.once('exit', code => {clearTimeout(timer);reject(new Error(`文档读取进程退出（${code}）。`));});
   });
 }
 export async function metadata(path: string, name: string) {
   const head = await open(path, 'r'); const signature = Buffer.alloc(8);
   try { await head.read(signature, 0, 8, 0); } finally { await head.close(); }
-  if (signature.subarray(0,5).toString() === '%PDF-') {
-    return (await readPdf(path)).metadata!;
+  const document = documentMime(extname(name).toLowerCase().slice(1)) ??
+    (signature.subarray(0,5).toString() === '%PDF-' ? 'application/pdf' : undefined);
+  if (document === 'text/markdown') {
+    if ((await stat(path)).size > 8*1024*1024) throw new Error('Markdown 文件超过 8 MiB。');
+    if (new TextDecoder('utf-8',{fatal:true}).decode(await readFile(path)).includes('\0')) throw new Error('Markdown 含有无效字符。');
+    return {mime:document};
   }
-  if (/\.md$/i.test(name)) {
-    const bytes = await readFile(path); const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (text.includes('\0')) throw new Error('Invalid Markdown');
-    return { mime: 'text/markdown' };
-  }
+  if (document) return (await readDocument(path,name,document)).metadata!;
   const delivery=deliveryMime(name);
   if (delivery && (!delivery.startsWith('image/') || delivery==='image/svg+xml')) return {mime:delivery};
   const image = await sharp(path).metadata();
@@ -67,13 +77,14 @@ const statIfPresent = (path: string) => lstat(path).catch((error: NodeJS.ErrnoEx
   return null;
 });
 type Project = ReturnType<ProjectService['context']>;
+type PreparedAssets = NonNullable<Parameters<Project['workspace']['execute']>[1]>;
 type FileState = {
   tail: Promise<unknown>; reads: Set<Promise<unknown>>; generation: number; ticket: number; committed: number;
   directories: string[]; watcher?: FSWatcher; timer?: ReturnType<typeof setTimeout>; watching: boolean; closing: boolean;
 };
 export class AssetService {
   private verified = new Map<string,{mtime:number;ctime:number}>();
-  private frozen = new Map<string, { projectId: string; root: string; path: string; name: string }>();
+  private frozen = new Map<string, { projectId: string; root: string; path: string; name: string; version: string; mime?: DocumentMime; origin: Source }>();
   private states = new WeakMap<Project, FileState>();
   private resources: ResourceFiles;
   constructor(private projects: ProjectService, activeRun: (p:Project)=>boolean = () => false) {
@@ -142,11 +153,13 @@ export class AssetService {
       const request=AssetRequest.parse(raw), context=this.projects.context(request.projectId), state=this.state(context);
       if (state.closing) throw new Error('项目正在关闭。');
       let value: AssetValue;
-      if (request.type==='read' || request.type==='resolve' || request.type==='freeze' || request.type==='resourceShell' || request.type==='fileVersion') {
+      if (request.type==='read' || request.type==='document' || request.type==='crop' || request.type==='documentSelection' ||
+          request.type==='openDocumentExternal' ||
+          request.type==='resolve' || request.type==='freeze' || request.type==='resourceShell' || request.type==='fileVersion') {
         const read=state.tail.then(()=>this.dispatch(request));
         state.reads.add(read);
         try { value=await read; } finally { state.reads.delete(read); }
-      } else if (request.type==='persist') value=await this.mutate(context,()=>this.dispatch(request));
+      } else if (request.type==='persist' || request.type==='createExcerpt') value=await this.mutate(context,()=>this.dispatch(request));
       else value=await this.dispatch(request);
       if (this.projects.context(request.projectId)!==context) throw new Error('Project closed during operation');
       return AssetResult.parse({ok:true,value});
@@ -320,7 +333,8 @@ export class AssetService {
     const p=this.projects.context(projectId);
     return this.mutate(p,()=>this.publishFile(p,source,name,folder,expectedSha256));
   }
-  private async publishFile(p: Project, source: string, name: string, folder: 'sources'|'generated'|'deliverables'|'.morpho/snapshots', expectedSha256?: string) {
+  private async publishFile(p: Project, source: string, name: string, folder: 'sources'|'generated'|'deliverables'|'.morpho/snapshots',
+    expectedSha256?: string, prepared?: PreparedAssets) {
     const {id:projectId,path:root}=p.info;
     name = basename(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || 'material';
     if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) name = `file-${name}`;
@@ -351,8 +365,10 @@ export class AssetService {
       if (this.projects.context(projectId) !== p) throw new Error('Project closed before registration');
       const asset: Asset = { id, path, ownership: folder === 'sources' ? 'user_file' : folder === '.morpho/snapshots' ? 'snapshot' : 'morpho_output', ...version, mime: meta.mime };
       const file = folder === '.morpho/snapshots' ? undefined : ProjectFile.parse({id:p.db.prepare('SELECT id FROM project_files WHERE path=?').get(path)?.id ?? randomUUID(),path,name:basename(path),type:extname(path).slice(1).toLowerCase(),bytes:info.size,mtime:info.mtimeMs,status:'available',assetId:id});
+      const proof = { asset, mtime: info.mtimeMs, metadata: meta, ctime: info.ctimeMs, file };
       try {
-        p.workspace.execute({ type: 'batch', actions: [{ type: 'asset', asset }] }, new Map([[id, { asset, mtime: info.mtimeMs, metadata: meta, ctime:info.ctimeMs, file }]]));
+        if (prepared) prepared.set(id, proof);
+        else p.workspace.execute({ type: 'batch', actions: [{ type: 'asset', asset }] }, new Map([[id, proof]]));
       } catch(error) {
         const message = `保存失败：文件已发布到 ${path}，尚未登记资产；${error instanceof Error ? error.message : String(error)}`;
         this.projects.recordAssetFailure(projectId, path, message);
@@ -446,40 +462,84 @@ export class AssetService {
         ((r.type==='move'||r.type==='trashFiles')&&!!value.outcomes?.some(item=>!item.error)));
       return {...value,trash:this.resources.list(p)};
     },true);
+    if (r.type === 'readingPosition') {
+      if (r.source.kind === 'frozen') throw new Error('阅读位置需要原文身份。');
+      if (r.source.kind === 'file') resourceFile(p,r.source.id);
+      else if (!p.db.prepare('SELECT 1 FROM assets WHERE id=? AND sha256=?').get(r.source.id,r.version))
+        throw new Error('阅读位置与固定版本不匹配。');
+      const key = `reading:${r.source.kind}:${r.source.id}`;
+      if (r.position) {
+        p.db.prepare(`INSERT INTO view_settings VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)
+          .run(key, JSON.stringify(r.position), new Date().toISOString());
+        return {};
+      }
+      const row = p.db.prepare('SELECT value FROM view_settings WHERE key=?').get(key);
+      return row ? { readingPosition: ReadingPosition.parse(JSON.parse(String(row.value))) } : {};
+    }
+    if (r.type === 'copyDocumentSelection') throw new Error('剪贴板操作需由工作台宿主执行。');
+    if (r.type === 'excerpts') return this.excerpts(p, r);
     const s = await this.source(r.projectId, r.source);
+    const frozen = r.source.kind === 'frozen' ? this.frozen.get(r.source.id) : undefined;
     if (r.type === 'freeze') {
-      if (s.asset && s.asset.ownership !== 'user_file') return { source: {kind:'asset',id:s.asset.id} };
+      if (s.asset && s.asset.ownership !== 'user_file') {
+        if (r.version && s.asset.sha256 !== r.version) throw new Error('文档版本已变化，请重新选择。');
+        return { source: {kind:'asset',id:s.asset.id}, version: s.asset.sha256 };
+      }
       const id = randomUUID(), path = `.morpho/tmp/${id}`;
       await mkdir(projectPath(root, '.morpho/tmp'), { recursive: true });
-      try { await stableCopy(s.path, temporaryPath(root, path), s.asset?.sha256); if (this.projects.context(r.projectId) !== p) throw new Error('Project closed'); this.frozen.set(id, { projectId: r.projectId, root, path, name: s.name }); }
-      catch (error) { await unlink(temporaryPath(root, path)).catch(() => {}); throw error; }
-      return { source: { kind: 'frozen', id } };
+      let version: string;
+      try {
+        const proof = await stableCopy(s.path, temporaryPath(root, path), r.version ?? s.asset?.sha256);
+        version = proof.sha256;
+        if (this.projects.context(r.projectId) !== p) throw new Error('Project closed');
+        const mime = DocumentMime.safeParse(s.asset?.mime).data ?? documentMime(extname(s.name).toLowerCase().slice(1));
+        this.frozen.set(id, { projectId: r.projectId, root, path, name: s.name, version, mime, origin: frozen?.origin ?? r.source });
+      }
+      catch (error) {
+        await unlink(temporaryPath(root, path)).catch(() => {});
+        if(r.version && error instanceof Error && error.message.includes('bytes do not match')) throw new Error('文档版本已变化，请刷新或重新带入。');
+        throw error;
+      }
+      return { source: { kind: 'frozen', id }, version };
     }
     if (r.type === 'release') {
       if (r.source.kind === 'frozen') { await unlink(s.path); this.frozen.delete(r.source.id); } return {};
     }
     if (r.type === 'persist') {
       if (s.asset && s.asset.ownership !== 'user_file') return { asset: s.asset };
-      return this.publishFile(p, s.path, s.name, '.morpho/snapshots', s.asset?.sha256);
+      return this.publishFile(p, s.path, s.name, '.morpho/snapshots', s.asset?.sha256 ?? frozen?.version);
     }
     if(r.type === 'resolve' && r.variant === 'original') return {path:s.path,asset:s.asset};
     const stored = s.asset ? p.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(s.asset.id) : undefined;
-    const meta = stored ? Metadata.parse(JSON.parse(String(stored.metadata))) : await metadata(s.path, s.name);
+    const knownMeta = stored ? Metadata.parse(JSON.parse(String(stored.metadata))) : undefined;
+    const mime = DocumentMime.safeParse(s.asset?.mime).data ?? frozen?.mime ?? documentMime(extname(s.name).toLowerCase().slice(1));
+    const proof = s.asset?.sha256 ?? frozen?.version;
+    if ('version' in r && r.version && proof && r.version!==proof) throw new Error('所读版本与固定字节不匹配。');
+    if (r.type === 'openDocumentExternal') {
+      if (!mime) throw new Error('无可用的文档原件。');
+      return { path:s.path, documentName:s.name, metadata:{mime}, version:r.version };
+    }
+    if (r.type === 'documentSelection' || r.type === 'createExcerpt') {
+      if (!mime || proof && proof !== r.version) throw new Error('选区的文档版本不可用。');
+      const selected = await this.selection(s.path,s.name,mime,r.version,r.selection);
+      if (r.type === 'documentSelection') return selected;
+      return this.createExcerpt(p,r,s,mime,selected,frozen?.origin ?? r.source);
+    }
+    if (r.type === 'document' || r.type === 'crop') {
+      if (!mime || (r.type === 'crop' && mime !== 'application/pdf')) throw new Error('该格式不支持此阅读操作。');
+      return readDocument(s.path,s.name,mime,r.type === 'document' ? {describe:true,version:proof} : {region:r.region,version:r.version});
+    }
     if (r.type === 'read') {
       const asset=s.asset;
+      if (mime) return {asset,...await readDocument(s.path,s.name,mime,{read:r,version:r.version ?? proof})};
+      const meta = knownMeta ?? await metadata(s.path,s.name);
       if (meta.mime.startsWith('image/')) return { metadata: meta, source: r.source, asset };
-      if (meta.mime === 'text/markdown') {
-        const paragraphs = (await readFile(s.path, 'utf8')).split(/\r?\n\s*\r?\n/), end = Math.min(paragraphs.length, r.start + r.count - 1);
-        if (r.start > paragraphs.length) throw new Error('Paragraph out of range');
-        let budget = 64000, truncated = end < paragraphs.length;
-        const parts = paragraphs.slice(r.start - 1,end).map((text,i) => { const result = text.slice(0,Math.max(0,budget)); budget -= result.length; truncated ||= result.length !== text.length; return { position: r.start+i, text: result }; });
-        return { metadata: meta, asset, total: paragraphs.length, start: r.start, end, truncated, parts };
-      }
-      if(meta.mime!=='application/pdf') throw new Error('该格式请使用交付物预览');
-      return {metadata:meta,asset,...await readPdf(s.path,r.start,r.count)};
+      if(meta.mime==='application/pdf') return {asset,...await readDocument(s.path,s.name,meta.mime,{read:r,version:r.version ?? proof})};
+      throw new Error('该格式请使用交付物预览。');
     }
+    const meta = knownMeta ?? (mime ? {mime} : await metadata(s.path,s.name));
     const before = await stat(s.path);
-    const version = s.asset?.sha256 ?? createHash('sha256').update(`${s.path}:${before.size}:${before.mtimeMs}:${before.ctimeMs}`).digest('hex');
+    const version = proof ?? createHash('sha256').update(`${s.path}:${before.size}:${before.mtimeMs}:${before.ctimeMs}`).digest('hex');
     const directory = cacheDirectory(root); await mkdir(directory,{recursive:true});
     const cacheName = `${version}-${r.variant}-${r.page}.png`;
     const path = cachePath(root, cacheName);
@@ -489,7 +549,7 @@ export class AssetService {
     if (r.variant === 'thumb' && meta.mime.startsWith('image/')) await sharp(s.path).rotate().resize({width:512,height:512,fit:'inside',withoutEnlargement:true}).png().toFile(temporary);
     else {
       if (meta.mime !== 'application/pdf') throw new Error('Page raster requires PDF');
-      await readPdf(s.path,r.page,1,temporary);
+      await readDocument(s.path,s.name,meta.mime,{page:r.page,output:temporary,version:proof,thumbnail:r.variant==='thumb'});
     }
     if (this.projects.context(r.projectId) !== p) throw new Error('Project closed during read');
     const after = await stat(s.path);
@@ -498,6 +558,103 @@ export class AssetService {
     try { await link(temporary,target); } catch(error) { if((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     return {path:cachePath(root, cacheName),metadata:meta};
     } finally { await unlink(temporary).catch(()=>{}); }
+  }
+  private async selection(path: string, name: string, mime: DocumentMime, version: string, selection: DocumentSelection): Promise<AssetValue> {
+    if (selection.kind === 'region') {
+      if (mime !== 'application/pdf') throw new Error('区域截图需要 PDF。');
+      return readDocument(path,name,mime,{region:selection.region,version});
+    }
+    const {from,to} = selection;
+    const maxChars = 16_000;
+    if (to.unit < from.unit || to.unit - from.unit >= 8 || (to.unit === from.unit && to.offset <= from.offset))
+      throw new Error('请选择连续文字，选区最多跨 8 个单元。');
+    const pieces: string[] = [];
+    let chars = 0;
+    for (let unit = from.unit; unit <= to.unit; unit++) {
+      const offset = unit === from.unit ? from.offset : 0;
+      const read = await readDocument(path,name,mime,{version,read:{start:unit,count:1,offset,limit:maxChars + 1 - chars}});
+      const part = read.parts![0], end = unit === to.unit ? to.offset : part.length!;
+      if (end > part.length! || end > offset + part.text.length) throw new Error('选区超出原文或 16000 字符上限。');
+      const text = part.text.slice(0,end - offset);
+      pieces.push(text);
+      chars += text.length;
+    }
+    const text = pieces.join('\n\n');
+    if (!text.trim() || text.length > maxChars) throw new Error('请选择不超过 16000 字符的实际文字。');
+    return {text,version};
+  }
+  private excerpts(p: Project,r: Extract<AssetRequest,{type:'excerpts'}>): AssetValue {
+    const rawFile = r.source.kind === 'file' ? r.source.id : r.identity.fileId ?? null;
+    const fileId = p.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(rawFile)?.target_id ?? rawFile;
+    const rows = p.db.prepare(`SELECT o.id,o.head_revision_id AS revisionId FROM objects o
+      JOIN revision_excerpts e ON e.revision_id=o.head_revision_id WHERE o.active=1 AND
+      (coalesce((SELECT target_id FROM file_aliases WHERE file_id=e.file_id),e.file_id)=?
+      OR e.source_revision_id=? OR (? IS NULL AND ? IS NULL AND e.asset_id=?))`)
+      .all(fileId,r.identity.revisionId ?? null,fileId,r.identity.revisionId ?? null,r.source.id);
+    const placed = p.db.prepare('SELECT hidden FROM instances WHERE object_id=? AND removed=0');
+    const excerpts = rows.map(row => {
+      const objectId = String(row.id), rev = p.workspace.revision(String(row.revisionId)), instances = placed.all(objectId);
+      const placement = !instances.length ? 'unplaced' as const : instances.every(i=>i.hidden) ? 'hidden' as const : 'visible' as const;
+      return { objectId, title:rev.content.title, excerpt:rev.excerpt!, placement };
+    });
+    excerpts.sort((a,b)=>Number(b.excerpt.version===r.version)-Number(a.excerpt.version===r.version) ||
+      locatorUnit(a.excerpt.selection)-locatorUnit(b.excerpt.selection));
+    return {excerpts};
+  }
+  private async createExcerpt(p: Project,r: Extract<AssetRequest,{type:'createExcerpt'}>,s: Awaited<ReturnType<AssetService['source']>>,
+    mime: DocumentMime, selected: AssetValue, origin: Source): Promise<AssetValue> {
+    const fileId = origin.kind === 'file' ? origin.id : r.identity.fileId, revisionId = r.identity.revisionId;
+    if (fileId && !p.db.prepare('SELECT 1 FROM project_files WHERE id=?').get(fileId)) throw new Error('摘录来源文件身份不可用。');
+    if (revisionId) {
+      const revision = p.workspace.revision(revisionId);
+      const instance = r.identity.instanceId ? p.workspace.instance(r.identity.instanceId) : undefined;
+      const versionMatch = revision.assets.some(ref => p.db.prepare('SELECT 1 FROM assets WHERE id=? AND sha256=?').get(ref.assetId,r.version));
+      const fromRecordedExcerpt = p.db.prepare('SELECT 1 FROM revision_excerpts WHERE source_revision_id=? AND asset_id=?')
+        .get(revision.id,origin.id);
+      const fileMatch = origin.kind === 'file' && (revision.files.some(ref => ref.fileId===fileId ||
+        p.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(ref.fileId)?.target_id===fileId)
+        || p.workspace.revisionMediaSource(revision,false)?.id === fileId);
+      if (p.workspace.object(revision.objectId).kind !== 'document' || (instance && (instance.objectId !== revision.objectId ||
+        instance.fixedRevisionId && instance.fixedRevisionId !== revisionId)) || (!versionMatch && !fileMatch && !fromRecordedExcerpt))
+        throw new Error('摘录来源与所读修订不匹配。');
+    }
+    const id = randomUUID(), prepared: PreparedAssets = new Map(), label = `${s.name} · ${documentUnit(mime)} ${locatorUnit(r.selection)}`;
+    const image = selected.metadata, text = selected.text ?? '';
+    const stage = temporaryPath(p.info.path,`.morpho/tmp/${id}`);
+    try {
+      const asset = s.asset && s.asset.ownership !== 'user_file' ? s.asset
+        : (await this.publishFile(p,s.path,s.name,'.morpho/snapshots',r.version,prepared)).asset;
+      let cropped: Asset | undefined;
+      if (image) {
+        await mkdir(dirname(stage),{recursive:true});
+        await writeFile(stage,Buffer.from(selected.imageData!,'base64'),{flag:'wx'});
+        cropped = (await this.publishFile(p,stage,`摘录 ${id.slice(0,8)}.png`,'generated',undefined,prepared)).asset;
+      }
+      const canvas = p.workspace.canvas(), visible = collapsedCanvasCards(canvas);
+      const scale = Math.min(1, 320 / Math.max(image?.width ?? 1,image?.height ?? 1));
+      const width = image ? Math.max(80,Math.round(image.width! * scale)) : 260;
+      const height = image ? Math.max(80,Math.round(image.height! * scale)) : 150;
+      const proposal={ x:Math.round(r.anchor.x - width / 2), y:Math.round(r.anchor.y - height / 2),width,height,order:nextOrder(canvas.nodes) };
+      const occupied=visible.map(n=>n.geometry);
+      const beside=clearPlacement(proposal,'x',occupied,24), below=clearPlacement(proposal,'y',occupied,24);
+      const geometry=below.y-proposal.y<beside.x-proposal.x?below:beside;
+      const title = cropped ? label : text.trim().split('\n')[0].slice(0,80);
+      p.workspace.execute({type:'batch',actions:[
+        ...[...prepared.values()].map(({asset}): WorkspaceAction => ({type:'asset',asset})),
+        {type:'create',objectId:id,revisionId:randomUUID(),kind:cropped?'image':'topic',origin:'manual',
+          content:{version:1,title,text},assets:cropped?[{assetId:cropped.id,role:'original'}]:[],
+          inputs:revisionId?[{revisionId,intent:cropped?'cropped_from':'sourced_from',purpose:'文档原文'}]:[],
+          excerpt:{assetId:asset.id,name:s.name,mime,version:r.version,fileId,revisionId,selection:r.selection}},
+        {type:'place',instanceId:randomUUID(),objectId:id,geometry}
+      ]},prepared);
+      return {notice:'已摘录到画布。'};
+    } catch (error) {
+      if (!prepared.size) throw error;
+      const paths = [...prepared.values()].map(item=>item.asset.path);
+      const message = `摘录未保存。已发布文件保留供抢救：${paths.join('、')}。 ${error instanceof Error ? error.message : String(error)}`;
+      for (const path of paths) this.projects.recordAssetFailure(p.info.id,path,message);
+      throw new AssetSaveError(message,paths[0]);
+    } finally { await unlink(stage).catch(()=>{}); }
   }
   private fileBindings(p: Project,f: ProjectFile) {
     const linked=(id:string)=>id===f.id || p.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(id)?.target_id===f.id;
@@ -527,13 +684,13 @@ export class AssetService {
         SELECT r.id FROM history h JOIN revision_inputs i ON i.revision_id=h.id
         JOIN revisions r ON r.id=i.input_id WHERE r.object_id=? AND i.intent='derived_from'
       )
-      SELECT a.id,a.sha256 FROM history h JOIN revisions r ON r.id=h.id
+      SELECT a.id,a.sha256,r.id AS revisionId FROM history h JOIN revisions r ON r.id=h.id
       JOIN revision_assets ra ON ra.revision_id=r.id JOIN assets a ON a.id=ra.asset_id
-      WHERE a.mime IN ('text/markdown','application/pdf') OR a.mime LIKE 'image/%' ORDER BY r.rowid DESC,ra.rowid
-    `).all(revisionId,objectId);
+      WHERE a.mime IN (${documentMimes.map(() => '?').join(',')}) OR a.mime LIKE 'image/%' ORDER BY r.rowid DESC,ra.rowid
+    `).all(revisionId,objectId,...documentMimes);
     for (const candidate of candidates) {
       const id=String(candidate.id);
-      if (candidate.sha256!==digest && await this.source(p.info.id,{kind:'asset',id}).catch(()=>null)) return id;
+      if (candidate.sha256!==digest && await this.source(p.info.id,{kind:'asset',id}).catch(()=>null)) return {id,revisionId:String(candidate.revisionId)};
     }
     return null;
   }
@@ -550,10 +707,11 @@ export class AssetService {
       const pinned=registered && registered.ownership!=='user_file';
       const fixed=pinned && old && await this.source(p.info.id,{kind:'asset',id:old.assetId}).catch(()=>null);
       const state=!pinned?'live':!fixed?'unavailable':registered.sha256===current?.sha256?'current':'previous';
-      const matchesKind=object.kind==='image'?current?.mime?.startsWith('image/'):(current?.mime==='application/pdf'||current?.mime==='text/markdown');
+      const matchesKind=object.kind==='image'?current?.mime?.startsWith('image/'):DocumentMime.safeParse(current?.mime).success;
       const canAdopt=!!matchesKind && state!=='current' && (state!=='live'||status==='changed'||!!registered && registered.sha256!==current?.sha256);
+      const history=await this.historyAsset(p,head.id,object.id,current?.sha256);
       bindings.push({objectId:object.id,rowVersion:object.rowVersion,title:head.content.title,state,canAdopt,
-        historyAssetId:await this.historyAsset(p,head.id,object.id,current?.sha256)});
+        historyAssetId:history?.id??null,historyRevisionId:history?.revisionId});
     }
     if (info?.isFile()) await this.assertCurrent(disk,info);
     return {current,status,bindings};
@@ -579,7 +737,7 @@ export class AssetService {
       const {object,head,binding,old}=selected, role=binding.role;
       const frozen=await this.publishFile(p,target.disk,f.name,'.morpho/snapshots',r.sha256);
       const mime=frozen.metadata.mime;
-      if (object.kind==='image' ? !mime.startsWith('image/') : !['application/pdf','text/markdown'].includes(mime))
+      if (object.kind==='image' ? !mime.startsWith('image/') : !DocumentMime.safeParse(mime).success)
         throw new Error('新文件实际格式与内容类型不一致。');
       await this.assertCurrent(target.disk,target.info);
       p.workspace.execute({type:'batch',actions:[{type:'edit',objectId:object.id,revisionId:randomUUID(),expectedRowVersion:object.rowVersion,

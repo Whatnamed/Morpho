@@ -6,6 +6,8 @@ import type { z } from 'zod';
 import type { SelectionAction } from '../shared/contracts';
 import { deliveryMime, deliveryPath } from '../shared/deliverables';
 import type { Backend } from './backend';
+import type { AssetResult, Source } from '../shared/assets';
+import { documentFormats } from '../shared/documents';
 
 const previews = new Map<AbortController, { project: string; window?: BrowserWindow }>();
 export function closePreviews(project?: string) {
@@ -16,7 +18,8 @@ export function closePreviews(project?: string) {
       previews.delete(controller);
     }
 }
-export async function selectionAction(backend: Backend, parent: BrowserWindow, input: z.infer<typeof SelectionAction>) {
+export async function selectionAction(backend: Backend, parent: BrowserWindow, input: z.infer<typeof SelectionAction>,
+  openDocumentCopy:(projectId:string,source:Source)=>Promise<AssetResult>) {
   const { action, ...identity } = input;
   const controller = new AbortController(),
     view: { project: string; window?: BrowserWindow } = { project: input.projectId };
@@ -42,6 +45,11 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
       if (action === 'cover' && kind !== 'image') throw new Error('请选择图片');
       const source = found.value.details.mediaSource;
       if (!source) throw new Error('无可用源文件');
+      if (action==='open' && kind==='document' && source.kind==='asset') {
+        const result=await openDocumentCopy(input.projectId,source);
+        if (!result.ok) throw new Error(result.error);
+        return;
+      }
       const { path } = await resolve(source);
       if (action === 'folder') {
         shell.showItemInFolder(path);
@@ -53,7 +61,7 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
         return;
       }
       if (
-        !['.png', '.jpg', '.jpeg', '.webp', '.pdf', '.md', '.avif', '.tiff', '.gif'].includes(
+        !['.png', '.jpg', '.jpeg', '.webp', '.avif', '.tiff', '.gif', ...documentFormats.map(ext=>'.'+ext)].includes(
           extname(path).toLowerCase()
         )
       )

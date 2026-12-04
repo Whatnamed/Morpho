@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { Geometry, Id, ObjectKind, type CanvasPoint, type MemoryProvenance, type WorkspaceAction } from '../../shared/projects';
 import type { Source } from '../../shared/assets';
+import { documentUnit, scopeLabel } from '../../shared/documents';
 import { hashFile, type AssetService } from '../assets/service';
 import { resourceFile } from '../assets/resource-files';
 import type { AppPreferencesService } from '../config/app-preferences';
@@ -107,9 +108,10 @@ function resolveProjectMaterialSource(
   }
   if (target.objectId) {
     // Frozen explicit inputs MUST take precedence over mutable disk paths for this turn.
-    const frozenMatch = host.inputs.find(
-      (i) => i.objectId === target.objectId && (!target.revisionId || i.revisionId === target.revisionId) && i.assetId
-    );
+    const matches = host.inputs.filter(i => i.objectId === target.objectId &&
+      (!target.revisionId || i.revisionId === target.revisionId) && (!target.assetId || i.assetId === target.assetId) && i.assetId);
+    if (new Set(matches.map(i=>i.assetId)).size>1) throw new ProjectError('invalid','此对象有多个冻结版本，请指定 assetId 或 refKey。');
+    const frozenMatch = matches[0];
     if (frozenMatch?.assetId) {
       return {
         source: { kind: 'asset', id: frozenMatch.assetId },
@@ -164,7 +166,9 @@ function resolveProjectMaterialSource(
       assetId: target.assetId
     };
   }
-  const frozenByFile = host.inputs.find((i) => i.fileId === target.fileId && i.assetId);
+  const versions = host.inputs.filter(i=>i.fileId===target.fileId && i.assetId);
+  if (new Set(versions.map(i=>i.assetId)).size>1) throw new ProjectError('invalid','此文件有多个冻结版本，请指定 assetId 或 refKey。');
+  const frozenByFile = versions[0];
   if (frozenByFile?.assetId) {
     return {
       source: { kind: 'asset', id: frozenByFile.assetId },
@@ -364,19 +368,32 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
     ),
     tool(
       'read_material',
-      '按范围读取本项目内的 PDF 页或 Markdown 段落（支持 assetId / fileId / objectId）。pixel=true 读取 PDF 原页像素。',
+      '读取 PDF 页、Markdown/DOCX 段或 PPTX 幻灯片。显式文档范围用 refKey；其他资料用 assetId、fileId 或 objectId。next 给出补读单元及 UTF-16 offset。pixel=true 读取一个 PDF 页的真实像素。',
       z.strictObject({
+        refKey: z.string().max(200).optional(),
         assetId: Id.optional(),
         fileId: Id.optional(),
         objectId: Id.optional(),
         revisionId: Id.optional(),
         start: version,
         count: z.number().int().min(1).max(8),
+        offset: z.number().int().nonnegative().optional(),
         pixel: z.boolean().optional()
       }),
       host,
       async (args, callId) => {
-        const resolved = resolveProjectMaterialSource(host, args);
+        const scoped = host.inputs.filter(input=>input.documentRequest && (args.refKey ? input.documentRequest.key === args.refKey :
+          args.assetId ? input.assetId===args.assetId : args.objectId ? input.objectId===args.objectId &&
+          (!args.revisionId || input.revisionId===args.revisionId) : args.fileId && input.fileId===args.fileId));
+        if (scoped.length>1) throw new ProjectError('invalid','同一资料有多个范围或版本，请提供对应 refKey。');
+        if (args.refKey && !scoped.length) throw new ProjectError('invalid','未找到该冻结文档引用。');
+        const frozen = scoped[0], request = frozen?.documentRequest;
+        const resolved = frozen ? {source:{kind:'asset' as const,id:frozen.assetId!},sourceKind:'frozen-asset' as const,
+          objectId:frozen.objectId,revisionId:frozen.revisionId,assetId:frozen.assetId,fileId:frozen.fileId} : resolveProjectMaterialSource(host,args);
+        const scope = request?.scope, end = scope?.kind === 'range' ? scope.end : request?.total;
+        if (scope?.kind === 'text' || scope?.kind === 'region') throw new ProjectError('invalid','选区已随引用送达。其他范围需要独立引用。');
+        if (end && (args.start > end || scope?.kind === 'range' && args.start < scope.start))
+          throw new ProjectError('invalid','起点超出用户指定的阅读范围。');
         const readingIds = resolved.objectId ? [resolved.objectId] : [];
         host.onReading?.(readingIds, args.pixel ? `读取 PDF 第 ${args.start} 页像素` : `读取资料范围 ${args.start}`);
         try {
@@ -395,7 +412,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
             }
             const pixel: Pixel =
               resolved.source.kind === 'asset'
-                ? { assetId: resolved.source.id, variant: 'page', page: args.start }
+                ? { assetId: resolved.source.id, variant: 'page', page: args.start, documentVersion:request?.version }
                 : { fileId: resolved.source.id, fileSha256, variant: 'page', page: args.start };
             const rendered = await renderImageObservation(host.assets, p.info.id, pixel);
             if (!rendered) throw new ProjectError('invalid', '无法渲染 PDF 页图。');
@@ -420,22 +437,10 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
             return value;
           }
 
-          let readRes;
-          try {
-            readRes = await assetRequest(host.assets, {
-              type: 'read',
-              projectId: p.info.id,
-              source: resolved.source,
-              start: args.start,
-              count: args.count
-            });
-          } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error);
-            if (/unsupported/i.test(msg)) {
-              throw new ProjectError('invalid', '当前尚未接入该文件格式的文档读取能力（仅支持 PDF、Markdown 与图片）。');
-            }
-            throw error;
-          }
+          const readRes = await assetRequest(host.assets, {
+            type: 'read', projectId:p.info.id, source:resolved.source, start:args.start,
+            count:end ? Math.min(args.count,end-args.start+1) : args.count, offset:args.offset, limit:4000, version:request?.version
+          });
           host.guard();
           if (readRes.metadata?.mime.startsWith('image/')) {
             throw new ProjectError('invalid', '目标为图片资产，请改用 read_image 读取实际像素。');
@@ -447,11 +452,11 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
             });
           }
           const isPdf = readRes.metadata?.mime === 'application/pdf';
-          const unit = isPdf ? '页' : '段';
-          const bounded = readRes.parts?.map((part) => ({ ...part, text: part.text.slice(0, 4000) }));
-          const truncated = Boolean(readRes.truncated || readRes.parts?.some((part) => part.text.length > 4000));
+          const unit = documentUnit(readRes.metadata?.mime ?? ''), bounded = readRes.parts;
+          const next = readRes.next && readRes.next.unit <= (end ?? Infinity) ? readRes.next : undefined;
+          const truncated = !!next;
           const noTextPages = bounded?.filter((part) => part.noText).map((part) => part.position) ?? [];
-          const readingRange = `${isPdf ? 'PDF' : 'Markdown'} 第 ${readRes.start}–${readRes.end} ${unit} / 共 ${readRes.total} ${unit}${truncated ? '（已截断）' : ''}${noTextPages.length ? `（第 ${noTextPages.join(',')} 页无可选文字，可 pixel=true 视觉读取）` : ''}`;
+          const readingRange = `第 ${readRes.start}–${readRes.end} ${unit} / 共 ${readRes.total} ${unit}${next ? `（本次仍有未送达，补读 ${next.unit} / offset ${next.offset}）` : ''}${noTextPages.length ? `（第 ${noTextPages.join(',')} ${unit}无可读文字${isPdf ? '，可 pixel=true 视觉读取' : ''}）` : ''}`;
           const info = {
             sourceKind: resolved.sourceKind,
             objectId: resolved.objectId,
@@ -463,6 +468,8 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
             end: readRes.end,
             total: readRes.total,
             truncated,
+            next,
+            requested: request && scopeLabel(request.scope,request.mime),
             noTextPages,
             readingRange
           };

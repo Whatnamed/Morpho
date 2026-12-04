@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { SessionInfo, type SessionView, type RunStatus } from '../../shared/sessions';
 import type { MemoryProvenance } from '../../shared/projects';
 import type { UsageReport } from '../../shared/model-config';
+import { scopeLabel, type DocumentMime, type DocumentScope, type PdfRegion } from '../../shared/documents';
 import { ProjectError, transaction } from '../storage/database';
 
 export type ImageRegion = { x: number; y: number; width: number; height: number };
@@ -15,6 +16,8 @@ export type Pixel = {
   page?: number;
   maxSide?: number;
   region?: ImageRegion;
+  pdfRegion?: PdfRegion;
+  documentVersion?: string;
   originalWidth?: number;
   originalHeight?: number;
   deliveredWidth?: number;
@@ -22,6 +25,7 @@ export type Pixel = {
   purpose?: string;
 };
 export type FrozenInput = {
+  documentRequest?: { key: string; mime: DocumentMime; version: string; scope: DocumentScope; total: number };
   objectId?: string;
   revisionId?: string;
   kind: string;
@@ -212,7 +216,11 @@ export function entryView(
           .filter(Boolean)
           .join('\n');
   const references = inputs
-    ?.map((input) => `${input.title} · ${input.revisionId ?? input.fileId}${input.purpose ? `（用途：${input.purpose}）` : ''}`)
+    ?.map((input) => {
+      const doc=input.documentRequest;
+      return doc?`${input.title} · ${scopeLabel(doc.scope,doc.mime)} · ${doc.version.slice(0,8)}`
+        : `${input.title} · ${input.revisionId ?? input.fileId}${input.purpose ? `（用途：${input.purpose}）` : ''}`;
+    })
     .join('\n');
   const details =
     message.role === 'toolResult' && message.details && typeof message.details === 'object'

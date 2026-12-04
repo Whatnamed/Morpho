@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState, type DragEvent } from 'react';
 import { ResourceTarget, type AssetRequest, type FileVersion, type ProjectFile, type Source } from '../../shared/assets';
+import { documentMime } from '../../shared/documents';
 import { deliveryMime } from '../../shared/deliverables';
 import type { ExplicitAiRef, WorkspaceContentSummary } from '../../shared/projects';
+import type { DocumentTarget } from './document-reader';
 
 export function materialKind(file: ProjectFile) {
   if (['png','jpg','jpeg','webp','avif','tiff','gif','svg'].includes(file.type)) return 'image';
-  if (['md','pdf'].includes(file.type)) return 'document';
+  if (documentMime(file.type)) return 'document';
 }
 
 export type ResourceRequest = AssetRequest extends infer T ? T extends {projectId:string} ? Omit<T,'projectId'> : never : never;
@@ -32,7 +34,7 @@ interface Props {
   onRefresh:()=>Promise<void>;
   onImport:()=>Promise<void>;
   onPlace:(files:ProjectFile[])=>Promise<void>;
-  onRead:(source:Source)=>void;
+  onRead:(source:Source,document?:DocumentTarget)=>void;
   onAskAi:(refs:ExplicitAiRef[])=>void;
 }
 
@@ -187,7 +189,10 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
           <div className="actions">
             {file&&canPlace&&<button disabled={busy||missing} onClick={()=>void onPlace([file])}>放上画布</button>}
             {folder&&<button disabled={busy} onClick={()=>void onPlace(targetsFiles([target]))}>放上画布</button>}
-            {file&&read&&<button disabled={busy||missing} onClick={()=>onRead({kind:'file',id:file.id})}>读取</button>}
+            {file&&read&&<button disabled={busy||missing} onClick={()=>{
+              const source={kind:'file' as const,id:file.id};
+              onRead(source,materialKind(file)==='document'?{source,name:file.name,identity:{fileId:file.id}}:undefined);
+            }}>读取</button>}
             {file&&read&&<button disabled={busy||missing} onClick={()=>onAskAi([{key:'file:'+file.id,fileId:file.id,kind:read,title:file.name,isFixedRevision:false}])}>问 AI</button>}
             {file&&(file.status==='changed'||boundFileIds.has(file.id))&&<button disabled={busy} onClick={()=>begin({type:'adopt',file})}>
               {file.status==='changed'?'采用新版':'版本状态'}
@@ -220,12 +225,21 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
           {versionError&&<p role="alert">{versionError} <button type="button" onClick={reloadVersion}>重新核对</button></p>}
           {version&&<>
             <p>{version.current?`原文件${version.status==='changed'?'已更新':'可用'} · ${version.current.bytes} bytes · ${new Date(version.current.mtime).toLocaleString()}`:'原文件缺失'}</p>
-            {version.current?.mime&&materialKind(action.file)&&<button type="button" onClick={()=>{setAction(null);onRead({kind:'file',id:action.file.id});}}>查看当前文件</button>}
+            {version.current?.mime&&materialKind(action.file)&&<button type="button" onClick={()=>{
+              setAction(null);
+              const source={kind:'file' as const,id:action.file.id};
+              onRead(source,materialKind(action.file)==='document'?{source,name:action.file.name,identity:{fileId:action.file.id}}:undefined);
+            }}>查看当前文件</button>}
             {version.bindings.length?<ul className="m-compact-list" aria-label="绑定内容版本">{version.bindings.map(item=><li key={item.objectId}>
               <strong>{item.title}</strong>{' · '}
               {{live:'跟随原文件',current:'已采用当前版本',previous:'使用先前采用的版本',unavailable:'所用版本不可读'}[item.state]}
               {item.canAdopt&&' · 待采用'}
-              {item.historyAssetId?<button type="button" onClick={()=>{setAction(null);onRead({kind:'asset',id:item.historyAssetId!});}}>查看保留版本</button>:
+              {item.historyAssetId?<button type="button" onClick={()=>{
+                setAction(null);
+                const source={kind:'asset' as const,id:item.historyAssetId!};
+                onRead(source,materialKind(action.file)==='document'?{source,name:action.file.name,
+                  identity:{fileId:action.file.id,revisionId:item.historyRevisionId}}:undefined);
+              }}>查看保留版本</button>:
                 <small> · 无可读历史版本</small>}
             </li>)}</ul>:<p>没有待采用的图片或文档。</p>}
             {pending.length>0&&<label>采用新版的内容 <select required value={dest} onChange={event=>setDest(event.target.value)}>

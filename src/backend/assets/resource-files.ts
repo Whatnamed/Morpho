@@ -99,7 +99,8 @@ export class ResourceFiles {
         WHERE i.fixed_revision_id IS NOT NULL AND (i.removed=0 OR EXISTS(SELECT 1 FROM resource_trash t WHERE t.id=o.id AND t.kind='object' AND t.purged=0))`).all();
     const matches = (id: string) => {
       const revision = p.workspace.revision(id);
-      return revision.files.some(f => immutableIds.has(f.fileId)) || revision.assets.some(a => assetIds.includes(a.assetId));
+      return revision.files.some(f => immutableIds.has(f.fileId)) || revision.assets.some(a => assetIds.includes(a.assetId)) ||
+        !!revision.excerpt && assetIds.includes(revision.excerpt.assetId);
     };
     const found = activeRevisions.find(row => matches(String(row.id)));
     if (found) throw new Error('内容「'+p.workspace.revision(String(found.id)).content.title+'」仍在使用此资料，请先处理该内容及其固定摆放。');

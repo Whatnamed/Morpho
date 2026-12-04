@@ -71,8 +71,8 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await expect(bench.getByTestId('ai-ref-item')).toContainText('renamed.md');
     await expect(bench.getByTestId('canvas-node')).toHaveCount(0);
     await row('renamed.md').getByRole('button',{name:'读取'}).click();
-    await expect(panel.getByTestId('basic-reader')).toContainText('Loose file');
-    await panel.getByRole('button',{name:'关闭查看'}).click();
+    await expect(bench.getByTestId('document-reader')).toContainText('Loose file');
+    await bench.getByTestId('document-reader').getByRole('button',{name:'关闭查看'}).click();
     await row('renamed.md').getByText('文件操作',{exact:true}).click();
     await row('renamed.md').getByRole('button',{name:'移入回收站'}).click();
     await page.getByRole('button',{name:'确认移入回收站'}).click();
@@ -86,7 +86,19 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     expect(await readFile(join(root,'renamed.md'),'utf8')).toBe('# Loose file');
 
     await panel.getByRole('tab',{name:/^文件/}).click();
-    await row('renamed.md').dragTo(list.getByRole('listitem').filter({has:page.getByRole('button',{name:'收起 空目录'})}));
+    const from=row('renamed.md').getByText('renamed.md',{exact:true});
+    const to=list.getByRole('button',{name:'收起 空目录'});
+    await from.scrollIntoViewIfNeeded();
+    const start=await from.boundingBox();
+    if(!start)throw new Error('Source file row is not visible');
+    await page.mouse.move(start.x+start.width/2,start.y+start.height/2);
+    await page.mouse.down();
+    await page.mouse.move(start.x+start.width/2+12,start.y+start.height/2,{steps:4});
+    await to.scrollIntoViewIfNeeded();
+    const end=await to.boundingBox();
+    if(!end)throw new Error('Target folder row is not visible');
+    await page.mouse.move(end.x+end.width/2,end.y+end.height/2,{steps:6});
+    await page.mouse.up();
     await expect(row('空目录/renamed.md')).toBeVisible();
     await row('空目录/renamed.md').getByText('文件操作',{exact:true}).click();
     await row('空目录/renamed.md').getByRole('button',{name:'移入回收站'}).click();
@@ -171,6 +183,7 @@ test('P12-03 adopted media stays on its revision after a second external edit an
     await writeFile(markdown,'# notes one');
     const panel=bench.getByTestId('resources-panel');
     const reader=panel.getByTestId('basic-reader');
+    const documentReader=bench.getByTestId('document-reader');
     const files=panel.getByRole('tab',{name:/^文件/}), contents=panel.getByRole('tab',{name:/^内容/});
     const file=(name:string)=>panel.getByTestId('project-files-list').getByRole('listitem').filter({has:page.getByText(name,{exact:true})});
     const item=(name:string)=>panel.getByTestId('workspace-object').filter({has:page.getByText(name,{exact:true})});
@@ -250,8 +263,8 @@ test('P12-03 adopted media stays on its revision after a second external edit an
     await expect(item('采用图')).toHaveCount(2);
     await width(item('采用图').filter({hasText:'从未摆放'}).locator('img'),31);
     await item('notes.md').getByRole('button',{name:'阅读'}).click();
-    await expect(reader).toContainText('notes two');
-    await reader.getByRole('button',{name:'关闭查看'}).click();
+    await expect(documentReader).toContainText('notes two');
+    await documentReader.getByRole('button',{name:'关闭查看'}).click();
 
     await rm(image);
     await rm(markdown);
@@ -260,8 +273,8 @@ test('P12-03 adopted media stays on its revision after a second external edit an
     await expect(file('notes.md')).toContainText('缺失');
     await width(node(imageObject).locator('img'),31);
     await node(docObject).getByRole('button',{name:'查看文档'}).press('Enter');
-    await expect(reader).toContainText('notes two');
-    await reader.getByRole('button',{name:'关闭查看'}).click();
+    await expect(documentReader).toContainText('notes two');
+    await documentReader.getByRole('button',{name:'关闭查看'}).click();
     await contents.click();
     await width(item('采用图').filter({hasText:'从未摆放'}).locator('img'),31);
     await item('独立图').getByRole('button',{name:'预览'}).click();

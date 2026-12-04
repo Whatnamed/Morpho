@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 9;
+export const schemaVersion = 10;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -213,6 +213,18 @@ export const projectMigrations: Migration[] = [
       CHECK(origin IN ('import','ai','manual'))) STRICT;
     CREATE TRIGGER revision_activity_insert AFTER INSERT ON revisions BEGIN
       INSERT INTO revision_activity VALUES(NEW.id,${activityTime}); END;
+  ` },
+  { version: 10, irreversible: false, sql: `
+    CREATE TABLE revision_excerpts (
+      revision_id TEXT PRIMARY KEY REFERENCES revisions(id), asset_id TEXT NOT NULL REFERENCES assets(id),
+      file_id TEXT REFERENCES project_files(id), source_revision_id TEXT REFERENCES revisions(id),
+      name TEXT NOT NULL, selection TEXT NOT NULL CHECK(json_valid(selection))
+    ) STRICT;
+    CREATE INDEX excerpt_document ON revision_excerpts(asset_id,file_id,source_revision_id);
+    CREATE TRIGGER immutable_excerpt_update BEFORE UPDATE ON revision_excerpts BEGIN SELECT RAISE(ABORT,'Immutable excerpt'); END;
+    CREATE TRIGGER immutable_excerpt_delete BEFORE DELETE ON revision_excerpts BEGIN SELECT RAISE(ABORT,'Immutable excerpt'); END;
+    CREATE TRIGGER immutable_excerpt_insert BEFORE INSERT ON revision_excerpts
+      WHEN EXISTS(SELECT 1 FROM objects WHERE head_revision_id=NEW.revision_id) BEGIN SELECT RAISE(ABORT,'Published revision'); END;
   ` }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {

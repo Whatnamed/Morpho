@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { Asset, Id, ObjectKind } from './projects';
+import { Asset, CanvasPoint, Id, ObjectKind } from './projects';
+import { DocumentCursor, DocumentIdentity, DocumentInfo, DocumentPart, DocumentSelection, DocumentVersion, ExcerptEntry, PdfRegion, ReadingPosition } from './documents';
 export const Source = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('file'), id: Id }),
   z.strictObject({ kind: z.literal('asset'), id: Id }),
@@ -41,8 +42,19 @@ export const AssetRequest = z.discriminatedUnion('type', [
  z.strictObject({ type: z.literal('chooseRelink'), projectId: Id, fileId: Id }),
  z.strictObject({ type: z.literal('resourceShell'), projectId: Id, ...ResourceShell.shape }),
  z.strictObject({ type: z.literal('import'), projectId: Id, path: z.string() }),
- z.strictObject({ type: z.literal('read'), projectId: Id, source: Source, start: z.number().int().positive().default(1), count: z.number().int().min(1).max(20).default(1) }),
- z.strictObject({ type: z.literal('freeze'), projectId: Id, source: Source }),
+ z.strictObject({ type: z.literal('read'), projectId: Id, source: Source, start: z.number().int().positive().default(1), count: z.number().int().min(1).max(20).default(1),
+   offset: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(64000).optional(),
+   layout: z.boolean().optional(), version: DocumentVersion.optional() }),
+ z.strictObject({ type: z.literal('document'), projectId: Id, source: Source }),
+ z.strictObject({ type: z.literal('readingPosition'), projectId: Id, source: Source, version: DocumentVersion, position: ReadingPosition.optional() }),
+ z.strictObject({ type: z.literal('crop'), projectId: Id, source: Source, version: DocumentVersion, region: PdfRegion }),
+ z.strictObject({ type: z.literal('documentSelection'), projectId: Id, source: Source, version: DocumentVersion, selection: DocumentSelection }),
+ z.strictObject({ type: z.literal('copyDocumentSelection'), projectId: Id, source: Source, version: DocumentVersion, selection: DocumentSelection }),
+ z.strictObject({ type: z.literal('openDocumentExternal'), projectId: Id, source: Source, version: DocumentVersion }),
+ z.strictObject({ type: z.literal('excerpts'), projectId: Id, source: Source, identity: DocumentIdentity, version: DocumentVersion }),
+ z.strictObject({ type: z.literal('createExcerpt'), projectId: Id, source: Source, identity: DocumentIdentity,
+   version: DocumentVersion, selection: DocumentSelection, anchor: CanvasPoint }),
+ z.strictObject({ type: z.literal('freeze'), projectId: Id, source: Source, version: DocumentVersion.optional() }),
  z.strictObject({ type: z.literal('release'), projectId: Id, source: Source }),
  z.strictObject({ type: z.literal('persist'), projectId: Id, source: Source, reason: z.enum(['paid-input','derived-source','history','attachment','adopt-version']) }),
  z.strictObject({ type: z.literal('resolve'), projectId: Id, source: Source, variant: z.enum(['original','thumb','page']), page: z.number().int().positive().default(1) })
@@ -54,13 +66,15 @@ const FileVersion = z.strictObject({
   status: ProjectFile.shape.status,
   bindings: z.array(z.strictObject({ objectId: Id, rowVersion: z.number(), title: z.string(),
     state: z.enum(['live','current','previous','unavailable']),
-    canAdopt: z.boolean(), historyAssetId: Id.nullable() }))
+    canAdopt: z.boolean(), historyAssetId: Id.nullable(), historyRevisionId: Id.optional() }))
 });
 export type FileVersion = z.infer<typeof FileVersion>;
 export const AssetValue = z.strictObject({ files: z.array(ProjectFile).optional(), directories: z.array(Directory).optional(),
+  document: DocumentInfo.optional(), version: DocumentVersion.optional(), next: DocumentCursor.optional(), readingPosition: ReadingPosition.optional(), imageData: z.base64().optional(),
+  text: z.string().optional(), excerpts: z.array(ExcerptEntry).optional(), documentName: z.string().optional(),
   fileVersion: FileVersion.optional(),
   trash: z.array(TrashEntry).optional(), outcomes: z.array(z.strictObject({ name: z.string(), error: z.string().optional() })).optional(),
-  notice: z.string().optional(), cancelled: z.boolean().optional(), file: ProjectFile.optional(), asset: Asset.optional(), source: Source.optional(), metadata: Metadata.optional(), path: z.string().optional(), total: z.number().optional(), start: z.number().optional(), end: z.number().optional(), truncated: z.boolean().optional(), parts: z.array(z.strictObject({ position: z.number(), text: z.string(), noText: z.boolean().optional() })).optional() });
+  notice: z.string().optional(), cancelled: z.boolean().optional(), file: ProjectFile.optional(), asset: Asset.optional(), source: Source.optional(), metadata: Metadata.optional(), path: z.string().optional(), total: z.number().optional(), start: z.number().optional(), end: z.number().optional(), truncated: z.boolean().optional(), parts: z.array(DocumentPart).optional() });
 export type AssetValue = z.infer<typeof AssetValue>;
 export const AssetResult = z.discriminatedUnion('ok', [z.strictObject({ ok: z.literal(true), value: AssetValue }), z.strictObject({ ok: z.literal(false), error: z.string(), saveFailed: z.boolean().optional(), publishedPath: z.string().optional() })]);
 export type AssetResult = z.infer<typeof AssetResult>;

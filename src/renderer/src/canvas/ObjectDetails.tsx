@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { PREVIOUS_REVISION_PURPOSE, type CanvasNodeProjection as Node, type ObjectDetails as Details, type WorkspaceAction } from '../../../shared/projects';
 import type { SelectionAction } from '../../../shared/contracts';
 import type { z } from 'zod';
+import { scopeLabel, type DocumentExcerpt } from '../../../shared/documents';
+import type { DocumentTarget } from '../document-reader';
 export function ObjectDetails({
   projectId,
   selected,
@@ -11,7 +13,7 @@ export function ObjectDetails({
   commit,
   locate,
   close,
-  message
+  message, onReadDocument, onViewOriginal
 }: {
   projectId: string;
   selected: Node[];
@@ -22,6 +24,8 @@ export function ObjectDetails({
   locate: (id: string) => void;
   close: () => void;
   message: (s: string) => void;
+  onReadDocument: (target: DocumentTarget) => void;
+  onViewOriginal: (excerpt: DocumentExcerpt) => void;
 }) {
   const n = selected[0],
     single = selected.length === 1;
@@ -122,6 +126,11 @@ export function ObjectDetails({
         <button onClick={close}>关闭</button>
       </header>
       {error && <p role="alert">{error}</p>}
+      {data?.revision.excerpt&&<p>{data.revision.excerpt.name} · {scopeLabel(data.revision.excerpt.selection,data.revision.excerpt.mime)}
+        {' '}<button onClick={()=>onViewOriginal(data.revision.excerpt!)}>查看原文</button></p>}
+      {data?.kind==='document'&&data.mediaSource&&<button onClick={()=>onReadDocument({
+        source:data.mediaSource!,identity:{revisionId:data.revision.id,instanceId:historical?undefined:n.instanceId,
+          fileId:data.revision.files[0]?.fileId}})}>阅读此版本</button>}
       {historical ? (
         <>
           <button onClick={() => setHistorical(null)}>返回所选对象</button>

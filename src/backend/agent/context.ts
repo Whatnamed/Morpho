@@ -3,6 +3,7 @@ import type { ImageContent, Message, UserMessage } from '@earendil-works/pi-ai';
 import sharp from 'sharp';
 import type { ExplicitAiRef, MemoryProvenance } from '../../shared/projects';
 import type { Source, AssetRequest } from '../../shared/assets';
+import { DocumentMime, scopeUsesVision } from '../../shared/documents';
 import { ProjectError } from '../storage/database';
 import { ModelError } from '../config/model-config';
 import type { AppPreferencesService } from '../config/app-preferences';
@@ -59,6 +60,21 @@ export async function renderImageObservation(
   if (pixel.variant === 'page') {
     if (!pixel.assetId && !pixel.fileId) throw new ModelError('context', '缺少 PDF 页图来源标识。');
     const source: Source = pixel.assetId ? { kind: 'asset', id: pixel.assetId } : { kind: 'file', id: pixel.fileId! };
+    if (pixel.documentVersion) {
+      const region = pixel.pdfRegion ?? {page:pixel.page ?? 1,x:0,y:0,width:1,height:1};
+      const raw = await assetRequest(assets,{type:'crop',projectId,source,version:pixel.documentVersion,region});
+      const original = Buffer.from(raw.imageData!,'base64'), maxSide = pixel.maxSide ?? 2048;
+      let buf = await sharp(original).resize({width:maxSide,height:maxSide,fit:'inside',withoutEnlargement:true}).png().toBuffer();
+      let mimeType: 'image/png'|'image/jpeg' = 'image/png';
+      if (buf.byteLength > MAX_SINGLE_IMAGE_BYTES) {
+        buf = await sharp(buf).jpeg({quality:88}).toBuffer();
+        mimeType = 'image/jpeg';
+      }
+      if (buf.byteLength > MAX_SINGLE_IMAGE_BYTES) throw new ModelError('context','图像超过单张像素字节预算，请缩小范围。');
+      const {width,height} = await sharp(buf).metadata();
+      return { content:{type:'image',mimeType,data:buf.toString('base64')}, originalWidth:raw.metadata?.width,
+        originalHeight:raw.metadata?.height,deliveredWidth:width,deliveredHeight:height,bytes:buf.byteLength };
+    }
     if (pixel.fileId && pixel.fileSha256) {
       try {
         const orig = await assetRequest(assets, {
@@ -242,7 +258,7 @@ export async function freezeInputs(
     }
   }
 
-  const imageRefsCount = refs.filter((r) => r.kind === 'image').length;
+  const imageRefsCount = refs.filter(r=>r.kind==='image' || 'documentScope' in r && scopeUsesVision(r.documentScope)).length;
   if (imageRefsCount > MAX_EXPLICIT_IMAGES) {
     throw new ModelError(
       'context',
@@ -252,16 +268,16 @@ export async function freezeInputs(
   const explicitMaxSide = imageRefsCount <= 4 ? 1024 : 512;
   const explicitVariant: Pixel['variant'] = imageRefsCount <= 4 ? 'detail' : 'thumb';
 
-  async function freezeMaterial(input: FrozenInput, source: Source) {
+  async function freezeMaterial(input: FrozenInput, source: Source, version?: string) {
     if (input.kind==='image' && !vision) throw new ModelError('vision-required', '该模型不支持图片，请选择视觉模型。');
     const projectId=p.info.id;
-    const frozen=(await assetRequest(assets,{type:'freeze',projectId,source})).source!;
+    const frozen=(await assetRequest(assets,{type:'freeze',projectId,source,version})).source!;
     try {
       guard();
       if (inspect && frozen.kind!=='asset') throw new ModelError('context','检查需要项目内已有的固定资料资产。');
       const persisted=await assetRequest(assets,{type:'persist',projectId,source:frozen,reason:'attachment'});
       const asset=persisted.asset!;
-      if (input.kind==='image' ? !asset.mime.startsWith('image/') : !['application/pdf','text/markdown'].includes(asset.mime)) {
+      if (input.kind==='image' ? !asset.mime.startsWith('image/') : !DocumentMime.safeParse(asset.mime).success) {
         throw new ProjectError('invalid','实际文件格式不支持该资料引用。');
       }
       input.assetId=asset.id;
@@ -273,12 +289,50 @@ export async function freezeInputs(
         pixels.push({assetId:asset.id,variant:explicitVariant,page:1,maxSide:explicitMaxSide,
           originalWidth:meta?.width,originalHeight:meta?.height,...(input.purpose?{purpose:input.purpose}:{})});
       }
+      return asset;
     } finally {
       if (frozen.kind==='frozen') await assetRequest(assets,{type:'release',projectId,source:frozen});
     }
   }
   for (const ref of refs) {
     guard();
+    if ('documentScope' in ref) {
+      const scope = ref.documentScope, visual = scopeUsesVision(scope);
+      if (visual && !vision) throw new ModelError('vision-required','此 PDF 选区需要视觉模型。');
+      const source: Source = ref.assetId ? {kind:'asset',id:ref.assetId} : {kind:'file',id:ref.fileId!};
+      let objectId: string | undefined, rowVersion: number | undefined;
+      if (ref.revisionId) {
+        const revision = p.workspace.revision(ref.revisionId);
+        const object = p.workspace.object(revision.objectId);
+        if (object.kind !== 'document' || ref.objectId && object.id !== ref.objectId)
+          throw new ProjectError('invalid','所选文档与修订不匹配。');
+        objectId = object.id;
+        rowVersion = object.rowVersion;
+      }
+      const input: FrozenInput = {kind:'document',fixed:source.kind==='asset',title:ref.title,text:'',objectId,revisionId:ref.revisionId,
+        rowVersion,fileId:ref.fileId,instanceId:ref.instanceId};
+      const asset = await freezeMaterial(input,source,ref.documentVersion);
+      const stable: Source = {kind:'asset',id:asset.id};
+      const {document} = await assetRequest(assets,{type:'document',projectId:p.info.id,source:stable});
+      if (!document || document.mime !== ref.documentMime || document.version !== ref.documentVersion)
+        throw new ProjectError('invalid','所选文档的格式或版本已变化。');
+      if (scope.kind === 'range' && (scope.start > scope.end || scope.end > document.total || scope.visual && scope.start!==scope.end))
+        throw new ProjectError('invalid','指定的阅读范围无效，单次像素引用限一页。');
+      input.documentRequest = {key:ref.key,mime:document.mime,version:document.version,scope,total:document.total};
+      if (scope.kind === 'text') {
+        const selected = await assetRequest(assets,{type:'documentSelection',projectId:p.info.id,source:stable,version:document.version,selection:scope});
+        input.text = selected.text!;
+      }
+      if (visual) {
+        if (document.mime!=='application/pdf') throw new ProjectError('invalid','只有 PDF 支持文档像素引用。');
+        const page = scope.kind==='region' ? scope.region.page : scope.kind==='range' ? scope.start : 0;
+        if (page > document.total) throw new ProjectError('invalid','PDF 像素位置超出页数。');
+        pixels.push({assetId:asset.id,variant:'page',page,maxSide:imageRefsCount<=4?2048:1024,documentVersion:document.version,
+          pdfRegion:scope.kind==='region' ? scope.region : undefined});
+      }
+      inputs.push(input);
+      continue;
+    }
     if (!ref.objectId) {
       if (!ref.fileId) throw new ProjectError('invalid','缺少项目文件引用。');
       const file=resourceFile(p,ref.fileId);
@@ -354,9 +408,11 @@ export async function materialize(
   const content =
     typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : [...message.content];
   if (inputs?.length) {
+    const scoped = inputs.some(input=>input.documentRequest);
     content.push({
       type: 'text',
-      text: '发送时的冻结引用（文档正文须按范围读取，图片附实际像素与用途）：' + JSON.stringify(inputs)
+      text: (scoped ? '发送时的冻结引用。documentRequest 是用户期望范围。文字选区正文在 text，其他文档正文尚未送达，用 read_material(refKey, start, count, offset) 补读。仅实际随附的像素已送达。\n'
+        : '发送时的冻结引用（文档正文须按范围读取，图片附实际像素与用途）：') + JSON.stringify(inputs)
     });
   }
   if (skills?.length) {
@@ -379,7 +435,7 @@ export async function materialize(
         }
         const label =
           pixel.variant === 'page'
-            ? `PDF 第 ${pixel.page ?? 1} 页像素（送达 ${rendered.deliveredWidth}×${rendered.deliveredHeight}）`
+            ? `PDF 第 ${pixel.page ?? 1} 页${pixel.pdfRegion ? '区域截图 ' + JSON.stringify(pixel.pdfRegion) : '像素'}（送达 ${rendered.deliveredWidth}×${rendered.deliveredHeight}）`
             : `${pixel.variant === 'thumb' ? '概览缩略图（非原图细节）' : pixel.variant === 'region' ? `区域裁切 ${JSON.stringify(pixel.region)}` : '细节图像'}（原图 ${rendered.originalWidth ?? pixel.originalWidth ?? '未知'}×${rendered.originalHeight ?? pixel.originalHeight ?? '未知'}，实际送达 ${rendered.deliveredWidth}×${rendered.deliveredHeight}${pixel.purpose ? `，用途：${pixel.purpose}` : ''}）`;
         content.push({ type: 'text', text: label });
         content.push(rendered.content);

@@ -1,4 +1,6 @@
 import { ObjectDetails } from './ObjectDetails';
+import type { DocumentTarget } from '../document-reader';
+import type { DocumentExcerpt } from '../../../shared/documents';
 import { GroupFrame } from './Groups';
 import { bounds,copyPlacements,members } from './organization';
 import type { CanvasGroup, Geometry } from '../../../shared/projects';
@@ -81,6 +83,8 @@ interface CanvasViewProps {
   onPasteClipboard: (anchor: { x: number; y: number }) => Promise<void>;
   onAskAi: (refs: ExplicitAiRef[]) => void;
   onOpenDocument: (projection: CanvasNodeProjection) => void;
+  onReadDocument: (target: DocumentTarget) => void;
+  onViewOriginal: (excerpt: DocumentExcerpt) => void;
   onOpenExternal: (url: string) => void;
   onSaveViewState: (viewState: CanvasViewState) => Promise<void>;
   registerViewportBridge: (bridge: { remember:()=>void; back:()=>void; locate:(id:string)=>void; selectImported:(ids:string[])=>void; flush: () => Promise<void>; center: () => { x: number; y: number } }) => void;
@@ -696,7 +700,8 @@ export function CanvasView(props: CanvasViewProps) {
           <textarea autoFocus aria-label="主题卡全文" value={editing.text} onChange={e=>onChangeDraft(n.instanceId,{title:editing.title,text:e.target.value})}/>
           <button disabled={editing.saving} onClick={()=>onCommitEdit(n)}>保存修改</button><button disabled={editing.saving} onClick={()=>onCancelEdit(n.instanceId)}>取消</button></dialog>;})()}
       {details&&selected.length>0&&<ObjectDetails key={selected.map(n=>n.instanceId).join(',')} projectId={projectId} selected={selected} nodes={projection.nodes}
-        relations={relations} setRelations={setRelations} commit={commit} locate={locate} close={()=>{setDetails(false);containerRef.current?.focus();}} message={props.onMessage}/>}
+        relations={relations} setRelations={setRelations} commit={commit} locate={locate} close={()=>{setDetails(false);containerRef.current?.focus();}}
+        message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal}/>}
       {menu&&<div className="m-menu" role="menu" style={{left:Math.min(menu.x,innerWidth-215),top:Math.max(4,Math.min(menu.y,innerHeight-425))}} onClick={()=>{setMenu(null);containerRef.current?.focus();}}>
         {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>粘贴</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>导入资料</button>
           <button onClick={()=>void createTopicAt(rf.screenToFlowPosition(menu))}>新建主题卡</button><button onClick={()=>onToolChange('section')}>绘制分区</button>
@@ -705,6 +710,7 @@ export function CanvasView(props: CanvasViewProps) {
           {selected.length===1&&selected[0].kind==='image'&&<button onClick={()=>setQuick({...menu,instanceId:selected[0].instanceId,revisionId:selected[0].revisionId})}>快速生图</button>}
           {selected.length===1&&selected[0].kind==='topic'&&!selected[0].fixedRevisionId&&<button onClick={()=>onStartEdit(selected[0])}>编辑主题卡</button>}
           {selected.length===1&&selected[0].kind==='document'&&<button onClick={()=>onOpenDocument(selected[0])}>阅读文档</button>}
+          {selected.length===1&&selected[0].excerpt&&<button onClick={()=>props.onViewOriginal(selected[0].excerpt!)}>查看原文</button>}
           {selected.length===1&&selected[0].kind==='link'&&<button onClick={()=>onOpenExternal(selected[0].content.url!)}>打开链接</button>}
           {selected.length===1&&(selected[0].primaryAsset||selected[0].primaryFile)&&(['folder',selected[0].kind==='deliverable'?'preview':'open'] as const).map(action=><button key={action} onClick={()=>void window.morpho.selectionAction({action,projectId,objectId:selected[0].objectId,revisionId:selected[0].revisionId,instanceId:selected[0].instanceId}).catch(e=>props.onMessage(String(e)))}>{action==='preview'?'安全预览':action==='folder'?'所在目录':selected[0].primaryAsset?.ownership==='snapshot'||selected[0].fixedRevisionId?'打开所用版本':'打开原文件'}</button>)}
           <button onClick={()=>duplicate(true)}>复制到剪贴板</button><button onClick={()=>duplicate(false)}>创建独立副本</button>
@@ -738,6 +744,7 @@ export function CanvasView(props: CanvasViewProps) {
           {selected.length === 1 && selected[0].kind === 'document' && (
             <button type="button" className="m-btn-sm" onClick={() => onOpenDocument(selected[0])}>查看</button>
           )}
+          {selected.length===1&&selected[0].excerpt&&<button onClick={()=>props.onViewOriginal(selected[0].excerpt!)}>查看原文</button>}
           {selected.length === 1 && selected[0].kind === 'link' && selected[0].content.url && (
             <button type="button" className="m-btn-sm" onClick={() => onOpenExternal(selected[0].content.url!)}>打开链接</button>
           )}

@@ -184,10 +184,14 @@ export class WorkspaceService {
     const row = this.db.prepare('SELECT id,object_id AS objectId,content FROM revisions WHERE id=?').get(id);
     if (!row) throw new ProjectError('invalid', `Revision not found: ${id}`);
     const memRow = this.db.prepare('SELECT memory_revision_id AS memoryRevisionId,memory_version AS memoryVersion,coverage,delivered_chars AS deliveredChars,total_chars AS totalChars,session_id AS sessionId,run_id AS runId FROM revision_memory_refs WHERE revision_id=?').get(id);
+    const excerpt = this.db.prepare(`SELECT e.asset_id AS assetId,e.file_id AS fileId,e.source_revision_id AS revisionId,
+      e.name,e.selection,a.mime,a.sha256 AS version FROM revision_excerpts e JOIN assets a ON a.id=e.asset_id WHERE e.revision_id=?`).get(id);
     return Revision.parse({ ...row, content: JSON.parse(String(row.content)),
       assets: this.db.prepare('SELECT asset_id AS assetId,role FROM revision_assets WHERE revision_id=?').all(id),
       inputs: this.db.prepare('SELECT input_id AS revisionId,purpose,intent FROM revision_inputs WHERE revision_id=?').all(id),
       files: this.db.prepare('SELECT file_id AS fileId,role FROM revision_files WHERE revision_id=?').all(id),
+      ...(excerpt ? { excerpt: { ...excerpt, fileId:excerpt.fileId ?? undefined, revisionId:excerpt.revisionId ?? undefined,
+        selection: JSON.parse(String(excerpt.selection)) } } : {}),
       ...(memRow ? { memoryRef: {
         memoryRevisionId: memRow.memoryRevisionId ? String(memRow.memoryRevisionId) : null,
         memoryVersion: Number(memRow.memoryVersion),
@@ -290,6 +294,7 @@ export class WorkspaceService {
         assets: rev.assets,
         inputs: rev.inputs,
         files: rev.files,
+        ...(rev.excerpt ? {excerpt:rev.excerpt} : {}),
         primaryAsset,
         primaryFile
       });
@@ -310,6 +315,7 @@ export class WorkspaceService {
         previouslyPlaced: placements.has(obj.id),
         origin: this.contentOrigin(obj.id),
         modifiedAt: modified.get(rev.id) ?? null,
+        ...(rev.excerpt ? {excerpt:rev.excerpt} : {}),
         primaryAsset,
         primaryFile
       });
@@ -340,7 +346,8 @@ export class WorkspaceService {
     const info = statSync(real);
     if (!info.isFile() || info.size !== asset.bytes || hashPublished(real) !== asset.sha256) throw new ProjectError('invalid', 'Asset is not fully published or has changed');
   }
-  private addRevision(id: string, objectId: string, content: Revision['content'], assets: Revision['assets'], inputs: Revision['inputs'], files: Revision['files'], memoryRef?: Revision['memoryRef']) {
+  private addRevision(id: string, objectId: string, content: Revision['content'], assets: Revision['assets'], inputs: Revision['inputs'], files: Revision['files'],
+    memoryRef?: Revision['memoryRef'], excerpt?: Revision['excerpt']) {
     if (this.db.prepare('SELECT id FROM revisions WHERE id=?').get(id)) throw new ProjectError('invalid', 'Revision ID already exists');
     for (const ref of assets) if (!this.db.prepare('SELECT id FROM assets WHERE id=?').get(ref.assetId)) throw new ProjectError('invalid', 'Unknown asset');
     for (const ref of files) if (!this.fileSummary(ref.fileId)) throw new ProjectError('invalid', 'Unknown or recycled project file');
@@ -355,6 +362,12 @@ export class WorkspaceService {
     for (const ref of assets) this.db.prepare('INSERT INTO revision_assets VALUES (?,?,?)').run(id, ref.assetId, ref.role);
     for (const ref of inputs) this.db.prepare('INSERT INTO revision_inputs VALUES (?,?,?,?)').run(id, ref.revisionId, ref.purpose, ref.intent);
     for (const ref of files) this.db.prepare('INSERT INTO revision_files VALUES (?,?,?)').run(id, ref.fileId, ref.role);
+    if (excerpt) {
+      if (!this.db.prepare("SELECT 1 FROM assets WHERE id=? AND mime=? AND sha256=? AND ownership<>'user_file'")
+        .get(excerpt.assetId,excerpt.mime,excerpt.version)) throw new ProjectError('invalid','摘录必须指向已固定的原文字节。');
+      this.db.prepare('INSERT INTO revision_excerpts VALUES (?,?,?,?,?,?)')
+        .run(id, excerpt.assetId, excerpt.fileId ?? null, excerpt.revisionId ?? null, excerpt.name, JSON.stringify(excerpt.selection));
+    }
     if (memoryRef) {
       this.db.prepare('INSERT INTO revision_memory_refs VALUES (?,?,?,?,?,?,?,?)').run(
         id,
@@ -441,7 +454,8 @@ export class WorkspaceService {
       }
       const { kind, content, assets, inputs, files } = draft;
       if (kind === 'link' && !content.url) throw new ProjectError('invalid', 'Link requires URL');
-      this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? [], action.type === 'create' ? action.memoryRef : undefined);
+      this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? [],
+        action.type === 'create' ? action.memoryRef : undefined, action.type === 'create' ? action.excerpt : source?.excerpt);
       this.db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active,attributes) VALUES (?,?,?,1,1,?)').run(action.objectId, kind, action.revisionId, JSON.stringify(source ? this.object(source.objectId).attributes : {}));
       const origin=action.type==='create'?(action.origin??(draft.files?.length?'import':undefined)):this.contentOrigin(source!.objectId);
       if (origin && origin!=='unknown') this.db.prepare('INSERT INTO resource_origins VALUES (?,?)').run(action.objectId,origin);
@@ -456,10 +470,11 @@ export class WorkspaceService {
         const content = { ...previous.content, title: action.title, text: action.text ?? previous.content.text };
         this.addRevision(action.revisionId, before.id, content, previous.assets, [
           { revisionId: previous.id, purpose: PREVIOUS_REVISION_PURPOSE, intent: 'derived_from' }
-        ], previous.files);
+        ], previous.files, undefined, previous.excerpt);
       } else {
         if (before.kind === 'link' && !action.content.url) throw new ProjectError('invalid', 'Link requires URL');
-        this.addRevision(action.revisionId, before.id, action.content, action.assets, action.inputs, action.files ?? [], action.memoryRef);
+        this.addRevision(action.revisionId, before.id, action.content, action.assets, action.inputs, action.files ?? [],
+          action.memoryRef, this.revision(before.headRevisionId).excerpt);
       }
       this.write({ ...before, headRevisionId: action.revisionId }, 'objects', action.expectedRowVersion);
       changes.push({ table: 'objects', before, after: this.object(before.id), expected: before.rowVersion + 1 }); return;
