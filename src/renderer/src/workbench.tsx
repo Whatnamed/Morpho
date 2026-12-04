@@ -147,7 +147,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const scanSeqRef = useRef(0);
   const initializedRef = useRef<string | null>(null);
   const initialUnsavedView = useRef(uiState.unsavedView);
-  const lastChatWindow = useRef({ open: aiOpen, layout: chatWindow });
+  const chatWindowKey = JSON.stringify([aiOpen, chatWindow]);
+  const lastChatWindow = useRef(chatWindowKey);
   const resourcesTouchedRef = useRef(resourcesTouched);
   resourcesTouchedRef.current = resourcesTouched;
   const activeProjectIdRef = useRef(project.id);
@@ -238,7 +239,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         setProjection({ ...canvas, viewState: saved });
         if (saved && !resourcesTouchedRef.current) {
           const layout = saved.chatWindow ?? { mode: 'float' as const };
-          lastChatWindow.current = { open: saved.aiOpen ?? false, layout };
+          lastChatWindow.current = JSON.stringify([saved.aiOpen ?? false, layout]);
           updateUi(prev => (prev.resourcesTouched ? prev : {
             ...prev, tool: saved.tool, resourcesOpen: saved.resourcesOpen, aiOpen: saved.aiOpen ?? false, chatWindow: layout, settingsOpen: saved.settingsOpen ?? false
           }));
@@ -317,11 +318,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   useEffect(() => {
     if (!ready || !active || !viewportBridgeRef.current) return;
-    const last = lastChatWindow.current;
-    if (last.open === aiOpen && last.layout === chatWindow) return;
-    lastChatWindow.current = { open: aiOpen, layout: chatWindow };
+    if (lastChatWindow.current === chatWindowKey) return;
+    lastChatWindow.current = chatWindowKey;
     void viewportBridgeRef.current.flush();
-  }, [ready, active, aiOpen, chatWindow]);
+  }, [ready, active, chatWindowKey]);
   const flushBeforeLeave = useCallback(async () => {
     await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush(),readerFlush.current(), chatScrollFlush.current()]);
   }, [flushChat]);
