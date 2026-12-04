@@ -116,7 +116,7 @@ test('PM-03 review: real internal aliases, partial imports and persistent save r
  await page.getByRole('tab',{name:/^文件/}).click();
  const safe=await page.evaluate(id=>window.morpho.asset({type:'scan',projectId:id}),projectId);expect(safe).toMatchObject({ok:true});if(safe.ok)expect(safe.value.files!.filter(f=>f.status!=='missing')).toEqual([]);
  expect(await page.evaluate(async u=>(await fetch(u)).status,`morpho-asset://file-original/${projectId}/${staleId}`)).toBe(403);
- const db=new DatabaseSync(join(p.path,'database.sqlite'));
+ const db=new DatabaseSync(join(p.path,'database.sqlite'),{timeout:2000});
  try{
  // An already indexed ID from the reviewed schema must be checked again at read time.
  const internalId=randomUUID();db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,NULL)').run(internalId,'store/cache/private.md','private.md','md',17,0,'available');
