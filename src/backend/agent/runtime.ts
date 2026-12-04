@@ -1,4 +1,4 @@
-import { operation, settledResults, unresolvedImageReferences } from '../images/store';
+import { operation, sessionImageStatus, settledResults, unresolvedImageReferences } from '../images/store';
 import { randomUUID } from 'node:crypto';
 import { Agent, type AgentOptions, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createInitialSystemMessage, normalizeContext, toToolDeclaration, type Message, type UserMessage } from '@earendil-works/pi-ai';
@@ -12,7 +12,7 @@ import {
   type SessionInfo
 } from '../../shared/sessions';
 import type { CanvasPoint, CommandDiscards, MemoryProvenance, WorkspaceCommand } from '../../shared/projects';
-import type { UsageReport } from '../../shared/model-config';
+import { autoCompactRatio, inputBudget, type UsageReport } from '../../shared/model-config';
 import { ModelError } from '../config/model-config';
 import { AppPreferencesService } from '../config/app-preferences';
 import { MemoryService } from '../memory/service';
@@ -26,6 +26,9 @@ import {
   append,
   checkpoint,
   createSession,
+  deleteSession,
+  listSessions,
+  saveChatPosition,
   entries,
   entryView,
   finish,
@@ -51,7 +54,7 @@ import {
 } from './context';
 import { workspaceTools, type RuntimeTool, type ToolHost } from './tools';
 import { SearchService } from '../search/service';
-import { compact, inputBudget } from './compaction';
+import { compact } from './compaction';
 import type { DebugTrace } from '../models/debug-traces';
 
 const emptyDraft: ChatDraft = { text: '', refs: [] };
@@ -77,6 +80,7 @@ type Job = {
     tool: string;
     readingObjectIds?: string[];
     readingLabel?: string;
+    requiresVision?: boolean;
   };
 };
 type Options = {
@@ -121,6 +125,7 @@ export class AgentRuntime {
   }
   private async reviewImages(p:Project,op:ReturnType<typeof operation>,sessionId:string,manual:boolean):Promise<SessionResult> {
     if(op.sessionId!==sessionId || p.background || this.closing.has(p.info.id))throw new ModelError('inactive','请打开原项目与会话。');
+    if (!p.db.prepare('SELECT 1 FROM sessions WHERE id=? AND deleted=0').get(sessionId)) return { kind: 'saved' };
     const results=settledResults(p.db,op.id);
     const eligible=()=>{
       const s=sessionInfo(p.db,sessionId);
@@ -216,6 +221,7 @@ export class AgentRuntime {
       live: { runId: id, version: 0, text: '', reasoning: '', tool: '' }
     };
     this.jobs.set(key, j);
+    this.event(j);
     return j;
   }
   private unsaved(p: Project, id: string, data: unknown, retry?: () => void) {
@@ -311,9 +317,27 @@ export class AgentRuntime {
           Math.ceil((ck?.summary.length ?? 0) / 2) +
           Math.ceil(Buffer.byteLength(mem.content + globalInst + projInst) / 2),
         checkpoint: ck?.through ?? null,
-        saveError: p.info.saveError,
-        live: liveJob?.agent ? liveJob.live : null
+        saveError: p.sessionRescue.has(id) ? saveWarning : null,
+        hasHistoricalPixels: history.some(e => !!e.pixels?.length),
+        live: liveJob?.live ?? null
       }
+    };
+  }
+  private list(p: Project): SessionResult {
+    const rows = listSessions(p.db);
+    return {
+      kind: 'sessions',
+      selected: String(rows.find(row => row.selected === 1)!.id),
+      items: rows.map(row => {
+        const id = String(row.id);
+        const image = sessionImageStatus(p.db, id);
+        return {
+          id, name: String(row.name), updated: Number(row.updated),
+          running: this.jobs.has(p.info.id + '/' + id), approval: image.approval,
+          images: image.attention ? 'attention' : image.pending ? 'pending' : image.ready ? 'ready' : null,
+          saveError: p.sessionRescue.has(id)
+        };
+      })
     };
   }
   async request(raw: SessionRequest): Promise<SessionResult> {
@@ -325,18 +349,36 @@ export class AgentRuntime {
       if (r.type === 'activity')
         return { kind: 'activity', count: [...this.jobs.values()].filter((j) => j.project === p).length };
       if (r.type === 'create' || r.type === 'list') {
-        if (r.type === 'create' || !db.prepare('SELECT id FROM sessions LIMIT 1').get()) createSession(db, p.info.id);
-        return {
-          kind: 'sessions',
-          selected: String(db.prepare('SELECT id FROM sessions WHERE selected=1').get()!.id),
-          items: db
-            .prepare('SELECT id,name FROM sessions ORDER BY updated DESC,rowid DESC')
-            .all()
-            .map((row) => ({ id: String(row.id), name: String(row.name) }))
-        };
+        if (r.type === 'create' || !listSessions(db).length) createSession(db, p.info.id);
+        return this.list(p);
       }
       const s = sessionInfo(db, r.sessionId),
         job = this.jobs.get(p.info.id + '/' + s.id);
+      if (r.type === 'rename') {
+        db.prepare('UPDATE sessions SET name=?,named=1,updated=? WHERE id=?').run(r.name, Date.now(), s.id);
+        return this.list(p);
+      }
+      if (r.type === 'delete') {
+        if (job || p.sessionRescue.has(s.id)) throw new ModelError('busy', '请先停止当前运行或完成本地保存。');
+        const image = sessionImageStatus(db, s.id);
+        if (image.approval) throw new ModelError('busy', '请先取消未确认的生图计划。');
+        if (image.pending) throw new ModelError('busy', '请先处理未决的生图槽位或查询原任务。');
+        deleteSession(db, p.info.id, s.id);
+        return this.list(p);
+      }
+      if (r.type === 'position') {
+        saveChatPosition(db, s.id, r.position);
+        return { kind: 'saved' };
+      }
+      if (r.type === 'copyEntry') {
+        const row = db.prepare('SELECT payload FROM session_entries WHERE sessionId=? AND runId=? AND seq=?')
+          .get(s.id, r.runId, r.seq);
+        if (!row) throw new ModelError('invalid', '该消息已不可用。');
+        const entry = entryView({ ...JSON.parse(String(row.payload)) as Entry, seq:r.seq, runId:r.runId });
+        if ((entry.role !== 'user' && entry.role !== 'assistant') || !entry.text.trim())
+          throw new ModelError('invalid', '该消息没有可复制的正文。');
+        return { kind:'copy', text:entry.text };
+      }
       if(r.type==='reviewImages')return await this.reviewImages(p,operation(db,p.info.id,r.operationId),s.id,true);
       if (r.type === 'get') return this.view(p, s.id);
       if (r.type === 'select') {
@@ -362,7 +404,8 @@ export class AgentRuntime {
       if (r.type === 'draft' || r.type === 'settings') {
         const write = () => {
           if (r.type === 'draft')
-            db.prepare('UPDATE sessions SET draft=? WHERE id=?').run(JSON.stringify(r.draft), s.id);
+            db.prepare('UPDATE sessions SET draft=?,updated=CASE WHEN draft!=? THEN ? ELSE updated END WHERE id=?')
+              .run(JSON.stringify(r.draft), JSON.stringify(r.draft), Date.now(), s.id);
           else db.prepare('UPDATE sessions SET modelId=?,thinking=? WHERE id=?').run(r.modelId, r.thinking, s.id);
         };
         try {
@@ -382,6 +425,7 @@ export class AgentRuntime {
           await this.compact(j, s);
         } finally {
           j.release();
+          this.event(j);
         }
         return this.view(p, s.id);
       }
@@ -390,19 +434,23 @@ export class AgentRuntime {
         this.options.images?.planReady(p,r.runId);
         return {kind:'saved'};
       }
-      if (!('runId' in r) || !job?.agent || job.id !== r.runId) throw new ModelError('inactive', '该运行已结束。');
+      if (!('runId' in r) || !job || job.id !== r.runId) throw new ModelError('inactive', '该运行已结束。');
       if (r.type === 'stop') {
         this.stop(job, 'stopped', '用户已停止。');
         return { kind: 'saved' };
       }
+      if (!job.agent) throw new ModelError('busy', '请等待本轮准备完成。');
       this.guard(job);
+      if (s.draft.refs.length || s.draft.skills?.length)
+        throw new ModelError('invalid', '补充仅支持文字。请待本轮完成或停止后再发送附件与 Skill。');
       const message: UserMessage = { role: 'user', timestamp: Date.now(), content: r.text };
       const steerId = randomUUID();
       job.steers.set(message, steerId);
       this.save(job, { queued: message, steerId }, () =>
         transaction(db, () => {
           append(db, s.id, job.id, { message, queued: true, steerId });
-          db.prepare('UPDATE sessions SET draft=? WHERE id=?').run(JSON.stringify(emptyDraft), s.id);
+          if (s.draft.text.trim() === r.text)
+            db.prepare('UPDATE sessions SET draft=? WHERE id=? AND draft=?').run(JSON.stringify(emptyDraft), s.id, JSON.stringify(s.draft));
         })
       );
       this.guard(job);
@@ -477,7 +525,7 @@ export class AgentRuntime {
     try {
       const { connection, input, prompt } = await this.prepareInput(j, s, draft, undefined, true);
       let projection: unknown;
-      await this.agent(j, input, connection, prompt, new WeakMap(), undefined, value => { projection = value; });
+      await this.agent(j, input, connection, s, prompt, new WeakMap(), undefined, value => { projection = value; });
       return { status: 'inspected', projection, usage: null, providerDelivery: null };
     } catch (error) {
       const e = failure(error);
@@ -505,6 +553,7 @@ export class AgentRuntime {
       message: { role: 'user', timestamp: Date.now(), content: draft.text },
       ...(imageObservation && { imageObservation }),
       inputs: frozen.inputs,
+      selectedSkills: draft.skills,
       pixels: frozen.pixels,
       ...(frozen.skills.length ? { skills: frozen.skills } : {})
     };
@@ -525,7 +574,7 @@ export class AgentRuntime {
     try {
       const { connection, input, prompt } = await this.prepareInput(j, s, draft, observation?.id);
       const messageSeq = new WeakMap<Message, number>();
-      const agent = await this.agent(j, input, connection, prompt, messageSeq, workPoint);
+      const agent = await this.agent(j, input, connection, s, prompt, messageSeq, workPoint);
       this.guard(j);
       if(observation && !observation.eligible())throw new ModelError('inactive','原会话已有新工作。');
       try {
@@ -538,11 +587,11 @@ export class AgentRuntime {
           messageSeq.set(prompt, seq);
           p.db
             .prepare(
-              "UPDATE sessions SET updated=?,name=CASE WHEN name='新会话' THEN ? ELSE name END,draft=? WHERE id=?"
+              'UPDATE sessions SET name=CASE WHEN named=0 THEN ? ELSE name END,named=1,draft=CASE WHEN draft=? THEN ? ELSE draft END WHERE id=?'
             )
             .run(
-              Date.now(),
               (draft.text.trim() || input.inputs?.[0]?.title || '会话').slice(0, 40),
+              JSON.stringify(draft),
               JSON.stringify(emptyDraft),
               s.id
             );
@@ -553,6 +602,7 @@ export class AgentRuntime {
         });
         throw new ProjectError('storage', saveWarning);
       }
+      j.live.requiresVision = !!input.pixels?.length;
       j.agent = agent;
       void agent
         .prompt(prompt)
@@ -573,6 +623,7 @@ export class AgentRuntime {
       return { kind: 'accepted', runId: j.id };
     } catch (error) {
       j.release();
+      this.event(j);
       throw error;
     }
   }
@@ -584,6 +635,7 @@ export class AgentRuntime {
     j: Job,
     input: Entry,
     first: ModelConnection,
+    firstSession: SessionInfo,
     prompt: Message,
     messageSeq: WeakMap<Message, number>,
     workPoint?: CanvasPoint,
@@ -718,7 +770,7 @@ export class AgentRuntime {
       }
 
       // Optional memory can yield before chat history needs an auxiliary request.
-      const compactAt = limit * 0.72;
+      const compactAt = limit * autoCompactRatio;
       if (est > compactAt) est = Math.min(est, measure(0));
       return { messages: working, renderTail, replayPast, est, limit, needsCompaction: est > compactAt };
     };
@@ -750,7 +802,7 @@ export class AgentRuntime {
       this.event(j, type, chunk);
     };
     let delta = redactDeltas(first.key, emitDelta);
-    let thinking = sessionInfo(p.db, j.sessionId).thinking;
+    let thinking = firstSession.thinking;
     const config = {
       initialState: { systemPrompt: currentSystemPromptText, tools, messages: prior, model: this.models.adapter.model(first) },
       toolExecution: 'sequential',
@@ -760,7 +812,7 @@ export class AgentRuntime {
           j.batch = false;
           guard();
           if (++steps > (this.options.maxSteps ?? 12)) throw new ModelError('budget', '已达到单轮模型请求上限。');
-          const session = sessionInfo(p.db, j.sessionId);
+          const session = steps === 1 ? firstSession : sessionInfo(p.db, j.sessionId);
           connection = steps === 1 ? first : await this.models.connection(session.modelId);
           guard();
           this.validateThinking(session, connection);
@@ -1036,6 +1088,7 @@ export class AgentRuntime {
           message: { ...message, content: message.content.filter((c) => c.type === 'text') },
           pixels: host.observations.get(message.toolCallId)
         };
+        if (entry.pixels?.length) j.live.requiresVision = true;
         j.trace?.tool({ callId: message.toolCallId, tool: message.toolName, error: message.isError,
           content: entry.message.content, pixels: entry.pixels });
         j.live.tool = '';

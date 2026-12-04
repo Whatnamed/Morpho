@@ -1,10 +1,10 @@
 import type { Message } from '@earendil-works/pi-ai';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { SessionInfo, type SessionView, type RunStatus } from '../../shared/sessions';
+import { ChatSource, TopicConflict, SessionInfo, type ChatPosition, type SessionView, type RunStatus } from '../../shared/sessions';
 import type { MemoryProvenance } from '../../shared/projects';
 import type { UsageReport } from '../../shared/model-config';
-import { scopeLabel, type DocumentMime, type DocumentScope, type PdfRegion } from '../../shared/documents';
+import { type DocumentMime, type DocumentScope, type PdfRegion } from '../../shared/documents';
 import { ProjectError, transaction } from '../storage/database';
 
 export type ImageRegion = { x: number; y: number; width: number; height: number };
@@ -58,6 +58,7 @@ export type Entry = {
   steerId?: string;
   inputs?: FrozenInput[];
   skills?: FrozenSkill[];
+  selectedSkills?: string[];
   pixels?: Pixel[];
   usage?: UsageReport | null;
   profileId?: string;
@@ -163,26 +164,59 @@ export function recover(db: DatabaseSync) {
 }
 export function selectSession(db: DatabaseSync, id: string) {
   db.exec('UPDATE sessions SET selected=0 WHERE selected=1');
-  if (!db.prepare('UPDATE sessions SET selected=1 WHERE id=?').run(id).changes)
+  if (!db.prepare('UPDATE sessions SET selected=1 WHERE id=? AND deleted=0').run(id).changes)
     throw new ProjectError('invalid', '会话不存在。');
 }
-export function createSession(db: DatabaseSync, projectId: string) {
+function insertSession(db: DatabaseSync, projectId: string) {
   const id = randomUUID();
-  transaction(db, () => {
-    db.prepare('INSERT INTO sessions(id,projectId,name,updated,selected) VALUES(?,?,?,?,0)').run(
-      id,
-      projectId,
-      '新会话',
-      Date.now()
-    );
-    selectSession(db, id);
-  });
+  db.prepare('INSERT INTO sessions(id,projectId,name,updated,selected) VALUES(?,?,?,?,0)').run(id, projectId, '新会话', Date.now());
   return id;
 }
+export function createSession(db: DatabaseSync, projectId: string) {
+  return transaction(db, () => {
+    const id = insertSession(db, projectId);
+    selectSession(db, id);
+    return id;
+  });
+}
+export function listSessions(db: DatabaseSync) {
+  return db.prepare('SELECT id,name,updated,selected FROM sessions WHERE deleted=0 ORDER BY updated DESC,rowid DESC').all();
+}
+export function deleteSession(db: DatabaseSync, projectId: string, id: string) {
+  transaction(db, () => {
+    const selected = db.prepare('SELECT selected FROM sessions WHERE id=? AND projectId=? AND deleted=0').get(id, projectId)?.selected;
+    if (selected === undefined) throw new ProjectError('invalid', '会话不存在。');
+    db.prepare("UPDATE sessions SET deleted=1,selected=0,draft=?,modelId=NULL,thinking=NULL WHERE id=?").run('{"text":"","refs":[]}', id);
+    db.prepare('DELETE FROM view_settings WHERE key=?').run('chat:' + id);
+    db.prepare('DELETE FROM compaction_checkpoints WHERE sessionId=?').run(id);
+    db.prepare('DELETE FROM session_entries WHERE sessionId=?').run(id);
+    // Memory revisions already store the source seq and its excerpt.
+    const retained = `SELECT runId FROM image_operations WHERE sessionId=?
+      UNION SELECT source_run_id FROM memory_revisions WHERE source_session_id=? AND source_run_id IS NOT NULL
+      UNION SELECT run_id FROM revision_memory_refs WHERE session_id=? AND run_id IS NOT NULL`;
+    db.prepare(`DELETE FROM run_deliveries WHERE run_id IN (
+      SELECT id FROM runs WHERE sessionId=? AND id NOT IN (${retained}))`).run(id, id, id, id);
+    db.prepare(`DELETE FROM runs WHERE sessionId=? AND id NOT IN (${retained})`).run(id, id, id, id);
+    db.prepare(`DELETE FROM sessions WHERE id=? AND NOT EXISTS(SELECT 1 FROM runs WHERE sessionId=?)
+      AND NOT EXISTS(SELECT 1 FROM memory_revisions WHERE source_session_id=?)
+      AND NOT EXISTS(SELECT 1 FROM revision_memory_refs WHERE session_id=?)`).run(id, id, id, id);
+    if (selected === 1) selectSession(db, String(listSessions(db)[0]?.id ?? insertSession(db, projectId)));
+  });
+}
+export function saveChatPosition(db: DatabaseSync, id: string, position: ChatPosition) {
+  const key = 'chat:' + id;
+  const previous = db.prepare('SELECT value FROM view_settings WHERE key=?').get(key)?.value;
+  const next = { ...(previous ? JSON.parse(String(previous)) : {}), ...position };
+  db.prepare(`INSERT INTO view_settings(key,value,updated_at) VALUES(?,?,?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+    .run(key, JSON.stringify(next), new Date().toISOString());
+}
+
 export function sessionInfo(db: DatabaseSync, id: string) {
-  const row = db.prepare('SELECT * FROM sessions WHERE id=?').get(id);
+  const row = db.prepare('SELECT * FROM sessions WHERE id=? AND deleted=0').get(id);
   if (!row) throw new ProjectError('invalid', '会话不存在。');
-  return SessionInfo.parse({ ...row, draft: JSON.parse(String(row.draft)) });
+  const position = db.prepare('SELECT value FROM view_settings WHERE key=?').get('chat:' + id);
+  return SessionInfo.parse({ ...row, draft: JSON.parse(String(row.draft)), position: position ? JSON.parse(String(position.value)) : undefined });
 }
 export function checkpoint(db: DatabaseSync, sessionId: string) {
   const row = db
@@ -201,7 +235,7 @@ function summarizeReadingRange(details: Record<string, unknown> | null): string 
 }
 
 export function entryView(
-  { seq, runId, message, inputs, skills, pixels, queued, usage, memoryDelivery, imageObservation }: Stored,
+  { seq, runId, message, inputs, skills, selectedSkills, queued, usage, memoryDelivery, imageObservation }: Stored,
   deliveredThroughSeq = 0
 ): SessionView['entries'][number] {
   const text =
@@ -210,23 +244,20 @@ export function entryView(
       : message.content
           .map((part) => {
             if (part.type === 'text') return part.text;
-            if (part.type === 'toolCall') return part.name + ' ' + JSON.stringify(part.arguments);
             return '';
           })
           .filter(Boolean)
           .join('\n');
-  const references = inputs
-    ?.map((input) => {
-      const doc=input.documentRequest;
-      return doc?`${input.title} · ${scopeLabel(doc.scope,doc.mime)} · ${doc.version.slice(0,8)}`
-        : `${input.title} · ${input.revisionId ?? input.fileId}${input.purpose ? `（用途：${input.purpose}）` : ''}`;
-    })
-    .join('\n');
   const details =
     message.role === 'toolResult' && message.details && typeof message.details === 'object'
       ? (message.details as Record<string, unknown>)
       : null;
 
+  const sources: ChatSource[] = (inputs ?? []).map(input => ({
+    title: input.title, objectId: input.objectId, revisionId: input.revisionId, instanceId: input.instanceId,
+    assetId: input.assetId, fileId: input.fileId, version: input.documentRequest?.version,
+    scope: input.documentRequest?.scope, image: input.kind === 'image', excerpt: input.text, purpose: input.purpose
+  }));
   const isTool = message.role === 'toolResult';
   const deliveryStatus =
     isTool && !message.isError
@@ -266,11 +297,28 @@ export function entryView(
   const explicitSkills = skills?.length ? skills.map((s) => ({ id: s.id, name: s.name })) : undefined;
   const readingRange = isTool ? summarizeReadingRange(details) : undefined;
 
+  if (isTool && deliveryStatus && details && ['read_material', 'read_image', 'read_object'].includes(message.toolName)) {
+    const source = ChatSource.safeParse({
+      ...details, ...(typeof details.chatSource === 'object' && details.chatSource), title: details.readingRange ?? message.toolName, excerpt: text, image: message.toolName === 'read_image'
+    });
+    if (source.success) sources.push(source.data);
+  }
+  const changed = details?.change && typeof details.change === 'object'
+    ? details.change as { objects?: { id: string }[] } : undefined;
+  const calls = message.role === 'assistant'
+    ? message.content.flatMap(part => part.type === 'toolCall' ? [part.name + ' ' + JSON.stringify(part.arguments)] : [])
+    : undefined;
   return {
     seq,
     runId,
     role: imageObservation ? 'observation' : queued ? 'queued' : message.role,
-    text: [text, references, pixels?.length ? '图像观察 × ' + pixels.length : ''].filter(Boolean).join('\n'),
+    text,
+    ...(calls?.length && { calls }),
+    ...(sources.length && { sources }),
+    ...(selectedSkills?.length && { selectedSkills }),
+    ...(imageObservation && { observationId: imageObservation }),
+    ...(typeof details?.operationId === 'string' && { operationId: details.operationId }),
+    ...(details?.topicConflict ? { conflict: TopicConflict.safeParse(details.topicConflict).data } : {}),
     reasoning:
       message.role === 'assistant'
         ? message.content.flatMap((p) => (p.type === 'thinking' ? [p.thinking] : [])).join('')
@@ -278,6 +326,7 @@ export function entryView(
     tool: isTool ? message.toolName : undefined,
     isError: isTool && message.isError,
     instanceId: details && typeof details.instanceId === 'string' ? details.instanceId : undefined,
+    resultObjectId: changed?.objects?.length === 1 ? changed.objects[0].id : undefined,
     usage,
     ...(deliveryStatus ? { deliveryStatus } : {}),
     ...(readingRange ? { readingRange } : {}),

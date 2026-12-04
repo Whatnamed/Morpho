@@ -151,6 +151,10 @@ export async function imageDesktop(
     const card = page.getByTestId('ask-ai-panel').getByRole('article', { name: '图像任务' });
     await expect(card).toContainText('绿色外壳');
     expect(fixture.posts).toHaveLength(2);
+    const sessionId = await page.getByLabel('当前会话').inputValue();
+    const remove = () => page.evaluate(({projectId,sessionId}) =>
+      window.morpho.session({type:'delete',projectId,sessionId}), {projectId,sessionId});
+    expect(await remove()).toMatchObject({kind:'sessionError',code:'busy',message:expect.stringContaining('未确认')});
     const store = new DatabaseSync(join(result.value.project!.path, '.morpho', 'project.sqlite'));
     fixture.setNext('running');
     try {
@@ -161,6 +165,7 @@ export async function imageDesktop(
       const agentTask = await recoverAfterObservation(card, 2);
       await expect(page.getByTestId('save-failure')).toContainText('图像保存失败');
       await expect(card).toContainText('生成成功，等待保存');
+      expect(await remove()).toMatchObject({kind:'sessionError',code:'busy',message:expect.stringContaining('未决')});
       await expect(card).not.toContainText(stopped);
       expect(store.prepare('SELECT count(*) n FROM image_results').get()?.n).toBe(2);
       expect(fixture.queries.filter(id => id === agentTask)).toHaveLength(121);
@@ -172,6 +177,14 @@ export async function imageDesktop(
     await expect(card).toContainText('已保存');
     await expect(card.getByRole('img')).toBeVisible();
     expect(text.requests.filter((r) => r.url === '/v1/responses')).toHaveLength(1);
+    const panel = page.getByTestId('ask-ai-panel');
+    await panel.getByRole('button',{name:'管理会话'}).click();
+    await panel.locator(`[data-session-id="${sessionId}"]`).getByRole('button',{name:'删除',exact:true}).click();
+    await panel.getByRole('button',{name:'确认删除'}).click();
+    await expect(panel.getByLabel('当前会话')).not.toHaveValue(sessionId);
+    await page.getByText('生图结果',{exact:true}).click();
+    await expect(page.locator('.m-image-results').getByText('绿色外壳',{exact:true})).toBeVisible();
+    await expect(page.getByTestId('canvas-node')).toHaveCount(3);
     await page.getByRole('button', { name: '关闭项目', exact: true }).click();
     const home = page.getByTestId('home-view');
     await expect(home).toBeVisible();
@@ -182,7 +195,7 @@ export async function imageDesktop(
     await expect(page.getByTestId('canvas-node')).toHaveCount(3);
     expect(
       await page.evaluate((projectId) => window.morpho.image({ type: 'list', projectId }), projectId)
-    ).toMatchObject({ kind: 'images', cards: [{}, {}, { status: 'approved' }] });
+    ).toMatchObject({ kind: 'images', cards: [{}, {}, { status: 'approved', sessionDeleted: true }] });
     expect(fixture.posts).toHaveLength(3);
     expect(fixture.downloads).toEqual([undefined, undefined, undefined]);
   } finally {

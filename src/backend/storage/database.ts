@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 11;
+export const schemaVersion = 12;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -233,7 +233,27 @@ export const projectMigrations: Migration[] = [
     CREATE TRIGGER immutable_excerpt_insert BEFORE INSERT ON revision_excerpts
       WHEN EXISTS(SELECT 1 FROM objects WHERE head_revision_id=NEW.revision_id) BEGIN SELECT RAISE(ABORT,'Published revision'); END;
   ` },
-  { version: 11, irreversible: false, sql: searchSchema }
+  { version: 11, irreversible: false, sql: searchSchema },
+  { version: 12, irreversible: false, sql: `
+    ALTER TABLE sessions ADD COLUMN named INTEGER NOT NULL DEFAULT 0 CHECK(named IN (0,1));
+    ALTER TABLE sessions ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1));
+    UPDATE sessions SET named=1 WHERE name!='新会话' OR EXISTS(
+      SELECT 1 FROM session_entries e WHERE e.sessionId=sessions.id);
+    CREATE TRIGGER session_activity_entry AFTER INSERT ON session_entries BEGIN
+      UPDATE sessions SET updated=max(updated,${activityTime}) WHERE id=NEW.sessionId;
+    END;
+    CREATE TRIGGER session_activity_run AFTER UPDATE OF ended ON runs BEGIN
+      UPDATE sessions SET updated=max(updated,NEW.ended) WHERE id=NEW.sessionId;
+    END;
+    DROP TRIGGER immutable_entries_delete;
+    CREATE TRIGGER immutable_entries_delete BEFORE DELETE ON session_entries
+      WHEN (SELECT deleted FROM sessions WHERE id=OLD.sessionId)=0
+      BEGIN SELECT RAISE(ABORT,'Immutable session history'); END;
+    DROP TRIGGER immutable_checkpoint_delete;
+    CREATE TRIGGER immutable_checkpoint_delete BEFORE DELETE ON compaction_checkpoints
+      WHEN (SELECT deleted FROM sessions WHERE id=OLD.sessionId)=0
+      BEGIN SELECT RAISE(ABORT,'Immutable checkpoint'); END;
+  ` }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

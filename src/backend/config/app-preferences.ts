@@ -13,7 +13,7 @@ import type { ProjectService } from '../projects/service';
 import { writeAtomicJson } from './atomic-json';
 
 function defaultPreferences(): AppPreferences {
-  return { version: 1, debugTraces: false, globalInstructions: '', skills: { mountedDirs: [], states: {} } };
+  return { version: 1, sendShortcut: 'enter', debugTraces: false, globalInstructions: '', skills: { mountedDirs: [], states: {} } };
 }
 
 export class AppPreferencesService {
@@ -157,10 +157,14 @@ export class AppPreferencesService {
         const { projectParent } = this.updateGlobal(current => ({ ...current, projectParent: r.parent }));
         return { ok: true, value: { projectParent } };
       }
+      if (r.type === 'setSendShortcut') {
+        const { sendShortcut } = this.updateGlobal(current => ({ ...current, sendShortcut: r.shortcut }));
+        return { ok: true, value: { sendShortcut } };
+      }
       if (r.type === 'getGlobal' || r.type === 'setDebugTraces') {
         const config = r.type === 'getGlobal' ? this.readGlobal() :
           this.updateGlobal(current => ({ ...current, debugTraces: r.enabled }));
-        return { ok: true, value: { globalInstructions: config.globalInstructions, debugTraces: config.debugTraces, debugTraceError, projectParent: config.projectParent, sampleCreated: config.sampleCreated } };
+        return { ok: true, value: { globalInstructions: config.globalInstructions, sendShortcut: config.sendShortcut, debugTraces: config.debugTraces, debugTraceError, projectParent: config.projectParent, sampleCreated: config.sampleCreated } };
       }
       if (r.type === 'openDebugTraces') return { ok: false, error: { code: 'invalid', message: '请从桌面设置打开调试目录。' } };
       if (r.type === 'setGlobalInstructions') {

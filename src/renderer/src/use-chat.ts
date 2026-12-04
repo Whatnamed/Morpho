@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChatDraft, SessionRequest, SessionResult, SessionView } from '../../shared/sessions';
+import type { ChatDraft, ChatPosition, SessionRequest, SessionResult, SessionView } from '../../shared/sessions';
 
 const empty: ChatDraft = { text: '', refs: [] };
 type Items = Extract<SessionResult, { kind: 'sessions' }>['items'];
@@ -13,10 +13,12 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [memoryReceipt, setMemoryReceipt] = useState<MemoryReceipt | null>(null);
+  const draftRef = useRef(recovered?.draft ?? empty);
   const selected = useRef(''),
     dirty = useRef<LocalDraft | null>(recovered);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     seq = useRef(0),
+    listSeq = useRef(0),
     locked = useRef(false);
   const saving = useRef<{ local: LocalDraft; work: Promise<void> } | null>(null);
   const call = useCallback(async (request: SessionRequest) => {
@@ -24,11 +26,15 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
     if (result.kind === 'sessionError') throw new Error(result.message);
     return result;
   }, []);
-  const flush = useCallback(async () => {
+  const flush = useCallback(async function flushDraft(): Promise<void> {
     clearTimeout(timer.current);
+    if (saving.current) {
+      await saving.current.work;
+      if (dirty.current) return flushDraft();
+      return;
+    }
     const local = dirty.current;
     if (!local) return;
-    if (saving.current?.local === local) return saving.current.work;
     const work = call({ type: 'draft', projectId, sessionId: local.sessionId, draft: local.draft }).then(result => {
       if (result.kind !== 'saved') throw new Error('未能确认会话草稿已保存。');
       if (dirty.current === local) {
@@ -42,16 +48,29 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
     saving.current = { local, work };
     return work;
   }, [projectId, call, remember]);
-  const change = (next: ChatDraft) => {
-    if (!selected.current || locked.current) return;
+  const change = (update: ChatDraft | ((current: ChatDraft) => ChatDraft), sessionId = selected.current) => {
+    if (!sessionId || selected.current !== sessionId || locked.current) return false;
+    const next = typeof update === 'function' ? update(draftRef.current) : update;
+    if (next === draftRef.current) return false;
+    draftRef.current = next;
     setDraft(next);
-    dirty.current = { sessionId: selected.current, draft: next };
+    dirty.current = { sessionId, draft: next };
     remember(dirty.current);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => void flush().catch(() => undefined), 250);
+    return true;
   };
+  const updateItems = useCallback(async () => {
+    const generation = ++listSeq.current;
+    const r = await call({ type: 'list', projectId });
+    if (r.kind === 'sessions' && generation === listSeq.current) setItems(r.items);
+    return r;
+  }, [call, projectId]);
+  const savePosition = useCallback(async (sessionId: string, position: ChatPosition) => {
+    await call({ type: 'position', projectId, sessionId, position });
+  }, [projectId, call]);
   const refresh = useCallback(
-    async (id: string, loadDraft = false) => {
+    async (id: string) => {
       const generation = ++seq.current;
       const r = await call({ type: 'get', projectId, sessionId: id });
       if (selected.current !== id || r.kind !== 'session' || generation !== seq.current) return;
@@ -60,33 +79,36 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
           ? { ...r.view, live: prev.live }
           : r.view
       );
-      setItems((prev) => prev.map((item) => (item.id === id ? { id, name: r.view.session.name } : item)));
-      if (loadDraft) {
-        const next = dirty.current?.sessionId === id ? dirty.current.draft : r.view.session.draft;
-        setDraft(next);
-      }
     },
     [call, projectId]
   );
   useEffect(() => {
     let active = true;
-    void call({ type: 'list', projectId })
-      .then(async (r) => {
-        if (!active || r.kind !== 'sessions') return;
-        selected.current = r.selected;
-        setItems(r.items);
-        await refresh(r.selected, true);
-      })
-      .catch((e) => {
-        if (active) setError(String(e));
-      });
+    void updateItems().then(async r => {
+      if (!active || r.kind !== 'sessions') return;
+      const recoveredId = dirty.current?.sessionId;
+      const id = recoveredId && r.items.some(item => item.id === recoveredId) ? recoveredId : r.selected;
+      const result = await call({ type: id === r.selected ? 'get' : 'select', projectId, sessionId: id });
+      if (!active || result.kind !== 'session') return;
+      selected.current = id;
+      draftRef.current = dirty.current?.sessionId === id ? dirty.current.draft : result.view.session.draft;
+      setDraft(draftRef.current);
+      setView(result.view);
+      await refresh(id);
+    }).catch(e => { if (active) setError(String(e)); });
+    const offImage = window.morpho.onImage(e => {
+      if (e.projectId === projectId) void updateItems().catch(() => undefined);
+    });
     const unsubscribe = window.morpho.onSession((e) => {
       if (e.projectId !== projectId) return;
+      if (e.type === 'changed' || e.type === 'warning') void updateItems().catch(() => undefined);
       if (e.type === 'warning') {
+        if (e.sessionId !== selected.current) return;
         setView((v) => (v ? { ...v, saveError: e.value || null } : v));
         return;
       }
       if (e.type === 'memory') {
+        if (e.sessionId !== selected.current) return;
         setMemoryReceipt({ version: e.versionNumber, summary: e.value, undoToken: e.undoToken });
         if (e.sessionId === selected.current) void refresh(e.sessionId).catch(() => undefined);
         return;
@@ -125,9 +147,18 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
       active = false;
       selected.current = '';
       unsubscribe();
+      offImage();
       clearTimeout(timer.current);
     };
-  }, [projectId, call, refresh]);
+  }, [projectId, call, refresh, updateItems]);
+  const switchView = (next: SessionView) => {
+    ++seq.current;
+    selected.current = next.session.id;
+    draftRef.current = next.session.draft;
+    setDraft(draftRef.current);
+    setMemoryReceipt(null);
+    setView(next);
+  };
   const action = async (request: SessionRequest) => {
     if (request.type === 'stop') {
       try {
@@ -145,20 +176,23 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
     try {
       if (request.type !== 'retrySave') await flush();
       const result = await call(request);
-      if (request.type === 'create' && result.kind === 'sessions') {
-        selected.current = result.selected;
+      if (result.kind === 'sessions') {
+        ++listSeq.current;
         setItems(result.items);
-        await refresh(result.selected, true);
-      } else if (request.type === 'select' && result.kind === 'session') {
-        selected.current = request.sessionId;
-        await refresh(request.sessionId, true);
-      } else {
-        if (result.kind === 'accepted' || request.type === 'steer') {
-          setDraft(empty);
-          remember(null);
-        }
-        await refresh(selected.current);
       }
+      if (result.kind === 'sessions' && result.selected !== selected.current) {
+        const next = await call({ type: 'get', projectId, sessionId: result.selected });
+        if (next.kind === 'session') switchView(next.view);
+      } else if (request.type === 'select' && result.kind === 'session') {
+        switchView(result.view);
+      } else if (request.type === 'send' || request.type === 'steer') {
+        draftRef.current = empty;
+        setDraft(empty);
+        remember(null);
+      }
+      if (selected.current) await refresh(selected.current);
+      void updateItems().catch(() => undefined);
+      return true;
     } catch (e) {
       setError(String(e));
       if (selected.current) await refresh(selected.current).catch(() => undefined);
@@ -176,6 +210,8 @@ export function useChat(projectId: string, recovered: LocalDraft | null, remembe
     memoryReceipt,
     setMemoryReceipt,
     change,
+    currentSession: () => selected.current,
+    savePosition,
     flush,
     action,
     projectId

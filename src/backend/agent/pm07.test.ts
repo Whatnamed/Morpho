@@ -422,7 +422,7 @@ it('V01: migrates populated Schema 4 to Schema 5 preserving all records, model c
   const modelBefore = config.read();
   prefs.setGlobalInstructions('Keep metric units');
   const opened = await projects.request({ type: 'open', path: legacyDir });
-  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 11 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 12 } } });
 
   const ctx = projects.context(projId);
   expect(ctx.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -846,7 +846,7 @@ it('V06: folds stale large tool results and past pixels under tight budget witho
   memory.saveManual(projectId, 0, '约束记录：' + 'M'.repeat(4000));
   config.change({ type: 'model', model: { ...profile, contextWindow: 6800 } });
   await send('short follow up');
-  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(await settled()).toMatchObject({ status: 'completed', reason: null });
 
   const lastCtx = JSON.stringify(captured.at(-1));
   expect(lastCtx).toContain('陈旧工具正文已折叠');

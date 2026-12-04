@@ -64,6 +64,11 @@ export const CanvasInstance = z.strictObject({ id: Id, objectId: Id, fixedRevisi
 export const Workspace = z.strictObject({ groups: z.array(CanvasGroup).optional(), objects: z.array(WorkspaceObject), revisions: z.array(Revision), assets: z.array(Asset), instances: z.array(CanvasInstance) });
 export const Viewport = z.strictObject({ x: z.number().finite(), y: z.number().finite(), zoom: z.number().positive().finite() });
 export const WorkLocation = z.strictObject({ view: z.literal('canvas'), viewport: Viewport, focusInstanceId: Id.nullable().default(null) });
+export const ChatWindow = z.strictObject({
+  mode: z.enum(['float', 'dock-left', 'dock-right', 'half-left', 'half-right', 'full']),
+  rect: z.strictObject({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() }).optional()
+});
+export type ChatWindow = z.infer<typeof ChatWindow>;
 export const CanvasViewState = z.strictObject({
   version: z.literal(1),
   viewport: Viewport,
@@ -71,6 +76,7 @@ export const CanvasViewState = z.strictObject({
   tool: z.enum(['select', 'hand']).default('select'),
   resourcesOpen: z.boolean().default(false),
   aiOpen: z.boolean().optional(),
+  chatWindow: ChatWindow.optional(),
   settingsOpen: z.boolean().optional()
 });
 export const CanvasAssetSummary = z.strictObject({

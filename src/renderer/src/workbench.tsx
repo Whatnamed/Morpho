@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { deliveryMime,deliveryPath } from '../../shared/deliverables';
 import { MAX_BATCH_ACTIONS } from '../../shared/projects';
@@ -10,6 +10,7 @@ import type {
   CanvasNodeProjection,
   CanvasProjection,
   CanvasViewState,
+  ChatWindow,
   FailedCommand,
   ProjectInfo,
   WorkspaceAction,
@@ -17,10 +18,11 @@ import type {
   WorkspaceContentSummary
 } from '../../shared/projects';
 import { useChat } from './use-chat';
-import type { ChatDraft } from '../../shared/sessions';
+import type { ChatDraft, ChatSource, TopicConflict } from '../../shared/sessions';
 import type { ModelSettings } from '../../shared/model-config';
 import type { SkillCatalog } from '../../shared/skills';
 import { ImageOperationCard,useImages } from './image-generation';
+import type { ChatEntry } from './chat-history';
 import { AskAiPanel } from './ask-ai';
 import type { MemoryMatch, UnsavedMemoryDraft } from './memory-panel';
 import { ProjectSettingsPanel } from './project-settings-panel';
@@ -34,6 +36,7 @@ import {
   layoutPlacementGeometries,
   nextOrder,
   projectedMaterial,
+  toExplicitAiRef,
   type ExplicitAiRef
 } from './canvas/placement';
 import { materialKind, ResourcesPanel, type ResourceLocation } from './resources';
@@ -46,6 +49,7 @@ export interface ProjectUiState {
   unsavedMemory: UnsavedMemoryDraft | null;
   unsavedView: CanvasViewState | null;
   aiOpen: boolean;
+  chatWindow: ChatWindow;
   settingsOpen: boolean;
   resourcesOpen: boolean;
   resourcesTouched: boolean;
@@ -60,6 +64,7 @@ export function defaultProjectUiState(): ProjectUiState {
     unsavedMemory: null,
     unsavedView: null,
     aiOpen: false,
+    chatWindow: { mode: 'float' },
     settingsOpen: false,
     resourcesOpen: false,
     resourcesTouched: false,
@@ -97,7 +102,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     onExecuteCommand, onDiscardFailed, onRescue, onSaveFailure, onCloseProject, onGoHome, onMessage, registerBeforeLeave
   } = props;
 
-  const { editing, aiOpen, settingsOpen, resourcesOpen, resourcesTouched, tool, imports, unsavedMemory } = uiState;
+  const { editing, aiOpen, chatWindow, settingsOpen, resourcesOpen, resourcesTouched, tool, imports, unsavedMemory } = uiState;
 
   const [projection, setProjection] = useState<CanvasProjection | null>(null);
   const [delivery,setDelivery]=useState<{entry:ProjectFile;anchor:{x:number;y:number}}|null>(null);
@@ -109,6 +114,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [fileError, setFileError] = useState('');
   const [fileNotice,setFileNotice]=useState('');
   const [reader, setReader] = useState<{target:DocumentTarget;key:number;fileStamp?:string}|null>(null);
+  const [sourcePreview, setSourcePreview] = useState<{ title: string; text: string } | null>(null);
+  const sourceDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (sourcePreview && !sourceDialog.current?.open) sourceDialog.current?.showModal();
+  }, [sourcePreview]);
   const [memoryView,setMemoryView]=useState<{hit?:MemoryMatch}|null>(null);
   const [resourceLocation,setResourceLocation]=useState<ResourceLocation>({tab:'contents'});
   const [searchOpen,setSearchOpen]=useState(false);
@@ -121,12 +131,15 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const fileStamp=(file?:ProjectFile)=>file?`${file.id}:${file.mtime}:${file.bytes}:${file.status}`:undefined;
   const [mediaNonce, setMediaNonce] = useState(()=>Date.now());
   const aiInput = useRef<HTMLTextAreaElement>(null);
+  const chatScrollFlush = useRef<() => Promise<void>>(async () => {});
+  const windowToggle = useRef<HTMLButtonElement>(null);
   const focusAiWhenReady = useRef(false);
 
   const requestSeqRef = useRef(0);
   const scanSeqRef = useRef(0);
   const initializedRef = useRef<string | null>(null);
   const initialUnsavedView = useRef(uiState.unsavedView);
+  const lastChatWindow = useRef({ open: aiOpen, layout: chatWindow });
   const resourcesTouchedRef = useRef(resourcesTouched);
   resourcesTouchedRef.current = resourcesTouched;
   const activeProjectIdRef = useRef(project.id);
@@ -180,6 +193,24 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       aiInput.current?.focus();
     }
   }, [active, aiOpen, canFocusAi]);
+  useEffect(() => {
+    if (!active || !ready) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'l'
+        || document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMemoryView(null);
+      if (aiOpen && canFocusAi && !memoryView) aiInput.current?.focus({ preventScroll: true });
+      else {
+        focusAiWhenReady.current = true;
+        if (!aiOpen) updateUi(prev => ({ ...prev, aiOpen: true }));
+        else if (memoryView) requestAnimationFrame(() => aiInput.current?.focus({ preventScroll: true }));
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [active, ready, aiOpen, canFocusAi, memoryView, updateUi]);
   const flushChat = chat.flush;
   const loadCanvas = useCallback(async () => {
     const seq = ++requestSeqRef.current;
@@ -198,8 +229,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         const saved = initialUnsavedView.current ?? canvas.viewState;
         setProjection({ ...canvas, viewState: saved });
         if (saved && !resourcesTouchedRef.current) {
+          const layout = saved.chatWindow ?? { mode: 'float' as const };
+          lastChatWindow.current = { open: saved.aiOpen ?? false, layout };
           updateUi(prev => (prev.resourcesTouched ? prev : {
-            ...prev, tool: saved.tool, resourcesOpen: saved.resourcesOpen, aiOpen: saved.aiOpen ?? false, settingsOpen: saved.settingsOpen ?? false
+            ...prev, tool: saved.tool, resourcesOpen: saved.resourcesOpen, aiOpen: saved.aiOpen ?? false, chatWindow: layout, settingsOpen: saved.settingsOpen ?? false
           }));
         }
       } else setProjection(canvas);
@@ -263,7 +296,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   const saveViewState = useCallback(async (viewState: CanvasViewState) => {
     if (!ready || activeProjectIdRef.current !== project.id) return;
-    viewState = { ...viewState, aiOpen, settingsOpen };
+    viewState = { ...viewState, aiOpen, chatWindow, settingsOpen };
     updateUi(prev => ({ ...prev, unsavedView: viewState }));
     try {
       const res = await window.morpho.project({ type: 'saveViewState', projectId: project.id, viewState });
@@ -272,10 +305,17 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } catch {
       // Ignore transient view state errors if disconnected during shutdown.
     }
-  }, [project.id, ready, onSaveFailure, updateUi, aiOpen, settingsOpen]);
+  }, [project.id, ready, onSaveFailure, updateUi, aiOpen, chatWindow, settingsOpen]);
 
+  useEffect(() => {
+    if (!ready || !active || !viewportBridgeRef.current) return;
+    const last = lastChatWindow.current;
+    if (last.open === aiOpen && last.layout === chatWindow) return;
+    lastChatWindow.current = { open: aiOpen, layout: chatWindow };
+    void viewportBridgeRef.current.flush();
+  }, [ready, active, aiOpen, chatWindow]);
   const flushBeforeLeave = useCallback(async () => {
-    await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush(),readerFlush.current()]);
+    await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush(),readerFlush.current(), chatScrollFlush.current()]);
   }, [flushChat]);
 
   useEffect(() => registerBeforeLeave(project.id, flushBeforeLeave), [project.id, registerBeforeLeave, flushBeforeLeave]);
@@ -598,32 +638,113 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     updateUi(prev => (prev.editing?.instanceId === instanceId && !prev.editing.saving ? { ...prev, editing: null } : prev));
   }, [updateUi]);
 
-  const handleAskAi = (incoming: ExplicitAiRef[]) => {
-    if (incoming.some(ref => ref.kind === 'deliverable')) {
-      onMessage('HTML 交付物暂未接入问 AI。请单独选择可读取的内容。');
+  function handleAskAi(incoming: ExplicitAiRef[], sessionId = chat.currentSession()) {
+    if (!incoming.length || incoming.some(ref => ref.kind === 'deliverable')) {
+      onMessage('请选择可读取的画布对象或项目资料。');
       return false;
     }
     const identity = (ref: ExplicitAiRef) => 'documentScope' in ref
-      ? JSON.stringify([ref.assetId??ref.fileId,ref.revisionId,ref.documentVersion,ref.documentScope])
-      : `${ref.revisionId ?? ref.key}:${ref.fileId ?? ref.assetId ?? ''}:${ref.purpose ?? ''}`;
-    const keys = new Set(chat.draft.refs.map(identity));
-    const refs = [...chat.draft.refs];
-    for (const ref of incoming) {
-      const key = identity(ref);
-      if (keys.has(key)) continue;
-      keys.add(key);
-      refs.push(ref);
-    }
-    const imageCount=refs.filter(r=>r.kind==='image'||'documentScope' in r&&scopeUsesVision(r.documentScope)).length;
-    if(imageCount>8){onMessage(`已选 ${imageCount} 张图片，单轮最多带入 8 张`);return false;}
-    if (refs.length>24) {onMessage(`已选引用共 ${refs.length} 项，当前每条消息最多带入 24 项`);return false;}
-    chat.change({...chat.draft,refs});
-    const focus = incoming.some(ref=>'documentScope' in ref);
-    if (focus) focusAiWhenReady.current=true;
-    updateUi(prev=>({...prev,aiOpen:true}));
-    if(focus&&aiOpen&&canFocusAi){focusAiWhenReady.current=false;requestAnimationFrame(()=>aiInput.current?.focus());}
+      ? JSON.stringify([ref.assetId ?? ref.fileId, ref.revisionId, ref.documentVersion, ref.documentScope])
+      : `${ref.revisionId ?? ref.key}:${ref.fileId ?? ref.assetId ?? ''}`;
+    let reason = '会话已切换或正在保存，内容尚未带入。';
+    const added = chat.change(draft => {
+      const keys = new Set(draft.refs.map(identity));
+      const refs = [...draft.refs];
+      for (const ref of incoming) {
+        const key = identity(ref);
+        if (!keys.has(key)) { keys.add(key); refs.push(ref); }
+      }
+      const pixels = refs.filter(r => r.kind === 'image' || 'documentScope' in r && scopeUsesVision(r.documentScope)).length;
+      if (pixels > 8 || refs.length > 24) {
+        reason = '每条消息最多带入 24 项引用，其中最多 8 项图片或视觉范围。';
+        return draft;
+      }
+      if (refs.length === draft.refs.length) { reason = '所选内容已在草稿中。'; return draft; }
+      if (refs.length < draft.refs.length + incoming.length) onMessage('已带入新增内容，跳过了重复引用。');
+      return { ...draft, refs };
+    }, sessionId);
+    if (!added) { onMessage(reason); return false; }
+    const focus = incoming.some(ref => 'documentScope' in ref);
+    if (focus) focusAiWhenReady.current = true;
+    updateUi(prev => ({ ...prev, aiOpen: true }));
+    if (focus && aiOpen && canFocusAi) { focusAiWhenReady.current = false; requestAnimationFrame(() => aiInput.current?.focus()); }
     return true;
+  }
+
+  const refForFile = (file: ProjectFile): ExplicitAiRef[] => {
+    const kind = materialKind(file);
+    return kind ? [{ key: 'file:' + file.id, fileId: file.id, kind, title: file.name, isFixedRevision: false }] : [];
   };
+  const contentRefs = (projection?.contents ?? []).flatMap(content => {
+    if (content.kind === 'deliverable') return [];
+    return [{ key: `${content.objectId}:${content.headRevisionId}:object`, objectId: content.objectId,
+      revisionId: content.headRevisionId, kind: content.kind, title: content.title || '未命名', isFixedRevision: false,
+      assetId: content.primaryAsset?.id, fileId: content.primaryFile?.id } satisfies ExplicitAiRef];
+  });
+  const chatAttachments = [
+    ...files.flatMap(file => refForFile(file).map(ref => ({ ref, available: file.status !== 'missing' }))),
+    ...contentRefs.map(ref => ({ ref, available: !ref.fileId || !files.some(f => f.id === ref.fileId && f.status === 'missing') }))
+  ];
+  const refSource = (ref: ExplicitAiRef) => !ref.isFixedRevision && ref.fileId ? { kind: 'file' as const, id: ref.fileId }
+    : ref.assetId ? { kind: 'asset' as const, id: ref.assetId } : null;
+
+  async function attachToChat(refs: ExplicitAiRef[], sessionId = chat.currentSession()) {
+    if (!refs.length) { onMessage('没有可带入的内容。'); return false; }
+    try {
+      const prepared = await Promise.all(refs.map(async ref => {
+        if (ref.kind !== 'document' || 'documentScope' in ref) return ref;
+        const source = refSource(ref);
+        if (!source) throw new Error(`「${ref.title}」缺少可读取的资料。`);
+        const result = await window.morpho.asset({ type: 'document', projectId: project.id, source });
+        if (!result.ok || !result.value.document) throw new Error(result.ok ? `「${ref.title}」没有可读取的文档版本。` : result.error);
+        const { mime, version } = result.value.document;
+        return { ...ref, key: ref.key + ':' + version, kind: 'document' as const, isFixedRevision: source.kind === 'asset',
+          assetId: source.kind === 'asset' ? source.id : undefined, documentVersion: version, documentMime: mime,
+          documentScope: { kind: 'whole' as const } };
+      }));
+      if (!activeRef.current) { onMessage('项目已切换，内容尚未带入。'); return false; }
+      return handleAskAi(prepared, sessionId);
+    } catch (e) { onMessage(String(e)); return false; }
+  }
+  async function importChatFiles(dropped?: File[]) {
+    const sessionId = chat.currentSession();
+    if (fileBusy || !sessionId) { onMessage('请等待当前资料操作结束或先选择会话。'); return; }
+    setFileBusy(true);
+    try {
+      const results = dropped ? await window.morpho.importDroppedFiles(project.id, dropped) : await window.morpho.importFiles(project.id);
+      if (!results.length) return;
+      updateUi(prev => ({ ...prev, imports: [...prev.imports, ...results] }));
+      const selected = results.flatMap(r => {
+        if (!r.ok) {
+          if (r.saveFailed) onSaveFailure(project.id, r.error);
+          onMessage(r.error); return [];
+        }
+        return r.value.file ? refForFile(r.value.file) : [];
+      });
+      await scanFiles(false);
+      if (selected.length && !await attachToChat(selected, sessionId)) onMessage('资料已导入项目，尚未带入会话。');
+      else if (!selected.length && results.some(r => r.ok)) onMessage('资料已导入。此格式无法作为会话附件。');
+    } catch (e) { onMessage(String(e)); }
+    finally { setFileBusy(false); }
+  }
+  function dropInChat(event: DragEvent) {
+    const data = event.dataTransfer;
+    if (data.files.length) {
+      event.preventDefault(); event.stopPropagation();
+      void importChatFiles(Array.from(data.files));
+      return;
+    }
+    const placed = data.getData('application/x-morpho-placement');
+    const objects = data.getData('application/x-morpho-object');
+    const fileIds = data.getData('application/x-morpho-file');
+    if (!placed && !objects && !fileIds) return;
+    event.preventDefault(); event.stopPropagation();
+    const ids = new Set((placed || objects || fileIds).split(','));
+    const refs = placed ? (projection?.nodes ?? []).filter(node => ids.has(node.instanceId) && !node.hidden).map(toExplicitAiRef)
+      : objects ? contentRefs.filter(ref => ids.has(ref.objectId))
+      : files.filter(file => ids.has(file.id) && file.status !== 'missing').flatMap(refForFile);
+    void attachToChat(refs);
+  }
 
   function openReader(target:DocumentTarget, remember=true) {
     if(remember)viewportBridgeRef.current?.remember();
@@ -663,7 +784,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     return ()=>{
       if(target)openReader(target,false);else {readerLocation.current=null;setReader(null);}
       setResourceLocation(resourceLocation);setMemoryView(memoryView);
-      updateUi(prev=>({...prev,resourcesOpen,aiOpen,settingsOpen}));
+      updateUi(prev=>({...prev,resourcesOpen,aiOpen,chatWindow,settingsOpen}));
       requestAnimationFrame(()=>{
         if(panel&&scroll!==undefined)panel.scrollTop=scroll;
         if(focused instanceof HTMLElement&&focused.isConnected)focused.focus({preventScroll:true});
@@ -671,6 +792,115 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       });
     };
   };
+
+  function revealCanvas() {
+    setReader(null);
+    updateUi(prev => ({ ...prev, aiOpen: false }));
+    focusCanvas();
+  }
+  function locateResult(instanceId: string) {
+    const node = projection?.nodes.find(item => item.instanceId === instanceId);
+    if (node?.hidden) { showResource({ tab: 'hidden', focus: instanceId }); revealCanvas(); }
+    else if (node) { viewportBridgeRef.current?.locate(instanceId); revealCanvas(); }
+    else onMessage('该摆放已移出画布，请在项目资料中查看原对象。');
+  }
+  function locateResultObject(objectId: string, assetId?: string) {
+    const node = projection?.nodes.find(item => item.objectId === objectId && !item.hidden)
+      ?? projection?.nodes.find(item => item.objectId === objectId);
+    if (node) locateResult(node.instanceId);
+    else {
+      const available = projection?.contents.some(item => item.objectId === objectId);
+      if (!available && !assetId) { onMessage('原对象已移出项目资料。'); return; }
+      showResource({ tab: available ? 'contents' : 'trash', focus: objectId, preview: assetId ? { kind: 'asset', id: assetId } : undefined });
+      revealCanvas();
+    }
+  }
+  function readChatDocument(target: DocumentTarget) {
+    openReader(target);
+    if (chatWindow.mode === 'full' || chatWindow.mode.endsWith('left'))
+      updateUi(prev => ({ ...prev, chatWindow: { ...prev.chatWindow, mode: 'half-right' } }));
+  }
+
+  function previewAttachment(ref: ExplicitAiRef) {
+    const source = refSource(ref);
+    if (ref.kind === 'document' && source) {
+      const scope = 'documentScope' in ref ? ref.documentScope : undefined;
+      readChatDocument({ source, name: ref.title, identity: { fileId: ref.fileId, revisionId: ref.revisionId, instanceId: ref.instanceId },
+        version: 'documentVersion' in ref ? ref.documentVersion : undefined,
+        locator: scope?.kind === 'range' ? { unit: scope.start } : scope?.kind === 'text' || scope?.kind === 'region' ? scope : undefined });
+    } else if (ref.kind === 'image' && source) {
+      showResource({ tab: ref.fileId && !ref.objectId ? 'files' : 'contents', focus: ref.objectId ?? ref.fileId, preview: source });
+      revealCanvas();
+    } else void openMessageSource({ ...ref, title: ref.title });
+  }
+
+  async function openMessageSource(source: ChatSource) {
+    const fromSession = chat.currentSession();
+    const stillHere = () => activeRef.current && chat.currentSession() === fromSession;
+    const fallback = (reason: string) => {
+      if (!stillHere()) return;
+      if (source.excerpt) setSourcePreview({ title: source.title, text: reason + '\n\n' + source.excerpt });
+      else onMessage(reason);
+    };
+    const material = source.assetId ? { kind: 'asset' as const, id: source.assetId } :
+      source.fileId ? { kind: 'file' as const, id: source.fileId } : null;
+    try {
+      if (material?.kind === 'file' && !source.version) {
+        fallback('该消息未保存原文件的版本，无法定位到历史字节。'); return;
+      }
+      if (material?.kind === 'file' && source.version) {
+        const info = await window.morpho.asset({ type: 'fileVersion', projectId: project.id, fileId: material.id });
+        if (!stillHere()) return;
+        if (!info.ok || info.value.fileVersion?.current?.sha256 !== source.version) {
+          fallback(info.ok ? '原文件已变化或不可用。以下为会话保存的原始摘录。' : info.error); return;
+        }
+      }
+      if (material && source.image) {
+        showResource({ tab: source.objectId ? 'contents' : 'files', focus: source.objectId ?? source.fileId, preview: material });
+        revealCanvas(); return;
+      }
+      if (material && source.version && source.scope) {
+        const scope = source.scope;
+        readChatDocument({ source: material, version: source.version, name: source.title,
+          identity: { fileId: source.fileId, revisionId: source.revisionId, instanceId: source.instanceId },
+          locator: source.locator ?? (scope.kind === 'range' ? { unit: scope.start } : scope.kind === 'whole' ? undefined : scope) });
+        return;
+      }
+      if (source.revisionId && source.objectId) {
+        const result = await window.morpho.project({ type: 'revision', projectId: project.id, revisionId: source.revisionId });
+        if (!stillHere()) return;
+        const revision = result.ok ? result.value.revision : undefined;
+        if (revision?.objectId === source.objectId) {
+          const node = projectionRef.current?.nodes.find(item => item.objectId === source.objectId && item.revisionId === revision.id
+            && (source.instanceId === undefined || source.instanceId === item.instanceId));
+          if (node) { locateResult(node.instanceId); return; }
+          const current = projectionRef.current?.contents.some(item => item.objectId === source.objectId && item.headRevisionId === revision.id);
+          if (current) { showResource({ tab: 'contents', focus: source.objectId }); revealCanvas(); return; }
+          setSourcePreview({ title: revision.content.title || source.title, text: revision.content.text || revision.content.url || '该修订没有正文。' }); return;
+        }
+      }
+      fallback('历史消息缺少可定位的来源身份。');
+    } catch (e) { fallback(String(e)); }
+  }
+  async function placeChatTopic(content: Extract<WorkspaceAction,{type:'create'}>['content'],
+    refs: Pick<Extract<WorkspaceAction,{type:'create'}>, 'inputs'|'assets'|'files'|'memoryRef'>) {
+    const point = viewportBridgeRef.current?.center() ?? { x: 240, y: 180 };
+    const objectId = crypto.randomUUID(), instanceId = crypto.randomUUID();
+    const [geometry] = layoutPlacementGeometries([DEFAULT_TOPIC_SIZE], point, nextOrder(projectionRef.current?.nodes ?? []));
+    if (await runCommand({ type: 'batch', actions: [
+      { type: 'create', kind: 'topic', origin: 'ai', objectId, revisionId: crypto.randomUUID(), content, ...refs },
+      { type: 'place', objectId, instanceId, geometry }
+    ] })) { onMessage('主题卡已放上画布。'); }
+  }
+  function placeReply(entry: ChatEntry) {
+    const title = entry.text.trim().split('\n')[0].replace(/^#+\s*/, '').slice(0, 80) || '助手回复';
+    void placeChatTopic({ version: 1, title, text: entry.text }, { assets: [], inputs: [], memoryRef: entry.memoryRef ?? undefined });
+  }
+  function saveConflict(conflict: TopicConflict) {
+    const inputs = conflict.inputs.some(input => input.revisionId === conflict.revisionId) ? conflict.inputs :
+      [...conflict.inputs, { revisionId: conflict.revisionId, purpose: '编辑基线', intent: 'derived_from' as const }];
+    void placeChatTopic(conflict.proposed, { inputs, assets: conflict.assets, files: conflict.files, memoryRef: conflict.memoryRef });
+  }
 
   function showResource(location:ResourceLocation) {
     viewportBridgeRef.current?.remember();
@@ -779,15 +1009,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if(e.altKey&&e.key==='ArrowLeft'){e.preventDefault();viewportBridgeRef.current?.back();return;}
       const el=e.target as HTMLElement;
       if(el.closest('[data-focus-panel],.m-menu,.m-quick-image')||(e.key!=='Escape'&&el.closest('textarea,input,select,[contenteditable="true"]')))return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
-        e.preventDefault();
-        if (aiOpen && canFocusAi) aiInput.current?.focus();
-        else {
-          focusAiWhenReady.current = true;
-          if (!aiOpen) updateUi(prev => ({ ...prev, aiOpen: true }));
-        }
-        return;
-      }
       if(e.key==='Escape'&&el.closest('aside')){
         if(el.closest('.m-resources-panel'))updateUi(prev=>({...prev,resourcesOpen:false}));
         else if(el.closest('[data-testid="ask-ai-panel"]'))updateUi(prev=>({...prev,aiOpen:false}));
@@ -819,15 +1040,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           >
             项目设置
           </button>
-          <button
-            type="button"
-            className={aiOpen ? 'is-active' : ''}
-            aria-pressed={aiOpen}
-            onClick={() => updateUi(prev => ({ ...prev, aiOpen: !prev.aiOpen }))}
-          >
-            问 AI ({chat.draft.refs.length})
-          </button>
-          {images.cards.some(c=>!c.sessionId)&&<details className="m-image-results"><summary>生图结果</summary><div>{images.cards.filter(c=>!c.sessionId).map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings} getWorkPoint={()=>viewportBridgeRef.current?.center()}/>)}</div></details>}
+          {images.cards.some(c=>!c.sessionId || c.sessionDeleted || chat.items.length && !chat.items.some(item=>item.id===c.sessionId)) &&
+            <details className="m-image-results"><summary>生图结果</summary><div>
+              {images.cards.filter(c=>!c.sessionId || c.sessionDeleted || chat.items.length && !chat.items.some(item=>item.id===c.sessionId))
+                .map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings}
+                  onSettings={props.onModelSettings} onLocate={locateResultObject} getWorkPoint={()=>viewportBridgeRef.current?.center()}/>)}
+            </div></details>}
           <button type="button" disabled={busy} onClick={() => void onGoHome()}>主页</button>
           <button type="button" disabled={!ready || busy} onClick={() => void onCloseProject(project.id)}>关闭项目</button>
         </div>
@@ -941,7 +1159,27 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onClose={() => updateUi(prev => ({ ...prev, settingsOpen: false }))}
         />
 
+        <button ref={windowToggle} className="m-ai-switch" type="button" aria-pressed={aiOpen}
+          onClick={() => updateUi(prev => ({ ...prev, aiOpen: !prev.aiOpen }))}>问 AI ({chat.draft.refs.length})</button>
         <AskAiPanel
+          activeProject={active}
+          layout={chatWindow} onLayout={value => updateUi(prev => ({ ...prev, chatWindow: value }))}
+          onBeforeLeave={flush => { chatScrollFlush.current = async () => {
+            const sessionId = chat.currentSession(), work = viewportBridgeRef.current?.workLocation();
+            await flush();
+            if (sessionId && work && aiOpen) await chat.savePosition(sessionId, { work });
+          }; }}
+          getWorkLocation={() => viewportBridgeRef.current?.workLocation()}
+          onWorkLocation={work => { viewportBridgeRef.current?.goToWork(work); revealCanvas(); }}
+          attachments={chatAttachments}
+          onAttach={refs => void attachToChat(refs ?? viewportBridgeRef.current?.selection().map(toExplicitAiRef) ?? [])}
+          onImport={() => void importChatFiles()}
+          onDrop={dropInChat}
+          onPreviewRef={previewAttachment}
+          onSource={source => void openMessageSource(source)}
+          onPlaceReply={placeReply}
+          onSaveConflict={saveConflict}
+          onLocateObject={locateResultObject}
           imageCards={images.cards}
           open={aiOpen}
           inputRef={aiInput}
@@ -953,10 +1191,17 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onUnsavedMemoryChange={next => updateUi(prev => ({ ...prev, unsavedMemory: next }))}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onSettings={props.onModelSettings}
-          onLocate={id=>viewportBridgeRef.current?.locate(id)}
+          onLocate={locateResult}
           getWorkPoint={()=>viewportBridgeRef.current?.center()}
-          onClose={() => updateUi(prev => ({ ...prev, aiOpen: false }))}
+          onClose={() => {
+            updateUi(prev => ({ ...prev, aiOpen: false }));
+            requestAnimationFrame(() => windowToggle.current?.focus({ preventScroll: true }));
+          }}
         />
+        {sourcePreview && <dialog ref={sourceDialog} className="m-chat-source" onClose={() => setSourcePreview(null)}>
+          <strong>{sourcePreview.title}</strong><pre>{sourcePreview.text}</pre>
+          <form method="dialog"><button>关闭来源</button></form>
+        </dialog>}
         {reader&&<DocumentReader key={reader.key} projectId={project.id} target={reader.target} active={active}
           changed={reader.target.source.kind==='file'&&reader.fileStamp!==fileStamp(files.find(f=>f.id===reader.target.source.id))}
           changeToken={projection} onClose={closeReader} onBack={()=>viewportBridgeRef.current?.back()} captureLocation={read=>{readerLocation.current=read;}}

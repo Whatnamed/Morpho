@@ -1,13 +1,11 @@
 import type { Message } from '@earendil-works/pi-ai';
 import type { SessionInfo } from '../../shared/sessions';
 import type { ModelService } from '../models/service';
-import type { ReasoningProfile } from '../models/adapter';
+import { inputBudget } from '../../shared/model-config';
 import { ModelError } from '../config/model-config';
 import { estimate, historicalPixelNote, type Project } from './context';
 import { checkpoint, entries } from './store';
 
-export const inputBudget = (profile: ReasoningProfile) =>
-  profile.contextWindow - Math.min(profile.maxOutputTokens, 4096);
 export async function compact(
   p: Project,
   session: SessionInfo,

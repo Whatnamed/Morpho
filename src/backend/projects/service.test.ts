@@ -211,7 +211,7 @@ it('P10: migrates an old index and schema 6, keeps closed-project facts and pres
   legacyDb.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=6'); legacyDb.close();
   writeFileSync(join(root, 'app', 'projects.json'), JSON.stringify([{ id: oldId, name: 'Legacy', path: oldRoot, lastOpened }]));
   expect((await ok({ type: 'list' })).catalog![0]).toMatchObject({ id: oldId, lastOpened, overview: 'Old portable overview', updatedAt: Date.parse(lastOpened), pinned: false, archived: false, cover: null });
-  expect((await ok({ type: 'open', path: oldRoot, expectedId: oldId })).project).toMatchObject({ id: oldId, schemaVersion: 11 });
+  expect((await ok({ type: 'open', path: oldRoot, expectedId: oldId })).project).toMatchObject({ id: oldId, schemaVersion: 12 });
   expect((await ok({ type: 'list' })).catalog![0].updatedAt).toBe(Date.parse(lastOpened));
   const prefs = new AppPreferencesService(service.dataDirectory, service);
   expect(prefs.setProjectInstructions(oldId, 1, 'Portable overview', 'Current instructions').rowVersion).toBe(2);
@@ -606,9 +606,13 @@ it('P12-01 migrates populated Schema 8 and preserves fixed links, hidden groups,
   const rows=tables.map(table=>db.prepare('SELECT * FROM '+table).all());
   db.exec('PRAGMA user_version=8; PRAGMA application_id='+applicationId);
   db.close();
-  expect((await ok({type:'open',path:location})).project?.schemaVersion).toBe(11);
+  expect((await ok({type:'open',path:location})).project?.schemaVersion).toBe(12);
   const opened=service.context(projectId);
-  expect(tables.map(table=>opened.db.prepare('SELECT * FROM '+table).all())).toEqual(rows);
+  const migrated = tables.map(table=>opened.db.prepare('SELECT * FROM '+table).all());
+  const sessionRows = migrated[tables.indexOf('sessions')];
+  expect(sessionRows).toMatchObject([{ named: 1, deleted: 0 }]);
+  for (const row of sessionRows) { delete row.named; delete row.deleted; }
+  expect(migrated).toEqual(rows);
   expect(opened.db.prepare('PRAGMA quick_check').get()).toMatchObject({quick_check:'ok'});
   expect(opened.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(opened.workspace.canvas().nodes[0]).toMatchObject({instanceId,hidden:true,sectionId,fixedRevisionId:revisionId});

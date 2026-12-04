@@ -207,11 +207,12 @@ export function SlotActions({
   projectId,
   card,
   slot: s,
-  getWorkPoint
+  getWorkPoint, onLocate
 }: {
   projectId: string;
   card: ImageCard;
   slot: ImageCard['slots'][number];
+  onLocate?: (objectId: string, assetId?: string) => void;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const { act, busy, error } = useImageAction();
@@ -248,6 +249,7 @@ export function SlotActions({
                 {a.remote === 'unknown' ? '确认重新生成（可能重复扣费）' : '重新生成此张'}
               </button>
             )}
+            {a.saved && a.objectId && onLocate && <button onClick={() => onLocate(a.objectId!, a.assetId ?? undefined)}>查看 / 定位结果</button>}
             {a.saved && (
               <button onClick={() => void act({ type: 'place', projectId, attemptId: a.id, workPoint: getWorkPoint() })}>放上画布</button>
             )}
@@ -263,28 +265,41 @@ export function ImageOperationCard({
   projectId,
   card,
   settings,
-  getWorkPoint
+  getWorkPoint, parameters, onParameters, onSettings, onLocate
 }: {
   projectId: string;
   card: ImageCard;
   settings: Settings;
+  parameters?: ImageParameters;
+  onParameters?: (value: ImageParameters) => void;
+  onSettings?: () => void;
+  onLocate?: (objectId: string, assetId?: string) => void;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
-  const [value, change] = useState(card.plan.parameters);
+  const [local, change] = useState(card.plan.parameters);
+  const value = parameters ?? local;
+  const model = settings?.config.models.find(m => m.kind === 'image' && m.id === value.profileId);
+  const credential = model && settings?.credentials[model.providerId];
+  const compatible = model?.kind === 'image' && model.ratios.includes(value.ratio) && model.resolutions.includes(value.resolution)
+    && (credential === 'saved' || credential === 'temporary')
+    && (card.plan.refs.length === 0 || model.edits !== false && (model.maxReferences === null || model.maxReferences >= card.plan.refs.length));
   const { act, busy, error } = useImageAction();
   return (
     <article className="m-image-card" aria-label="图像任务">
       <strong>{card.plan.prompt}</strong>
-      {card.plan.refs.map((r) => (
-        <small key={r.revisionId}>
-          {r.title} · {r.purpose} · {r.revisionId.slice(0, 8)}
-        </small>
+      {card.plan.refs.map((r, i) => (
+        <div key={i} className="m-chat-image-ref">
+          <img alt={r.title} src={`morpho-asset://thumb/${projectId}/${r.assetId}`} />
+          <small>{r.title} · {r.purpose} · {r.revisionId.slice(0, 8)}</small>
+        </div>
       ))}
       {card.status === 'pending' && (
         <>
-          <Params settings={settings} value={value} change={change} />
+          {card.approvalUnavailable ? <small>确认所需的会话记录尚未完整保存。可以取消此方案。</small> :
+            <Params settings={settings} value={value} change={onParameters ?? change} />}
+          {!card.approvalUnavailable && !compatible && <small>请选择可用且支持这些参数与参考图的图像模型。 {onSettings && <button onClick={onSettings}>配置模型</button>}</small>}
           <button
-            disabled={busy}
+            disabled={busy || card.approvalUnavailable || !compatible || !Number.isInteger(value.count) || value.count < 1 || value.count > 16}
             onClick={() => void act({ type: 'approve', projectId, operationId: card.id, parameters: value })}
           >
             生成
@@ -296,7 +311,7 @@ export function ImageOperationCard({
       )}
       {card.status === 'cancelled' && <small>已取消</small>}
       {card.slots.map((slot) => (
-        <SlotActions key={slot.id} projectId={projectId} card={card} slot={slot} getWorkPoint={getWorkPoint} />
+        <SlotActions key={slot.id} projectId={projectId} card={card} slot={slot} getWorkPoint={getWorkPoint} onLocate={onLocate} />
       ))}
       {error && <p role="alert">{error}</p>}
     </article>

@@ -14,9 +14,12 @@ export type MountedSkillDir = z.infer<typeof MountedSkillDir>;
 export const SkillGlobalState = z.enum(['enabled', 'disabled']);
 export type SkillGlobalState = z.infer<typeof SkillGlobalState>;
 
+export const SendShortcut = z.enum(['enter', 'ctrl-enter']);
+export type SendShortcut = z.infer<typeof SendShortcut>;
 export const AppPreferences = z.strictObject({
   version: z.literal(1),
   debugTraces: z.boolean().default(false),
+  sendShortcut: SendShortcut.default('enter'),
   globalInstructions: InstructionText.default(''),
   projectParent: z.string().min(1).optional(),
   sampleCreated: z.boolean().optional(),
@@ -39,6 +42,7 @@ export type ProjectInstructions = z.infer<typeof ProjectInstructions>;
 
 export const PreferencesRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('getGlobal') }),
+  z.strictObject({ type: z.literal('setSendShortcut'), shortcut: SendShortcut }),
   z.strictObject({ type: z.literal('setProjectParent'), parent: z.string().min(1), onlyIfUnset: z.boolean().optional() }),
   z.strictObject({ type: z.literal('setDebugTraces'), enabled: z.boolean() }),
   z.strictObject({ type: z.literal('openDebugTraces') }),
@@ -60,6 +64,7 @@ export const PreferencesResult = z.discriminatedUnion('ok', [
     ok: z.literal(true),
     value: z.strictObject({
       globalInstructions: InstructionText.optional(),
+      sendShortcut: SendShortcut.optional(),
       debugTraces: z.boolean().optional(),
       debugTraceError: z.string().nullable().optional(),
       projectParent: z.string().optional(),

@@ -332,7 +332,7 @@ export async function freezeInputs(
       if (visual && !vision) throw new ModelError('vision-required','此 PDF 选区需要视觉模型。');
       const {source,fileId,objectId,rowVersion} = scopedDocumentSource(p,ref);
       const input: FrozenInput = {kind:'document',fixed:source.kind==='asset',title:ref.title,text:'',objectId,revisionId:ref.revisionId,
-        rowVersion,fileId,instanceId:ref.instanceId};
+        rowVersion,fileId,instanceId:ref.instanceId,purpose:ref.purpose};
       const asset = await freezeMaterial(input,source,ref.documentVersion);
       const stable: Source = {kind:'asset',id:asset.id};
       const {document} = await assetRequest(assets,{type:'document',projectId:p.info.id,source:stable});
@@ -350,7 +350,7 @@ export async function freezeInputs(
         const page = scope.kind==='region' ? scope.region.page : scope.kind==='range' ? scope.start : 0;
         if (page > document.total) throw new ProjectError('invalid','PDF 像素位置超出页数。');
         pixels.push({assetId:asset.id,variant:'page',page,maxSide:imageRefsCount<=4?2048:1024,documentVersion:document.version,
-          pdfRegion:scope.kind==='region' ? scope.region : undefined});
+          pdfRegion:scope.kind==='region' ? scope.region : undefined,purpose:ref.purpose});
       }
       inputs.push(input);
       continue;
@@ -646,7 +646,8 @@ export function collectAuthorizedUserSources(history: Stored[]): Array<{ seq: nu
 // Conservatively count UTF-8 bytes and reserve a fixed observation allowance per image.
 export function estimate(messages: Message[]) {
   return (
-    Math.ceil(Buffer.byteLength(JSON.stringify(messages, (key, value) => (key === 'data' ? undefined : value))) / 2) +
+    Math.ceil(Buffer.byteLength(JSON.stringify(messages, (key, value) =>
+      key === 'data' || key === 'chatSource' ? undefined : value)) / 2) +
     messages.reduce(
       (sum, m) => sum + (Array.isArray(m.content) ? m.content.filter((p) => p.type === 'image').length * 1600 : 0),
       0

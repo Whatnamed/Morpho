@@ -53,6 +53,9 @@ export const ModelProfile = z.discriminatedUnion('kind', [
   new Set(model.thinkingLevels).size === model.thinkingLevels.length
 ), '模型窗口、视觉或思考档位不一致。');
 export type ModelProfile = z.infer<typeof ModelProfile>;
+export const inputBudget = (profile: Extract<ModelProfile, { kind: 'reasoning' }>) =>
+  profile.contextWindow - Math.min(profile.maxOutputTokens, 4096);
+export const autoCompactRatio = 0.72;
 
 export const Defaults = z.strictObject({
   chat: Id.nullable(), auxiliary: Id.nullable(), image: Id.nullable(),

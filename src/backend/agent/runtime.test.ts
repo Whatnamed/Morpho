@@ -16,7 +16,7 @@ import { pdfFixture } from '../../../tests/material-fixtures';
 import { canary, httpProxy, responseFixture } from '../../../tests/model-fixtures';
 import { type ExplicitAiRef, type SessionEvent, type SessionRequest } from '../../shared/sessions';
 import { type ModelProfile } from '../../shared/model-config';
-import { applicationId, workbenchSchema } from '../storage/database';
+import { applicationId, check, initialSchema, migrate, projectMigrations, workbenchSchema } from '../storage/database';
 import { ProjectService } from '../projects/service';
 import { AssetService } from '../assets/service';
 import { ModelService } from '../models/service';
@@ -150,6 +150,124 @@ afterEach(async () => {
   await projects.shutdown();
   await fixture.close();
   await rm(root, { recursive: true, force: true });
+});
+
+it('PM-15 migrates a populated Schema 11 database and retains only referenced session facts on delete', async () => {
+  const path = join(root, 'migration.sqlite');
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(initialSchema + 'PRAGMA user_version=1;');
+    await migrate(db, projectMigrations.filter(m => m.version <= 11), path + '.backup');
+    const old = randomUUID(), run = randomUUID(), unrelated = randomUUID(), operationId = randomUUID();
+    const asset = randomUUID(), object = randomUUID(), revision = randomUUID(), memory = randomUUID();
+    db.prepare('INSERT INTO project VALUES(?,?)').run(projectId,'Schema 11 fixture');
+    db.prepare('INSERT INTO assets VALUES(?,?,?,?,?,?)').run(asset, 'sources/plan.md', 'snapshot', 'text/markdown', 20, '1'.repeat(64));
+    db.exec('BEGIN');
+    db.prepare("INSERT INTO objects(id,kind,head_revision_id,row_version,active) VALUES(?,'topic',?,1,1)").run(object,randomUUID());
+    db.prepare("INSERT INTO revisions VALUES(?,?,?)").run(revision,object,JSON.stringify({version:1,title:'Excerpt',text:'Confirmed'}));
+    db.prepare('INSERT INTO revision_excerpts VALUES(?,?,NULL,NULL,?,?)').run(revision,asset,'plan.md',JSON.stringify({
+      kind:'text',from:{unit:1,offset:0},to:{unit:1,offset:8}
+    }));
+    db.prepare('INSERT INTO sessions(id,projectId,name,updated,selected) VALUES(?,?,?,?,1)').run(old, projectId, '新会话', 1);
+    for (const id of [run, unrelated]) db.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,1,'completed')").run(id,old);
+    append(db,old,run,{message:{role:'user',timestamp:1,content:'Confirmed · private remainder'}});
+    append(db,old,unrelated,{message:{role:'user',timestamp:2,content:'Unrelated history'}});
+    db.prepare('INSERT INTO compaction_checkpoints VALUES(?,?,?,?)').run(old,1,'Private summary',profile.id);
+    db.prepare(`INSERT INTO memory_revisions(id,project_id,version,content,actor,source_kind,source_session_id,source_seq,source_run_id,source_excerpt,created_at)
+      VALUES(?,?,1,'Confirmed','user','ui_explicit',?,1,?,'Confirmed',1)`).run(memory,projectId,old,run);
+    db.prepare("INSERT INTO revision_memory_refs(revision_id,memory_revision_id,memory_version,coverage,session_id,run_id) VALUES(?,?,1,'full',?,?)").run(revision,memory,old,run);
+    db.prepare('UPDATE objects SET head_revision_id=? WHERE id=?').run(revision,object);
+    db.exec('COMMIT');
+    db.prepare('INSERT INTO image_operations(id,projectId,sessionId,runId,status,plan) VALUES(?,?,?,?,?,?)').run(operationId,projectId,old,run,'approved','{}');
+    const slot = randomUUID(), attempt = randomUUID();
+    db.prepare('INSERT INTO image_slots(id,operationId,position) VALUES(?,?,0)').run(slot,operationId);
+    db.prepare("INSERT INTO image_attempts(id,slotId,identity,taskId,remote,assetId,objectId,revisionId,instanceId) VALUES(?,?,?,?,'succeeded',?,?,?,?)")
+      .run(attempt,slot,'fixture','task-original',asset,object,revision,randomUUID());
+    db.prepare('INSERT INTO image_results VALUES(?,0,?,?,?)').run(attempt,asset,object,revision);
+    db.prepare("INSERT INTO search_documents VALUES('fixed','indexed',NULL,'complete')").run();
+    const snapshot = () => ['objects','revision_excerpts','memory_revisions','revision_memory_refs','search_documents','image_attempts','image_results']
+      .map(table => db.prepare('SELECT * FROM ' + table).all());
+    const before = snapshot(), history = entries(db,old);
+    await migrate(db,projectMigrations,path + '.backup');
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(12);
+    expect(snapshot()).toEqual(before);
+    expect(entries(db,old)).toEqual(history);
+    expect(db.prepare('SELECT named FROM sessions WHERE id=?').get(old)?.named).toBe(1);
+    expect(() => db.prepare('DELETE FROM session_entries WHERE sessionId=? AND seq=2').run(old)).toThrow('Immutable');
+    const { deleteSession, listSessions } = await import('./store');
+    deleteSession(db,projectId,old);
+    check(db);
+    expect(snapshot()).toEqual(before);
+    expect(db.prepare('SELECT deleted,selected FROM sessions WHERE id=?').get(old)).toMatchObject({ deleted:1, selected:0 });
+    expect(db.prepare('SELECT id FROM runs WHERE sessionId=?').all(old)).toEqual([{ id:run }]);
+    expect(entries(db,old)).toEqual([]);
+    expect(checkpoint(db,old)).toBeNull();
+    expect(listSessions(db)).toMatchObject([{ name:'新会话', selected:1 }]);
+  } finally { db.close(); }
+});
+
+it('PM-15 isolates management, draft and active jobs, and removes deleted history from later requests', async () => {
+  const a = { projectId, sessionId };
+  await req({ ...a, type:'rename', name:'新会话' });
+  fixture.setMode('gate');
+  const runId = await send('Deleted turn secret');
+  await expect.poll(() => fixture.requests.length).toBe(1);
+  expect(await runtime.request({ ...a, type:'delete' })).toMatchObject({ kind:'sessionError', code:'busy' });
+  const b = { projectId, sessionId: await session() };
+  const draft = { text:'独立 Draft B', refs:[] };
+  await req({ ...b, type:'draft', draft });
+  await req({ ...b, type:'settings', modelId:profile.id, thinking:'low' });
+  await req({ ...b, type:'position', position:{ scroll:{ bottom:false, top:28 } } });
+  expect(await req({ projectId, type:'list' })).toMatchObject({ selected:b.sessionId,
+    items:expect.arrayContaining([expect.objectContaining({ id:sessionId, running:true })]) });
+  fixture.setMode('normal');
+  fixture.release();
+  await settled();
+  expect((await view()).session.name).toBe('新会话');
+  const explicit = await runtime.memory.request({ ...a, type:'recordExplicit', expectedVersion:0,
+    seq:1, runId, appendText:'保留已确认事实', summary:'确认事实' });
+  expect(explicit).toMatchObject({ ok:true });
+  const deleted = await req({ ...a, type:'delete' });
+  expect(deleted).toMatchObject({ selected:b.sessionId, items:[{ id:b.sessionId }] });
+  for (const type of ['get','select','compact','delete'] as const)
+    expect(await runtime.request({ ...a, type })).toMatchObject({ kind:'sessionError' });
+  expect((await view(b.sessionId)).session).toMatchObject({ draft, modelId:profile.id, thinking:'low', position:{scroll:{top:28}} });
+  await send('Independent test', [], b.sessionId);
+  await settled(b.sessionId);
+  const wire = JSON.stringify(fixture.requests.at(-1)?.body);
+  expect(wire).toContain('保留已确认事实');
+  expect(wire).not.toContain('Deleted turn secret');
+  expect(await req({ ...b, type:'delete' })).toMatchObject({ items:[{ name:'新会话' }] });
+  check(p().db);
+});
+
+it('PM-15 captures first-step model and thinking together while preparation is awaiting credentials', async () => {
+  const id = { projectId, sessionId };
+  const alternative = { ...profile, id:randomUUID(), modelId:'alternative fixture', thinkingLevels:['high' as const] };
+  config.change({type:'model',model:alternative});
+  await req({ ...id, type:'settings', modelId:profile.id, thinking:'low' });
+  const connect = service.connection.bind(service);
+  let release!: () => void;
+  let prepared!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const ready = new Promise<void>(resolve => { prepared = resolve; });
+  service.connection = async (...args) => {
+    const result = await connect(...args);
+    prepared();
+    await wait;
+    return result;
+  };
+  fixture.tool('read_workspace',{});
+  const starting = send('Model switch while preparing');
+  try {
+    await ready;
+    await req({ ...id, type:'settings', modelId:alternative.id, thinking:'high' });
+  } finally { release(); }
+  await starting;
+  expect(await settled()).toMatchObject({status:'completed'});
+  expect(fixture.requests.map(r => [r.body?.model,r.body?.reasoning?.effort])).toEqual([
+    [profile.modelId,'low'],[alternative.modelId,'high']
+  ]);
 });
 
 
@@ -764,7 +882,7 @@ it('migrates a populated schema 3 fixture and recovers a real unpaired call with
   db.exec('COMMIT');
   db.close();
   const opened = await projects.request({ type: 'open', path: old });
-  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 11 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 12 } } });
   const migrated = projects.context(id);
   expect(migrated.workspace.revision(rev)).toMatchObject({
     assets: [{ assetId: asset }],

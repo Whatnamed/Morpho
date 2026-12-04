@@ -341,7 +341,7 @@ export class MemoryService {
     }
   ) {
     const p = this.projects.context(projectId);
-    const sessionRow = p.db.prepare('SELECT projectId FROM sessions WHERE id=?').get(input.sessionId);
+    const sessionRow = p.db.prepare('SELECT projectId FROM sessions WHERE id=? AND deleted=0').get(input.sessionId);
     if (!sessionRow || String(sessionRow.projectId) !== projectId) {
       throw new ProjectError('invalid', '来源会话不属于当前项目。');
     }
@@ -376,7 +376,7 @@ export class MemoryService {
     if (input.source.sessionId !== authorizedSessionId) {
       throw new ProjectError('invalid', '项目记忆来源必须是当前会话中真实存在的用户消息。');
     }
-    const sessionRow = p.db.prepare('SELECT projectId FROM sessions WHERE id=?').get(input.source.sessionId);
+    const sessionRow = p.db.prepare('SELECT projectId FROM sessions WHERE id=? AND deleted=0').get(input.source.sessionId);
     if (!sessionRow || String(sessionRow.projectId) !== projectId) {
       throw new ProjectError('invalid', '来源会话不属于当前项目。');
     }

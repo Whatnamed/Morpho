@@ -166,6 +166,7 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
     await page.getByTestId('selection-bar').getByRole('button', { name: '问 AI', exact: true }).click();
     await expect(aiPanel.getByTestId('ai-ref-item')).toHaveCount(1);
     await aiPanel.getByLabel('图片用途 cmf-sample.png', { exact: true }).selectOption('参考材质');
+    await aiPanel.getByRole('button', { name: '添加内容' }).click();
     await aiPanel.getByLabel('显式选用 Skill', { exact: true }).selectOption(extSkillId);
     await expect(aiPanel.getByTestId('selected-skill-chip')).toContainText('workbench-pack');
 
@@ -189,6 +190,7 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
     await button('发送').click();
 
     await expect(aiPanel.getByLabel('消息历史')).toContainText('已完成');
+    await aiPanel.getByText(/^执行过程/).first().click();
     await expect(aiPanel.getByTestId('skill-used-badge')).toContainText('research-synthesis');
     await expect(aiPanel.getByTestId('tool-delivery-status').first()).toContainText('已送达模型');
     await expect(aiPanel.getByTestId('memory-receipt')).toContainText('v1');

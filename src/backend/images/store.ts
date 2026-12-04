@@ -11,6 +11,23 @@ export function imageRecoveryPending(db: DatabaseSync, id: string, recoverableOn
   ).get(id, Number(recoverableOnly));
 }
 
+export function sessionImageStatus(db: DatabaseSync, sessionId: string) {
+  const operations = db.prepare(`
+    SELECT o.id,o.status,
+      max(CASE WHEN s.cancelled=0 AND r.attemptId IS NULL AND (a.id IS NULL OR a.remote!='failed') AND s.id IS NOT NULL THEN 1 ELSE 0 END) AS pending,
+      max(CASE WHEN s.error IS NOT NULL OR a.remote IN ('failed','unknown') OR (a.remote='succeeded' AND r.attemptId IS NULL) THEN 1 ELSE 0 END) AS attention,
+      max(CASE WHEN r.attemptId IS NOT NULL THEN 1 ELSE 0 END) AS ready
+    FROM image_operations o LEFT JOIN image_slots s ON s.operationId=o.id
+    LEFT JOIN image_attempts a ON a.id=(SELECT id FROM image_attempts WHERE slotId=s.id ORDER BY rowid DESC LIMIT 1)
+    LEFT JOIN image_results r ON r.attemptId=a.id WHERE o.sessionId=? GROUP BY o.id
+  `).all(sessionId);
+  return {
+    approval: operations.some(op => op.status === 'pending'),
+    pending: operations.some(op => op.pending === 1),
+    attention: operations.some(op => op.attention === 1),
+    ready: operations.some(op => op.ready === 1)
+  };
+}
 export function insertPlan(
   db: DatabaseSync,
   id: string,
@@ -110,12 +127,19 @@ export function attempt(db: DatabaseSync, id: string) {
     error: row.error as string | null
   };
 }
+export function canApprovePlan(db: DatabaseSync, runId: string | null, operationId: string) {
+  return !!db.prepare(`
+    SELECT 1 FROM runs r JOIN session_entries e ON e.runId=r.id WHERE r.id=? AND r.status='awaiting_approval'
+    AND json_extract(e.payload,'$.message.role')='toolResult'
+    AND json_extract(e.payload,'$.message.toolName')='propose_image'
+    AND json_extract(e.payload,'$.message.details.operationId')=?
+  `).get(runId, operationId);
+}
 export function cards(db: DatabaseSync, projectId: string): ImageCard[] {
   return db
     .prepare(
-      `SELECT o.id FROM image_operations o WHERE o.projectId=? AND (o.sessionId IS NULL OR o.status!='pending' OR EXISTS(
-    SELECT 1 FROM runs r JOIN session_entries e ON e.runId=r.id WHERE r.id=o.runId AND r.status='awaiting_approval'
-    AND json_extract(e.payload,'$.message.role')='toolResult' AND json_extract(e.payload,'$.message.toolName')='propose_image' AND json_extract(e.payload,'$.message.details.operationId')=o.id)) ORDER BY o.rowid`
+      `SELECT o.id,s.deleted FROM image_operations o LEFT JOIN sessions s ON s.id=o.sessionId LEFT JOIN runs r ON r.id=o.runId
+      WHERE o.projectId=? AND (o.sessionId IS NULL OR o.status!='pending' OR r.status!='running') ORDER BY o.rowid`
     )
     .all(projectId)
     .map((row) => {
@@ -147,6 +171,8 @@ export function cards(db: DatabaseSync, projectId: string): ImageCard[] {
             attempts
           };
         });
-      return { id, sessionId, runId, status, plan, reviewState, slots };
+      return { id, sessionId, runId, status, plan, reviewState, slots,
+        ...(row.deleted === 1 && { sessionDeleted: true }),
+        ...(status === 'pending' && sessionId && !canApprovePlan(db, runId, id) && { approvalUnavailable: true }) };
     });
 }

@@ -94,6 +94,8 @@ export const ImageAttempt = z.strictObject({
   credits: z.number().optional()
 });
 export const ImageCard = z.strictObject({
+  sessionDeleted: z.boolean().optional(),
+  approvalUnavailable: z.boolean().optional(),
   id: Id,
   sessionId: Id.nullable(),
   runId: Id.nullable(),

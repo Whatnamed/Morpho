@@ -480,8 +480,12 @@ if (!app.requestSingleInstanceLock()) {
       return results;
     });
     ipcMain.handle(channels.image,(event,input:unknown)=>{ trusted(event);return backend.image(ImageRequest.parse(input)); });
-    ipcMain.handle(channels.session,(event,input:unknown) => {
-      trusted(event); return backend.session(SessionRequest.parse(input));
+    ipcMain.handle(channels.session,async (event,input:unknown) => {
+      trusted(event);
+      const result = await backend.session(SessionRequest.parse(input));
+      if (result.kind !== 'copy') return result;
+      clipboard.writeText(result.text);
+      return { kind:'saved' };
     });
     ipcMain.handle(channels.preferences, async (event, input: unknown) => {
       trusted(event);

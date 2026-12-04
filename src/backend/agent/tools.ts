@@ -81,7 +81,9 @@ function tool<S extends z.ZodType>(
             ...result('已有新版，请重新读取。' + JSON.stringify(error.current), {
               code: 'conflict',
               baseline: error.baseline,
-              current: error.current
+              current: error.current,
+              ...(name === 'layout_canvas' && error.current && typeof error.current === 'object' && 'id' in error.current
+                ? { instanceId: Id.safeParse(error.current.id).data } : {})
             }),
             isError: true
           };
@@ -362,6 +364,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           return result(JSON.stringify(payload), {
             objectId: obj.id,
             revisionId: rev.id,
+            instanceId: place?.id,
             readingRange: `对象 ${rev.content.title || obj.kind}（rev ${rev.id.slice(0, 8)}${rev.content.text.length > 8000 ? '，正文已截断' : ''}）`
           });
         } finally {
@@ -453,6 +456,11 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
             const readingRange = `PDF 第 ${args.start} 页像素（${rendered.deliveredWidth}×${rendered.deliveredHeight}）`;
             const value = result(`已读取 PDF 第 ${args.start} 页像素（送达尺寸 ${rendered.deliveredWidth}×${rendered.deliveredHeight}）。`, {
               pixel,
+              chatSource: {
+                version: fileSha256 ?? p.db.prepare('SELECT sha256 FROM assets WHERE id=?').get(resolved.source.id)?.sha256,
+                scope: { kind: 'range', start: args.start, end: args.start, visual: true },
+                revisionId: resolved.revisionId
+              },
               objectId: resolved.objectId,
               assetId: resolved.assetId,
               fileId: resolved.fileId,
@@ -499,7 +507,14 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
             noTextPages,
             readingRange
           };
-          return result(JSON.stringify({ ...info, parts: bounded }), info);
+          return result(JSON.stringify({ ...info, parts: bounded }), {
+            ...info,
+            chatSource: {
+              version: readRes.version ?? readRes.document?.version,
+              scope: readRes.start && readRes.end ? { kind: 'range', start: readRes.start, end: readRes.end } : undefined,
+              locator: readRes.start && { unit: readRes.start, offset: args.offset }
+            }
+          });
         } finally {
           host.onReading?.([], '');
         }
@@ -584,7 +599,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
             deliveredHeight: rendered.deliveredHeight,
             readingRange
           };
-          const out = result(JSON.stringify(details), details);
+          const out = result(JSON.stringify(details), { ...details, chatSource: { version: fileSha256 } });
           out.content.push(rendered.content);
           return out;
         } finally {
@@ -775,30 +790,27 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           host.inputs.some((i) => i.objectId === obj.id && i.fixed)
         )
           throw new ProjectError('invalid', '请先读取可编辑的当前版本，固定历史只读。');
-        const { assets, files, inputs } = ws.revision(args.revisionId);
+        const { assets, files, inputs, content: base } = ws.revision(args.revisionId);
         const used = sourceRefs(args.sources);
         const memoryRef = host.currentMemoryDelivery();
-        return commit([
-          {
-            type: 'edit',
-            objectId: obj.id,
-            revisionId: randomUUID(),
-            expectedRowVersion: args.expectedRowVersion,
-            content: { version: 1, title: args.title, text: args.text },
-            assets: [
-              ...assets,
-              ...used.assets.filter((a) => !assets.some((old) => old.assetId === a.assetId && old.role === a.role))
-            ],
-            files,
-            inputs: [
-              ...inputs,
-              ...used.inputs.filter(
-                (i) => !inputs.some((old) => old.revisionId === i.revisionId && old.purpose === i.purpose)
-              )
-            ],
-            ...(memoryRef ? { memoryRef } : {})
-          }
-        ]);
+        const edit: Extract<WorkspaceAction, { type: 'edit' }> = {
+          type: 'edit', objectId: obj.id, revisionId: randomUUID(), expectedRowVersion: args.expectedRowVersion,
+          content: { version: 1, title: args.title, text: args.text },
+          assets: [...assets, ...used.assets.filter(a => !assets.some(old => old.assetId === a.assetId && old.role === a.role))],
+          files,
+          inputs: [...inputs, ...used.inputs.filter(i => !inputs.some(old => old.revisionId === i.revisionId && old.purpose === i.purpose))],
+          ...(memoryRef ? { memoryRef } : {})
+        };
+        try {
+          return commit([edit]);
+        } catch (error) {
+          if (!(error instanceof ProjectError) || error.code !== 'conflict') throw error;
+          const current = ws.revision(ws.object(obj.id).headRevisionId);
+          return { ...result('已有新版，请对比或另存。', { topicConflict: {
+            objectId: obj.id, revisionId: args.revisionId, currentRevisionId: current.id,
+            base, current: current.content, proposed: edit.content, assets: edit.assets, inputs: edit.inputs, files, memoryRef
+          } }), isError: true };
+        }
       }
     ),
     tool(

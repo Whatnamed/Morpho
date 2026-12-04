@@ -36,6 +36,220 @@ async function noKeyInFiles(directory: string) {
   }
 }
 
+test('PM-15 windows, independent drafts, explicit imports, IME, message sources and deletion', async ({}, testInfo) => {
+  test.skip(testInfo.project.name === 'dev', 'The dev runner checks the development utilityProcess.');
+  test.setTimeout(150_000);
+  const profile = await mkdtemp(join(tmpdir(), 'morpho-pm15-'));
+  const data = join(profile, 'catalog');
+  const fixture = await responseFixture();
+  const packaged = testInfo.project.name === 'packaged';
+  let app: ElectronApplication | undefined;
+  const source = join(profile, 'project brief.md');
+  const launch = () => electron.launch({
+    ...(packaged ? { executablePath: resolve('dist/win-unpacked/Morpho.exe') } : {}),
+    args: [...(packaged ? [] : ['.']), '--user-data-dir=' + profile],
+    env: { ...process.env, MORPHO_DATA_DIRECTORY: data, ELECTRON_RENDERER_URL: '' }
+  });
+  try {
+    const config = new ModelConfigService(data);
+    const provider = config.change({ type:'provider', provider:{
+      name:'PM15 local', protocol:'openai-responses', baseUrl:fixture.baseUrl
+    }}).providers[0];
+    const model = { id:randomUUID(), providerId:provider.id, kind:'reasoning' as const, modelId:'pm15-vision',
+      contextWindow:32000, maxOutputTokens:1024, supportsVision:true, supportsReasoning:true,
+      thinkingLevels:['low' as const], supportsToolResultImages:false, promptCacheMode:'implicit' as const };
+    const textModel = { ...model, id:randomUUID(), modelId:'pm15-text', supportsVision:false };
+    config.change({ type:'model', model });
+    config.change({ type:'model', model:textModel });
+    config.change({ type:'defaults', defaults:{ ...config.read().defaults, chat:model.id } });
+    config.change({ type:'network', network:{ mode:'direct' } });
+    await writeFile(join(data,'preferences.json'), JSON.stringify({ version:1 }));
+    await writeFile(source, '# Original source\n\nPM15 fixed reading bytes.');
+    app = await launch();
+    let page = await app.firstWindow();
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+    await app.evaluate(({dialog}, directory) => {
+      dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[directory] });
+    }, profile);
+    await createProject(page,'Conversation Studio',true);
+    await openSettings(page);
+    await enterKey(app,page,false);
+    await page.getByRole('button',{name:'关闭设置',exact:true}).click();
+    const panel = () => page.getByTestId('ask-ai-panel');
+    const input = () => panel().getByLabel('问 AI 输入',{exact:true});
+    const button = (name:string) => panel().getByRole('button',{name,exact:true});
+    const current = () => panel().getByLabel('当前会话');
+    const layout = async (name:string) => { await button('布局').click(); await button(name).click(); };
+    await page.keyboard.press('Control+l');
+    await expect(input()).toBeFocused();
+    const first = await current().inputValue();
+    const initial = (await panel().boundingBox())!;
+    const drag = async (x:number,y:number,dx:number,dy:number) => {
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.mouse.move(x+dx,y+dy,{steps:5});
+      await page.mouse.up();
+    };
+    const header = (await panel().getByTestId('ai-drag-handle').boundingBox())!;
+    await drag(header.x+3,header.y+3,-90,-25);
+    await expect.poll(async () => (await panel().boundingBox())!.x).toBeLessThan(initial.x-50);
+    for (const [edge, dx, dy] of [['nw',8,8],['ne',-8,8],['sw',8,-8],['se',-8,-8],
+      ['n',0,8],['s',0,-8],['e',-8,0],['w',8,0]] as const) {
+      const rect = (await panel().boundingBox())!;
+      const handle = (await panel().locator(`[data-resize-edge="${edge}"]`).boundingBox())!;
+      await drag(handle.x+handle.width/2,handle.y+handle.height/2,dx,dy);
+      const resized = (await panel().boundingBox())!;
+      if (dx) expect(resized.width,edge).toBeLessThan(rect.width);
+      if (dy) expect(resized.height,edge).toBeLessThan(rect.height);
+    }
+    const restored = (await panel().boundingBox())!;
+    await layout('贴靠右侧');
+    await expect(panel()).toHaveAttribute('data-layout','dock-right');
+    await layout('左半屏');
+    await expect(panel()).toHaveAttribute('data-layout','half-left');
+    await layout('全屏');
+    await expect(panel().getByLabel('搜索会话名')).toBeVisible();
+    await layout('自由浮窗');
+    expect(await panel().boundingBox()).toEqual(restored);
+    await input().fill('独立草稿 A');
+    await app.evaluate(({dialog}, path) => {
+      dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[path] });
+    }, source);
+    await button('添加内容').click();
+    await button('本地文件').click();
+    await expect(panel().getByTestId('ai-ref-item')).toContainText('整份文档');
+    await expect(page.getByTestId('canvas-node')).toHaveCount(0);
+    await button('添加内容').click();
+    await panel().getByText('项目资源',{exact:true}).click();
+    await panel().getByLabel('project brief.md',{exact:true}).check();
+    await button('添加所选资源').click();
+    await expect(panel().getByTestId('ai-ref-item')).toHaveCount(1);
+    await button('新建会话').click();
+    await expect(current()).not.toHaveValue(first);
+    const second = await current().inputValue();
+    await panel().getByLabel('对话模型').selectOption(textModel.id);
+    await input().fill('第二会话草稿');
+    await current().selectOption(first);
+    await expect(input()).toHaveValue('独立草稿 A');
+    await expect(panel().getByTestId('ai-ref-item')).toHaveCount(1);
+    await expect(panel().getByLabel('对话模型')).toHaveValue('');
+
+    await panel().getByLabel('发送快捷键').selectOption('ctrl-enter');
+    await input().dispatchEvent('compositionstart');
+    await input().press('Control+Enter');
+    await input().dispatchEvent('compositionend');
+    await input().press('Enter');
+    expect(fixture.requests).toHaveLength(0);
+    const projectId = (await page.getByTestId('project-workbench').getAttribute('data-project-id'))!;
+    const files = await page.evaluate(projectId=>window.morpho.asset({type:'listFiles',projectId}),projectId);
+    if (!files.ok) throw new Error(files.error);
+    const file = files.value.files!.find(f=>f.name==='project brief.md')!;
+    fixture.tool('read_material',{fileId:file.id,start:2,count:1});
+    await input().press('Control+Enter');
+    const history = () => panel().getByLabel('消息历史');
+    await expect(history()).toContainText('已完成');
+    expect(JSON.stringify(fixture.requests[1].body?.input)).toContain('PM15 fixed reading bytes');
+    await input().press('Control+f');
+    await panel().getByLabel('查找当前会话').fill('fixed reading bytes');
+    await expect(history().locator('mark').first()).toBeVisible();
+    await expect(history().getByText('已送达模型',{exact:true})).toBeVisible();
+    await button('关闭查找').click();
+    await history().getByRole('button',{name:/^查看来源 · 第/}).click();
+    await expect(page.getByTestId('document-reader')).toContainText('PM15 fixed reading bytes');
+    await page.keyboard.press('Alt+ArrowLeft');
+    await expect(page.getByTestId('document-reader')).toHaveCount(0);
+    await expect(input()).toHaveValue('');
+    const assistant = history().locator('article[data-entry-role=assistant]').filter({hasText:'fixture completed'}).first();
+    await assistant.getByRole('button',{name:'复制',exact:true}).click();
+    await expect.poll(() => app!.evaluate(({ clipboard }) => clipboard.readText())).toBe('fixture completed');
+    await assistant.getByRole('button',{name:'放上画布',exact:true}).click();
+    await expect(page.getByTestId('canvas-node')).toContainText('fixture completed');
+    await assistant.getByRole('button',{name:'记入记忆',exact:true}).click();
+    await expect(panel().getByTestId('memory-receipt')).toContainText('已显式记入项目记忆');
+
+    const dbPath = join(profile,'Conversation Studio','.morpho','project.sqlite');
+    const node = page.getByTestId('canvas-node');
+    const objectId = (await node.getAttribute('data-object-id'))!, instanceId = (await node.getAttribute('data-instance-id'))!;
+    const baseline = new DatabaseSync(dbPath,{readOnly:true});
+    const revisionId = String(baseline.prepare('SELECT head_revision_id FROM objects WHERE id=?').get(objectId)?.head_revision_id);
+    baseline.close();
+    const starting = fixture.requests.length;
+    fixture.tool('read_object',{objectId,instanceId});
+    fixture.gateTool('edit_topic',{objectId,revisionId,expectedRowVersion:1,title:'拟议内容',text:'真实拟议修改'});
+    await input().fill('并发修改这张主题卡');
+    await input().press('Control+Enter');
+    await expect.poll(() => fixture.requests.length).toBe(starting+2);
+    expect(JSON.stringify(fixture.requests.at(-1)?.body?.input)).toContain('fixture completed');
+    const edit = await page.evaluate(({projectId,objectId,revisionId}) => window.morpho.project({
+      type:'command',projectId,command:{type:'batch',actions:[{
+        type:'editText',objectId,revisionId,expectedRowVersion:1,title:'手动新版',text:'手动保存的当前内容'
+      }]}
+    }),{projectId,objectId,revisionId:randomUUID()});
+    expect(edit).toMatchObject({ok:true});
+    fixture.release();
+    const compare = history().getByText('已有新版 · 对比 / 另存',{exact:true});
+    await compare.click();
+    await expect(history().getByText('手动保存的当前内容',{exact:true})).toBeVisible();
+    await expect(history().getByText('真实拟议修改',{exact:true})).toBeVisible();
+    await button('另存为独立主题卡').click();
+    await expect(page.getByTestId('canvas-node')).toHaveCount(2);
+    await expect(page.getByTestId('canvas-node').filter({hasText:'手动新版'})).toBeVisible();
+    await expect(page.getByTestId('canvas-node').filter({hasText:'拟议内容'})).toBeVisible();
+
+    fixture.setMode('gate');
+    const long = ('历史段落 PM15 '.repeat(16)+'\n').repeat(36);
+    await input().fill(long);
+    await input().press('Control+Enter');
+    await expect(panel().getByTestId('chat-live')).toContainText('fixture ');
+    const scrollBottom = () => history().evaluate(node => node.scrollHeight-node.clientHeight-node.scrollTop);
+    await expect.poll(scrollBottom).toBeLessThan(30);
+    await history().evaluate(node => { node.scrollTop=85; });
+    await expect(panel().getByRole('button',{name:/回到底部/})).toBeVisible();
+    fixture.setMode('normal'); fixture.release();
+    await expect(panel().getByRole('button',{name:'有新消息 · 回到底部'})).toBeVisible();
+    expect(await history().evaluate(node => node.scrollTop)).toBeLessThan(350);
+    await panel().getByRole('button',{name:/回到底部/}).click();
+    await expect.poll(scrollBottom).toBeLessThan(30);
+
+    await current().selectOption(second);
+    await expect(input()).toHaveValue('第二会话草稿');
+    await layout('全屏');
+    await panel().locator(`[data-session-id="${second}"]`).getByRole('button',{name:'重命名'}).click();
+    await panel().getByLabel('新会话名').fill('独立 Draft B');
+    await button('保存名称').click();
+    await panel().getByLabel('搜索会话名').fill('独立 draft');
+    await expect(panel().locator('[data-session-id]')).toHaveCount(1);
+    await panel().getByLabel('搜索会话名').fill('');
+    await panel().locator(`[data-session-id="${first}"]`).getByRole('button',{name:'删除',exact:true}).click();
+    await button('确认删除').click();
+    await expect(panel().locator(`[data-session-id="${first}"]`)).toHaveCount(0);
+    await expect(current()).toHaveValue(second);
+    await expect(input()).toHaveValue('第二会话草稿');
+    const db = new DatabaseSync(dbPath,{readOnly:true});
+    try {
+      expect(db.prepare('SELECT deleted FROM sessions WHERE id=?').get(first)?.deleted).toBe(1);
+      expect(db.prepare('SELECT * FROM session_entries WHERE sessionId=?').all(first)).toEqual([]);
+      expect(db.prepare('SELECT source_excerpt FROM memory_revisions WHERE source_session_id=?').get(first)?.source_excerpt).toBe('fixture completed');
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally { db.close(); }
+    await page.getByRole('button',{name:'关闭项目',exact:true}).click();
+    await expect(page.getByTestId('home-view')).toBeVisible();
+    await app.close();
+    app = await launch();
+    page = await app.firstWindow();
+    await page.getByTestId('project-catalog').getByRole('button',{name:'Conversation Studio',exact:true}).click();
+    await expect(panel()).toHaveAttribute('data-layout','full');
+    await expect(input()).toHaveValue('第二会话草稿');
+    await expect(panel().getByLabel('对话模型')).toHaveValue(textModel.id);
+    await expect(panel().getByLabel('发送快捷键')).toHaveValue('ctrl-enter');
+    await expect(page.getByTestId('canvas-node')).toHaveCount(2);
+  } finally {
+    await app?.close().catch(()=>undefined);
+    await fixture.close();
+    await rm(profile,{recursive:true,force:true});
+  }
+});
+
 test('PM-05 settings, OS credential restart, Responses stream and system proxy', async ({}, testInfo) => {
   test.skip(testInfo.project.name === 'dev', 'The dev runner covers the real development utilityProcess startup.');
   test.setTimeout(150_000);

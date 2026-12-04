@@ -25,6 +25,7 @@ import type {
   CanvasNodeProjection,
   CanvasProjection,
   CanvasViewState,
+  WorkLocation,
   WorkspaceAction,
   WorkspaceCommand
 } from '../../../shared/projects';
@@ -91,6 +92,7 @@ interface CanvasViewProps {
 }
 
 export type ViewportBridge = { remember:()=>void; back:()=>void; locate:(id:string, remember?:boolean)=>void;
+  selection:()=>CanvasNodeProjection[]; workLocation:()=>WorkLocation; goToWork:(location:WorkLocation)=>void;
   locateSection:(id:string)=>void; fit:()=>Promise<void>; selectImported:(ids:string[])=>void; flush:()=>Promise<void>; center:()=>{x:number;y:number} };
 
 function toFlowNodes(
@@ -459,7 +461,20 @@ export function CanvasView(props: CanvasViewProps) {
     await persistViewportNow();
   }, [rf, persistViewportNow,visibleNodes,groups]);
   useEffect(() => {
-    registerViewportBridge({ remember,back,locate,locateSection,fit:fitAll,selectImported:ids=>{
+    registerViewportBridge({
+      remember, back, locate, locateSection, fit:fitAll,
+      selection: () => group ? projection.nodes.filter(n => !n.hidden && (n.sectionId===group.id || n.stackId===group.id)) : selected,
+      workLocation: () => buildViewState(rf.getViewport()).workLocation,
+      goToWork: ({ viewport, focusInstanceId }) => {
+        remember();
+        setGroupId(null);
+        const node = projectionRef.current.nodes.find(n => n.instanceId === focusInstanceId && !n.hidden);
+        if (node?.stackId) setExpanded(old => new Set([...old,node.stackId!]));
+        selectedIdsRef.current = new Set(node ? [node.instanceId] : []);
+        setNodes(prev => prev.map(n => ({ ...n, selected: n.id === node?.instanceId })));
+        void rf.setViewport(viewport).then(() => persistViewportNow());
+      },
+      selectImported:ids=>{
       if(projectionRef.current.nodes.some(n=>ids.includes(n.instanceId))){
         selectedIdsRef.current=new Set(ids);setNodes(prev=>prev.map(n=>({...n,selected:ids.includes(n.id)})));
       }else imported.current=ids;
@@ -720,6 +735,11 @@ export function CanvasView(props: CanvasViewProps) {
         {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>粘贴</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>导入资料</button>
           <button onClick={()=>void createTopicAt(rf.screenToFlowPosition(menu))}>新建主题卡</button><button onClick={()=>onToolChange('section')}>绘制分区</button>
           <button onClick={()=>void fitAll()}>适应全画布</button><button onClick={selectAllVisible}>全选</button></>:<>
+          {!!selected.length && !selected.some(n => n.kind === 'deliverable') && <span draggable title="拖到 AI 输入区"
+            onDragStart={event => {
+              event.dataTransfer.effectAllowed = 'copy';
+              event.dataTransfer.setData('application/x-morpho-placement', selected.map(n => n.instanceId).join(','));
+            }}>拖入 AI</span>}
           {!selected.some(n=>n.kind==='deliverable')&&<button onClick={()=>onAskAi(selected.map(toExplicitAiRef))}>问 AI</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button onClick={()=>setQuick({...menu,instanceId:selected[0].instanceId,revisionId:selected[0].revisionId})}>快速生图</button>}
           {selected.length===1&&selected[0].kind==='topic'&&!selected[0].fixedRevisionId&&<button onClick={()=>onStartEdit(selected[0])}>编辑主题卡</button>}

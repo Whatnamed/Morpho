@@ -31,7 +31,7 @@ export async function responseFixture() {
     input_tokens: 12, output_tokens: 5, total_tokens: 17,
     input_tokens_details: { cached_tokens: 3 }, output_tokens_details: { reasoning_tokens: 0 }
   };
-  const calls: { name:string; args:Record<string,unknown>; truncate?:boolean }[]=[];
+  const calls: { name:string; args:Record<string,unknown>; truncate?:boolean; gated?: boolean }[]=[];
   let closed = 0;
   const emit = (reply: ServerResponse, type: string, fields: object) =>
     reply.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');
@@ -72,6 +72,8 @@ export async function responseFixture() {
     };
     const planned = calls.shift();
     if (behavior === 'tool' || planned) {
+      if (planned?.gated) await new Promise<void>(resolve => releases.push(resolve));
+      if (reply.destroyed) return;
       const serial = requests.length;
       const call = { type:'function_call', id:planned?'fc_'+serial:'fc_fixture', call_id:planned?'call_'+serial:'call_fixture', name:planned?.name??'read_sample',arguments:'' };
       const serialized = JSON.stringify(planned?.args??{ok:true});
@@ -114,6 +116,7 @@ export async function responseFixture() {
   return {
     address, baseUrl: 'http://' + address + '/v1', requests,
     tool(name:string,args:Record<string,unknown>,truncate=false) { calls.push({name,args,truncate}); },
+    gateTool(name:string,args:Record<string,unknown>) { calls.push({name,args,gated:true}); },
     setMode(value: typeof mode) { mode = value; }, setUsage(value: typeof usage) { usage = value; },
     release() { for (const finish of releases.splice(0)) finish(); }, get closed() { return closed; },
     async close() { this.release(); await shutdown(server); }

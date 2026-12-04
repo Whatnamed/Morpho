@@ -16,7 +16,7 @@ import type { AssetService } from '../assets/service';
 import type { ProjectService } from '../projects/service';
 import type { ModelService } from '../models/service';
 import { ProjectError, transaction } from '../storage/database';
-import { attempt, cards, imageRecoveryPending, insertPlan, operation, slot } from './store';
+import { canApprovePlan, attempt, cards, imageRecoveryPending, insertPlan, operation, slot } from './store';
 import { GrsProvider, namespace, parameters, raster, type Receipt } from './provider';
 
 type Project = ReturnType<ProjectService['context']>;
@@ -171,15 +171,7 @@ export class ImageService {
         } else {
           const op = operation(db, r.projectId, r.operationId);
           // A tool plan is payable only after its matching result and suspended run are durable.
-          if (
-            !db
-              .prepare(
-                `SELECT 1 FROM runs r JOIN session_entries e ON e.runId=r.id WHERE r.id=? AND r.status='awaiting_approval'
-            AND json_extract(e.payload,'$.message.role')='toolResult' AND json_extract(e.payload,'$.message.toolName')='propose_image'
-            AND json_extract(e.payload,'$.message.details.operationId')=?`
-              )
-              .get(op.runId, r.operationId)
-          )
+          if (!canApprovePlan(db, op.runId, r.operationId))
             throw new Error('生图计划尚未完成会话保存。');
           plan = { ...op.plan, parameters: r.parameters };
         }
