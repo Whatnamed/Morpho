@@ -7,7 +7,8 @@ import { documentFormats, documentMime, documentUnit, locatorUnit, scopeLabel, t
 import { materialUrl } from './canvas/placement';
 
 export type DocumentTarget = {source:Exclude<Source,{kind:'frozen'}>; identity?:DocumentIdentity; name?:string;
-  locator?:DocumentLocator; version?:string};
+  locator?:DocumentLocator; version?:string; fromSearch?:boolean;
+  location?:{position:ReadingPosition; top:number; left:number; full:boolean; guide:'navigation'|'excerpts'|null}};
 export function originalDocument(excerpt:DocumentExcerpt):DocumentTarget {
   return {source:{kind:'asset',id:excerpt.assetId},identity:{fileId:excerpt.fileId,revisionId:excerpt.revisionId},
     name:excerpt.name,locator:excerpt.selection,version:excerpt.version};
@@ -16,7 +17,8 @@ type Props = {
   projectId:string; target:DocumentTarget; active:boolean; changed:boolean; changeToken:unknown;
   onClose:()=>void; onBack:()=>void; onRefresh:(unit:number)=>void; onOpen:(target:DocumentTarget)=>void;
   onAsk:(refs:ExplicitAiRef[])=>boolean; onLocate:(objectId:string,placement:ExcerptEntry['placement'])=>void;
-  anchor:()=>{x:number;y:number}; onFailure:(error:string)=>void; registerFlush:(flush:()=>Promise<void>)=>void
+  anchor:()=>{x:number;y:number}; onFailure:(error:string)=>void; registerFlush:(flush:()=>Promise<void>)=>void;
+  captureLocation?:(read:()=>DocumentTarget)=>void;
 };
 type Match = {unit:number;from:number;to:number};
 const initialPosition:ReadingPosition={unit:1,zoom:1,fit:'width'};
@@ -94,7 +96,7 @@ export function DocumentReader(props:Props) {
   const {projectId,target,active,registerFlush}=props;
   const [read,setRead]=useState<{source:Source;info:DocumentInfo}|null>(null), [error,setError]=useState('');
   const [position,setPosition]=useState<ReadingPosition>(initialPosition), [pageInput,setPageInput]=useState('');
-  const [full,setFull]=useState(false), [guide,setGuide]=useState<'navigation'|'excerpts'|null>(null), [thumbs,setThumbs]=useState(false);
+  const [full,setFull]=useState(target.location?.full??false), [guide,setGuide]=useState<'navigation'|'excerpts'|null>(target.location?.guide??null), [thumbs,setThumbs]=useState(false);
   const [excerpts,setExcerpts]=useState<ExcerptEntry[]>([]), [excerptRefresh,setExcerptRefresh]=useState(0);
   const [search,setSearch]=useState(false), [query,setQuery]=useState(''), [hits,setHits]=useState<Match[]>([]);
   const [searchStatus,setSearchStatus]=useState(''), [match,setMatch]=useState(-1);
@@ -114,6 +116,15 @@ export function DocumentReader(props:Props) {
   const info=read?.info, pdf=info?.mime==='application/pdf', unitLabel=documentUnit(info?.mime ?? '');
   const pinned=target.source.kind==='asset', targetVersion=target.version;
   const unitName=(unit:number)=>`第 ${unit} ${unitLabel}`;
+
+  useLayoutEffect(()=>{
+    props.captureLocation?.(()=>{
+      const position=positionRef.current, viewport=scroll.current;
+      const unit=viewport?.querySelector<HTMLElement>(`[data-reader-unit="${position.unit}"]`);
+      return {...target,version:info?.version??target.version,locator:undefined,
+        location:{position,top:Math.max(0,(viewport?.scrollTop??0)-(unit?.offsetTop??0)),left:viewport?.scrollLeft??0,full,guide}};
+    });
+  });
 
   useLayoutEffect(()=>{
     if (!active) return;
@@ -142,7 +153,7 @@ export function DocumentReader(props:Props) {
       const info=result.value.document;
       const reply=await window.morpho.asset({type:'readingPosition',projectId,source:target.source,version:info.version});
       if (alive.current!==generation) return;
-      const position=reply.ok ? reply.value.readingPosition ?? initialPosition : initialPosition;
+      const position=target.location?.position ?? (reply.ok ? reply.value.readingPosition ?? initialPosition : initialPosition);
       const unit=target.locator ? locatorUnit(target.locator) : Math.min(info.total,position.unit);
       if (unit>info.total) throw new Error('指定阅读位置超出所读版本的范围。');
       firstJump.current=unit;
@@ -196,8 +207,8 @@ export function DocumentReader(props:Props) {
     if (!info||unit===null) return;
     firstJump.current=null;
     const element=scroll.current?.querySelector<HTMLElement>(`[data-reader-unit="${unit}"]`);
-    if (element && scroll.current) scroll.current.scrollTop=element.offsetTop;
-  },[info]);
+    if (element && scroll.current) scroll.current.scrollTo({top:element.offsetTop+(target.location?.top??0),left:target.location?.left??0});
+  },[info,target.location]);
 
   useEffect(()=>{
     if(!info || !active || !scroll.current) return;
@@ -460,7 +471,7 @@ export function DocumentReader(props:Props) {
       <button onClick={props.onClose}>关闭查看</button>
     </header>
     {error&&<div className="m-document-feedback" role="alert">
-      {error} <button onClick={()=>props.onRefresh(position.unit)}>重新读取</button>
+      {error} {target.fromSearch&&'请重新搜索以定位当前版本。'} <button onClick={()=>props.onRefresh(position.unit)}>重新读取</button>
       {!pinned&&<><button onClick={()=>void window.morpho.asset({type:'chooseRelink',projectId,fileId:target.source.id})
         .then(r=>{if(!r.ok)setNotice(r.error);else if(!r.value.cancelled)props.onRefresh(position.unit);}).catch(e=>setNotice(errorText(e)))}>重新关联</button>
         <button onClick={()=>void window.morpho.asset({type:'resourceShell',projectId,action:'open',target:{kind:'file',id:target.source.id}})

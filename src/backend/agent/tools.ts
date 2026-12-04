@@ -5,7 +5,9 @@ import { z } from 'zod';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { Geometry, Id, ObjectKind, type CanvasPoint, type MemoryProvenance, type WorkspaceAction } from '../../shared/projects';
 import type { Source } from '../../shared/assets';
-import { documentUnit, scopeLabel } from '../../shared/documents';
+import { DocumentVersion, documentUnit, scopeLabel } from '../../shared/documents';
+import { SearchQuery } from '../../shared/search';
+import type { SearchService } from '../search/service';
 import { hashFile, type AssetService } from '../assets/service';
 import { resourceFile } from '../assets/resource-files';
 import type { AppPreferencesService } from '../config/app-preferences';
@@ -23,6 +25,7 @@ export interface ToolHost {
   images?: ImageService;
   prefs?: AppPreferencesService;
   memory: MemoryService;
+  search: SearchService;
   skills: SkillService;
   sessionId: string;
   runId: string;
@@ -366,6 +369,23 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         }
       }
     ),
+    tool('search_project', '在当前项目查找画布、资料、生成结果、项目记忆或交付物。只返回发现线索，按返回的身份、版本和范围调用实际读取工具。',
+      SearchQuery, host, async args => {
+        const value = await host.search.request({ ...args, projectId:p.info.id, limit:Math.min(args.limit ?? 12,20) }, true);
+        host.guard();
+        const hits = value.hits.map(hit => {
+          const doc = hit.document, target = hit.target;
+          const read = doc && 'kind' in doc.locator && doc.locator.kind==='text' ? {
+            tool:'read_material', [doc.source.kind==='file'?'fileId':'assetId']:doc.source.id,
+            version:doc.version, start:doc.locator.from.unit,count:1,offset:doc.locator.from.offset
+          } : target.kind==='memory' ? { tool:'memory_read',version:target.version,startChar:target.start }
+            : target.kind==='object' ? { tool:'read_object',objectId:target.objectId,revisionId:target.revisionId } : undefined;
+          return {...hit,read};
+        });
+        const { pending, incomplete, scanning, error } = value;
+        const data = { hits,pending,incomplete,scanning,error };
+        return result(`项目检索线索（尚未读取完整资料）\n${JSON.stringify(data)}`,data);
+      }),
     tool(
       'read_material',
       '读取 PDF 页、Markdown/DOCX 段或 PPTX 幻灯片。显式文档范围用 refKey；其他资料用 assetId、fileId 或 objectId。next 给出补读单元及 UTF-16 offset。pixel=true 读取一个 PDF 页的真实像素。',
@@ -375,6 +395,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         fileId: Id.optional(),
         objectId: Id.optional(),
         revisionId: Id.optional(),
+        version: DocumentVersion.optional(),
         start: version,
         count: z.number().int().min(1).max(8),
         offset: z.number().int().nonnegative().optional(),
@@ -388,6 +409,9 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         if (scoped.length>1) throw new ProjectError('invalid','同一资料有多个范围或版本，请提供对应 refKey。');
         if (args.refKey && !scoped.length) throw new ProjectError('invalid','未找到该冻结文档引用。');
         const frozen = scoped[0], request = frozen?.documentRequest;
+        const expectedVersion = request?.version ?? args.version;
+        if (request?.version && args.version && request.version !== args.version)
+          throw new ProjectError('invalid','当前冻结资料与检索版本不同，请按 refKey 读取冻结范围或重新搜索。');
         const resolved = frozen ? {source:{kind:'asset' as const,id:frozen.assetId!},sourceKind:'frozen-asset' as const,
           objectId:frozen.objectId,revisionId:frozen.revisionId,assetId:frozen.assetId,fileId:frozen.fileId} : resolveProjectMaterialSource(host,args);
         const scope = request?.scope, end = scope?.kind === 'range' ? scope.end : request?.total;
@@ -410,9 +434,11 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
               });
               if (orig.path) fileSha256 = await hashFile(orig.path);
             }
+            if (expectedVersion && expectedVersion !== (fileSha256 ?? p.db.prepare('SELECT sha256 FROM assets WHERE id=?').get(resolved.source.id)?.sha256))
+              throw new ProjectError('invalid','文档版本已变化，请重新搜索。');
             const pixel: Pixel =
               resolved.source.kind === 'asset'
-                ? { assetId: resolved.source.id, variant: 'page', page: args.start, documentVersion:request?.version }
+                ? { assetId: resolved.source.id, variant: 'page', page: args.start, documentVersion:expectedVersion }
                 : { fileId: resolved.source.id, fileSha256, variant: 'page', page: args.start };
             const rendered = await renderImageObservation(host.assets, p.info.id, pixel);
             if (!rendered) throw new ProjectError('invalid', '无法渲染 PDF 页图。');
@@ -439,7 +465,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
 
           const readRes = await assetRequest(host.assets, {
             type: 'read', projectId:p.info.id, source:resolved.source, start:args.start,
-            count:end ? Math.min(args.count,end-args.start+1) : args.count, offset:args.offset, limit:4000, version:request?.version
+            count:end ? Math.min(args.count,end-args.start+1) : args.count, offset:args.offset, limit:4000, version:expectedVersion
           });
           host.guard();
           if (readRes.metadata?.mime.startsWith('image/')) {

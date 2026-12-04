@@ -1,6 +1,6 @@
 # 项目资源、搜索与文档阅读
 
-> 桌面端已确认规格。实施记录见[资源验证](../operations/pm-12-resources-validation.md)与[阅读器验证](../operations/pm-13-document-reader-validation.md)。项目级搜索由 PM-14 接入。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
+> 桌面端已确认规格。实施记录见[资源验证](../operations/pm-12-resources-validation.md)、[阅读器验证](../operations/pm-13-document-reader-validation.md)与[项目搜索验证](../operations/pm-14-project-search-validation.md)。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
 
 ## 资源与搜索
 

@@ -1,6 +1,7 @@
 import { ImageRequest, ImageResult } from '../shared/images';
 import { SessionRequest, SessionResult } from '../shared/sessions';
 import { AssetRequest, AssetResult } from '../shared/assets';
+import { SearchRequest, SearchResponse } from '../shared/search';
 import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryRequest, MemoryResult } from '../shared/memory';
 import { SkillRequest, SkillResult } from '../shared/skills';
@@ -111,10 +112,11 @@ export class Backend extends EventEmitter {
   memory(input: MemoryRequest) { return this.request('memory', MemoryRequest.parse(input)).then(value => MemoryResult.parse(value)); }
   skills(input: SkillRequest) { return this.request('skills', SkillRequest.parse(input)).then(value => SkillResult.parse(value)); }
   asset(input: AssetRequest): Promise<AssetResult> { return this.request('asset', AssetRequest.parse(input)).then(value => AssetResult.parse(value)); }
+  search(input: SearchRequest) { return this.request('search', SearchRequest.parse(input)).then(value => SearchResponse.parse(value)); }
   runtime(): Promise<RuntimeInfo> { return this.request('runtime', {}).then(value => RuntimeInfo.parse(value)); }
   project(input: ProjectRequest): Promise<ProjectResult> { return this.request('project', ProjectRequest.parse(input)).then(value => ProjectResult.parse(value)); }
   model(input: ModelRequest): Promise<ModelResult> { return this.request('model', ModelRequest.parse(input)).then(value => ModelResult.parse(value)); }
-  private request(method: 'prepareShutdown' | 'runtime' | 'project' | 'asset' | 'model' | 'image' | 'session' | 'preferences' | 'memory' | 'skills', input: unknown): Promise<unknown> {
+  private request(method: 'prepareShutdown' | 'runtime' | 'project' | 'asset' | 'search' | 'model' | 'image' | 'session' | 'preferences' | 'memory' | 'skills', input: unknown): Promise<unknown> {
     if (this.stopping || this.state.status !== 'ready' || !this.child) return Promise.reject(new Error('Backend unavailable'));
     const id = randomUUID();
     return new Promise((resolve, reject) => {

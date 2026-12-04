@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { TranscriptContext } from '@earendil-works/pi-ai';
 import { call, scripted } from '../../../tests/scripted-agent';
 import sharp from 'sharp';
@@ -292,6 +292,72 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+it('P14-05 discovers only project sources and follows a versioned search hint through the loopback Provider', async () => {
+  const path = join(p().info.path, 'Probe.md');
+  await writeFile(path, '# Intro\n\nExact probe phrase follows.');
+  const [{id:fileId}] = await assets.scan(projectId);
+  const geometry={x:0,y:0,width:240,height:180,order:0};
+  const hidden=randomUUID(), trashed=randomUUID(), placement=randomUUID();
+  p().workspace.execute({type:'batch',actions:[
+    ...[[hidden,'Hidden probe phrase'],[trashed,'Trashed probe phrase']].map(([objectId,title])=>({
+      type:'create' as const,kind:'topic' as const,objectId,revisionId:randomUUID(),
+      content:{version:1 as const,title,text:''},assets:[],inputs:[]
+    })),
+    {type:'place',objectId:hidden,instanceId:placement,geometry},
+    {type:'organize',instanceId:placement,expectedRowVersion:1,hidden:true}
+  ]});
+  expect(await assets.request({type:'trashObject',projectId,objectId:trashed,expectedRowVersion:1})).toMatchObject({ok:true});
+  const other = await createSess();
+  await send('Unrelated session probe phrase', [], other);
+  expect(await settled(other)).toMatchObject({status:'completed'});
+  const assetCount = () => p().db.prepare('SELECT COUNT(*) AS n FROM assets').get()?.n;
+  const before=assetCount();
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const extract=assets.indexDocument.bind(assets);
+  const delayed=vi.spyOn(assets,'indexDocument').mockImplementationOnce(async (...args)=>{
+    await gate;
+    return extract(...args);
+  });
+  try {
+    fixture.tool('search_project',{query:'Probe.md'});
+    await send('Find the project material by name');
+    expect(await settled()).toMatchObject({status:'completed'});
+    const partial=JSON.stringify(fixture.requests.at(-1)?.body?.input);
+    expect(partial).toContain('Probe.md');
+    expect(partial).toContain('\\"pending\\":1');
+    expect(partial).not.toContain('Exact probe phrase');
+    release();
+
+    await expect.poll(async () => (await runtime.search.request({query:'probe phrase',projectId})).pending).toBe(0);
+    fixture.tool('search_project',{query:'probe phrase'});
+    await send('Find the phrase in project references');
+    expect(await settled()).toMatchObject({status:'completed'});
+    const result=(await runtime.search.request({query:'probe phrase',projectId},true)).hits;
+    expect(result).toMatchObject([{target:{fileId},document:{locator:{from:{unit:2,offset:6}}}}]);
+    const hit=result[0].document!;
+    const wire=JSON.stringify(fixture.requests.at(-1)?.body?.input);
+    expect(wire).toContain(hit.version);
+    expect(wire).not.toContain('Hidden probe phrase');
+    expect(wire).not.toContain('Trashed probe phrase');
+    expect(wire).not.toContain('Unrelated session probe phrase');
+
+    const args={fileId,version:hit.version,start:2,count:1,offset:6};
+    fixture.tool('read_material',args);
+    await send('Read the discovered passage');
+    expect(await settled()).toMatchObject({status:'completed'});
+    expect(JSON.stringify(fixture.requests.at(-1)?.body?.input)).toContain('probe phrase follows.');
+
+    await writeFile(path,'# Changed\n\nDifferent current file.');
+    fixture.tool('read_material',args);
+    await send('Recheck the original version');
+    expect(await settled()).toMatchObject({status:'completed'});
+    expect(fixture.requests.at(-1)?.body?.input.filter(entry=>entry.type==='function_call_output').at(-1)?.output)
+      .toEqual(expect.stringContaining('版本'));
+    expect(assetCount()).toBe(before);
+  } finally { release(); delayed.mockRestore(); }
+}, 30000);
+
 it('V01: migrates populated Schema 4 to Schema 5 preserving all records, model config untouched, and unique empty Memory', async () => {
   const legacyDir = join(root, 'schema4-project');
   await mkdir(join(legacyDir, '.morpho'), { recursive: true });
@@ -356,7 +422,7 @@ it('V01: migrates populated Schema 4 to Schema 5 preserving all records, model c
   const modelBefore = config.read();
   prefs.setGlobalInstructions('Keep metric units');
   const opened = await projects.request({ type: 'open', path: legacyDir });
-  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 10 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 11 } } });
 
   const ctx = projects.context(projId);
   expect(ctx.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

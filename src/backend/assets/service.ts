@@ -14,28 +14,40 @@ import { AssetRequest, AssetResult, ProjectFile, type Source, AssetValue, type F
 import { ResourceFiles, resourceFile } from './resource-files';
 import { DocumentMime, documentMime, documentMimes, documentUnit, locatorUnit, ReadingPosition, type DocumentSelection, type PdfRegion } from '../../shared/documents';
 import { clearPlacement, collapsedCanvasCards, nextOrder } from '../../shared/canvas-placement';
+import type { DocumentIndex } from '../search/text';
 
 sharp.cache({files:0});
 const workerPath = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './reader-worker.ts' : './reader-worker.js', import.meta.url));
 export async function hashFile(path: string) {
   const hash = createHash('sha256'); for await (const chunk of createReadStream(path)) hash.update(chunk); return hash.digest('hex');
 }
-function readDocument(path: string, name: string, mime: DocumentMime, options: {
+type ReaderOptions = {
   read?: Pick<Extract<AssetRequest, {type:'read'}>, 'start'|'count'|'offset'|'limit'|'layout'>;
-  version?: string; page?: number; region?: PdfRegion; output?: string; describe?: boolean; thumbnail?: boolean;
-} = {}): Promise<AssetValue> {
+  version?: string; page?: number; region?: PdfRegion; output?: string; describe?: boolean; thumbnail?: boolean; index?: true;
+};
+function workerRead<T>(path: string, name: string, mime: DocumentMime|'text/html', options: ReaderOptions, parse: (value: unknown) => T, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve,reject) => {
     const worker = new Worker(workerPath,{workerData:{path,name,mime,...options}});
-    const timer = setTimeout(() => { void worker.terminate(); reject(new Error('文档读取超时。')); }, mime === 'application/pdf' ? 60_000 : 15_000);
-    worker.once('message', value => {
+    const abort = () => { void worker.terminate(); finish(new Error('文档读取已取消。')); };
+    const timer = setTimeout(() => { void worker.terminate(); finish(new Error('文档读取超时。')); }, mime === 'application/pdf' ? 60_000 : 15_000);
+    function finish(error?: Error) {
       clearTimeout(timer);
-      const result = AssetValue.safeParse(value);
-      if (result.success) resolve(result.data);
-      else reject(new Error(value.error ?? '文档读取返回了无效数据。'));
+      signal?.removeEventListener('abort', abort);
+      if (error) reject(error);
+    }
+    worker.once('message', value => {
+      finish();
+      try { if (value.error) throw new Error(value.error); resolve(parse(value)); }
+      catch (error) { reject(error); }
     });
-    worker.once('error', error => {clearTimeout(timer);reject(error);});
-    worker.once('exit', code => {clearTimeout(timer);reject(new Error(`文档读取进程退出（${code}）。`));});
+    worker.once('error', finish);
+    worker.once('exit', code => finish(new Error(`文档读取进程退出（${code}）。`)));
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, { once: true });
   });
+}
+function readDocument(path: string, name: string, mime: DocumentMime, options: ReaderOptions = {}) {
+  return workerRead(path, name, mime, options, value => AssetValue.parse(value));
 }
 export async function metadata(path: string, name: string) {
   const head = await open(path, 'r'); const signature = Buffer.alloc(8);
@@ -195,6 +207,26 @@ export class AssetService {
       try { return !isInternalMaterial(root,projectPath(root,String(f.path)),protectedPaths); }
       catch { return false; }
     }).map(f=>ProjectFile.parse(f))};
+  }
+  projectFiles(p: Project) { return this.scanResult(p, this.state(p).directories).files; }
+  async indexDocument(p: Project, source: Exclude<Source,{kind:'frozen'}>, mime: DocumentMime|'text/html', signal: AbortSignal,
+    observation?: { bytes: number; mtime: number; ctime?: number }) {
+    const state = this.state(p);
+    if (state.closing || signal.aborted) throw new Error('项目正在关闭。');
+    // Search owns cancellation and draining. These speculative reads must not block file operations.
+    return state.tail.then(async () => {
+      signal.throwIfAborted();
+      if (this.projects.context(p.info.id) !== p) throw new Error('项目已关闭。');
+      const before = await this.source(p.info.id, source), info = await stat(before.path);
+      if (observation && (info.size !== observation.bytes || info.mtimeMs !== observation.mtime ||
+          observation.ctime !== undefined && info.ctimeMs !== observation.ctime)) throw new Error('项目文件已变化，等待补扫。');
+      const result = await workerRead(before.path, before.name, mime, { index: true, version: before.asset?.sha256 }, value => value as DocumentIndex, signal);
+      signal.throwIfAborted();
+      const after = await this.source(p.info.id, source), current = await stat(after.path);
+      if (before.path !== after.path || info.ino !== current.ino || info.size !== current.size || info.mtimeMs !== current.mtimeMs || info.ctimeMs !== current.ctimeMs)
+        throw new Error('文档在索引期间发生变化。');
+      return result;
+    });
   }
   async scan(projectId: string) {
     const p=this.projects.context(projectId), root=p.info.path, state=this.state(p), ticket=++state.ticket;

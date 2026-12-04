@@ -94,6 +94,7 @@ function projectRequest(input: ProjectRequest) {
     if (result.ok && result.value.project && !foreground.has(result.value.project.id)) {
       const p=projects.context(result.value.project.id);
       assets.trackProject(p);
+      agent.search.track(p);
       images.resume(p);
     }
     return result;
@@ -193,6 +194,7 @@ async function start() {
       request.method === 'memory' ? memory.request(request.input) :
       request.method === 'skills' ? skills.request(request.input) :
       request.method === 'asset' ? await assets.request(request.input) :
+      request.method === 'search' ? await agent.search.request(request.input) :
       request.method === 'project' ? await projectRequest(request.input) :
       request.method === 'model' ? await models.request(request.input) : getRuntime(probe);
     send({ type: 'result', id: request.id, value });

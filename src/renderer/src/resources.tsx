@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AssetRequest, AssetResult, AssetValue, ProjectFile, Source, TrashEntry } from '../../shared/assets';
 import type { CanvasNodeProjection, ExplicitAiRef, ProjectValue, WorkspaceContentSummary } from '../../shared/projects';
 import { materialUrl, projectedMaterial, toExplicitAiRef } from './canvas/placement';
@@ -6,11 +6,14 @@ import { ResourceFilesPanel, type ResourceRequest } from './resource-files';
 import { originalDocument, type DocumentTarget } from './document-reader';
 export { materialKind } from './resource-files';
 
+export type ResourceLocation = {tab:'files'|'contents'|'hidden'|'trash'; focus?:string; preview?:Source};
 interface Props {
   hiddenNodes:CanvasNodeProjection[];
   onRestore:(nodes:CanvasNodeProjection[],locate:boolean)=>Promise<void>;
   onLocateObject:(id:string)=>void;
   open:boolean;
+  location:ResourceLocation;
+  onLocation:(location:ResourceLocation)=>void;
   projectId:string;
   directories:string[];
   files:ProjectFile[];
@@ -42,7 +45,10 @@ function toggle<T>(previous:Set<T>,id:T) {const next=new Set(previous);if(next.h
 export function ResourcesPanel(props:Props) {
   const {open,projectId,files,imports,contents,busy,error,onRefreshFiles,onImportFiles,
     onPlaceFiles,onPlaceContents,onCopyContent,onAskAi,onSaveFailure,onReadDocument,onClose}=props;
-  const [tab,setTab]=useState<'files'|'contents'|'hidden'|'trash'>('contents');
+  const { tab,focus,preview:previewSource }=props.location;
+  const setTab=(tab:ResourceLocation['tab'])=>props.onLocation({tab});
+  const root=useRef<HTMLElement>(null), visitedFiles=useRef(false);
+  if (open && tab==='files') visitedFiles.current=true;
   const [source,setSource]=useState<Source>();
   const [result,setResult]=useState<AssetValue>();
   const [readerBusy,setReaderBusy]=useState(false);
@@ -113,15 +119,28 @@ export function ResourcesPanel(props:Props) {
     readSequence.current++;setSource(undefined);setResult(undefined);setReaderBusy(false);
   }
 
-  if(!open)return null;
+  useEffect(()=>{
+    if (!open || !focus) return;
+    const frame=requestAnimationFrame(()=>{
+      const row=root.current?.querySelector<HTMLElement>(`[data-resource-id="${CSS.escape(focus)}"]`);
+      row?.scrollIntoView({block:'nearest'});row?.focus({preventScroll:true});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[open,tab,focus,props.location]);
+  useEffect(()=>{
+    if (previewSource) openReader(previewSource);
+    else if (focus) closeReader();
+    // Navigation changes the preview once. Ordinary refreshes keep its current state.
+  },[props.location]);
+
   const mediaUrl=(variant:'original'|'thumb')=>materialUrl(projectId,source??null,variant,1,Math.max(revision,props.mediaNonce))??undefined;
   const needle=query.trim().toLowerCase();
-  const rows=contents.filter(item=>(item.visibleCount??item.placedCount)>0||item.placedCount===0).filter(item=>
+  const rows=contents.filter(item=>(item.visibleCount??item.placedCount)>0||item.placedCount===0).filter(item=>focus===item.objectId||
     (!kind||item.kind===kind)&&(!origin||(item.origin??'unknown')===origin)&&(!placement||placementOf(item)===placement)&&
     (!needle||[item.title,item.text,item.url].some(value=>value?.toLowerCase().includes(needle))))
     .sort((a,b)=>(sort==='time'?(b.modifiedAt??0)-(a.modifiedAt??0):0)||a.title.localeCompare(b.title)||a.objectId.localeCompare(b.objectId));
   const picked=rows.filter(item=>selected.has(item.objectId));
-  const hiddenRows=props.hiddenNodes.filter(node=>node.content.title.toLowerCase().includes(hiddenQuery.trim().toLowerCase()));
+  const hiddenRows=props.hiddenNodes.filter(node=>node.instanceId===focus||node.content.title.toLowerCase().includes(hiddenQuery.trim().toLowerCase()));
   const pickedHidden=hiddenRows.filter(node=>hidden.has(node.instanceId));
   function begin(next:ContentDialog) {
     setFeedback('');setName(next.type==='rename'?next.item.title:'');setDestination(undefined);setDialog(next);
@@ -150,7 +169,7 @@ export function ResourcesPanel(props:Props) {
   }
   const dialogLabel=dialog&&({rename:'重命名内容',trash:'移入回收站',restore:'还原回收项',purge:'永久删除',empty:'清空回收站'})[dialog.type];
   const disabled=busy||actionBusy;
-  return <aside className="m-side-panel m-resources-panel" aria-label="项目资料" data-testid="resources-panel"
+  return <aside hidden={!open} ref={root} className="m-side-panel m-resources-panel" aria-label="项目资料" data-testid="resources-panel"
     onKeyDown={event=>{if(event.key==='Escape'&&source&&!(event.target as HTMLElement).closest('dialog')){event.preventDefault();closeReader();}}}>
     <div className="m-panel-header"><strong>资源</strong><button onClick={onClose}>收起</button></div>
     <div className="m-tabs" role="tablist">
@@ -161,12 +180,12 @@ export function ResourcesPanel(props:Props) {
     <div className="m-panel-body">
       {error&&<p role="alert">{error}</p>}{feedback&&<p role="status">{feedback}</p>}
       {tab==='files'&&props.notice&&<p className="m-muted">{props.notice}</p>}
-      {tab==='files'&&<>
+      {visitedFiles.current&&<div hidden={tab!=='files'}>
         {imports.length>0&&<ul className="m-compact-list" aria-label="导入结果">{imports.map((r,i)=><li key={i}>{r.ok?'导入成功：'+(r.value.file?.path??r.value.asset?.path):'导入失败：'+r.error}</li>)}</ul>}
-        <ResourceFilesPanel projectId={projectId} files={files} directories={props.directories} contents={contents} busy={disabled} feedback={feedback}
+        <ResourceFilesPanel projectId={projectId} files={files} directories={props.directories} contents={contents} busy={disabled} feedback={feedback} focus={tab==='files'?focus:undefined}
           onAction={action} onRefresh={onRefreshFiles} onImport={onImportFiles} onPlace={onPlaceFiles} onAskAi={onAskAi}
           onRead={openReader}/>
-      </>}
+      </div>}
       {tab==='contents'&&<>
         <div className="actions">
           <input aria-label="搜索内容" placeholder="搜索名称或正文" value={query} onChange={e=>setQuery(e.target.value)}/>
@@ -183,7 +202,7 @@ export function ResourcesPanel(props:Props) {
           {rows.map(item=>{
             const media=projectedMaterial(item);
             const thumb=materialUrl(projectId,media,'thumb',1,props.mediaNonce);
-            return <li key={item.objectId} data-testid="workspace-object" data-object-id={item.objectId} draggable
+            return <li key={item.objectId} data-testid="workspace-object" data-object-id={item.objectId} data-resource-id={item.objectId} tabIndex={focus===item.objectId?0:undefined} draggable
             onDragStart={e=>{e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData('application/x-morpho-object',(selected.has(item.objectId)?picked:[item]).map(row=>row.objectId).join(','));}}>
             <div className="m-resource-meta">
               <input type="checkbox" aria-label={'选择 '+item.title} checked={selected.has(item.objectId)} onChange={()=>setSelected(value=>toggle(value,item.objectId))}/>
@@ -213,7 +232,7 @@ export function ResourcesPanel(props:Props) {
       {tab==='hidden'&&<>
         <input aria-label="搜索隐藏内容" placeholder="搜索隐藏内容" value={hiddenQuery} onChange={e=>setHiddenQuery(e.target.value)}/>
         {pickedHidden.length>0&&<button disabled={disabled} onClick={()=>void props.onRestore(pickedHidden,false).then(()=>setHidden(new Set()))}>原位恢复所选 ({pickedHidden.length})</button>}
-        <ul className="m-resource-list">{hiddenRows.map(node=><li key={node.instanceId}><label>
+        <ul className="m-resource-list">{hiddenRows.map(node=><li key={node.instanceId} data-resource-id={node.instanceId} tabIndex={focus===node.instanceId?0:undefined}><label>
           <input type="checkbox" checked={hidden.has(node.instanceId)} onChange={()=>setHidden(value=>toggle(value,node.instanceId))}/>{node.content.title}</label>
           <div className="actions"><button disabled={disabled} onClick={()=>void props.onRestore([node],false)}>原位恢复</button>
             <button disabled={disabled} onClick={()=>void props.onRestore([node],true)}>恢复并定位</button>

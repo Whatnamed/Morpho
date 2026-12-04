@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 10;
+export const schemaVersion = 11;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -167,6 +167,13 @@ CREATE TRIGGER project_update_${i} AFTER ${event} ON ${table} ${condition ? `WHE
   ${['instances', 'objects', 'revisions'].includes(table) ? ',canvasRevision=canvasRevision+1' : ''};
 END;`).join('')}
 `;
+export const searchSchema = `
+CREATE TABLE search_documents (source TEXT PRIMARY KEY, observation TEXT NOT NULL, version TEXT, state TEXT NOT NULL) STRICT;
+CREATE TABLE search_fragments (id INTEGER PRIMARY KEY, source TEXT NOT NULL, unit INTEGER NOT NULL, offset INTEGER NOT NULL,
+  body TEXT NOT NULL, UNIQUE(source,unit,offset)) STRICT;
+CREATE VIRTUAL TABLE search_terms USING fts5(words, short, tokenize='unicode61');
+CREATE VIRTUAL TABLE search_substrings USING fts5(body, tokenize='trigram', content='search_fragments', content_rowid='id');
+`;
 export const projectMigrations: Migration[] = [
   { version: 2, irreversible: false, sql: fileSchema },
   { version: 3, irreversible: false, sql: workbenchSchema },
@@ -225,7 +232,8 @@ export const projectMigrations: Migration[] = [
     CREATE TRIGGER immutable_excerpt_delete BEFORE DELETE ON revision_excerpts BEGIN SELECT RAISE(ABORT,'Immutable excerpt'); END;
     CREATE TRIGGER immutable_excerpt_insert BEFORE INSERT ON revision_excerpts
       WHEN EXISTS(SELECT 1 FROM objects WHERE head_revision_id=NEW.revision_id) BEGIN SELECT RAISE(ABORT,'Published revision'); END;
-  ` }
+  ` },
+  { version: 11, irreversible: false, sql: searchSchema }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

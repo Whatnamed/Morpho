@@ -4,6 +4,7 @@ import { AssetRequest, AssetResult } from './assets';
 import { PreferencesRequest, PreferencesResult } from './preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from './memory';
 import { SkillRequest, SkillResult } from './skills';
+import { SearchRequest, SearchResponse } from './search';
 import { z } from 'zod';
 import { Change, CommandDiscards, SelectionIdentity, Geometry, MAX_BATCH_ACTIONS, Id, ProjectRequest, ProjectResult } from './projects';
 import { type CredentialRequest, DiagnosticEvent, HostCapability, HostCapabilityResult, ModelRequest, ModelResult } from './model-config';
@@ -35,6 +36,7 @@ export const HostRequest = z.union([
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('prepareShutdown'), input: z.strictObject({ discard: CommandDiscards }) }),
   z.strictObject({ type: z.literal('request'), id: z.string().min(1), method: z.literal('project'), input: ProjectRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('asset'), input: AssetRequest }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('search'), input: SearchRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('model'), input: ModelRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('session'), input: SessionRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('preferences'), input: PreferencesRequest }),
@@ -49,7 +51,7 @@ export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('result'),
     id: z.string(),
-    value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult, ImageResult, SessionResult, PreferencesResult, MemoryResult, SkillResult])
+    value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult, ImageResult, SessionResult, PreferencesResult, MemoryResult, SkillResult, SearchResponse])
   }),
   z.strictObject({ type: z.literal('capability'), id: z.uuid(), input: HostCapability }),
   z.strictObject({ type:z.literal('imageEvent'), value:ImageEvent }),
@@ -87,6 +89,7 @@ export type DesktopProjectAction = z.infer<typeof DesktopProjectAction>;
 export type DesktopProjectValue = z.infer<typeof DesktopProjectValue>;
 export const channels = {
   asset: 'asset:request', importFiles: 'asset:import-files', importDropped: 'asset:import-dropped',
+  search: 'project:search',
   selectionAction:'canvas:selection-action', copyCanvas: 'canvas:copy', pasteClipboard: 'asset:paste-clipboard', openExternal: 'shell:open-external',
   state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
   project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory',
@@ -113,6 +116,7 @@ export interface DesktopApi {
   skills(request: SkillRequest): Promise<SkillResult>;
   mountSkillDirectory(projectId?: string): Promise<SkillResult | null>;
   asset(request: AssetRequest): Promise<AssetResult>;
+  search(request: SearchRequest): Promise<SearchResponse>;
   importFiles(projectId: string): Promise<AssetResult[]>;
   importDroppedFiles(projectId: string, files: File[]): Promise<AssetResult[]>;
   selectionAction(value:z.infer<typeof SelectionAction>):Promise<string|undefined>;

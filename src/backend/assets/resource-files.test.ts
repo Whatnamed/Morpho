@@ -9,6 +9,7 @@ import { freezeInputs, projectFacts } from '../agent/context';
 import { workspaceTools } from '../agent/tools';
 import { AppPreferencesService } from '../config/app-preferences';
 import { MemoryService } from '../memory/service';
+import { SearchService } from '../search/service';
 import { ProjectService } from '../projects/service';
 import { SkillService } from '../skills/service';
 import { AssetService } from './service';
@@ -390,7 +391,8 @@ it('P12-06 filters default Agent discovery and pages active rows while allowing 
   await request({type:'trashObject',objectId:trashed.objectId,expectedRowVersion:1});
   await request({type:'trashFiles',targets:[{kind:'file',id:indexed[2].id}]});
   const prefs=new AppPreferencesService(projects.dataDirectory,projects);
-  const tools=workspaceTools({project:project(),assets,prefs,memory:new MemoryService(projects),
+  const memory=new MemoryService(projects);
+  const tools=workspaceTools({project:project(),assets,prefs,memory,search:new SearchService(projects,assets,memory),
     skills:new SkillService(projects.dataDirectory,projects,prefs),sessionId:randomUUID(),runId:randomUUID(),inputs:[],
     guard:()=>{},vision:()=>false,verifiedSources:new Map(),observations:new Map(),storage:()=>{},currentMemoryDelivery:()=>undefined});
   const list=tools.find(tool=>tool.name==='list_workspace')!, read=tools.find(tool=>tool.name==='read_object')!;

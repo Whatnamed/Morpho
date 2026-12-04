@@ -50,6 +50,7 @@ import {
   type Project
 } from './context';
 import { workspaceTools, type RuntimeTool, type ToolHost } from './tools';
+import { SearchService } from '../search/service';
 import { compact, inputBudget } from './compaction';
 import type { DebugTrace } from '../models/debug-traces';
 
@@ -101,6 +102,7 @@ export class AgentRuntime {
   readonly preferences: AppPreferencesService;
   readonly memory: MemoryService;
   readonly skills: SkillService;
+  readonly search: SearchService;
 
   constructor(
     private projects: ProjectService,
@@ -114,6 +116,7 @@ export class AgentRuntime {
     };
     this.preferences = options.preferences ?? new AppPreferencesService(projects.dataDirectory, projects);
     this.memory = options.memory ?? new MemoryService(projects);
+    this.search = new SearchService(projects,assets,this.memory);
     this.skills = options.skills ?? new SkillService(projects.dataDirectory, projects, this.preferences);
   }
   private async reviewImages(p:Project,op:ReturnType<typeof operation>,sessionId:string,manual:boolean):Promise<SessionResult> {
@@ -450,6 +453,7 @@ export class AgentRuntime {
       for (const job of jobs) this.stop(job, 'stopped', '关闭项目，已停止。');
       await Promise.all(jobs.map((j) => j.done));
       this.checkClose(p, discard);
+      await this.search.close(p);
       await this.assets.drainProject(p);
       const result = await this.projects.request({ type: 'close', projectId, discard });
       if (result.ok) {
@@ -457,7 +461,7 @@ export class AgentRuntime {
         this.retries.delete(p);
         this.memory.clearProject(projectId);
         await this.assets.releaseProject(projectId);
-      } else if (!p.background) this.assets.trackProject(p);
+      } else if (!p.background) { this.assets.trackProject(p); this.search.track(p); }
       return result;
     } catch (error) {
       const e = failure(error);
@@ -620,6 +624,7 @@ export class AgentRuntime {
       images:input.imageObservation?undefined:this.options.images,
       prefs: this.preferences,
       memory: this.memory,
+      search: this.search,
       skills: this.skills,
       sessionId: j.sessionId,
       runId: j.id,

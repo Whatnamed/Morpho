@@ -5,6 +5,7 @@ import { MAX_BATCH_ACTIONS } from '../../shared/projects';
 import { copyPlacements } from './canvas/organization';
 import type { AssetResult, ProjectFile } from '../../shared/assets';
 import { scopeUsesVision } from '../../shared/documents';
+import type { SearchHit } from '../../shared/search';
 import type {
   CanvasNodeProjection,
   CanvasProjection,
@@ -21,9 +22,9 @@ import type { ModelSettings } from '../../shared/model-config';
 import type { SkillCatalog } from '../../shared/skills';
 import { ImageOperationCard,useImages } from './image-generation';
 import { AskAiPanel } from './ask-ai';
-import type { UnsavedMemoryDraft } from './memory-panel';
+import type { MemoryMatch, UnsavedMemoryDraft } from './memory-panel';
 import { ProjectSettingsPanel } from './project-settings-panel';
-import { CanvasView, type CanvasTool, type EditingTopic } from './canvas/CanvasView';
+import { CanvasView, type CanvasTool, type EditingTopic, type ViewportBridge } from './canvas/CanvasView';
 import {
   DEFAULT_DOC_SIZE,
   DEFAULT_LINK_SIZE,
@@ -35,8 +36,9 @@ import {
   projectedMaterial,
   type ExplicitAiRef
 } from './canvas/placement';
-import { materialKind, ResourcesPanel } from './resources';
+import { materialKind, ResourcesPanel, type ResourceLocation } from './resources';
 import { DocumentReader, originalDocument, type DocumentTarget } from './document-reader';
+import { ProjectSearch, type SearchAction, type SearchCommand } from './project-search';
 
 export interface ProjectUiState {
   editing: EditingTopic | null;
@@ -107,7 +109,13 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [fileError, setFileError] = useState('');
   const [fileNotice,setFileNotice]=useState('');
   const [reader, setReader] = useState<{target:DocumentTarget;key:number;fileStamp?:string}|null>(null);
+  const [memoryView,setMemoryView]=useState<{hit?:MemoryMatch}|null>(null);
+  const [resourceLocation,setResourceLocation]=useState<ResourceLocation>({tab:'contents'});
+  const [searchOpen,setSearchOpen]=useState(false);
+  const searchOrigin=useRef<HTMLElement|null>(null), searching=useRef(false), root=useRef<HTMLElement>(null);
+  const searchToken=useRef(0);
   const readerKey=useRef(0);
+  const readerLocation=useRef<(()=>DocumentTarget)|null>(null);
   const readerFlush=useRef<()=>Promise<void>>(async()=>{});
   const registerReaderFlush=useCallback((flush:()=>Promise<void>)=>{readerFlush.current=flush;},[]);
   const fileStamp=(file?:ProjectFile)=>file?`${file.id}:${file.mtime}:${file.bytes}:${file.status}`:undefined;
@@ -129,9 +137,34 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   projectionRef.current = projection;
   const editingRef = useRef<EditingTopic | null>(editing);
   editingRef.current = editing;
-  const pendingLocate=useRef<string|null>(null);
-  useEffect(()=>{const id=pendingLocate.current;if(id&&projection?.nodes.some(n=>n.instanceId===id&&!n.hidden)){pendingLocate.current=null;viewportBridgeRef.current?.locate(id);}},[projection]);
-  const viewportBridgeRef = useRef<{ remember:()=>void; back:()=>void; locate:(id:string)=>void; selectImported:(ids:string[])=>void; flush: () => Promise<void>; center: () => { x: number; y: number } } | null>(null);
+  const pendingLocate=useRef<{id:string;remember:boolean}|null>(null);
+  useEffect(()=>{const pending=pendingLocate.current;if(pending&&projection?.nodes.some(n=>n.instanceId===pending.id&&!n.hidden)){
+    pendingLocate.current=null;viewportBridgeRef.current?.locate(pending.id,pending.remember);
+  }},[projection]);
+  const viewportBridgeRef = useRef<ViewportBridge|null>(null);
+
+  const closeSearch=useCallback((restore=true)=>{
+    const origin=searchOrigin.current;
+    searching.current=false;searchToken.current++;setSearchOpen(false);
+    if(restore)requestAnimationFrame(()=>{if(activeRef.current&&!searching.current)origin?.focus({preventScroll:true});});
+  },[]);
+  const openSearch=useCallback(()=>{
+    if(searching.current || !activeRef.current || document.querySelector('dialog[open]'))return;
+    searchOrigin.current=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    searching.current=true;setSearchOpen(true);
+  },[]);
+  useEffect(()=>{
+    if(!active||!ready){closeSearch(false);return;}
+    const key=(event:KeyboardEvent)=>{
+      if(event.isComposing || !(event.ctrlKey||event.metaKey) || event.key.toLowerCase()!=='k' || event.altKey) return;
+      if (document.querySelector('dialog[open]:not(.m-project-search)')) return;
+      event.preventDefault();event.stopPropagation();
+      if (searching.current) root.current?.querySelector<HTMLInputElement>('.m-project-search input')?.focus();
+      else openSearch();
+    };
+    window.addEventListener('keydown',key,true);
+    return ()=>window.removeEventListener('keydown',key,true);
+  },[active,ready,closeSearch,openSearch]);
 
   const updateUi = useCallback((updater: (prev: ProjectUiState) => ProjectUiState) => {
     onUpdateUiState(project.id, updater);
@@ -594,9 +627,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   function openReader(target:DocumentTarget, remember=true) {
     if(remember)viewportBridgeRef.current?.remember();
+    readerLocation.current=null;
     setReader({target,key:++readerKey.current,fileStamp:target.source.kind==='file'?fileStamp(files.find(f=>f.id===target.source.id)):undefined});
   }
   function closeReader() {
+    readerLocation.current=null;
     setReader(null);
     document.querySelector<HTMLElement>(`[data-project-id="${project.id}"] .m-canvas-host`)?.focus({preventScroll:true});
   }
@@ -610,15 +645,130 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     void window.morpho.openExternal(url).catch(err => onMessage(`打开链接失败：${String(err)}`));
   }, [onMessage]);
 
+  const focusCanvas=()=>requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>('.m-canvas-host')?.focus({preventScroll:true}));
+  const capturePanels=()=>{
+    const target=reader && (readerLocation.current?.()??reader.target);
+    const focused=searching.current ? searchOrigin.current : document.activeElement;
+    const panel=root.current?.querySelector<HTMLElement>('.m-resources-panel .m-panel-body');
+    const scroll=panel?.scrollTop;
+    return ()=>{
+      if(target)openReader(target,false);else {readerLocation.current=null;setReader(null);}
+      setResourceLocation(resourceLocation);setMemoryView(memoryView);
+      updateUi(prev=>({...prev,resourcesOpen,aiOpen,settingsOpen}));
+      requestAnimationFrame(()=>{
+        if(panel&&scroll!==undefined)panel.scrollTop=scroll;
+        if(focused instanceof HTMLElement&&focused.isConnected)focused.focus({preventScroll:true});
+        else if(!target)focusCanvas();
+      });
+    };
+  };
+
+  function showResource(location:ResourceLocation) {
+    viewportBridgeRef.current?.remember();
+    setReader(null);setResourceLocation(location);
+    updateUi(prev=>({...prev,resourcesOpen:true,resourcesTouched:true}));
+  }
+
+  async function openSearchHit(hit:SearchHit,action:SearchAction) {
+    const target=hit.target, bridge=viewportBridgeRef.current;
+    const token=searchToken.current;
+    const current=()=>activeRef.current&&searching.current&&searchToken.current===token;
+    const canvas=()=>window.morpho.project({type:'canvas',projectId:project.id});
+    const showCanvas=()=>{
+      setReader(null);updateUi(prev=>({...prev,resourcesOpen:false,settingsOpen:false}));focusCanvas();
+    };
+    if(target.kind==='memory') {
+      const reply=await window.morpho.memory({type:'get',projectId:project.id});
+      if(!current()||!reply.ok||reply.value.state?.revisionId!==target.revisionId||reply.value.state.version!==target.version)return false;
+      bridge?.remember();setReader(null);setMemoryView({hit:target});updateUi(prev=>({...prev,aiOpen:true}));
+      requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>('.m-memory-panel button')?.focus({preventScroll:true}));
+      return true;
+    }
+    if(target.kind==='file') {
+      const reply=await window.morpho.asset({type:'listFiles',projectId:project.id});
+      if(!current()||!reply.ok)return false;
+      const file=reply.value.files?.find(file=>file.id===target.fileId);
+      if(!file)return false;
+      setFiles(reply.value.files??[]);
+      const source={kind:'file' as const,id:file.id};
+      if(action==='resources'||file.status==='missing') {
+        if(hit.document&&file.status==='missing'&&action!=='resources')return false;
+        showResource({tab:'files',focus:file.id});return true;
+      }
+      if(hit.document) {openReader({...hit.document,name:file.name,identity:{fileId:file.id},fromSearch:true});return true;}
+      const kind=materialKind(file);
+      if(kind==='document')openReader({source,name:file.name,identity:{fileId:file.id}});
+      else showResource({tab:'files',focus:file.id,preview:kind==='image'?source:undefined});
+      return true;
+    }
+    const reply=await canvas();
+    if(!current()||!reply.ok||!reply.value.canvas)return false;
+    const latest=reply.value.canvas;
+    if(target.kind==='section') {
+      if(!latest.groups?.some(g=>g.id===target.sectionId&&g.kind==='section'&&!g.removed))return false;
+      bridge?.locateSection(target.sectionId);showCanvas();return true;
+    }
+    const nodes=latest.nodes.filter(n=>n.objectId===target.objectId&&n.revisionId===target.revisionId&&!!n.fixedRevisionId===target.fixed);
+    const node=target.instanceId ? nodes.find(n=>n.instanceId===target.instanceId)??nodes.find(n=>!n.hidden)??nodes[0] : undefined;
+    const content=latest.contents.find(c=>c.objectId===target.objectId&&c.headRevisionId===target.revisionId);
+    if (!node&&!content || target.instanceId&&!node) return false;
+    if(action==='restore') {
+      if(!node?.hidden)return false;
+      const restored=await runCommand({type:'batch',actions:[{type:'organize',instanceId:node.instanceId,expectedRowVersion:node.instanceRowVersion,hidden:false}]});
+      if(!restored||!current())return false;
+      bridge?.remember();
+      if(projectionRef.current?.nodes.some(n=>n.instanceId===node.instanceId&&!n.hidden))bridge?.locate(node.instanceId,false);
+      else pendingLocate.current={id:node.instanceId,remember:false};
+      showCanvas();return true;
+    }
+    if(node?.hidden){showResource({tab:'hidden',focus:node.instanceId});return true;}
+    const media=projectedMaterial(node??content!);
+    if(action==='locate' || node && hit.category==='canvas' && !hit.document) {
+      if(!node)return false;
+      bridge?.locate(node.instanceId);showCanvas();return true;
+    }
+    if(hit.document) {
+      if(!media || media.kind!==hit.document.source.kind || media.id!==hit.document.source.id)return false;
+      openReader({...hit.document,name:hit.title,identity:{revisionId:target.revisionId,instanceId:node?.instanceId,fileId:media.kind==='file'?media.id:undefined},fromSearch:true});
+      return true;
+    }
+    if(target.objectKind==='deliverable') {
+      await window.morpho.selectionAction({action:'preview',projectId:project.id,objectId:target.objectId,revisionId:target.revisionId,instanceId:node?.instanceId});
+      return current();
+    }
+    if(target.objectKind==='document'&&media) {
+      openReader({source:media,name:hit.title,identity:{revisionId:target.revisionId,instanceId:node?.instanceId,fileId:media.kind==='file'?media.id:undefined}});
+    } else if(target.objectKind==='image' && node && hit.category==='exploration') {
+      bridge?.locate(node.instanceId);showCanvas();
+    } else if(target.objectKind==='link' && (node?.content.url||content?.url)) {
+      await window.morpho.openExternal((node?.content.url??content?.url)!);
+    } else showResource({tab:'contents',focus:target.objectId,preview:target.objectKind==='image'?media??undefined:undefined});
+    return true;
+  }
+
+  function runSearchCommand(command:SearchCommand) {
+    if(command==='resources'){showResource({tab:'contents'});return;}
+    if(command==='ai'){
+      viewportBridgeRef.current?.remember();setReader(null);focusAiWhenReady.current=true;
+      updateUi(prev=>({...prev,aiOpen:true}));
+      if(aiOpen&&canFocusAi){focusAiWhenReady.current=false;requestAnimationFrame(()=>aiInput.current?.focus());}
+      return;
+    }
+    if(reader){viewportBridgeRef.current?.remember();setReader(null);}
+    if(command==='fit')void viewportBridgeRef.current?.fit();
+    else updateUi(prev=>({...prev,tool:'section'}));
+    focusCanvas();
+  }
+
   const images=useImages(project.id,ready);
   const alertMessage = images.warning || chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
 
   return (
-    <section className="m-workbench" onKeyDown={e=>{
+    <section ref={root} className="m-workbench" onKeyDown={e=>{
       if(!active||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
+      if(e.altKey&&e.key==='ArrowLeft'){e.preventDefault();viewportBridgeRef.current?.back();return;}
       const el=e.target as HTMLElement;
       if(el.closest('[data-focus-panel],.m-menu,.m-quick-image')||(e.key!=='Escape'&&el.closest('textarea,input,select,[contenteditable="true"]')))return;
-      if(e.altKey&&e.key==='ArrowLeft'){e.preventDefault();viewportBridgeRef.current?.back();return;}
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
         e.preventDefault();
         if (aiOpen && canFocusAi) aiInput.current?.focus();
@@ -641,6 +791,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           <span>主画布</span><small title={project.path}>{project.path} · Schema {project.schemaVersion}</small>
         </div>
         <div className="actions">
+          <button type="button" title="Alt+←" onClick={()=>viewportBridgeRef.current?.back()}>返回上一位置</button>
+          <button type="button" title="Ctrl+K" disabled={!ready} onClick={openSearch}>搜索</button>
           <button
             type="button"
             className={resourcesOpen ? 'is-active' : ''}
@@ -697,9 +849,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         <ResourcesPanel
           hiddenNodes={projection?.nodes.filter(n=>n.hidden)??[]} onLocateObject={id=>{const n=projection?.nodes.find(n=>n.objectId===id&&!n.hidden);if(n)viewportBridgeRef.current?.locate(n.instanceId);else onMessage('无可见摆放');}}
           onRestore={async(nodes,locate)=>{
-            if(locate)pendingLocate.current=nodes[0]?.instanceId??null;
+            if(locate&&nodes[0])pendingLocate.current={id:nodes[0].instanceId,remember:true};
             if(!await runCommand({type:'batch',actions:nodes.map(n=>({type:'organize',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,hidden:false}))}))pendingLocate.current=null;
-          }} open={resourcesOpen}
+          }} open={resourcesOpen} location={resourceLocation} onLocation={setResourceLocation}
           projectId={project.id}
           files={files}
           directories={directories}
@@ -726,7 +878,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           {projection ? (
             <ReactFlowProvider key={project.id}>
               <CanvasView
-                capturePanels={()=>()=>{setReader(reader);updateUi(prev=>({...prev,resourcesOpen,aiOpen,settingsOpen}));}}
+                capturePanels={capturePanels}
                 onMessage={onMessage} modalOpen={settingsOpen}
                 imageSettings={props.modelSettings} imageCards={images.cards}
                 projectId={project.id}
@@ -787,6 +939,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           settings={props.modelSettings}
           skillCatalog={skillCatalog}
           unsavedMemory={unsavedMemory}
+          memoryView={memoryView} onMemoryView={setMemoryView}
           onUnsavedMemoryChange={next => updateUi(prev => ({ ...prev, unsavedMemory: next }))}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onSettings={props.onModelSettings}
@@ -796,8 +949,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         />
         {reader&&<DocumentReader key={reader.key} projectId={project.id} target={reader.target} active={active}
           changed={reader.target.source.kind==='file'&&reader.fileStamp!==fileStamp(files.find(f=>f.id===reader.target.source.id))}
-          changeToken={projection} onClose={closeReader} onBack={()=>viewportBridgeRef.current?.back()}
-          onRefresh={unit=>openReader({...reader.target,locator:{unit}},false)} onOpen={openReader} onAsk={handleAskAi}
+          changeToken={projection} onClose={closeReader} onBack={()=>viewportBridgeRef.current?.back()} captureLocation={read=>{readerLocation.current=read;}}
+          onRefresh={unit=>openReader({...reader.target,version:reader.target.source.kind==='file'?undefined:reader.target.version,location:undefined,locator:{unit}},false)} onOpen={openReader} onAsk={handleAskAi}
           onLocate={(id,state)=>{
             const node=projection?.nodes.find(n=>n.objectId===id&&!n.hidden);
             if(node){viewportBridgeRef.current?.locate(node.instanceId);closeReader();}
@@ -813,6 +966,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             return source?{x:source.geometry.x+source.geometry.width+155,y:source.geometry.y+85}:view;
           }} onFailure={message=>onSaveFailure(project.id,message)} registerFlush={registerReaderFlush}/>}
       </div>
+      {active&&searchOpen&&<ProjectSearch projectId={project.id} close={closeSearch} onHit={openSearchHit} onCommand={runSearchCommand}/>}
     </section>
   );
 }

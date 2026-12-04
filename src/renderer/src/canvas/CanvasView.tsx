@@ -87,8 +87,11 @@ interface CanvasViewProps {
   onViewOriginal: (excerpt: DocumentExcerpt) => void;
   onOpenExternal: (url: string) => void;
   onSaveViewState: (viewState: CanvasViewState) => Promise<void>;
-  registerViewportBridge: (bridge: { remember:()=>void; back:()=>void; locate:(id:string)=>void; selectImported:(ids:string[])=>void; flush: () => Promise<void>; center: () => { x: number; y: number } }) => void;
+  registerViewportBridge: (bridge: ViewportBridge) => void;
 }
+
+export type ViewportBridge = { remember:()=>void; back:()=>void; locate:(id:string, remember?:boolean)=>void;
+  locateSection:(id:string)=>void; fit:()=>Promise<void>; selectImported:(ids:string[])=>void; flush:()=>Promise<void>; center:()=>{x:number;y:number} };
 
 function toFlowNodes(
   projectId: string,
@@ -137,7 +140,7 @@ export function CanvasView(props: CanvasViewProps) {
   const imported=useRef<string[]>([]);
   const [guides,setGuides]=useState<{x?:number;y?:number}>({});
   const snapDelta=useRef({x:0,y:0});
-  const history=useRef<{viewport:RfViewport;selected:Set<string>;restore:()=>void}[]>([]);
+  const history=useRef<{viewport:RfViewport;selected:Set<string>;group:string|null;expanded:Set<string>;restore:()=>void}[]>([]);
   const groups=projection.groups??[];
   const group=groups.find(g=>g.id===groupId);
   const [quick,setQuick]=useState<{instanceId?:string;revisionId?:string;x:number;y:number}|null>(null);
@@ -231,30 +234,34 @@ export function CanvasView(props: CanvasViewProps) {
   }, [rf]);
 
   function remember(){
-    history.current.push({viewport:rf.getViewport(),selected:new Set(selectedIdsRef.current),restore:props.capturePanels()});
+    history.current.push({viewport:rf.getViewport(),selected:new Set(selectedIdsRef.current),group:groupId,expanded,restore:props.capturePanels()});
     history.current=history.current.slice(-32);
   }
-  function locate(id:string) {
+  function locate(id:string, save = true) {
     const n=projectionRef.current.nodes.find(n=>n.instanceId===id);
     if (!n || n.hidden) {props.onMessage('来源已隐藏或不在画布');return;}
-    remember();
+    if(save)remember();
     if(n.stackId)setExpanded(old=>new Set([...old,n.stackId!]));
+    setGroupId(null);
     setNodes(prev=>prev.map(item=>({...item,selected:item.id===id})));
     selectedIdsRef.current=new Set([id]);
-    void rf.setCenter(n.geometry.x+n.geometry.width/2,n.geometry.y+n.geometry.height/2,{zoom:1});
+    void rf.setCenter(n.geometry.x+n.geometry.width/2,n.geometry.y+n.geometry.height/2,{zoom:1,duration:250});
+  }
+  function locateSection(id:string) {
+    const g=projectionRef.current.groups?.find(group=>group.id===id&&group.kind==='section'&&!group.removed);
+    if(!g) { props.onMessage('分区已移除，请重新搜索。'); return; }
+    remember();setGroupId(id);selectedIdsRef.current=new Set();setNodes(prev=>prev.map(n=>({...n,selected:false})));
+    void rf.fitBounds(g.geometry,{padding:.23,duration:250});
   }
   function back(){
     const last=history.current.pop();if(!last)return;
     last.restore();void rf.setViewport(last.viewport);
-    selectedIdsRef.current=last.selected;setNodes(prev=>prev.map(n=>({...n,selected:last.selected.has(n.id)})));
+    const projection=projectionRef.current;
+    setGroupId(projection.groups?.some(g=>g.id===last.group&&!g.removed)?last.group:null);
+    setExpanded(last.expanded);
+    const selected=new Set(projection.nodes.filter(n=>!n.hidden&&last.selected.has(n.instanceId)).map(n=>n.instanceId));
+    selectedIdsRef.current=selected;setNodes(prev=>prev.map(n=>({...n,selected:selected.has(n.id)})));
   }
-  useEffect(() => {
-    registerViewportBridge({ remember,back,locate, selectImported:ids=>{
-      if(projectionRef.current.nodes.some(n=>ids.includes(n.instanceId))){
-        selectedIdsRef.current=new Set(ids);setNodes(prev=>prev.map(n=>({...n,selected:ids.includes(n.id)})));
-      }else imported.current=ids;
-    }, flush: () => persistViewportNow(), center: getViewportCenter });
-  }, [registerViewportBridge, persistViewportNow, getViewportCenter, rf,props.capturePanels]);
 
   useEffect(() => () => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -451,6 +458,13 @@ export function CanvasView(props: CanvasViewProps) {
     else await rf.fitView({ padding: 0.16, duration: 150 });
     await persistViewportNow();
   }, [rf, persistViewportNow,visibleNodes,groups]);
+  useEffect(() => {
+    registerViewportBridge({ remember,back,locate,locateSection,fit:fitAll,selectImported:ids=>{
+      if(projectionRef.current.nodes.some(n=>ids.includes(n.instanceId))){
+        selectedIdsRef.current=new Set(ids);setNodes(prev=>prev.map(n=>({...n,selected:ids.includes(n.id)})));
+      }else imported.current=ids;
+    }, flush: () => persistViewportNow(), center: getViewportCenter });
+  });
 
   const focusSelection = useCallback(async () => {
     if (group) {

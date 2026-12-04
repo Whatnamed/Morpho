@@ -24,6 +24,7 @@ const compare=(a:string,b:string)=>a.localeCompare(b,undefined,{numeric:true,sen
 const parent=(path:string)=>path.includes('/')?path.slice(0,path.lastIndexOf('/')):'';
 
 interface Props {
+  focus?:string;
   projectId:string;
   files:ProjectFile[];
   directories:string[];
@@ -38,7 +39,7 @@ interface Props {
   onAskAi:(refs:ExplicitAiRef[])=>void;
 }
 
-export function ResourceFilesPanel({projectId,files,directories,contents,busy,feedback,onAction,onRefresh,onImport,onPlace,onRead,onAskAi}:Props) {
+export function ResourceFilesPanel({projectId,files,directories,contents,busy,feedback,focus,onAction,onRefresh,onImport,onPlace,onRead,onAskAi}:Props) {
   const [query,setQuery]=useState('');
   const [sort,setSort]=useState('name');
   const [closed,setClosed]=useState<Set<string>>(new Set());
@@ -68,6 +69,7 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
     ...files.filter(f=>selected.has(fileKey(f))).map(f=>({kind:'file' as const,id:f.id}))];
 
   const tree=useMemo(()=>{
+    const focusedPath=files.find(file=>file.id===focus)?.path;
     const folders=new Map<string,string[]>(), children=new Map<string,ProjectFile[]>(), directorySet=new Set(directories);
     for(const path of directories) {const dir=parent(path);const list=folders.get(dir)??[];list.push(path);folders.set(dir,list);}
     for(const file of files) {
@@ -76,16 +78,16 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
     }
     function branch(path:string,depth:number):{folder?:string;file?:ProjectFile;depth:number}[] {
       const sub=(folders.get(path)??[]).sort(compare).flatMap(folder=>{
-        const visible=queryText||!closed.has(folder)?branch(folder,depth+1):[];
+        const visible=queryText||!closed.has(folder)||focusedPath?.startsWith(folder+'/')?branch(folder,depth+1):[];
         return !queryText || folder.toLowerCase().includes(queryText) || visible.length
           ? [{folder,depth},...visible] : [];
       });
-      const items=(children.get(path)??[]).filter(f=>!queryText||f.path.toLowerCase().includes(queryText))
+      const items=(children.get(path)??[]).filter(f=>f.id===focus||!queryText||f.path.toLowerCase().includes(queryText))
         .sort((a,b)=> (sort==='time'?b.mtime-a.mtime:0)||compare(a.name,b.name));
       return [...sub,...items.map(file=>({file,depth}))];
     }
     return branch('',0);
-  },[files,directories,closed,queryText,sort]);
+  },[files,directories,closed,queryText,sort,focus]);
 
   function toggle(id:string) {
     setSelected(previous=>{const next=new Set(previous);if(next.has(id))next.delete(id);else next.add(id);return next;});
@@ -173,7 +175,7 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
         const read=file&&materialKind(file);
         const canPlace=!!read||!!file&&deliveryMime(file.name)==='text/html';
         const missing=file?.status==='missing';
-        return <li key={key} style={{marginInlineStart:Math.min(depth,8)*12}} draggable={!missing}
+        return <li key={key} data-resource-id={file?.id} tabIndex={focus&&file?.id===focus?0:undefined} style={{marginInlineStart:Math.min(depth,8)*12}} draggable={!missing}
           onDragStart={event=>drag(event,key,target)}
           onDragOver={event=>{if(folder&&event.dataTransfer.types.includes(targetMime))event.preventDefault();}}
           onDrop={event=>{if(folder)void drop(event,folder);}}>

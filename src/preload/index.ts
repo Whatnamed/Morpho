@@ -1,6 +1,7 @@
 import { ImageRequest,ImageResult,ImageEvent } from '../shared/images';
 import { SessionRequest, SessionResult, SessionEvent } from '../shared/sessions';
 import { AssetRequest, AssetResult } from '../shared/assets';
+import { SearchRequest, SearchResponse } from '../shared/search';
 import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
 import { SkillRequest, SkillResult } from '../shared/skills';
@@ -55,6 +56,7 @@ const api: DesktopApi = {
     return res === null ? null : SkillResult.parse(res);
   },
   asset: async input => AssetResult.parse(await ipcRenderer.invoke(channels.asset, AssetRequest.parse(input))),
+  search: async input => SearchResponse.parse(await ipcRenderer.invoke(channels.search, SearchRequest.parse(input))),
   importFiles: async projectId => z.array(AssetResult).parse(await ipcRenderer.invoke(channels.importFiles, z.uuid().parse(projectId))),
   importDroppedFiles: async (projectId, files) => {
     const id = z.uuid().parse(projectId);

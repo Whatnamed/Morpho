@@ -7,7 +7,7 @@ import type { Chat } from './use-chat';
 import { ImageOperationCard } from './image-generation';
 import type { ImageCard } from '../../shared/images';
 import type { CanvasPoint } from '../../shared/projects';
-import { MemoryPanel, type UnsavedMemoryDraft } from './memory-panel';
+import { MemoryPanel, type MemoryMatch, type UnsavedMemoryDraft } from './memory-panel';
 
 const labels = {
   running: '运行中',
@@ -25,6 +25,7 @@ export function AskAiPanel({
   settings,
   skillCatalog,
   unsavedMemory,
+  memoryView,onMemoryView,
   onUnsavedMemoryChange,
   onSaveFailure,
   onClose,
@@ -39,6 +40,8 @@ export function AskAiPanel({
   settings: ModelSettings | null;
   skillCatalog: SkillCatalog | null;
   unsavedMemory: UnsavedMemoryDraft | null;
+  memoryView: { hit?:MemoryMatch } | null;
+  onMemoryView:(value:{ hit?:MemoryMatch } | null)=>void;
   onUnsavedMemoryChange: (draft: UnsavedMemoryDraft | null) => void;
   onSaveFailure: (message: string) => void;
   onClose: () => void;
@@ -47,7 +50,7 @@ export function AskAiPanel({
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const { view, items, draft, action, change, projectId, busy, error, memoryReceipt, setMemoryReceipt } = chat;
-  const [memoryOpen, setMemoryOpen] = useState(false);
+  const memoryOpen=memoryView!==null;
   const [memory, setMemory] = useState<MemoryState | null>(null);
   const [memoryFeedback, setMemoryFeedback] = useState('');
 
@@ -135,7 +138,7 @@ export function AskAiPanel({
           <button
             type="button"
             className={`m-btn-sm${memoryOpen ? ' is-active' : ''}`}
-            onClick={() => setMemoryOpen((v) => !v)}
+            onClick={() => onMemoryView(memoryOpen?null:{})}
           >
             项目记忆 (v{memory?.version ?? 0})
           </button>
@@ -149,7 +152,7 @@ export function AskAiPanel({
             已更新项目记忆 v{memoryReceipt.version} · {memoryReceipt.summary}
           </span>
           <div className="actions">
-            <button type="button" className="m-btn-sm" onClick={() => setMemoryOpen(true)}>
+            <button type="button" className="m-btn-sm" onClick={() => onMemoryView({})}>
               查看/编辑记忆
             </button>
             {memoryReceipt.undoToken && (
@@ -170,12 +173,13 @@ export function AskAiPanel({
         <MemoryPanel
           projectId={projectId}
           memory={memory}
+          hit={memoryView?.hit}
           unsavedDraft={unsavedMemory}
           onReload={loadMemory}
           onUnsavedChange={onUnsavedMemoryChange}
           onSaveFailure={onSaveFailure}
           onMemorySaved={(info) => setMemoryReceipt(info)}
-          onClose={() => setMemoryOpen(false)}
+          onClose={() => onMemoryView(null)}
         />
       )}
 

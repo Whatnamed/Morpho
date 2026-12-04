@@ -168,19 +168,20 @@ it('P13-03 keeps source coordinates, actual rotated pixels, fixed bytes and undo
   expect(reopened.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 },30000);
 
-it('P13-04 migrates populated Schema 9, preserving file, trash, revision, session, memory and image records',async()=>{
-  const legacy=join(root,'schema9'), database=join(legacy,'.morpho/project.sqlite');
+it.each([9,10])('P13-04 / P14-01 migrate populated Schema %i without changing project facts',async schema=>{
+  const legacy=join(root,`schema${schema}`), database=join(legacy,'.morpho/project.sqlite');
   await mkdir(join(legacy,'.morpho'),{recursive:true});
   const db=new DatabaseSync(database), id=randomUUID(), a=randomUUID(), f=randomUUID(), o=randomUUID(), r=randomUUID(), s=randomUUID(),
     run=randomUUID(), tr=randomUUID(), mem=randomUUID(), op=randomUUID();
   const tables=['assets','project_files','file_observations','resource_trash','resource_trash_files','objects','revisions','revision_files',
-    'sessions','runs','session_entries','memory_revisions','image_operations','image_slots'];
+    'sessions','runs','session_entries','memory_revisions','memory_state','image_operations','image_slots','image_attempts','image_results',
+    ...(schema===10?['revision_excerpts']:[])];
   function all(db:DatabaseSync){return tables.map(table=>db.prepare('SELECT * FROM '+table).all());}
   let before:ReturnType<typeof all>;
   try {
-    db.exec('BEGIN;'+initialSchema+projectMigrations.filter(m=>m.version<=9).map(m=>m.sql).join('\n'));
-    db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=9`);
-    db.prepare('INSERT INTO project VALUES (?,?)').run(id,'Legacy9');
+    db.exec('BEGIN;'+initialSchema+projectMigrations.filter(m=>m.version<=schema).map(m=>m.sql).join('\n'));
+    db.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=${schema}`);
+    db.prepare('INSERT INTO project VALUES (?,?)').run(id,`Legacy${schema}`);
     db.prepare('INSERT INTO assets VALUES (?,?,?,?,?,?)').run(a,'old.md','user_file','text/markdown',3,'f'.repeat(64));
     db.prepare('INSERT INTO project_files VALUES (?,?,?,?,?,?,?,?)').run(f,'old.md','old.md','md',3,100,'missing',a);
     db.prepare('INSERT INTO file_observations VALUES (?,?,1)').run(f,100);
@@ -188,18 +189,24 @@ it('P13-04 migrates populated Schema 9, preserving file, trash, revision, sessio
     db.prepare('INSERT INTO resource_trash_files VALUES (?,?)').run(f,tr);
     db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(r,o,'{"version":1,"title":"Old","text":""}');
     db.prepare('INSERT INTO revision_files VALUES (?,?,?)').run(r,f,'source');
+    if(schema===10)db.prepare('INSERT INTO revision_excerpts VALUES (?,?,?,?,?,?)').run(r,a,f,null,'old.md','{"kind":"text","from":{"unit":1,"offset":0},"to":{"unit":1,"offset":3}}');
     db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active) VALUES (?,?,?,1,1)').run(o,'document',r);
     db.prepare('INSERT INTO sessions(id,projectId,name,selected,updated) VALUES (?,?,?,1,100)').run(s,id,'Prior session');
     db.prepare("INSERT INTO runs(id,sessionId,started,ended,status) VALUES (?,?,100,101,'completed')").run(run,s);
     db.prepare('INSERT INTO session_entries VALUES (?,?,?,?)').run(s,1,run,'{"message":{"role":"user","content":"Prior message","timestamp":100}}');
     db.prepare(`INSERT INTO memory_revisions(id,project_id,version,content,actor,source_kind,created_at)
       VALUES (?,?,1,'Prior memory','user','user_edit',100)`).run(mem,id);
+    db.prepare('INSERT INTO memory_state VALUES (?,?,1,100)').run(id,mem);
     db.prepare("INSERT INTO image_operations(id,projectId,sessionId,runId,status,plan) VALUES (?,?,?,?,'cancelled','{}')").run(op,id,s,run);
-    db.prepare('INSERT INTO image_slots(id,operationId,position,cancelled) VALUES (?,?,0,1)').run(randomUUID(),op);
+    const slot=randomUUID(), attempt=randomUUID();
+    db.prepare('INSERT INTO image_slots(id,operationId,position,cancelled) VALUES (?,?,0,1)').run(slot,op);
+    db.prepare("INSERT INTO image_attempts(id,slotId,identity,remote,assetId,objectId,revisionId,instanceId) VALUES (?,?,?,'succeeded',?,?,?,?)")
+      .run(attempt,slot,'fixture',a,o,r,randomUUID());
+    db.prepare('INSERT INTO image_results VALUES (?,0,?,?,?)').run(attempt,a,o,r);
     db.exec('COMMIT');
     before=all(db);
   } finally {db.close();}
-  expect(await projects.request({type:'open',path:legacy})).toMatchObject({ok:true,value:{project:{id,schemaVersion:10}}});
+  expect(await projects.request({type:'open',path:legacy})).toMatchObject({ok:true,value:{project:{id,schemaVersion:11}}});
   const migrated=projects.context(id).db;
   expect(all(migrated)).toEqual(before);
   expect(migrated.prepare('PRAGMA quick_check').get()).toMatchObject({quick_check:'ok'});

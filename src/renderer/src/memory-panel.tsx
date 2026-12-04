@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { MemoryState } from '../../shared/memory';
+import type { SearchTarget } from '../../shared/search';
 
 export type UnsavedMemoryDraft = { expectedVersion: number; content: string };
+export type MemoryMatch = Extract<SearchTarget,{kind:'memory'}>;
 
 export function MemoryPanel({
   projectId,
   memory,
+  hit,
   unsavedDraft,
   onReload,
   onUnsavedChange,
@@ -15,6 +18,7 @@ export function MemoryPanel({
 }: {
   projectId: string;
   memory: MemoryState | null;
+  hit?: MemoryMatch;
   unsavedDraft: UnsavedMemoryDraft | null;
   onReload: () => Promise<void>;
   onUnsavedChange: (draft: UnsavedMemoryDraft | null) => void;
@@ -28,6 +32,10 @@ export function MemoryPanel({
   const [conflictCurrent, setConflictCurrent] = useState<MemoryState | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const mark = useRef<HTMLElement>(null);
+  const matched = hit && memory?.revisionId===hit.revisionId && memory.version===hit.version ? hit : undefined;
+  useEffect(()=>{mark.current?.scrollIntoView({block:'center'});},[matched]);
+  const marked = matched && memory?.content && <pre data-testid="memory-content">{memory.content.slice(0,matched.start)}<mark ref={mark}>{memory.content.slice(matched.start,matched.end)}</mark>{memory.content.slice(matched.end)}</pre>;
 
   useEffect(() => {
     if (!editing && memory) {
@@ -167,6 +175,7 @@ export function MemoryPanel({
       </div>
 
       {feedback && <p role="status">{feedback}</p>}
+      {hit && memory && !matched && <p role="status">记忆已更新，请重新搜索。</p>}
 
       {editing ? (
         <div className="m-memory-editor">
@@ -226,11 +235,12 @@ export function MemoryPanel({
               </div>
             </div>
           )}
+          {marked && <div className="m-memory-reader" aria-label="已保存记忆的搜索命中">{marked}</div>}
         </div>
       ) : (
         <div className="m-memory-reader">
           {memory?.content ? (
-            <pre data-testid="memory-content">{memory.content}</pre>
+            marked ?? <pre data-testid="memory-content">{memory.content}</pre>
           ) : (
             <p className="m-muted" data-testid="memory-empty">
               当前项目记忆为空。明确拍板或显式记入后将在此持续维护。

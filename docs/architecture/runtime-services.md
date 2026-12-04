@@ -27,7 +27,9 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 
 ## 工具、Tier 1 授权与 PM-08/09 接口
 
-`workspaceTools` 固定顺序注册 11 个工具：`list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（链接附未联网说明）、`read_material`（真实 PDF 页、Markdown/DOCX 段和 PPTX 幻灯片，PDF 可读原页像素）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
+`workspaceTools` 固定注册 12 个工具：`list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（链接附未联网说明）、`search_project`（**Tier 0** 项目内检索）、`read_material`（真实 PDF 页、Markdown/DOCX 段和 PPTX 幻灯片，PDF 可读原页像素）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
+
+`search_project` 与桌面项目搜索共用后端核心；Agent 单次最多 20 条，默认排除全隐藏对象、回收及其他会话正文。版本、位置及索引覆盖仅是发现线索，不登记为已读。使用返回的身份、版本和偏移调用 `read_material`，源已变更则要求重新检索；已有冻结输入仍按实际冻结版本和授权范围读取。
 
 阅读器在会话草稿内记录实际版本及期望范围。发送时从文件或已固定资产冻结，普通原件已变则要求重新带入。同源的多个范围按 `refKey` 分别解析。`read_material` 仍支持 `assetId/fileId/objectId`，一次最多读取 8 个单元、合计 4000 字符，返回真实送达及 `next.unit/offset`，全文请求可逐批补读。显式文字选区随冻结引用送达。页图及区域截图走现有像素预算和会话重放，以实际送达宽高标识。纯文本模型不会接收显式图片，历史像素可沿用已验收的文字化继续路径。
 

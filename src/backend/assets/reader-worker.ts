@@ -4,16 +4,17 @@ import { createHash } from 'node:crypto';
 import type { PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { DocumentInfo, DocumentMime, DocumentPart, PdfRegion } from '../../shared/documents';
 import type { AssetValue } from '../../shared/assets';
+import { fragments, type DocumentIndex } from '../search/text.ts';
 
 type ReadOptions = { start: number; count: number; offset?: number; limit?: number; layout?: boolean };
-const request = workerData as { path: string; name: string; mime: DocumentMime; read?: ReadOptions; output?: string;
-  page?: number; region?: PdfRegion; describe?: boolean; version?: string; thumbnail?: boolean };
+const request = workerData as { path: string; name: string; mime: DocumentMime|'text/html'; read?: ReadOptions; output?: string;
+  page?: number; region?: PdfRegion; describe?: boolean; version?: string; thumbnail?: boolean; index?: boolean };
 const MiB = 1024 * 1024;
 
 async function input() {
   const file = await open(request.path, 'r');
   try {
-    const before = await file.stat(), limit = (request.mime === 'application/pdf' ? 256 : request.mime === 'text/markdown' ? 8 : 64) * MiB;
+    const before = await file.stat(), limit = (request.mime === 'application/pdf' ? 256 : ['text/markdown','text/html'].includes(request.mime) ? 8 : 64) * MiB;
     if (!before.isFile() || before.size > limit) throw new Error('文档超过读取大小上限。');
     const bytes = Buffer.alloc(before.size);
     let length = 0;
@@ -27,6 +28,22 @@ async function input() {
       throw new Error('文件在读取期间发生变化。');
     return bytes;
   } finally { await file.close(); }
+}
+
+async function deliveryText(bytes:Buffer) {
+  const { parse } = await import('parse5');
+  const tree = parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  const content = [], pending = [...tree.childNodes].reverse();
+  const ignored = new Set(['head','script','style','template','noscript']);
+  while (pending.length) {
+    const node = pending.pop()!;
+    if ('value' in node) content.push(node.value);
+    if ('childNodes' in node && !ignored.has(node.tagName) && !node.attrs.some(attr=>attr.name==='hidden')) {
+      if (/^(div|section|h[1-6]|p|li|tr|br|article|main)$/.test(node.tagName)) content.push('\n');
+      for(let index=node.childNodes.length-1;index>=0;index--)pending.push(node.childNodes[index]);
+    }
+  }
+  return content.join('');
 }
 
 function markdown(bytes: Buffer): DocumentPart[] {
@@ -60,6 +77,19 @@ async function readParts(total: number, options: ReadOptions, part: (unit: numbe
     if (end < length || !remaining) break;
   }
   return { total, start, end: parts.at(-1)!.position, truncated: !!next, next, parts };
+}
+
+async function indexParts(version: string, total: number, part: (unit: number) => Promise<DocumentPart> | DocumentPart): Promise<DocumentIndex> {
+  const parts: DocumentIndex['parts'] = [];
+  let remaining = 4_000_000;
+  for (let unit = 1; unit <= total; unit++) {
+    if (!remaining || unit > 25_000) return { version, parts, state: 'budget' };
+    const { text } = await part(unit);
+    parts.push(...fragments(text.slice(0, remaining), unit));
+    if (text.length > remaining) return { version, parts, state: 'budget' };
+    remaining -= text.length;
+  }
+  return { version, parts, state: parts.length ? 'complete' : 'empty' };
 }
 
 async function pdfPart(page: PDFPageProxy, layout: boolean): Promise<DocumentPart> {
@@ -105,12 +135,13 @@ async function raster(page: PDFPageProxy, region?: PdfRegion): Promise<AssetValu
   return { metadata: { mime: 'image/png', width, height }, imageData: request.output ? undefined : image.toString('base64') };
 }
 
-async function readPdf(bytes: Buffer, version: string): Promise<AssetValue> {
+async function readPdf(bytes: Buffer, version: string): Promise<AssetValue | DocumentIndex> {
   const {getDocument}=await import('pdfjs-dist/legacy/build/pdf.mjs');
   if (bytes.subarray(0, 5).toString() !== '%PDF-') throw new Error('文件不是 PDF。');
   const task = getDocument({ data: new Uint8Array(bytes), useSystemFonts: true });
   try {
-    const doc = await task.promise, total = doc.numPages, metadata = { mime: request.mime, pages: total };
+    const doc = await task.promise, total = doc.numPages, metadata = { mime: 'application/pdf', pages: total };
+    if (request.index) return await indexParts(version, total, async unit => pdfPart(await doc.getPage(unit), false));
     if (request.page || request.region) return await raster(await doc.getPage(request.region?.page ?? request.page!), request.region);
     if (request.read) return { metadata, ...await readParts(total, request.read, async unit => pdfPart(await doc.getPage(unit), !!request.read?.layout)) };
     if (!request.describe) return { metadata };
@@ -139,7 +170,7 @@ async function readPdf(bytes: Buffer, version: string): Promise<AssetValue> {
       }
     }
     if (items) await visit(items, 0);
-    return { metadata, document: { name: request.name, mime: request.mime, version, total, outline } };
+    return { metadata, document: { name: request.name, mime: 'application/pdf', version, total, outline } };
   } finally { await task.destroy(); }
 }
 
@@ -147,6 +178,11 @@ try {
   const bytes = await input(), version = createHash('sha256').update(bytes).digest('hex');
   if (request.version && request.version !== version) throw new Error('文档版本已变化，请刷新后重新选择。');
   if (request.mime === 'application/pdf') parentPort!.postMessage({ ...await readPdf(bytes, version), version });
+  else if (request.mime === 'text/html') {
+    if (!request.index) throw new Error('HTML 交付物使用隔离预览。');
+    const body = await deliveryText(bytes);
+    parentPort!.postMessage(await indexParts(version,1,()=>({position:1,text:body})));
+  }
   else {
     const plain = request.mime === 'text/markdown';
     if(!plain&&bytes.subarray(0,4).toString('hex')!=='504b0304')throw new Error('Office 文件不是有效的 OOXML ZIP 容器。');
@@ -156,6 +192,6 @@ try {
     const outline = request.describe ? parts.flatMap(part => part.title ? [{ title: part.title, unit: part.position, depth: 0 }] : []) : [];
     const document = request.describe ? { name: request.name, mime: request.mime, version, total, outline,
       notice: plain ? undefined : '文本视图。原版式、图片及嵌入内容请打开原件查看。' } : undefined;
-    parentPort!.postMessage({ ...result, metadata, document, version });
+    parentPort!.postMessage(request.index ? await indexParts(version, total, unit => parts[unit - 1]) : { ...result, metadata, document, version });
   }
 } catch (error) { parentPort!.postMessage({ error: error instanceof Error ? error.message : String(error) }); }

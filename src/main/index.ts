@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { ImageRequest, type ImageEvent } from '../shared/images';
 import { SessionRequest, type SessionEvent } from '../shared/sessions';
 import { AssetRequest, type AssetResult, type Source } from '../shared/assets';
+import { SearchRequest } from '../shared/search';
 import { PreferencesRequest } from '../shared/preferences';
 import { MemoryRequest, type MemoryChangeEvent } from '../shared/memory';
 import { SkillRequest } from '../shared/skills';
@@ -273,6 +274,9 @@ if (!app.requestSingleInstanceLock()) {
       const directory = result.canceled ? null : result.filePaths[0] ?? null;
       if (directory) directories.add(directory);
       return directory;
+    });
+    ipcMain.handle(channels.search, (event, input: unknown) => {
+      trusted(event); return backend.search(SearchRequest.parse(input));
     });
     ipcMain.handle(channels.asset, async (event, input: unknown) => {
       trusted(event); const request = AssetRequest.parse(input);
