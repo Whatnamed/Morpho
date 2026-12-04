@@ -41,4 +41,12 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
   - `MemoryProvenance`（`memoryRevisionId/memoryVersion/coverage/deliveredChars/totalChars/sessionId/runId`）：随每步模型请求记录并在 `create_topic`/`edit_topic` 事务内写入不可变 `revision_memory_refs`，记录模型实际看到的版本（不被并发新版漂移），供 PM-08 `ImageService` 直接复用。
   - `AgentRuntime` 与 `ModelAdapter` 按项目、会话、Run、step 和 request 关联调试记录。每个模型请求在工具批次结束、进入下一步或 Run 结束时归档。摘要另以 `compaction` 标记。
 
+## PM-15 会话与消息
+
+`SessionRequest` 通过原会话 IPC 管理新建、选择、名称、删除和位置。轻量列表以最新活动排序，聚合实际运行、待确认和图像处理状态。Renderer 仅刷新当前会话的详细消息，切换前保存原草稿。首步使用准备阶段捕获的模型与思考档位，后续请求在 step 边界读取该会话配置。
+
+Schema 12 的删除事务清理草稿、正文、压缩摘要和会话恢复偏好。记忆已有不可变来源摘录和 Session/Run/seq。图像账本和修订记忆引用需要的 Session/Run 作为内部来源存根保留。活动、未保存、待确认及未决图像阻止删除。删除结束后仍可从工作台生图结果处理原任务，自动评阅只针对有效会话。
+
+消息投影区分正文、执行过程、已读取范围和 Run 的实际送达。读取文档时记录真实版本和定位，历史文件变动时应查看稳定资产或已存摘录。主题卡并发冲突保留实际基线、当前版本与拟议内容，另存经同一 Workspace 命令提交。
+
 操作与验收入口见[桌面运行手册](../operations/runbook.md#当前桌面操作入口)及[M0 阶段验收记录](../operations/m0-validation.md#pm-07-context连续记忆与-skill-验证)。

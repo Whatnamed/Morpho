@@ -19,7 +19,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 
 ## Schema 与迁移
 
-当前版本 `PRAGMA user_version=11`。Schema 1–6 分别接入项目、资料、画布、会话、记忆与 Skills、图像账本。`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
+当前版本 `PRAGMA user_version=12`。Schema 1–6 分别接入项目、资料、画布、会话、记忆与 Skills、图像账本。`application_id=0x4d4f5250`。`src/backend/storage/database.ts` 定义 DDL、短事务、完整性检查、consistentBackup 和 migrate。
 
 | 表 | 当前事实 |
 | --- | --- |
@@ -36,6 +36,7 @@ PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d
 | 项目资源 | Schema 9 加表。记录文件观测、固定字节位置、重新关联、回收状态、磁盘移动恢复及新内容的来源和修订时间。详见 [资产服务](asset-services.md#文件生命周期pm-12)。 |
 | revision_excerpts | Schema 10 加表。摘录修订关联固定 Asset 和可用的原始 File、Revision 外键，记录名称及真实文字范围或 PDF 区域。阅读位置独立存入 `view_settings`。 |
 | search_documents / search_fragments / search_terms / search_substrings | Schema 11 只追加派生检索表。每个前台连接协调增量更新和单 worker 提取；关闭时取消并排空。重建只清检索表，不改项目事实、活动时间或撤销记录。 |
+| sessions / session_entries / compaction_checkpoints | Schema 12 追加命名与删除状态。会话删除事务清理正文和摘要，仍被记忆、修订或图像账本引用的来源身份保留。 |
 | objects.attributes | 路线、角色、CMF、轮次和基准使用对象版本。内容修订与布局作用于各自的实体。 |
 | project_presentation / project_covers | Schema 7 新增。内容事务同步写入最近实际更新时间及画布修订计数。列表刷新或关闭时按变化生成小尺寸画布 PNG，手动封面优先。仅视口或浏览变更不会推动项目更新时间。 |
 
