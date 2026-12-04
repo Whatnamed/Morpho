@@ -1,5 +1,6 @@
 import { createProject } from './project-ui';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -205,11 +206,15 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
     expect(JSON.stringify(fixture.requests[1].body!.input)).toContain('证据分级参考');
 
     // 6. Second session sees latest Memory v1 without leaking Session 1 conversation
+    const selectedSession = aiPanel.getByLabel('当前会话');
+    const firstSession = await selectedSession.inputValue();
     await button('新建会话').click();
+    await expect(selectedSession).not.toHaveValue(firstSession);
     await aiPanel.getByLabel('问 AI 输入', { exact: true }).fill('新会话核对当前记忆');
     await button('发送').click();
     await expect(aiPanel.getByLabel('消息历史')).toContainText('已完成');
     const secondSessWire = JSON.stringify(fixture.requests.at(-1)!.body!.input);
+    expect(secondSessWire).toContain('新会话核对当前记忆');
     expect(secondSessWire).toContain('防滑哑光织物与阳极铝');
     expect(secondSessWire).not.toContain('正式拍板：采用防滑哑光织物与阳极铝，并生成结论卡');
 
@@ -251,7 +256,12 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
       db.close();
     }
   } finally {
-    if (app) await app.close().catch(() => undefined);
+    if (app && app.process().exitCode === null && app.process().signalCode === null) {
+      const child = app.process();
+      const exit = once(child,'exit');
+      await app.evaluate(({app:host}) => { setImmediate(() => host.exit(0)); }).catch(() => child.kill());
+      await exit;
+    }
     await fixture.close();
     await rm(profile, { recursive: true, force: true });
   }

@@ -185,8 +185,7 @@ export function AskAiPanel({
     setSavedWork({ id: session.id, location });
   };
   const navigate = async (request: Parameters<typeof action>[0]) => {
-    try { await history.flush(); await rememberWork(); }
-    catch (e) { setFeedback(String(e)); }
+    void Promise.all([history.flush(), rememberWork()]).catch(e => setFeedback(String(e)));
     if (await action(request)) {
       setMenu(current => current === 'layout' ? current : null);
       setManager(null);
