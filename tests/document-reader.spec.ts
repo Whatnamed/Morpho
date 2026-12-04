@@ -49,6 +49,9 @@ test('P13 real host reader, Office navigation, PDF selection, clipboard and fixe
     await bench.getByRole('button',{name:/^问 AI/}).click();
     const draft=bench.getByRole('textbox',{name:'问 AI 输入'});
     await draft.fill('保留已有草稿');
+    const chat=bench.getByTestId('ask-ai-panel');
+    await chat.getByRole('button',{name:'收起',exact:true}).click();
+    await expect(chat).toBeHidden();
     const document=bench.getByTestId('canvas-node').filter({hasText:'drawing.pdf'});
     await document.getByRole('button',{name:'查看文档'}).click();
     await expect(reader.getByAltText('PDF 页面 1',{exact:true})).toBeVisible();
