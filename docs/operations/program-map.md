@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-04 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-12 已通过网页端最终复审（accepted），PM-13 待网页端复审。
+> 2026-12-04 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-13 已通过网页端最终复审（accepted），PM-14 尚未开始。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -123,8 +123,8 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **主要依赖**：PM-03/11；引用保护接 PM-08，随后对 PM-19/21/22/26 的实际引用扩展。
 - **完成标准**：目录发现不自动上画布；已有内容再次普通放置独立编辑；移出不删内容，隐藏不进默认 AI 语境；清理保护活动引用、任务、撤销及导出，不删除项目外文件；外部覆盖后不虚构旧字节。
 
-### PM-13｜完整阅读器、Office 与摘录 — 待网页端复审
-- **实施与验证**：[完整阅读器验证](pm-13-document-reader-validation.md)。
+### PM-13｜完整阅读器、Office 与摘录 — accepted
+- **实施与验证**：[完整阅读器验证](pm-13-document-reader-validation.md)。最终复审接受 [`d51e349`](https://github.com/Whatnamed/Morpho/commit/d51e34952d9d48492392892706f889943aa85961)，其实现 [`24b2c08`](https://github.com/Whatnamed/Morpho/commit/24b2c086cbbc1088318c4d317d064d5c0e861d6c) 的 [Windows Quality 47341891679](https://github.com/Whatnamed/Morpho/actions/runs/47341891679) 完整通过。Windows 默认应用选择及 Explorer 双击仍由 PM-10 人工验收。
 - **目标/范围**：PDF 原版页面/目录缩略图/页内搜索/阅读位置、文本视图、分屏/全屏；DOCX/PPTX 按实际段落/章节读取；文字与区域截图摘录、来源反跳、当前/范围/全文问 AI。
 - **主要依赖**：PM-03/07/11；复用同一 Documents 读取服务，搜索定位由 PM-14 接入。
 - **完成标准**：扫描页可视觉读取、高清截图来源正确；长文按真实覆盖反馈，Office 不伪造页码；摘录落画布但不抢视口，回原文与画布定位分开；缺失/解析失败可外部打开或重新关联。
@@ -260,6 +260,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-12 已 accepted，PM-13 待网页端复审。
+**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-13 已 accepted，PM-14 尚未开始。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。
