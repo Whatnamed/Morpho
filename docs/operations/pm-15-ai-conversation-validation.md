@@ -1,8 +1,21 @@
 # PM-15 会话工作体验验证
 
-实施基线 `68b89d131ad086462cd727d134165cc62fc6937a`。任务分支 `codex/pm-15-ai-conversation`，待网页端复审。真实 Provider 付费调用为 0。回环 Responses、模拟 GrsAI、测试凭证和临时项目用于验证。
+实施基线 `68b89d131ad086462cd727d134165cc62fc6937a`。任务分支 `codex/pm-15-ai-conversation` 已完成网页端主体复审，待最终复审。真实 Provider 付费调用为 0。回环 Responses、模拟 GrsAI、测试凭证和临时项目用于验证。
 
-最终受测实现 `d4056ce0f056fb28d889aaae9c5bc67c1d864ee3` 的 Windows Quality 第 1 次完整通过。`npm ci`、lint、typecheck、Vitest（17 文件、171 项）、Electron dev（1 项）、生产构建、Electron built（25 项）、Windows 打包、Electron packaged（25 项）及证据上传均成功。PM-15 会话主链在 built 和 packaged 各执行一次。[Windows Quality 47440190335](https://github.com/Whatnamed/Morpho/actions/runs/47440190335/attempts/1) · [桌面验证证据](https://github.com/Whatnamed/Morpho/actions/runs/47440190335/artifacts/15898391157)
+主体实现 `d4056ce0f056fb28d889aaae9c5bc67c1d864ee3` 的 Windows Quality 第 1 次完整通过。`npm ci`、lint、typecheck、Vitest（17 文件、171 项）、Electron dev（1 项）、生产构建、Electron built（25 项）、Windows 打包、Electron packaged（25 项）及证据上传均成功。PM-15 会话主链在 built 和 packaged 各执行一次。[Windows Quality 47440190335](https://github.com/Whatnamed/Morpho/actions/runs/47440190335/attempts/1) · [桌面验证证据](https://github.com/Whatnamed/Morpho/actions/runs/47440190335/artifacts/15898391157)
+
+## 网页端主体复审后的定点回归
+
+- **附件来源（P15-04）**。文档与图片采用 V2 后，将磁盘原件改为 V3，再移除原件。资源选择、内容拖入、缩略图、预览和 Agent 读取均使用实际采用版资产。文档草稿与冻结记录仍携带真实 `fileId`、`revisionId`、版本哈希和范围。缺失的原文件入口不可选，对应 V2 内容仍可带入。回环请求验证了实际送达的文档正文和图片像素。
+- **历史锚点（P15-02、P15-03）**。用 30 个持久化 Run 验证默认展示 24 个。加载更早轮次后，切换会话恢复到原消息及其视口偏移。重开项目时，从实际 `seq` 加载并恢复到较早的工具结果及其视口偏移。
+
+两项定点回归见 `tests/model-access.spec.ts`。
+
+本机首次并行 Vitest 出现既有后端用例超时及轮询超时。用 `npm run test -- --maxWorkers=1` 串行复跑，17 文件、171 项全部通过。
+
+最终实现 `7a0a49c656f60185272ad4ac46c7a4c0f5a4c302` 的 Windows Quality 第 1 次完整通过。`npm ci`、lint、typecheck、Vitest（17 文件、171 项）、Electron dev（1 项）、生产构建、Electron built（27 项）、Windows 打包、Electron packaged（27 项）及证据上传均成功。两条新增回归在 built 和 packaged 均通过。[Windows Quality 47444162281](https://github.com/Whatnamed/Morpho/actions/runs/47444162281/attempts/1) · [桌面验证证据](https://github.com/Whatnamed/Morpho/actions/runs/47444162281/artifacts/15898129785)
+
+## 主体验收证据
 
 | 验收组 | 实现与验证入口 |
 | --- | --- |
