@@ -20,7 +20,11 @@
 
 ## 门禁
 
-Windows Quality 使用项目现有命令。远端运行可从[任务分支的 Quality 记录](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-18-image-editor)复查。
+最终受测提交 [`b3b3a5c106c0af2e5c62083389ac640f5797d3c7`](https://github.com/Whatnamed/Morpho/commit/b3b3a5c106c0af2e5c62083389ac640f5797d3c7) 的 [Windows Quality 47526841053，尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/47526841053/attempts/1) 完整通过：`npm ci`、lint、typecheck、Vitest 18 个文件 184/184、Electron dev 1/1、生产构建、built Electron 30/30、Windows 打包、packaged Electron 30/30。[测试产物](https://github.com/Whatnamed/Morpho/actions/runs/47526841053/artifacts/15935997520)。
+
+初次远端 [47526130740](https://github.com/Whatnamed/Morpho/actions/runs/47526130740/attempts/1) 在开发态 Electron 中未创建测试批注。手势夹具调用过早：打开侧栏后 Konva 尚未跟上视口尺寸。测试改为确认实际 Stage 尺寸后按其 DOM 坐标点击，继续断言批注、真实像素及实际回环请求，产品代码未因该失败改变。
+
+本机串行 Vitest 183/184，旧 PM-12 文件采用用例受 5 秒限制超时，单独复验通过。本机 Electron dev 完整主流程通过；built 全量 27/30，旧 PM-12 和 PM-15 的失败用例定向复验通过，PM-17 的设置文件改动在手动刷新前被本机自动刷新感知。最终候选的 PM-18 built 与 packaged 定向主流程各 1/1，上述既有用例在同 SHA 的远端完整套件均通过。
 
 ## 实测边界
 
