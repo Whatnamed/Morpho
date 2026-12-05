@@ -17,4 +17,10 @@
 
 ## Windows Quality
 
-CI 运行号、受测实现 SHA 和证据将在实现提交的完整 Windows Quality 结束后记录。
+受测实现为 `1359e12932b4de60d9822c616bcd0b22aa1c715f`。[Windows Quality 47475928894，尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/47475928894/attempts/1) 完整通过。
+
+- `npm ci`、lint、类型检查和 Vitest 通过，共 17 个测试文件、172 项用例。
+- Electron dev 1/1，生产构建及 built Electron 29/29，Windows 打包及 packaged Electron 29/29。
+- 测试产物已上传。[desktop-test-results](https://github.com/Whatnamed/Morpho/actions/runs/47475928894/artifacts/15913464304)
+
+[首轮 Windows Quality 47470373351](https://github.com/Whatnamed/Morpho/actions/runs/47470373351/attempts/1) 在 built 阶段发现阅读器焦点拦截全局快捷键，图像回归也在等待设置窗事件时超时。修复后，本地复跑相关 built 测试 3/3，并通过打包版定向测试 5/5。
