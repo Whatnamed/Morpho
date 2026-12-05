@@ -27,7 +27,7 @@ const projects = new ProjectService(process.env.MORPHO_DATA_DIRECTORY, async pat
 const assets: AssetService = new AssetService(projects, p => agent.hasRunningProject(p));
 const preferences = new AppPreferencesService(projects.dataDirectory, projects);
 const memory = new MemoryService(projects, (value) => send({ type: 'memoryEvent', value }));
-const skills = new SkillService(projects.dataDirectory, projects, preferences);
+const skills = new SkillService(projects.dataDirectory, projects, preferences, { emit: value => send({ type: 'skillEvent', value }) });
 let probe: Awaited<ReturnType<typeof runCompatibilityProbe>> | undefined;
 function send(message: unknown) { port!.postMessage(HostMessage.parse(message)); }
 const pendingCapabilities = new Map<string, (value: HostCapabilityResult) => void>();
@@ -199,6 +199,8 @@ async function start() {
       request.method === 'preferences' ? preferences.request(request.input, traces.error) :
       request.method === 'memory' ? memory.request(request.input) :
       request.method === 'skills' ? skills.request(request.input) :
+      request.method === 'manageSkill' ? skills.manage(request.input) :
+      request.method === 'openSkill' ? skills.openTarget(request.input) :
       request.method === 'asset' ? await assets.request(request.input) :
       request.method === 'search' ? await agent.search.request(request.input) :
       request.method === 'project' ? await projectRequest(request.input) :

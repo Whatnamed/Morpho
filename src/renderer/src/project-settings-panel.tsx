@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ProjectInstructions } from '../../shared/preferences';
 import type { ProjectInfo } from '../../shared/projects';
-import type { SkillCatalog } from '../../shared/skills';
 import { SkillsPanel } from './skills-panel';
 
 export function ProjectSettingsPanel({
@@ -9,7 +8,6 @@ export function ProjectSettingsPanel({
   project,
   onRename,
   ready,
-  onCatalogChange,
   onSaveFailure,
   onClose
 }: {
@@ -17,7 +15,6 @@ export function ProjectSettingsPanel({
   project: ProjectInfo;
   onRename: (name: string) => Promise<boolean>;
   ready: boolean;
-  onCatalogChange: (catalog: SkillCatalog) => void;
   onSaveFailure: (message: string) => void;
   onClose: () => void;
 }) {
@@ -42,8 +39,6 @@ export function ProjectSettingsPanel({
     }).catch(error => { if (!cancelled) setStatus(String(error)); });
     return () => { cancelled = true; };
   }, [open, ready, projectId]);
-
-  if (!open) return null;
 
   const save = async () => {
     if (!info) return;
@@ -82,7 +77,8 @@ export function ProjectSettingsPanel({
   };
 
   return (
-    <aside className="m-side-panel m-project-settings-panel" aria-label="项目设置" data-testid="project-settings-panel">
+    <aside hidden={!open} className="m-side-panel m-project-settings-panel" aria-label="项目设置" data-testid="project-settings-panel">
+      {open && <>
       <div className="m-panel-header">
         <strong>项目设置</strong>
         <button type="button" onClick={onClose}>
@@ -157,8 +153,9 @@ export function ProjectSettingsPanel({
           )}
         </div>
       </div>
+      </>}
       <div className="m-panel-section">
-        <SkillsPanel projectId={projectId} ready={ready} onCatalogChange={onCatalogChange} />
+        <SkillsPanel key={projectId} projectId={projectId} ready={ready && open} />
       </div>
     </aside>
   );

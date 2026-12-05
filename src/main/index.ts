@@ -6,7 +6,7 @@ import { AssetRequest, type AssetResult, type Source } from '../shared/assets';
 import { SearchRequest } from '../shared/search';
 import { PreferencesRequest } from '../shared/preferences';
 import { MemoryRequest, type MemoryChangeEvent } from '../shared/memory';
-import { SkillRequest } from '../shared/skills';
+import { SkillManagementRequest, SkillOpenRequest, SkillRequest, type SkillChangeEvent, type SkillOpenResult } from '../shared/skills';
 import { documentFormats, documentMime } from '../shared/documents';
 import { z } from 'zod';
 import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell, net } from 'electron';
@@ -627,6 +627,22 @@ if (!app.requestSingleInstanceLock()) {
       }
       return backend.skills(request);
     });
+    ipcMain.handle(channels.manageSkill, (event, input: unknown) => {
+      trusted(event);
+      return backend.manageSkill(SkillManagementRequest.parse(input));
+    });
+    ipcMain.handle(channels.openSkill, async (event, input: unknown): Promise<SkillOpenResult> => {
+      trusted(event);
+      const target = await backend.openSkill(SkillOpenRequest.parse(input));
+      if (!target.ok) return target;
+      const { path, action } = target.value;
+      if (action === 'locate') shell.showItemInFolder(path);
+      else {
+        const error = await shell.openPath(path);
+        if (error) return { ok: false, error: { code: 'storage', message: error } };
+      }
+      return { ok: true };
+    });
     ipcMain.handle(channels.mountSkillDir, async (event, input: unknown) => {
       trusted(event);
       const projectId = z.uuid().optional().parse(input);
@@ -645,6 +661,7 @@ if (!app.requestSingleInstanceLock()) {
     backend.on('memoryEvent', (event: MemoryChangeEvent) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.memoryChanged, event);
     });
+    backend.on('skillEvent', (event: SkillChangeEvent) => sendTo(window, entry, channels.skillChanged, event));
     backend.on('project-change', (change: Change) => {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.projectChanged, change);
     });

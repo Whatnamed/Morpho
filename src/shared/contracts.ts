@@ -3,7 +3,7 @@ import { SessionRequest, SessionResult, SessionEvent } from './sessions';
 import { AssetRequest, AssetResult } from './assets';
 import { PreferencesRequest, PreferencesResult } from './preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from './memory';
-import { SkillRequest, SkillResult } from './skills';
+import { SkillChangeEvent, SkillManagementRequest, SkillManagementResult, SkillOpenRequest, SkillOpenTarget, SkillRequest, SkillResult, type SkillOpenResult } from './skills';
 import { SearchRequest, SearchResponse } from './search';
 import { z } from 'zod';
 import { Change, CommandDiscards, SelectionIdentity, Geometry, MAX_BATCH_ACTIONS, Id, ProjectRequest, ProjectResult } from './projects';
@@ -42,21 +42,25 @@ export const HostRequest = z.union([
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('preferences'), input: PreferencesRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('memory'), input: MemoryRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('skills'), input: SkillRequest }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('manageSkill'), input: SkillManagementRequest }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('openSkill'), input: SkillOpenRequest }),
   z.strictObject({ type:z.literal('request'), id:z.string(), method:z.literal('image'), input:ImageRequest }),
   z.strictObject({ type: z.literal('capability-result'), id: z.uuid(), value: HostCapabilityResult })
 ]);
+export type HostRequest = z.infer<typeof HostRequest>;
 export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ready') }),
   z.strictObject({ type: z.literal('fatal'), error: z.string() }),
   z.strictObject({
     type: z.literal('result'),
     id: z.string(),
-    value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult, ImageResult, SessionResult, PreferencesResult, MemoryResult, SkillResult, SearchResponse])
+    value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult, ImageResult, SessionResult, PreferencesResult, MemoryResult, SkillResult, SkillManagementResult, SkillOpenTarget, SearchResponse])
   }),
   z.strictObject({ type: z.literal('capability'), id: z.uuid(), input: HostCapability }),
   z.strictObject({ type:z.literal('imageEvent'), value:ImageEvent }),
   z.strictObject({ type: z.literal('sessionEvent'), value: SessionEvent }),
   z.strictObject({ type: z.literal('memoryEvent'), value: MemoryChangeEvent }),
+  z.strictObject({ type: z.literal('skillEvent'), value: SkillChangeEvent }),
   z.strictObject({ type: z.literal('diagnostic'), value: DiagnosticEvent }),
   z.strictObject({ type: z.literal('change'), value: Change }),
   z.strictObject({ type: z.literal('failure'), id: z.string(), error: z.string() }),
@@ -109,7 +113,8 @@ export const channels = {
   model: 'model:request', credential: 'model:credential', diagnostic: 'model:diagnostic',
   preferences: 'preferences:request', settingsWindow: 'settings:window', settingsSection: 'settings:section', settingsNotice: 'settings:notice',
   memory: 'memory:request', memoryChanged: 'memory:changed', exportMemoryMarkdown: 'memory:export-markdown',
-  skills: 'skills:request', mountSkillDir: 'skills:mount-directory'
+  skills: 'skills:request', mountSkillDir: 'skills:mount-directory',
+  manageSkill: 'skills:manage', openSkill: 'skills:open', skillChanged: 'skills:changed'
 } as const;
 export interface DesktopApi {
   onFlush(listener: () => Promise<FlushResult>): () => void;
@@ -122,6 +127,9 @@ export interface DesktopApi {
   exportMemoryMarkdown(projectId: string): Promise<MemoryResult | null>;
   onMemoryChange(listener: (event: MemoryChangeEvent) => void): () => void;
   skills(request: SkillRequest): Promise<SkillResult>;
+  manageSkill(request: SkillManagementRequest): Promise<SkillManagementResult>;
+  openSkill(request: SkillOpenRequest): Promise<SkillOpenResult>;
+  onSkillChange(listener: (event: SkillChangeEvent) => void): () => void;
   mountSkillDirectory(projectId?: string): Promise<SkillResult | null>;
   asset(request: AssetRequest): Promise<AssetResult>;
   search(request: SearchRequest): Promise<SearchResponse>;

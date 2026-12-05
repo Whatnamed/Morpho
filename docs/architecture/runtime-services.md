@@ -16,6 +16,10 @@ PM-06（[`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe4
 | `SkillService` / `window.morpho.skills` | 四类来源：内置只读 `resources/skills`（打包经 `extraResources` 位于 `resources/skills`）、`<dataDir>/skills`、经 Main 原生对话框挂载的外部目录（`mountSkillDirectory`）、`<project>/.morpho/skills`。扫描与读取均校验来源根目录及包内完整权限链（拒根目录 junction/重定向与包内逃逸）；安全 YAML 1.2 解析拒绝自定义标签；内置默认启用、非内置与项目专属默认停用；同名启用的副本标记冲突并排除出有效 L1。 |
 | `window.morpho.onSession` / `onMemoryChange` | 增量文本、思考、工具进度、画布对象读取呼吸事件（`reading`）、记忆更新轻回执（`memory`）及保存告警均按 `projectId/sessionId/runId` 隔离。 |
 
+PM-17 在同一个 `SkillService` 中实现 `manageSkill`（详情、参考文件、新建、复制、删除）和 `openSkill`。管理读取可访问未生效的包，Agent 的 `skill_read` 仍须通过项目有效集合。详情按 UTF-8 读取单个不超过 256 KiB 的文件。复制接受至多 2,000 个文件和目录、合计 64 MiB，写入临时同级目录后发布新身份。移动、重定向、链接与不支持的目标在宿主校验，设置窗口沿用独立 preload。`openSkill` 由后端从身份解析真实目标，Main 调用系统打开或定位，Renderer 收到操作结果。
+
+Windows 仅对已授权来源根递归监听，对上级监听命名条目的创建或替换。重叠来源共用监听，变更按全局或项目作用域合并后经 `onSkillChange` 通知消费者。目录与详情按请求重新扫描和读取，手动刷新重建监听，项目关闭及解除挂载释放对应监听。配置继续写入原 `preferences.json` 与项目 SQLite 表。[PM-17 实施验证](../operations/pm-17-skill-management-validation.md)
+
 ## 三段式 Context、预算与真实送达
 
 1. **稳定前缀（Segment 1）**：Core System Prompt（角色、产出落点、诚实边界与不可信资料约束）+ 固定顺序的有效工具声明 + 当前项目有效非冲突 L1 Skill 目录（`id/name/description` 固定排序）。有效 Skill 和工具集合变化时，在 step 边界更新前缀。

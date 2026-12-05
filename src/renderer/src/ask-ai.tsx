@@ -540,6 +540,7 @@ export function AskAiPanel({
                 return (
                   <li key={skillId} className="m-ref-chip" data-testid="selected-skill-chip" data-skill-id={skillId}>
                     <span>{info ? info.name : skillId}</span>
+                    {skillCatalog && !skillCatalog.effectiveIds.includes(skillId) && <small className="m-badge is-warn">当前不可用，请移除或恢复启用</small>}
                     <button
                       type="button"
                       disabled={busy}

@@ -1,32 +1,47 @@
 import { randomUUID } from 'node:crypto';
 import {
+  closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
   readdirSync,
-  readFileSync,
+  readSync,
   realpathSync,
+  renameSync,
+  rmSync,
   statSync,
-  watch,
-  type FSWatcher
+  writeFileSync
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isNode, parseDocument, visit } from 'yaml';
+import { isNode, parseDocument, stringify, visit } from 'yaml';
 import { z } from 'zod';
 import {
   SkillCatalog,
+  SkillManagementRequest,
+  SkillOpenRequest,
   SkillProjectOverride,
   SkillRequest,
-  SkillResult,
+  type SkillChangeEvent,
+  type SkillDetail,
+  type SkillManagementResult,
+  type SkillOpenTarget,
+  type SkillResult,
   SkillSummary,
   type SkillSource
 } from '../../shared/skills';
 import type { AppPreferencesService } from '../config/app-preferences';
 import type { ProjectService } from '../projects/service';
 import { ProjectError, transaction } from '../storage/database';
-import { pathKey, projectPath } from '../storage/project-paths';
+import { pathKey, resourceName, within } from '../storage/project-paths';
+import { copyPackage, fileActions, ordinaryPath, packageEntries, skillFile } from './files';
+import { SkillWatch } from './watch';
 
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
+const SKILL_FILE = 'SKILL.md';
 const STANDARD_YAML_TAGS = new Set([
   'tag:yaml.org,2002:str',
   'tag:yaml.org,2002:seq',
@@ -55,6 +70,8 @@ type DiscoveredSkill = {
   error?: string;
 };
 
+type SourceRoot = { source: SkillSource; path: string; mountId?: string; projectRoot?: string };
+
 export type SkillReadResult = {
   skillId: string;
   skillName: string;
@@ -73,11 +90,6 @@ export type EffectiveSkillEntry = {
   source: SkillSource;
 };
 
-function isWithin(target: string, root: string): boolean {
-  const rel = relative(pathKey(root), pathKey(target));
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-}
-
 function defaultBuiltinSkillsDir(): string {
   const candidates: string[] = [];
   if (typeof process.resourcesPath === 'string' && process.resourcesPath) {
@@ -93,7 +105,7 @@ function defaultBuiltinSkillsDir(): string {
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
       try {
-        if (statSync(candidate).isDirectory()) return realpathSync(candidate);
+        if (statSync(candidate).isDirectory()) return candidate;
       } catch {
         /* try next candidate */
       }
@@ -133,298 +145,135 @@ function parseSkillFrontmatter(raw: string): { ok: true; name: string; descripti
 }
 
 function decodeUtf8Text(filePath: string): string {
-  const info = statSync(filePath);
-  if (!info.isFile()) throw new ProjectError('invalid', '目标不是普通文件。');
-  if (info.size > MAX_SKILL_FILE_BYTES) {
-    throw new ProjectError('invalid', `文件体积超过 ${Math.round(MAX_SKILL_FILE_BYTES / 1024)} KB 上限。`);
+  const file = openSync(filePath, 'r');
+  try {
+    const info = fstatSync(file);
+    if (!info.isFile()) throw new ProjectError('invalid', '目标不是普通文件。');
+    const tooLarge = () => new ProjectError('invalid', '文件体积超过 256 KB 上限。');
+    if (info.size > MAX_SKILL_FILE_BYTES) throw tooLarge();
+    const raw = Buffer.allocUnsafe(info.size + 1);
+    let length = 0;
+    while (length < raw.length) {
+      const count = readSync(file, raw, length, raw.length - length, null);
+      if (!count) break;
+      length += count;
+    }
+    if (length > MAX_SKILL_FILE_BYTES) throw tooLarge();
+    if (length > info.size) throw new ProjectError('invalid', '读取时 Skill 文件发生变化，请刷新。');
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(raw.subarray(0, length));
+    if (text.includes('\0')) throw new ProjectError('invalid', 'Skill 文件包含非法空字节，拒绝作为文本读取。');
+    return text;
+  } finally {
+    closeSync(file);
   }
-  const raw = readFileSync(filePath);
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
-  if (text.includes('\0')) throw new ProjectError('invalid', 'Skill 文件包含非法空字节，拒绝作为文本读取。');
-  return text;
 }
 
-function validateRelativeSkillFile(relPath: string): string {
-  if (!relPath || relPath.includes('\0') || relPath.includes('\\') || relPath.includes(':') || isAbsolute(relPath)) {
-    throw new ProjectError('invalid', 'Skill 相对路径不合法（禁止绝对路径、盘符、UNC 或反斜杠）。');
-  }
-  if (relPath.startsWith('/')) throw new ProjectError('invalid', 'Skill 相对路径不能以 / 开头。');
-  const segments = relPath.split('/');
-  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) {
-    throw new ProjectError('invalid', 'Skill 相对路径禁止包含 .. 或空段。');
-  }
-  return segments.join('/');
+function skillFailure(error: unknown): Extract<SkillResult, { ok: false }> {
+  const code = error instanceof ProjectError && (error.code === 'closed' || error.code === 'storage') ? error.code : 'invalid';
+  return { ok: false as const, error: { code, message: error instanceof Error ? error.message : 'Skill 请求无效。' } };
 }
 
 export class SkillService {
-  private readonly dataDirectory: string;
   private readonly builtinDir: string;
   private readonly userSkillsDir: string;
-  private watchers = new Map<string, FSWatcher>();
-  private refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private dirty = true;
+  private readonly watch: SkillWatch;
+  private readonly emit: (event: SkillChangeEvent) => void;
 
   constructor(
-    dataDirectory: string,
+    private readonly dataDirectory: string,
     private projects: ProjectService,
     private prefs: AppPreferencesService,
-    options: { builtinDir?: string } = {}
+    options: { builtinDir?: string; emit?: (event: SkillChangeEvent) => void } = {}
   ) {
-    this.dataDirectory = dataDirectory;
-    this.builtinDir = options.builtinDir ?? defaultBuiltinSkillsDir();
-    this.userSkillsDir = join(dataDirectory, 'skills');
+    this.dataDirectory = resolve(dataDirectory);
+    this.builtinDir = resolve(options.builtinDir ?? defaultBuiltinSkillsDir());
+    this.userSkillsDir = join(this.dataDirectory, 'skills');
+    this.emit = options.emit ?? (() => undefined);
+    this.watch = new SkillWatch(this.emit);
   }
 
-  private authorizeSourceRoot(
-    source: SkillSource,
-    rootDir: string,
-    projectRoot?: string
-  ): { status: 'missing' } | { status: 'ok'; realRoot: string } | { status: 'rejected'; error: string } {
-    if (source === 'project') {
-      if (!projectRoot) return { status: 'rejected', error: '缺少项目根目录授权。' };
-      try {
-        const checked = projectPath(projectRoot, '.morpho/skills');
-        if (!existsSync(checked)) return { status: 'missing' };
-        const realProject = realpathSync(projectRoot);
-        const realRoot = realpathSync(checked);
-        if (!isWithin(realRoot, realProject) || !statSync(realRoot).isDirectory()) {
-          return { status: 'rejected', error: '项目 .morpho/skills 越出项目根目录，已拒绝访问。' };
-        }
-        return { status: 'ok', realRoot };
-      } catch {
-        return { status: 'rejected', error: '项目 .morpho/skills 经符号链接或目录联接越出项目根目录，已拒绝访问。' };
-      }
-    }
-
-    if (!existsSync(rootDir)) return { status: 'missing' };
-
-    if (source === 'user') {
-      try {
-        const realData = realpathSync(this.dataDirectory);
-        const realRoot = realpathSync(rootDir);
-        if (!isWithin(realRoot, realData) || !statSync(realRoot).isDirectory()) {
-          return { status: 'rejected', error: '用户 Skill 目录越出应用数据根目录，已拒绝访问。' };
-        }
-        return { status: 'ok', realRoot };
-      } catch {
-        return { status: 'rejected', error: '无法验证用户 Skill 目录授权边界，已拒绝访问。' };
-      }
-    }
-
-    if (source === 'external') {
-      try {
-        const linfo = lstatSync(rootDir);
-        if (linfo.isSymbolicLink() || !linfo.isDirectory()) {
-          return { status: 'rejected', error: '外部挂载 Skill 目录已被重定向或不再是有效目录，已拒绝访问。' };
-        }
-        const realRoot = realpathSync(rootDir);
-        if (pathKey(realRoot) !== pathKey(rootDir)) {
-          return { status: 'rejected', error: '外部挂载 Skill 目录路径已发生重定向，请重新挂载确认授权。' };
-        }
-        return { status: 'ok', realRoot };
-      } catch {
-        return { status: 'rejected', error: '外部挂载 Skill 目录不可访问或已重定向，已拒绝访问。' };
-      }
-    }
-
+  private authorizeSourceRoot(root: SourceRoot): { status: 'missing' } | { status: 'ok' } | { status: 'rejected'; error: string } {
     try {
-      const linfo = lstatSync(rootDir);
-      if (linfo.isSymbolicLink() || !linfo.isDirectory()) {
-        return { status: 'rejected', error: '内置 Skill 目录路径无效。' };
+      if (root.source === 'project' && (!root.projectRoot || !ordinaryPath(root.projectRoot).isDirectory() ||
+          !ordinaryPath(dirname(root.path)).isDirectory())) {
+        throw new ProjectError('invalid', '项目目录不可访问。');
       }
-      return { status: 'ok', realRoot: realpathSync(rootDir) };
+      if (root.source === 'user') {
+        let ancestor = this.dataDirectory;
+        while (!lstatSync(ancestor, { throwIfNoEntry: false }) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor);
+        if (!ordinaryPath(ancestor).isDirectory()) throw new ProjectError('invalid', '应用数据目录不可访问。');
+      }
+      if (!lstatSync(root.path, { throwIfNoEntry: false })) return { status: 'missing' };
+      if (!ordinaryPath(root.path).isDirectory()) throw new ProjectError('invalid', '来源不是目录。');
+      return { status: 'ok' };
     } catch {
-      return { status: 'missing' };
+      return { status: 'rejected', error: 'Skill 来源包含链接、目录联接或重定向，或目录不可访问。' };
     }
   }
 
-  private ensureWatch(dir: string) {
-    if (!existsSync(dir)) return;
-    let real: string;
-    try {
-      if (!statSync(dir).isDirectory()) return;
-      real = realpathSync(dir);
-    } catch {
-      return;
-    }
-    const key = pathKey(real);
-    if (this.watchers.has(key)) return;
-    try {
-      const watcher = watch(real, { persistent: false }, () => {
-        const prev = this.refreshTimers.get(key);
-        if (prev) clearTimeout(prev);
-        this.refreshTimers.set(
-          key,
-          setTimeout(() => {
-            this.dirty = true;
-            this.refreshTimers.delete(key);
-          }, 150)
-        );
-      });
-      watcher.on('error', () => {
-        this.watchers.delete(key);
-        watcher.close();
-      });
-      this.watchers.set(key, watcher);
-    } catch {
-      /* Watching is an advisory hint; explicit refresh/re-scan still works. */
-    }
+  private projectRoot(projectId: string): SourceRoot {
+    const projectRoot = this.projects.context(projectId).info.path;
+    return { source: 'project', path: join(projectRoot, '.morpho', 'skills'), projectRoot };
   }
 
-  closeProject(projectId: string) {
-    try {
-      const p = this.projects.context(projectId);
-      const dir = join(p.info.path, '.morpho', 'skills');
-      const key = pathKey(existsSync(dir) ? realpathSync(dir) : dir);
-      this.watchers.get(key)?.close();
-      this.watchers.delete(key);
-      const timer = this.refreshTimers.get(key);
-      if (timer) clearTimeout(timer);
-      this.refreshTimers.delete(key);
-    } catch {
-      /* ignore if already closed */
+  closeProject(projectId: string) { this.watch.remove(projectId); }
+  shutdown() { this.watch.shutdown(); }
+
+  private scanRoot(root: SourceRoot, auth = this.authorizeSourceRoot(root)): DiscoveredSkill[] {
+    const { source, path, mountId } = root;
+    const idFor = (rel: string) => source === 'external' ? `external:${mountId}:${rel || '.'}` : `${source}:${rel || basename(path)}`;
+    const pack = (relativePath: string): DiscoveredSkill => ({
+      id: idFor(relativePath),
+      source,
+      mountId,
+      sourceRoot: path,
+      skillRoot: relativePath ? join(path, relativePath) : path,
+      relativePath: relativePath || '.',
+      name: relativePath || basename(path) || source,
+      description: '',
+      status: 'invalid'
+    });
+    if (auth.status === 'missing' && source !== 'external') return [];
+    if (auth.status !== 'ok') {
+      const error = auth.status === 'missing' ? '挂载目录已移除或不可访问。' : auth.error;
+      return [{ ...pack(''), id: source === 'external' ? `external:${mountId}:_root` : `${source}:_root`, error }];
     }
-    this.dirty = true;
-  }
 
-  shutdown() {
-    for (const timer of this.refreshTimers.values()) clearTimeout(timer);
-    this.refreshTimers.clear();
-    for (const watcher of this.watchers.values()) watcher.close();
-    this.watchers.clear();
-  }
-
-  private scanRoot(source: SkillSource, rootDir: string, mountId?: string, projectRoot?: string): DiscoveredSkill[] {
-    const auth = this.authorizeSourceRoot(source, rootDir, projectRoot);
-    if (auth.status === 'missing') return [];
-    if (auth.status === 'rejected') {
-      const id = source === 'external' ? `external:${mountId}:_root` : `${source}:_root`;
-      return [
-        {
-          id,
-          source,
-          mountId,
-          sourceRoot: rootDir,
-          skillRoot: rootDir,
-          relativePath: '.',
-          name: basename(rootDir) || source,
-          description: '',
-          status: 'invalid',
-          error: auth.error
-        }
-      ];
-    }
-    const realRoot = auth.realRoot;
-    this.ensureWatch(realRoot);
-
-    const inspectSkillDir = (dirPath: string, relDir: string): DiscoveredSkill | null => {
-      const skillMd = join(dirPath, 'SKILL.md');
-      if (!existsSync(skillMd)) return null;
-      const id =
-        source === 'external'
-          ? `external:${mountId}:${relDir || '.'}`
-          : `${source}:${relDir || basename(dirPath)}`;
+    const inspectSkillDir = (relativePath: string): DiscoveredSkill | null => {
+      const skill = pack(relativePath);
       try {
-        const realSkillDir = realpathSync(dirPath);
-        if (!isWithin(realSkillDir, realRoot)) {
-          return {
-            id,
-            source,
-            mountId,
-            sourceRoot: realRoot,
-            skillRoot: realSkillDir,
-            relativePath: relDir || '.',
-            name: relDir || basename(dirPath),
-            description: '',
-            status: 'invalid',
-            error: 'Skill 目录通过符号链接或目录联接越出授权根目录。'
-          };
-        }
-        const realMd = realpathSync(skillMd);
-        if (!isWithin(realMd, realSkillDir)) {
-          return {
-            id,
-            source,
-            mountId,
-            sourceRoot: realRoot,
-            skillRoot: realSkillDir,
-            relativePath: relDir || '.',
-            name: relDir || basename(dirPath),
-            description: '',
-            status: 'invalid',
-            error: 'SKILL.md 通过链接越出所属 Skill 目录。'
-          };
-        }
-        const text = decodeUtf8Text(realMd);
-        const parsed = parseSkillFrontmatter(text);
-        if (!parsed.ok) {
-          return {
-            id,
-            source,
-            mountId,
-            sourceRoot: realRoot,
-            skillRoot: realSkillDir,
-            relativePath: relDir || '.',
-            name: relDir || basename(dirPath),
-            description: '',
-            status: 'invalid',
-            error: parsed.error
-          };
-        }
-        return {
-          id,
-          source,
-          mountId,
-          sourceRoot: realRoot,
-          skillRoot: realSkillDir,
-          relativePath: relDir || '.',
-          name: parsed.name,
-          description: parsed.description,
-          status: 'valid'
-        };
+        if (!ordinaryPath(skill.skillRoot).isDirectory()) return null;
+        if (relativePath) resourceName(relativePath);
+        if (!lstatSync(join(skill.skillRoot, SKILL_FILE), { throwIfNoEntry: false })) return null;
+        const parsed = parseSkillFrontmatter(decodeUtf8Text(skillFile(skill.skillRoot, SKILL_FILE)));
+        return parsed.ok
+          ? { ...skill, name: parsed.name, description: parsed.description, status: 'valid' }
+          : { ...skill, error: parsed.error };
       } catch (error) {
-        return {
-          id,
-          source,
-          mountId,
-          sourceRoot: realRoot,
-          skillRoot: dirPath,
-          relativePath: relDir || '.',
-          name: relDir || basename(dirPath),
-          description: '',
-          status: 'invalid',
-          error: error instanceof Error ? error.message : '无法读取 SKILL.md。'
-        };
+        return { ...skill, error: skillFailure(error).error.message };
       }
     };
 
-    const results: DiscoveredSkill[] = [];
-    // Support mounting a single skill directory directly as well as a parent folder of skill directories.
-    const selfSkill = inspectSkillDir(realRoot, '');
-    if (selfSkill) {
-      results.push(selfSkill);
-      return results;
-    }
-
-    let entries;
+    const self = inspectSkillDir('');
+    if (self) return [self];
     try {
-      entries = readdirSync(realRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      return readdirSync(path, { withFileTypes: true }).flatMap(entry => {
+        if (entry.name.startsWith('.') || (!entry.isDirectory() && !entry.isSymbolicLink())) return [];
+        const found = inspectSkillDir(entry.name);
+        return found ? [found] : [];
+      });
     } catch {
-      return [];
+      return [{ ...pack(''), error: '无法读取 Skill 来源目录。' }];
     }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue;
-      const childPath = join(realRoot, entry.name);
-      const st = lstatSync(childPath, { throwIfNoEntry: false });
-      if (!st) continue;
-      if (st.isSymbolicLink() || st.isDirectory()) {
-        const info = statSync(childPath, { throwIfNoEntry: false });
-        if (!info?.isDirectory()) continue;
-        const found = inspectSkillDir(childPath, entry.name);
-        if (found) results.push(found);
-      }
-    }
-    return results;
+  }
+
+  private scanScope(scope: string, roots: SourceRoot[], refresh: boolean) {
+    const sources = roots.map(root => {
+      const auth = this.authorizeSourceRoot(root);
+      return { path: root.path, authorized: auth.status === 'ok', items: this.scanRoot(root, auth) };
+    });
+    if (refresh || this.watch.needsUpdate(scope)) this.watch.update(scope, sources);
+    return sources.flatMap(source => source.items);
   }
 
   private readProjectOverrides(projectId: string): Map<string, SkillProjectOverride> {
@@ -435,23 +284,16 @@ export class SkillService {
 
   private buildCatalog(projectId?: string, forceRefresh = false): { catalog: SkillCatalog; discovered: Map<string, DiscoveredSkill> } {
     const prefs = this.prefs.readGlobal();
-    const items: DiscoveredSkill[] = [];
-    items.push(...this.scanRoot('builtin', this.builtinDir));
-    items.push(...this.scanRoot('user', this.userSkillsDir));
-    for (const mount of prefs.skills.mountedDirs) {
-      items.push(...this.scanRoot('external', mount.path, mount.id));
-    }
+    const root = projectId ? this.projectRoot(projectId) : undefined;
+    const items = this.scanScope('', [
+      { source: 'builtin', path: this.builtinDir },
+      { source: 'user', path: this.userSkillsDir },
+      ...prefs.skills.mountedDirs.map(mount => ({ source: 'external' as const, path: mount.path, mountId: mount.id }))
+    ], forceRefresh);
+    const projectSkillsDir = root?.path ?? null;
+    const projectOverrides = projectId ? this.readProjectOverrides(projectId) : new Map<string, SkillProjectOverride>();
+    if (projectId && root) items.push(...this.scanScope(projectId, [root], forceRefresh));
 
-    let projectSkillsDir: string | null = null;
-    let projectOverrides = new Map<string, SkillProjectOverride>();
-    if (projectId) {
-      const p = this.projects.context(projectId);
-      projectSkillsDir = join(p.info.path, '.morpho', 'skills');
-      items.push(...this.scanRoot('project', projectSkillsDir, undefined, p.info.path));
-      projectOverrides = this.readProjectOverrides(projectId);
-    }
-
-    if (forceRefresh || this.dirty) this.dirty = false;
     const discovered = new Map<string, DiscoveredSkill>();
     for (const item of items) discovered.set(item.id, item);
 
@@ -543,7 +385,7 @@ export class SkillService {
 
   validateSelection(projectId: string, skillIds: string[]): { ok: true; skills: SkillSummary[] } | { ok: false; message: string } {
     if (!skillIds.length) return { ok: true, skills: [] };
-    const cat = this.catalog(projectId, true);
+    const cat = this.catalog(projectId);
     const byId = new Map(cat.skills.map((s) => [s.id, s]));
     const selected: SkillSummary[] = [];
     const seenIds = new Set<string>();
@@ -578,7 +420,7 @@ export class SkillService {
     startChar = 0,
     maxChars = 12_000
   ): SkillReadResult {
-    const { catalog: cat, discovered: discoveredMap } = this.buildCatalog(projectId, true);
+    const { catalog: cat, discovered: discoveredMap } = this.buildCatalog(projectId);
     const summary = cat.skills.find((s) => s.id === skillId);
     if (!summary) throw new ProjectError('invalid', `Skill 不在当前项目范围内或不存在：${skillId}`);
     if (summary.status !== 'valid') throw new ProjectError('invalid', `Skill 无效：${summary.error ?? '解析失败'}`);
@@ -591,30 +433,7 @@ export class SkillService {
     const discovered = discoveredMap.get(skillId);
     if (!discovered) throw new ProjectError('invalid', `找不到 Skill 路径：${skillId}`);
 
-    const projectRoot = discovered.source === 'project' ? this.projects.context(projectId).info.path : undefined;
-    const rootAuth = this.authorizeSourceRoot(discovered.source, discovered.sourceRoot, projectRoot);
-    if (rootAuth.status !== 'ok') {
-      throw new ProjectError('invalid', rootAuth.status === 'rejected' ? rootAuth.error : 'Skill 来源根目录不可访问。');
-    }
-
-    const cleanRel = validateRelativeSkillFile(relativePath);
-    const realSourceRoot = rootAuth.realRoot;
-    const realSkillRoot = realpathSync(discovered.skillRoot);
-    if (!isWithin(realSkillRoot, realSourceRoot)) {
-      throw new ProjectError('invalid', 'Skill 目录已越出授权作用域，拒绝读取。');
-    }
-
-    const candidate = resolve(realSkillRoot, cleanRel);
-    if (!isWithin(candidate, realSkillRoot)) {
-      throw new ProjectError('invalid', '目标路径越出 Skill 根目录，拒绝读取。');
-    }
-    const linfo = lstatSync(candidate, { throwIfNoEntry: false });
-    if (!linfo) throw new ProjectError('invalid', `Skill 内不存在文件：${cleanRel}`);
-    const realTarget = realpathSync(candidate);
-    if (!isWithin(realTarget, realSkillRoot)) {
-      throw new ProjectError('invalid', '目标文件经符号链接或目录联接越出 Skill 根目录，拒绝读取。');
-    }
-    const text = decodeUtf8Text(realTarget);
+    const text = decodeUtf8Text(skillFile(this.packageRoot(discovered, projectId), relativePath));
     const boundedStart = Math.max(0, Math.min(startChar, text.length));
     const boundedMax = Math.max(1, Math.min(maxChars, 24_000));
     const slice = text.slice(boundedStart, boundedStart + boundedMax);
@@ -622,7 +441,7 @@ export class SkillService {
     return {
       skillId,
       skillName: summary.name,
-      path: cleanRel,
+      path: relativePath,
       text: slice,
       startChar: boundedStart,
       endChar,
@@ -631,10 +450,162 @@ export class SkillService {
     };
   }
 
-  setGlobalState(skillId: string, enabled: boolean, projectId?: string): SkillCatalog {
-    if (skillId.startsWith('project:')) {
-      throw new ProjectError('invalid', '项目专属 Skill 只能在对应项目内启用或停用。');
+  private requireSkill(skillId: string, projectId?: string, valid = false) {
+    const skill = this.buildCatalog(projectId).discovered.get(skillId);
+    if (!skill || (valid && skill.status !== 'valid')) throw new ProjectError('invalid', 'Skill 不在当前作用域、已移除或无效。');
+    return skill;
+  }
+
+  private packageRoot(skill: DiscoveredSkill, projectId?: string) {
+    const root = skill.source === 'project' && projectId ? this.projectRoot(projectId) :
+      { source: skill.source, path: skill.sourceRoot };
+    const auth = this.authorizeSourceRoot(root);
+    if (auth.status !== 'ok') throw new ProjectError('invalid', auth.status === 'rejected' ? auth.error : 'Skill 来源目录不存在。');
+    const path = skill.relativePath === '.' ? root.path : join(root.path, resourceName(skill.relativePath));
+    if (!ordinaryPath(path).isDirectory()) throw new ProjectError('invalid', 'Skill 包不是目录。');
+    return path;
+  }
+
+  private ownRoot(projectId?: string) {
+    const root = projectId ? this.projectRoot(projectId) : { source: 'user' as const, path: this.userSkillsDir };
+    const auth = this.authorizeSourceRoot(root);
+    if (auth.status === 'rejected') throw new ProjectError('invalid', auth.error);
+    if (auth.status === 'missing') {
+      mkdirSync(root.path, { recursive: true });
+      if (this.authorizeSourceRoot(root).status !== 'ok') throw new ProjectError('invalid', '无法验证新建的 Skill 目录。');
+      this.watch.invalidate(projectId ?? '');
     }
+    return root;
+  }
+
+  private detail(skill: DiscoveredSkill, file: string, projectId?: string): SkillDetail {
+    let root: string;
+    try { root = this.packageRoot(skill, projectId); }
+    catch (error) {
+      return { kind: 'detail', file, files: [], omittedFiles: false, canOpen: false, canLocate: false, canDelete: false,
+        preview: { kind: 'unavailable', message: skillFailure(error).error.message } };
+    }
+    const { entries, omitted } = packageEntries(root, false);
+    const files = entries.filter(entry => !entry.directory && entry.path !== SKILL_FILE).map(entry => {
+      const { previewable, openable } = fileActions(entry.path);
+      return { path: entry.path, previewable, openable: openable && skill.source !== 'builtin' };
+    }).sort((a, b) => a.path.localeCompare(b.path));
+    let preview: SkillDetail['preview'];
+    let canLocate = false;
+    try {
+      const target = skillFile(root, file);
+      canLocate = true;
+      const { previewable, markdown } = fileActions(file);
+      if (!previewable) throw new ProjectError('invalid', '此文件类型可在目录中定位。');
+      preview = { kind: 'text', text: decodeUtf8Text(target), markdown: markdown && (file !== SKILL_FILE || skill.status === 'valid') };
+    } catch (error) {
+      preview = { kind: 'unavailable', message: skillFailure(error).error.message };
+    }
+    return { kind: 'detail', file, preview, files, omittedFiles: omitted, canOpen: true, canLocate,
+      canDelete: skill.relativePath !== '.' && (skill.source === 'user' || skill.source === 'project') };
+  }
+
+  private publish(name: string, projectId: string | undefined, populate: (path: string) => void) {
+    const root = this.ownRoot(projectId);
+    if (lstatSync(join(root.path, SKILL_FILE), { throwIfNoEntry: false })) {
+      throw new ProjectError('invalid', 'Skill 来源本身是单包目录，无法在其中创建独立的 Skill。');
+    }
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'skill';
+    const folder = `${slug}-${randomUUID()}`;
+    const target = join(root.path, folder);
+    const temporary = mkdtempSync(join(root.path, '.skill-'));
+    try {
+      populate(temporary);
+      if (lstatSync(target, { throwIfNoEntry: false })) throw new ProjectError('invalid', '目标 Skill 目录已存在。');
+      renameSync(temporary, target);
+    } catch (error) {
+      rmSync(temporary, { recursive: true, force: true });
+      throw error;
+    }
+    this.watch.invalidate(projectId ?? '');
+    this.emit(projectId ? { projectId } : {});
+    return `${root.source}:${folder}`;
+  }
+
+  private deleteSkill(skill: DiscoveredSkill, projectId?: string) {
+    if (skill.relativePath === '.' || (skill.source !== 'user' && skill.source !== 'project')) {
+      throw new ProjectError('invalid', '只能删除自管来源下的具体 Skill 包。');
+    }
+    const path = this.packageRoot(skill, projectId);
+    packageEntries(path, true, Infinity);
+    try {
+      rmSync(path, { recursive: true });
+    } finally {
+      this.watch.invalidate(skill.source === 'project' ? projectId! : '');
+      this.emit(skill.source === 'project' ? { projectId } : {});
+    }
+    try {
+      if (skill.source === 'user' && Object.hasOwn(this.prefs.readGlobal().skills.states, skill.id)) {
+        this.prefs.updateGlobal(current => {
+          delete current.skills.states[skill.id];
+          return current;
+        });
+      }
+      for (const p of this.projects.connections()) {
+        if (skill.source === 'user' || p.info.id === projectId) {
+          transaction(p.db, () => p.db.prepare('DELETE FROM project_skill_overrides WHERE skill_id=?').run(skill.id));
+        }
+      }
+    } catch (error) {
+      throw new ProjectError('storage', `Skill 文件已删除，但无法清理部分配置：${skillFailure(error).error.message}`);
+    }
+  }
+
+  manage(raw: SkillManagementRequest): SkillManagementResult {
+    try {
+      const request = SkillManagementRequest.parse(raw);
+      const { projectId } = request;
+      if (request.type === 'create') {
+        resourceName(request.name);
+        const fields = Frontmatter.parse(request);
+        const markdown = `---\n${stringify(fields)}---\n\n# ${fields.name}\n`;
+        const id = this.publish(fields.name, projectId, path => writeFileSync(join(path, SKILL_FILE), markdown, { flag: 'wx' }));
+        return { ok: true, value: { kind: 'changed', skillId: id, catalog: this.catalog(projectId) } };
+      }
+      const skill = this.requireSkill(request.skillId, projectId, request.type === 'copy');
+      if (request.type === 'detail') return { ok: true, value: this.detail(skill, request.file ?? SKILL_FILE, projectId) };
+      if (request.type === 'delete') {
+        this.deleteSkill(skill, projectId);
+        return { ok: true, value: { kind: 'changed', skillId: skill.id, catalog: this.catalog(projectId) } };
+      }
+      const source = this.packageRoot(skill, projectId);
+      if (within(this.userSkillsDir, source)) throw new ProjectError('invalid', '用户 Skill 目录位于待复制的包内。');
+      const id = this.publish(skill.name, undefined, path => copyPackage(source, path));
+      return { ok: true, value: { kind: 'changed', skillId: id, catalog: this.catalog(projectId) } };
+    } catch (error) { return skillFailure(error); }
+  }
+
+  openTarget(raw: SkillOpenRequest): SkillOpenTarget {
+    try {
+      const request = SkillOpenRequest.parse(raw);
+      const { projectId } = request;
+      if (projectId) this.projects.context(projectId);
+      if (request.type === 'root') return { ok: true, value: { path: this.ownRoot(projectId).path, action: 'open' } };
+      if (request.type === 'mount') {
+        const mount = this.prefs.readGlobal().skills.mountedDirs.find(dir => dir.id === request.mountId);
+        if (!mount || this.authorizeSourceRoot({ source: 'external', path: mount.path }).status !== 'ok') {
+          throw new ProjectError('invalid', '挂载目录已失效或不可访问。');
+        }
+        return { ok: true, value: { path: mount.path, action: 'open' } };
+      }
+      const skill = this.requireSkill(request.skillId, projectId);
+      const root = this.packageRoot(skill, projectId);
+      if (request.type === 'package') return { ok: true, value: { path: root, action: 'open' } };
+      if (request.action === 'open' && (skill.source === 'builtin' || !fileActions(request.file).openable)) {
+        throw new ProjectError('invalid', '此 Skill 文件只支持预览或定位。');
+      }
+      return { ok: true, value: { path: skillFile(root, request.file), action: request.action } };
+    } catch (error) { return skillFailure(error); }
+  }
+
+  setGlobalState(skillId: string, enabled: boolean, projectId?: string): SkillCatalog {
+    if (projectId) this.projects.context(projectId);
+    this.requireSkill(skillId, undefined, true);
     this.prefs.updateGlobal((current) => ({
       ...current,
       skills: {
@@ -642,12 +613,14 @@ export class SkillService {
         states: { ...current.skills.states, [skillId]: enabled ? 'enabled' : 'disabled' }
       }
     }));
-    return this.catalog(projectId, true);
+    this.emit({});
+    return this.catalog(projectId);
   }
 
   setProjectOverride(projectId: string, skillId: string, mode: SkillProjectOverride): SkillCatalog {
     const p = this.projects.context(projectId);
-    if (skillId.startsWith('project:') && mode === 'inherit') {
+    const skill = this.requireSkill(skillId, projectId, true);
+    if (skill.source === 'project' && mode === 'inherit') {
       throw new ProjectError('invalid', '项目专属 Skill 仅支持启用或停用，不支持继承全局。');
     }
     try {
@@ -665,44 +638,41 @@ export class SkillService {
     } catch (error) {
       throw new ProjectError('storage', `保存项目 Skill 设置失败：${error instanceof Error ? error.message : String(error)}`);
     }
-    return this.catalog(projectId, true);
+    this.emit({ projectId });
+    return this.catalog(projectId);
   }
 
   mountDirectory(rawPath: string, label?: string, projectId?: string): SkillCatalog {
+    if (projectId) this.projects.context(projectId);
     let realDir: string;
     try {
+      if (!ordinaryPath(resolve(rawPath)).isDirectory()) throw new Error('Not a directory');
       realDir = realpathSync(rawPath);
-      if (!statSync(realDir).isDirectory()) throw new Error('Not a directory');
     } catch {
-      throw new ProjectError('invalid', '所选外部 Skill 目录不存在或不可访问。');
+      throw new ProjectError('invalid', '所选外部 Skill 目录不存在、不可访问或已重定向。');
     }
+    if (this.prefs.readGlobal().skills.mountedDirs.some(dir => pathKey(dir.path) === pathKey(realDir))) return this.catalog(projectId);
     this.prefs.updateGlobal((current) => {
-      if (current.skills.mountedDirs.some((d) => pathKey(d.path) === pathKey(realDir))) return current;
       const mountedDirs = [
         ...current.skills.mountedDirs,
         { id: randomUUID(), path: realDir, label: (label?.trim() || basename(realDir) || '外部目录').slice(0, 200) }
       ];
       return { ...current, skills: { ...current.skills, mountedDirs } };
     });
+    this.emit({});
     return this.catalog(projectId, true);
   }
 
   unmountDirectory(mountId: string, projectId?: string): SkillCatalog {
-    let removedPath: string | undefined;
+    if (projectId) this.projects.context(projectId);
     this.prefs.updateGlobal((current) => {
-      const target = current.skills.mountedDirs.find((d) => d.id === mountId);
-      removedPath = target?.path;
       const mountedDirs = current.skills.mountedDirs.filter((d) => d.id !== mountId);
       const states = Object.fromEntries(
         Object.entries(current.skills.states).filter(([id]) => !id.startsWith(`external:${mountId}:`))
       );
       return { ...current, skills: { mountedDirs, states } };
     });
-    if (removedPath) {
-      const key = pathKey(removedPath);
-      this.watchers.get(key)?.close();
-      this.watchers.delete(key);
-    }
+    this.emit({});
     return this.catalog(projectId, true);
   }
 
@@ -715,15 +685,6 @@ export class SkillService {
       if (r.type === 'setProject') return { ok: true, value: this.setProjectOverride(r.projectId, r.skillId, r.mode) };
       if (r.type === 'mount') return { ok: true, value: this.mountDirectory(r.path, r.label, r.projectId) };
       return { ok: true, value: this.unmountDirectory(r.mountId, r.projectId) };
-    } catch (error) {
-      if (error instanceof ProjectError) {
-        const code = error.code === 'closed' || error.code === 'storage' ? error.code : 'invalid';
-        return { ok: false, error: { code, message: error.message } };
-      }
-      return {
-        ok: false,
-        error: { code: 'invalid', message: error instanceof Error ? error.message : 'Skill 请求无效。' }
-      };
-    }
+    } catch (error) { return skillFailure(error); }
   }
 }

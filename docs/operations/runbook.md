@@ -26,8 +26,8 @@ npm.cmd run dev
 
 ## 宿主诊断与边界
 
-- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange/skills/mountSkillDirectory`、`session/onSession`、`search` 及 `image/onImage`。主窗口通过 `settingsWindow` 打开或定位独立设置窗，设置窗使用[单独的 preload](../architecture/desktop.md)。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
-- 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中。普通请求 5 秒超时，资料请求 300 秒，PDF worker 60 秒，文本/Office worker 15 秒。启动握手上限 15 秒，模型诊断推理上限 45 秒，获取模型列表上限 25 秒。后端断开时拒绝在途请求，重连清理旧宿主且不重放请求。
+- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange`、`skills/mountSkillDirectory/manageSkill/openSkill/onSkillChange`、`session/onSession`、`search` 及 `image/onImage`。主窗口通过 `settingsWindow` 打开或定位独立设置窗，设置窗使用[单独的 preload](../architecture/desktop.md)。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
+- 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中。普通请求 5 秒超时，Skill 详情与文件管理请求 30 秒，资料请求 300 秒，PDF worker 60 秒，文本/Office worker 15 秒。启动握手上限 15 秒，模型诊断推理上限 45 秒，获取模型列表上限 25 秒。后端断开时拒绝在途请求，重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。关闭项目和窗口时先等待聊天草稿与画布视口保存结果，若存在未保存工作或待抢救后台图像，提示对应项目与处理入口。异常会在 Main 日志中明确报告。
 - 默认单窗口、单后端。重复启动聚焦已有窗口，并交付有效的 `.morpho` 入口。`morpho-asset://thumb|original/<projectId>/<assetId>` 依打开项目、真实资产记录与有效源文件授权。`morpho-asset://cover/<projectId>/<revision>` 支持已关闭项目的指定封面，校验真实列表和库身份。非法路径参数返回 400。[资产服务](../architecture/asset-services.md)
 - `--compatibility-probe` 是显式离线诊断参数：在真实 utilityProcess 中导入 Pi、创建临时 SQLite 文件库、验证后删除；报告位于 `getRuntime().probe`，日常启动没有该字段。例：`npm.cmd run dev -- -- --compatibility-probe`，或 `.\dist\win-unpacked\Morpho.exe --compatibility-probe`。零 Provider 请求。
@@ -46,6 +46,7 @@ npm.cmd run dev
 - **模型、代理与搜索**：「模型与服务」管理 Responses/GrsAI 档案、凭证与显式诊断。「AI 偏好」管理默认模型和全局指令。「网络与搜索」管理公共出站代理及 Tavily 凭证和开关。每次 Responses 测试或 Tavily 测试都会发出一次对应请求，可能产生额度消耗。回环验证使用隔离 profile 和合成凭证。
 - **AI 会话、项目记忆与 Skills**：工作台顶栏「项目设置」维护项目概况、指令与 Skill 覆写，「项目记忆」可编辑、导出及前向撤销。右下角「问 AI」或 `Ctrl+L` 打开会话窗口，布局可在自由浮窗、贴靠、半屏和全屏间切换。会话各自保存草稿、模型、滚动锚点及工作位置，面板内 `Ctrl+F` 查找消息和过程。添加内容可带入画布选区、项目资源、本地资料和有效 Skill。会话直接导入的资料登记在项目内。默认 Enter 发送，可在「设置 → 操作与快捷键」或会话输入工具栏改为 Ctrl+Enter。运行中可补充或停止，待确认及处理中的图像保留原槽位入口。[PM-15 实施验证](pm-15-ai-conversation-validation.md)
 - **图像快速生成与恢复**：配置 GrsAI 模型后，画布「文字生图」或单选图片后「生图」直接授权，会话确认卡确认后逐张执行（1–2 张自动落空位，3 张以上留批次卡）。「查询 / 恢复保存」沿用原 attempt 与 task ID，仅在明确点击重新生成时创建新 attempt；轮询到上限后保留已提交回执与「继续查询原任务」入口。
+- **Skill 管理**从主页左栏或设置窗的「Skills」进入，对应项目的管理从工作台「项目设置」进入。可在详情预览或定位 `SKILL.md` 和参考文件，支持类型可交给系统关联程序打开。Windows 授权来源支持磁盘热重载，目录移动或监听异常后可用「更多 → 刷新 Skills」重新扫描并恢复监听。这些管理动作无需服务商配置。[PM-17 实施验证](pm-17-skill-management-validation.md)
 
 ## 旧 Web 保留与隔离（V01）
 

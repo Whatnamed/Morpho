@@ -139,6 +139,23 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
       expect(info.probe!.piAiPath).toContain('app.asar');
     }
 
+    const builtins = await page.evaluate(async () => {
+      const catalog = await window.morpho.skills({ type: 'list' });
+      if (!catalog.ok) throw new Error(catalog.error.message);
+      const ids = catalog.value.effectiveIds;
+      const details = await Promise.all(ids.map(skillId => window.morpho.manageSkill({ type: 'detail', skillId })));
+      return { ids, details };
+    });
+    expect(builtins.ids).toEqual([
+      'builtin:concept-divergence', 'builtin:concept-refinement', 'builtin:design-critique',
+      'builtin:design-definition', 'builtin:research-synthesis'
+    ]);
+    for (const [index, heading] of ['概念发散', '概念延续', '设计批评', '设计定义', '研究综合'].entries()) {
+      expect(builtins.details[index]).toMatchObject({ ok: true, value: {
+        kind: 'detail', preview: { kind: 'text', text: expect.stringContaining('# ' + heading) }
+      } });
+    }
+
     const results = await page.evaluate(() => Promise.all(Array.from({ length: 24 }, () => window.morpho.getRuntime())));
     expect(results.every(result => result.pid === info.pid)).toBe(true);
     const subscriptions = await page.evaluateHandle(() => {
@@ -164,7 +181,7 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
     expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({
       node: 'undefined', process: 'undefined', ipc: 'undefined',
       keys: ['asset', 'chooseDirectory', 'copyCanvas', 'credential', 'desktopProject', 'droppedProject', 'exportMemoryMarkdown', 'getRuntime', 'getState', 'image', 'importDroppedFiles', 'importFiles',
-        'memory', 'model', 'mountSkillDirectory', 'onDiagnostic', 'onFlush', 'onImage', 'onMemoryChange', 'onProjectChange', 'onProjectEntry', 'onSession', 'onSettingsNotice', 'onSettingsSection', 'onState', 'openExternal', 'pasteClipboard', 'preferences', 'project', 'reconnect', 'search', 'selectionAction', 'session', 'settingsWindow', 'skills', 'takeProjectEntries']
+        'manageSkill', 'memory', 'model', 'mountSkillDirectory', 'onDiagnostic', 'onFlush', 'onImage', 'onMemoryChange', 'onProjectChange', 'onProjectEntry', 'onSession', 'onSettingsNotice', 'onSettingsSection', 'onSkillChange', 'onState', 'openExternal', 'openSkill', 'pasteClipboard', 'preferences', 'project', 'reconnect', 'search', 'selectionAction', 'session', 'settingsWindow', 'skills', 'takeProjectEntries']
     });
     const privateFile = join(profile, 'private-fixture.txt');
     await writeFile(privateFile, 'must-not-be-readable-from-renderer');

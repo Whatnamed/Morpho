@@ -49,3 +49,63 @@ export const SkillResult = z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(false), error: z.strictObject({ code: z.enum(['invalid', 'closed', 'storage']), message: z.string() }) })
 ]);
 export type SkillResult = z.infer<typeof SkillResult>;
+
+const skillId = z.string().min(1).max(300);
+const file = z.string().min(1).max(1024);
+const scope = { projectId: Id.optional() };
+const skill = { ...scope, skillId };
+const failure = z.strictObject({ ok: z.literal(false), error: z.strictObject({
+  code: z.enum(['invalid', 'closed', 'storage']), message: z.string()
+}) });
+
+export const SkillManagementRequest = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('detail'), ...skill, file: file.optional() }),
+  z.strictObject({ type: z.literal('create'), ...scope, name: z.string().min(1).max(120), description: z.string().min(1).max(1000) }),
+  z.strictObject({ type: z.literal('copy'), ...skill }),
+  z.strictObject({ type: z.literal('delete'), ...skill })
+]);
+export type SkillManagementRequest = z.infer<typeof SkillManagementRequest>;
+
+export const SkillDetail = z.strictObject({
+  kind: z.literal('detail'),
+  files: z.array(z.strictObject({ path: file, previewable: z.boolean(), openable: z.boolean() })),
+  preview: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('text'), text: z.string(), markdown: z.boolean() }),
+    z.strictObject({ kind: z.literal('unavailable'), message: z.string() })
+  ]),
+  file,
+  omittedFiles: z.boolean(),
+  canOpen: z.boolean(),
+  canLocate: z.boolean(),
+  canDelete: z.boolean()
+});
+export type SkillDetail = z.infer<typeof SkillDetail>;
+
+export const SkillManagementResult = z.discriminatedUnion('ok', [
+  failure,
+  z.strictObject({ ok: z.literal(true), value: z.discriminatedUnion('kind', [
+    SkillDetail,
+    z.strictObject({ kind: z.literal('changed'), skillId, catalog: SkillCatalog })
+  ]) })
+]);
+export type SkillManagementResult = z.infer<typeof SkillManagementResult>;
+
+export const SkillOpenRequest = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('root'), ...scope }),
+  z.strictObject({ type: z.literal('mount'), ...scope, mountId: Id }),
+  z.strictObject({ type: z.literal('package'), ...skill }),
+  z.strictObject({ type: z.literal('file'), ...skill, file, action: z.enum(['open', 'locate']) })
+]);
+export type SkillOpenRequest = z.infer<typeof SkillOpenRequest>;
+
+// Main consumes the resolved path. The Renderer receives only the outcome.
+export const SkillOpenTarget = z.discriminatedUnion('ok', [
+  failure,
+  z.strictObject({ ok: z.literal(true), value: z.strictObject({ path: z.string().min(1), action: z.enum(['open', 'locate']) }) })
+]);
+export type SkillOpenTarget = z.infer<typeof SkillOpenTarget>;
+export const SkillOpenResult = z.discriminatedUnion('ok', [failure, z.strictObject({ ok: z.literal(true) })]);
+export type SkillOpenResult = z.infer<typeof SkillOpenResult>;
+
+export const SkillChangeEvent = z.strictObject({ projectId: Id.optional() });
+export type SkillChangeEvent = z.infer<typeof SkillChangeEvent>;

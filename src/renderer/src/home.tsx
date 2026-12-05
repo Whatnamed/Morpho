@@ -132,7 +132,8 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
       <footer><button type="button" onClick={onSettings}>设置</button><p><span aria-hidden="true">●</span> 本地用户</p></footer>
     </aside>
     <div className="m-home-content">
-      {section === 'skills' ? <section><h1>Skills</h1><SkillsPanel ready={ready} /></section> : <>
+      <section hidden={section !== 'skills'}><h1>Skills</h1><SkillsPanel ready={ready && section === 'skills'} /></section>
+      {section !== 'skills' && <>
         <header className="m-home-header">
           <h1>{title}</h1>
           <div className="actions">

@@ -22,7 +22,7 @@ import type { ChatDraft, ChatSource, TopicConflict } from '../../shared/sessions
 import type { ModelSettings } from '../../shared/model-config';
 import type { CanvasNavigation, SendShortcut } from '../../shared/preferences';
 import { matchesShortcut, shortcuts as shortcutDefaults, type ShortcutOverrides } from '../../shared/shortcuts';
-import type { SkillCatalog } from '../../shared/skills';
+import { useSkillCatalog } from './use-skill-catalog';
 import { ImageOperationCard,useImages } from './image-generation';
 import type { ChatEntry } from './chat-history';
 import { AskAiPanel } from './ask-ai';
@@ -116,7 +116,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [attachments,setAttachments]=useState<string[]>([]);
   const [files, setFiles] = useState<ProjectFile[]>([]);
   const [directories, setDirectories] = useState<string[]>([]);
-  const [skillCatalog, setSkillCatalog] = useState<SkillCatalog | null>(null);
+  const { catalog: skillCatalog } = useSkillCatalog(project.id, ready);
   const [fileBusy, setFileBusy] = useState(false);
   const [fileError, setFileError] = useState('');
   const [fileNotice,setFileNotice]=useState('');
@@ -277,15 +277,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if (!ready) return;
     void loadCanvas();
     void scanFiles();
-    void window.morpho.skills({ type: 'list', projectId: project.id }).then(res => {
-      if (res.ok && activeProjectIdRef.current === project.id) setSkillCatalog(res.value);
-    }).catch(() => undefined);
     const onFocus = () => {
       if (!activeRef.current) return;
       void scanFiles();
-      void window.morpho.skills({ type: 'refresh', projectId: project.id }).then(res => {
-        if (res.ok && activeProjectIdRef.current === project.id) setSkillCatalog(res.value);
-      }).catch(() => undefined);
     };
     window.addEventListener('focus', onFocus);
     return () => {
@@ -1189,7 +1183,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           project={project}
           onRename={props.onRename}
           ready={ready}
-          onCatalogChange={setSkillCatalog}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onClose={() => updateUi(prev => ({ ...prev, settingsOpen: false }))}
         />

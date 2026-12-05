@@ -844,7 +844,7 @@ it('V06: folds stale large tool results and past pixels under tight budget witho
 
   // Tighten contextWindow so folding kicks in without compacting or losing current turn
   memory.saveManual(projectId, 0, '约束记录：' + 'M'.repeat(4000));
-  config.change({ type: 'model', model: { ...profile, contextWindow: 6800 } });
+  config.change({ type: 'model', model: { ...profile, contextWindow: 7050 } });
   await send('short follow up');
   expect(await settled()).toMatchObject({ status: 'completed', reason: null });
 
@@ -902,7 +902,7 @@ it('F02: keeps explicit material and the complete user input when memory text mu
       assets: [], inputs: [] }
   ] });
   // Keep the same 12k window at the point where the declared tools leave no room for memory.
-  const text = '请核对显式材料 ' + 'a'.repeat(11_438);
+  const text = '请核对显式材料 ' + 'a'.repeat(10_838);
   const runId = await send(text, [{ key: objectId, objectId, revisionId, kind: 'topic', title, isFixedRevision: false }]);
   const run = await settled();
   expect(run.status, run.reason ?? undefined).toBe('completed');
@@ -1193,7 +1193,10 @@ it('V09 & V10: loads 4 Skill sources, enforces scope/inheritance/conflicts, real
   const badSkill = mounted.skills.find((s) => s.id === 'user:bad-yaml')!;
 
   // Builtin enabled by default; user, external, project disabled by default; invalid excluded
-  expect(mounted.effectiveIds).toEqual(['builtin:design-definition', 'builtin:research-synthesis']);
+  expect(mounted.effectiveIds).toEqual([
+    'builtin:concept-divergence', 'builtin:concept-refinement', 'builtin:design-critique',
+    'builtin:design-definition', 'builtin:research-synthesis'
+  ]);
   expect(extSkill.effectiveEnabled).toBe(false);
   expect(projSkill.effectiveEnabled).toBe(false);
   expect(userSkill.effectiveEnabled).toBe(false);
@@ -1261,6 +1264,49 @@ it('V09 & V10: loads 4 Skill sources, enforces scope/inheritance/conflicts, real
   );
   expect(JSON.stringify(entries(p().db, sessionId))).toContain('Initial external text.');
   expect(skills.readSkillFile(projectId, extSkill.id, 'SKILL.md').text).toContain('Updated external text V2.');
+});
+
+it('PM-17 refreshes the Skill prefix and read permissions between steps while preserving delivered and explicit content', async () => {
+  const path = join(projects.dataDirectory, 'skills', 'step-test');
+  const skillId = 'user:step-test';
+  await mkdir(path, { recursive: true });
+  const write = (description: string, body: string) => writeFile(join(path, 'SKILL.md'),
+    `---\nname: step-test\ndescription: ${description}\n---\n${body}\n`);
+  await write('Step version one', 'Original frozen Skill body');
+  skills.setGlobalState(skillId, true);
+  const contexts: TranscriptContext[] = [];
+  wire({ streamFn: scripted(async context => {
+    contexts.push(structuredClone(context));
+    if (contexts.length === 1) {
+      await write('Step version two', 'New autonomous Skill body');
+      return [call('skill_read', { skillId })];
+    }
+    if (contexts.length === 2) {
+      skills.setGlobalState(skillId, false);
+      return [call('skill_read', { skillId })];
+    }
+    return [{ type: 'text', text: 'Done' }];
+  }) });
+  await send('Read both versions', [], sessionId, [skillId]);
+  expect(await settled()).toMatchObject({ status: 'completed' });
+  expect(contexts).toHaveLength(3);
+  const prefix = contexts.map(context => JSON.stringify(context.messages[0]));
+  expect(prefix[0]).toContain('description: Step version one');
+  expect(prefix[0]).toContain('id: builtin:concept-refinement | name: concept-refinement | description:');
+  expect(prefix[0]).not.toContain('汇报实际改动');
+  expect(prefix[0]).not.toContain('Original frozen Skill body');
+  expect(JSON.stringify(contexts[0].messages)).toContain('Original frozen Skill body');
+  expect(prefix[1]).toContain('description: Step version two');
+  expect(prefix[1]).not.toContain('New autonomous Skill body');
+  expect(prefix[2]).not.toContain(skillId);
+  expect(JSON.stringify(contexts[2].messages)).toContain('New autonomous Skill body');
+  expect(JSON.stringify(contexts[2].messages)).toContain('当前未启用');
+  const transcript = entries(p().db, sessionId);
+  expect(JSON.stringify(transcript[0])).toContain('Original frozen Skill body');
+  const reads = (await view()).entries.filter(entry => entry.skillUsed);
+  expect(reads).toHaveLength(1);
+  expect(reads[0].skillUsed).toMatchObject({ id: skillId, name: 'step-test', path: 'SKILL.md' });
+  expect(fixture.requests).toHaveLength(0);
 });
 
 it('V12: blocks same-batch side effects on Memory SQLite storage failure and exports memory + session + uncommitted rescue data', async () => {

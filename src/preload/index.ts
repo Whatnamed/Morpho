@@ -4,7 +4,7 @@ import { AssetRequest, AssetResult } from '../shared/assets';
 import { SearchRequest, SearchResponse } from '../shared/search';
 import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
-import { SkillRequest, SkillResult } from '../shared/skills';
+import { SkillChangeEvent, SkillManagementRequest, SkillManagementResult, SkillOpenRequest, SkillOpenResult, SkillRequest, SkillResult } from '../shared/skills';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, SettingsAction, SettingsNotice, SettingsSection, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
@@ -51,6 +51,13 @@ const api: DesktopApi = {
     return () => { ipcRenderer.removeListener(channels.memoryChanged, receive); };
   },
   skills: async input => SkillResult.parse(await ipcRenderer.invoke(channels.skills, SkillRequest.parse(input))),
+  manageSkill: async input => SkillManagementResult.parse(await ipcRenderer.invoke(channels.manageSkill, SkillManagementRequest.parse(input))),
+  openSkill: async input => SkillOpenResult.parse(await ipcRenderer.invoke(channels.openSkill, SkillOpenRequest.parse(input))),
+  onSkillChange(listener) {
+    const receive = (_event: unknown, value: unknown) => listener(SkillChangeEvent.parse(value));
+    ipcRenderer.on(channels.skillChanged, receive);
+    return () => { ipcRenderer.removeListener(channels.skillChanged, receive); };
+  },
   mountSkillDirectory: async projectId => {
     const res = await ipcRenderer.invoke(channels.mountSkillDir, z.uuid().optional().parse(projectId));
     return res === null ? null : SkillResult.parse(res);

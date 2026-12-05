@@ -4,7 +4,7 @@ import { AssetRequest, AssetResult } from '../shared/assets';
 import { SearchRequest, SearchResponse } from '../shared/search';
 import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryRequest, MemoryResult } from '../shared/memory';
-import { SkillRequest, SkillResult } from '../shared/skills';
+import { SkillManagementRequest, SkillManagementResult, SkillOpenRequest, SkillOpenTarget, SkillRequest, SkillResult } from '../shared/skills';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { utilityProcess, type UtilityProcess } from 'electron';
@@ -73,6 +73,8 @@ export class Backend extends EventEmitter {
             this.emit('sessionEvent', message.value);
           } else if (message.type === 'memoryEvent') {
             this.emit('memoryEvent', message.value);
+          } else if (message.type === 'skillEvent') {
+            this.emit('skillEvent', message.value);
           } else if (message.type === 'diagnostic') {
             this.emit('diagnostic', message.value);
           } else if (message.type === 'capability') {
@@ -111,19 +113,21 @@ export class Backend extends EventEmitter {
   preferences(input: PreferencesRequest) { return this.request('preferences', PreferencesRequest.parse(input)).then(value => PreferencesResult.parse(value)); }
   memory(input: MemoryRequest) { return this.request('memory', MemoryRequest.parse(input)).then(value => MemoryResult.parse(value)); }
   skills(input: SkillRequest) { return this.request('skills', SkillRequest.parse(input)).then(value => SkillResult.parse(value)); }
+  manageSkill(input: SkillManagementRequest) { return this.request('manageSkill', SkillManagementRequest.parse(input)).then(value => SkillManagementResult.parse(value)); }
+  openSkill(input: SkillOpenRequest) { return this.request('openSkill', SkillOpenRequest.parse(input)).then(value => SkillOpenTarget.parse(value)); }
   asset(input: AssetRequest): Promise<AssetResult> { return this.request('asset', AssetRequest.parse(input)).then(value => AssetResult.parse(value)); }
   search(input: SearchRequest) { return this.request('search', SearchRequest.parse(input)).then(value => SearchResponse.parse(value)); }
   runtime(): Promise<RuntimeInfo> { return this.request('runtime', {}).then(value => RuntimeInfo.parse(value)); }
   project(input: ProjectRequest): Promise<ProjectResult> { return this.request('project', ProjectRequest.parse(input)).then(value => ProjectResult.parse(value)); }
   model(input: ModelRequest): Promise<ModelResult> { return this.request('model', ModelRequest.parse(input)).then(value => ModelResult.parse(value)); }
-  private request(method: 'prepareShutdown' | 'runtime' | 'project' | 'asset' | 'search' | 'model' | 'image' | 'session' | 'preferences' | 'memory' | 'skills', input: unknown): Promise<unknown> {
+  private request(method: Exclude<Extract<HostRequest, { type: 'request' }>['method'], 'shutdown'>, input: unknown): Promise<unknown> {
     if (this.stopping || this.state.status !== 'ready' || !this.child) return Promise.reject(new Error('Backend unavailable'));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Backend request timed out'));
-      }, method === 'prepareShutdown' || method === 'asset' || method==='image' || method === 'session' || method === 'project' && ['close','remove','sample','list','setCover'].includes((input as ProjectRequest).type) ? 300_000 : method === 'model' && ['listModels', 'testSearch', 'checkImageRecovery'].includes((input as ModelRequest).type) ? 30_000 : 5_000);
+      }, method === 'prepareShutdown' || method === 'asset' || method==='image' || method === 'session' || method === 'project' && ['close','remove','sample','list','setCover'].includes((input as ProjectRequest).type) ? 300_000 : method === 'manageSkill' || method === 'model' && ['listModels', 'testSearch', 'checkImageRecovery'].includes((input as ModelRequest).type) ? 30_000 : 5_000);
       this.pending.set(id, { resolve, reject, timer });
       try { this.child!.postMessage(HostRequest.parse({ type: 'request', id, method, input })); }
       catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }

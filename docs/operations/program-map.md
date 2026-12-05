@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-05 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-16 已通过网页端最终复审（accepted）。
+> 2026-12-05 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-16 已通过网页端最终复审（accepted），PM-17 为网页复审候选。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -148,10 +148,12 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：配置可重开恢复，删除默认模型要求重新选择、不静默替换；会话覆盖不改全局；模型/图像/搜索及链接读取均遵循代理；未配置的联网工具不提供给 Agent，网页内容不扩大权限；设置窗关闭回原现场。
 - **实施与验证**：[PM-16 设置与联网](pm-16-settings-and-network-validation.md)。网页端最终复审接受 [`a8eea1d`](https://github.com/Whatnamed/Morpho/commit/a8eea1dfbca87c3ae91eba86134e5dda71391131)，最终受测实现 [`2b2272d`](https://github.com/Whatnamed/Morpho/commit/2b2272d1de680c74172cef332f4a81b5f7661bb4) 的 [Windows Quality 47493950770](https://github.com/Whatnamed/Morpho/actions/runs/47493950770/attempts/2) 完整通过（Vitest 172/172、Electron dev 1/1、built 29/29、packaged 29/29）。正式视觉及 PM-10 Windows 默认应用选择、资源管理器双击仍由负责人验收。
 
-### PM-17｜基础 Skill 管理与方法种子
+### PM-17｜基础 Skill 管理与方法种子 · 网页复审候选（Codex）
+- **实施计划**：`temp/prompts/pm-17-skill-management-implementation-plan.md`。
 - **目标/范围**：内置/我的/外部目录/项目来源、挂载/解除、搜索预览/参考文件、新建/复制/删除、启停、全局继承与项目覆写、热重载/刷新及聊天显式选用；旧有效方法按需转内置种子。
 - **主要依赖**：PM-07/10；管理与会话共用有效集合，完整就地编辑留 PM-29。
 - **完成标准**：项目 Skills 显式启用、无跨 Agent 目录偷扫，同用途副本不重复生效；卸载挂载不删外部文件；只注入名称描述并按需读正文，实际 Skill 读取可观察；种子不恢复固定阶段流程。
+- **实施与验证**：[PM-17 Skill 管理](pm-17-skill-management-validation.md)。
 
 ### PM-18｜完整图像编辑器与快速生图
 - **目标/范围**：Konva 原图像素坐标、画笔/橡皮/框选/套索及组合选区、批注、非破坏裁剪/90°旋转/镜像/局部提取、显式扩图；直接生成/优化指令/问 AI、参数参考图、A/B、胶片条及可选保留未选区域；补齐快速生图浮层。
@@ -263,6 +265,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-16 已 accepted。
+**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-16 已 accepted。PM-17 待网页端最终复审。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。
