@@ -15,9 +15,17 @@
 
 ## Windows Quality
 
-最终受测实现 `8e40797129f9f11b3a47f4090c9a30014f25ec57` 完整通过。`npm ci`、lint、typecheck、Vitest 18 个文件 178/178、Electron dev 1/1、生产构建、built Electron 30/30、Windows 打包及 packaged Electron 30/30 均成功。后续提交仅补充本记录。[Windows Quality 47516852521，尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/47516852521/attempts/1) · [测试产物](https://github.com/Whatnamed/Morpho/actions/runs/47516852521/artifacts/15931214107)
+首轮候选 `8e40797129f9f11b3a47f4090c9a30014f25ec57` 完整通过。`npm ci`、lint、typecheck、Vitest 18 个文件 178/178、Electron dev 1/1、生产构建、built Electron 30/30、Windows 打包及 packaged Electron 30/30 均成功。[Windows Quality 47516852521，尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/47516852521/attempts/1) · [测试产物](https://github.com/Whatnamed/Morpho/actions/runs/47516852521/artifacts/15931214107)
 
 本机通过 `git diff --check`、lint、typecheck、限制为两个 worker 的全量 Vitest（178/178）、Electron dev（1/1）、生产构建和 Windows 打包。PM-17 built 定向用例通过；本机 packaged 定向通过 2/2，覆盖真实 utilityProcess 与 PM-17。全量 built 首次通过 28/30。既有 PM-15 会话发送用例同 SHA 定向复验通过。PM-04 用例在合跑时超时，在原始基线与受测 SHA 单独执行均通过；同一受测 SHA 在 CI 的 built 和 packaged 全量套件均通过。
+
+## 网页端复审补充修复
+
+手动刷新扫描成功后发送原有 `SkillChangeEvent`。主页发出全局通知，项目设置发出对应项目通知。订阅方仍通过 `list` 查询目录，`list` 保持无通知。窗口重新聚焦时，前台工作台通过 `useSkillCatalog` 刷新当前项目。
+
+定向 Vitest 6/6，覆盖全局与项目通知、失败请求及只读查询。built Electron 1/1。测试直接写入 Skill 监听范围外的偏好文件，确认手动刷新可更新其他工作台、项目刷新隔离其他项目、聚焦刷新可更新已打开的管理界面，以及已选标签、草稿和发送前拦截。真实付费 Provider 请求为 **0**。
+
+受测修复 `2a42b242b1c6a13b493dc6ddfad169ff88762de4` 的 Windows Quality 首次运行完整通过。Vitest 18 个文件 179/179，Electron dev 1/1，built 与 packaged Electron 各 30/30。依赖安装、lint、typecheck、生产构建及 Windows 打包通过。后续提交仅补充本记录。[Windows Quality 47518952127，尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/47518952127/attempts/1) · [测试产物](https://github.com/Whatnamed/Morpho/actions/runs/47518952127/artifacts/15931934137)
 
 ## 实际边界
 
