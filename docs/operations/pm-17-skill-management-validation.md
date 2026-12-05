@@ -1,6 +1,6 @@
 # PM-17 基础 Skill 管理与方法种子验证
 
-基线 `6f3fd80b61a74a00ee9c02a61246a4c0a332a201`。候选分支 `codex/pm-17-skill-management`，待网页端最终复审。
+基线 `6f3fd80b61a74a00ee9c02a61246a4c0a332a201`。状态：**accepted**。网页端最终复审接受 `codex/pm-17-skill-management` 的 [`802daf3d32263a253f5313d02c98c15dc961a3d1`](https://github.com/Whatnamed/Morpho/commit/802daf3d32263a253f5313d02c98c15dc961a3d1)。最终受测实现为 `2a42b242b1c6a13b493dc6ddfad169ff88762de4`，其后至 accepted 候选仅补充本验收记录。
 
 | 验收组 | 验证证据 |
 | --- | --- |
