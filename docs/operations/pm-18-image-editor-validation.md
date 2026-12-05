@@ -26,6 +26,18 @@
 
 本机串行 Vitest 183/184，旧 PM-12 文件采用用例受 5 秒限制超时，单独复验通过。本机 Electron dev 完整主流程通过；built 全量 27/30，旧 PM-12 和 PM-15 的失败用例定向复验通过，PM-17 的设置文件改动在手动刷新前被本机自动刷新感知。最终候选的 PM-18 built 与 packaged 定向主流程各 1/1，上述既有用例在同 SHA 的远端完整套件均通过。
 
+## 网页复审定点修复
+
+受测提交 [`bf898ece670bf8ea1b6e4a9bfa45d9cd5a1f56ba`](https://github.com/Whatnamed/Morpho/commit/bf898ece670bf8ea1b6e4a9bfa45d9cd5a1f56ba)。
+
+- **有效批注与生成授权：**按实际裁剪像素范围判断批注是否可带入。裁剪外批注保留在原图，界面标明不可带入；只勾选裁剪外文字批注且 Prompt 为空时，拒绝生成，回环服务收到 **0 次图像 POST**。「问 AI」同样只带入裁剪范围内的已选批注。
+- **局部保留及双结果：**预览、对齐确认、羽化和采用绑定同一生成尝试；操作中禁止切换，过期预览会释放。Electron 回归实际生成两张回环结果，检查预览期间的切换限制、切换后不沿用上一张的预览与设置、只放置选中的结果，以及从资源找回未选结果。
+- **原始 JPEG 历史：**首次提交编辑时复用冻结和资产发布保留原始字节。回归使用有 EXIF 方向的 JPEG，验证外部文件被改写后普通文件读到当前字节、旧固定修订仍能逐字节读到原 JPEG、编辑根仍按规范化后的像素与变换读取。
+
+[Windows Quality 47529239549，尝试 2](https://github.com/Whatnamed/Morpho/actions/runs/47529239549/attempts/2) 全部通过：`npm ci`、lint、typecheck、Vitest **186/186**（18 个文件）、Electron dev **1/1**、built **30/30**、packaged **30/30**。[测试产物](https://github.com/Whatnamed/Morpho/actions/runs/47529239549/artifacts/15936983726)。[尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/47529239549/attempts/1) 的既有 PM-02 Schema 1 迁移测试触发 5 秒超时（185/186）；同一 SHA 重跑全绿，未改迁移代码或放宽超时。
+
+本轮真实付费 Provider 请求 **0**；正式视觉、真实出图体验和 macOS 仍未验收。候选等待网页最终复审，不合入 main。
+
 ## 实测边界
 
 实际 GrsAI 异步协议的引导改图、留白扩图和反遮罩样品沿用 PM-08 L1–L4。当前路由无独立原生 Mask 或 Outpaint 字段，实测模型参考数量依 PM-08 档案。PM-18 的回环测试确认送达材料、像素和流程，设计素材的真实出图效果与使用体验留待实际复审。结果尺寸变化仅适用视觉比较。正式视觉、macOS 宿主及人工图像对齐观感尚未验收。[PM-08 实测](pm-08-image-validation.md)
