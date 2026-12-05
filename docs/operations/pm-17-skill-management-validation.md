@@ -13,6 +13,12 @@
 
 真实付费 Provider 请求为 **0**。验证使用脚本模型或带合成凭证的本机回环设施，未调用线上模型、图像或 Tavily。
 
+## Windows Quality
+
+最终受测实现 `8e40797129f9f11b3a47f4090c9a30014f25ec57` 完整通过。`npm ci`、lint、typecheck、Vitest 18 个文件 178/178、Electron dev 1/1、生产构建、built Electron 30/30、Windows 打包及 packaged Electron 30/30 均成功。后续提交仅补充本记录。[Windows Quality 47516852521，尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/47516852521/attempts/1) · [测试产物](https://github.com/Whatnamed/Morpho/actions/runs/47516852521/artifacts/15931214107)
+
+本机通过 `git diff --check`、lint、typecheck、限制为两个 worker 的全量 Vitest（178/178）、Electron dev（1/1）、生产构建和 Windows 打包。PM-17 built 定向用例通过；本机 packaged 定向通过 2/2，覆盖真实 utilityProcess 与 PM-17。全量 built 首次通过 28/30。既有 PM-15 会话发送用例同 SHA 定向复验通过。PM-04 用例在合跑时超时，在原始基线与受测 SHA 单独执行均通过；同一受测 SHA 在 CI 的 built 和 packaged 全量套件均通过。
+
 ## 实际边界
 
 - Windows 之外保留手动刷新与按需真实扫描。文本预览单文件上限 256 KiB，Markdown 支持常用标题、段落、列表和代码，HTML 等文件按纯文本显示。完整复制上限为 2,000 个文件和目录、合计 64 MiB。
