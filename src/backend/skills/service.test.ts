@@ -56,6 +56,26 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+it('notifies the requested scope after manual refresh and keeps list queries silent', async () => {
+  const project = await startProject('Manual refresh');
+  await pack(join(builtin, 'original'));
+  const skillId = 'builtin:original';
+  expect(skills.request({ type: 'list', projectId: project.id })).toMatchObject({ ok: true, value: { effectiveIds: [skillId] } });
+  // Preferences are outside the watched Skill roots.
+  preferences.updateGlobal(current => {
+    current.skills.states[skillId] = 'disabled';
+    return current;
+  });
+  expect(events).toEqual([]);
+  expect(skills.request({ type: 'refresh', projectId: project.id })).toMatchObject({ ok: true, value: { effectiveIds: [] } });
+  expect(skills.request({ type: 'list', projectId: project.id })).toMatchObject({ ok: true, value: { effectiveIds: [] } });
+  expect(events).toEqual([{ projectId: project.id }]);
+  expect(skills.request({ type: 'refresh' })).toMatchObject({ ok: true, value: { effectiveIds: [] } });
+  expect(skills.request({ type: 'list' })).toMatchObject({ ok: true, value: { effectiveIds: [] } });
+  expect(skills.request({ type: 'refresh', projectId: randomUUID() })).toMatchObject({ ok: false, error: { code: 'closed' } });
+  expect(events).toEqual([{ projectId: project.id }, {}]);
+});
+
 it('creates distinct disabled packages before preferences exist, persists scoped config, and removes only the selected package', async () => {
   const create = { type: 'create', name: '结构方案', description: 'when: aliases *name\n---\n触发' } as const;
   const user = changed(create);

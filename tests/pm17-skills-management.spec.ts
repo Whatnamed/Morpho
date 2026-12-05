@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { expect, test, _electron as electron, type Locator, type Page } from '@playwright/test';
+import { AppPreferencesService } from '../src/backend/config/app-preferences';
 import { ModelConfigService } from '../src/backend/config/model-config';
 import { canary, modelId, responseFixture } from './model-fixtures';
 import { activeWorkbench, createProject, openSettingsWindow } from './project-ui';
@@ -55,6 +56,11 @@ test('PM-17 manages and previews Skill packages and streams scoped invalidation 
     const global = home.getByTestId('global-skills-panel');
     const detail = global.getByTestId('skill-detail');
     const preview = global.getByTestId('skill-preview');
+    const refresh = async (panel: Locator) => {
+      const action = button(panel, '刷新 Skills');
+      if (!await action.isVisible()) await panel.getByText('更多', { exact: true }).click();
+      await action.click();
+    };
     const selectDirectory = (path: string | null) => app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: path === null, filePaths: path === null ? [] : [path] });
     }, path);
@@ -144,8 +150,7 @@ test('PM-17 manages and previews Skill packages and streams scoped invalidation 
     await expect(search).toHaveValue('external-pack');
     await button(detail, '返回 SKILL.md').click();
     await expect(preview).toContainText('Updated Disk Body');
-    await global.getByText('更多', { exact: true }).click();
-    await button(global, '刷新 Skills').click();
+    await refresh(global);
     await expect(preview).toContainText('Updated Disk Body');
     await button(home, '项目').click();
     await button(home, 'Skills').click();
@@ -166,6 +171,7 @@ test('PM-17 manages and previews Skill packages and streams scoped invalidation 
     const beta = (await activeWorkbench(page).getAttribute('data-project-id'))!;
     expect(beta).not.toBe(alpha);
 
+    const workbenchFor = (id: string) => page.getByTestId('project-workbench').and(page.locator('[data-project-id="' + id + '"]'));
     const switchProject = async (name: string, projectId: string) => {
       await button(nav, name).click();
       await expect(activeWorkbench(page)).toHaveAttribute('data-project-id', projectId);
@@ -196,14 +202,49 @@ test('PM-17 manages and previews Skill packages and streams scoped invalidation 
       const catalog = await menu(await openChat());
       await expect(catalog.locator('option[value="' + skillId + '"]')).toHaveCount(1);
     }
-    const chat = await openChat();
+    const chat = workbenchFor(beta).getByTestId('ask-ai-panel');
     await (await menu(chat)).selectOption(skillId);
     await chat.getByLabel('问 AI 输入').fill('Keep this draft while Skill changes');
+
+    // Write outside the watched Skill roots, bypassing SkillService configuration events.
+    const preferences = new AppPreferencesService(data);
+    const changeOnDisk = (state: 'enabled' | 'disabled') => preferences.updateGlobal(current => {
+      current.skills.states[skillId] = state;
+      return current;
+    });
+    await button(nav, '主页').click();
+    changeOnDisk('disabled');
+    await expect(diskRow.getByRole('checkbox')).toBeChecked();
+    await expect(chat.getByTestId('selected-skill-chip')).not.toContainText('当前不可用');
+    await refresh(global);
+    await expect(chat.getByTestId('selected-skill-chip')).toContainText('当前不可用');
+    await expect(chat.getByLabel('问 AI 输入')).toHaveValue('Keep this draft while Skill changes');
+
     await switchProject(homeProjectNames[0], alpha);
-    const alphaWorkbench = activeWorkbench(page);
+    const alphaWorkbench = workbenchFor(alpha);
     await button(alphaWorkbench, '项目设置').click();
     const project = alphaWorkbench.getByTestId('project-skills-panel');
-    await row(project, 'external-pack').locator('select').selectOption('disable');
+    const projectSkill = project.getByTestId('skill-item').and(project.locator('[data-skill-id="' + skillId + '"]'));
+    const alphaExternalOption = (await menu(await openChat())).locator('option[value="' + skillId + '"]');
+    await expect(alphaExternalOption).toHaveCount(0);
+    changeOnDisk('enabled');
+    await expect(projectSkill).toContainText('未生效');
+    await refresh(project);
+    await expect(alphaExternalOption).toHaveCount(1);
+    await expect(chat.getByTestId('selected-skill-chip')).toContainText('当前不可用');
+
+    changeOnDisk('disabled');
+    await expect(projectSkill).toContainText('已生效');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(projectSkill).toContainText('未生效');
+    await expect(alphaExternalOption).toHaveCount(0);
+
+    await button(nav, '主页').click();
+    await diskRow.getByRole('checkbox').click();
+    await expect(projectSkill).toContainText('已生效');
+    await expect(chat.getByTestId('selected-skill-chip')).not.toContainText('当前不可用');
+    await switchProject(homeProjectNames[0], alpha);
+    await projectSkill.locator('select').selectOption('disable');
     await button(project, '新建').click();
     await project.getByLabel('名称', { exact: true }).fill('Project Only');
     await project.getByLabel('触发描述').fill('Only the first studio may use this');

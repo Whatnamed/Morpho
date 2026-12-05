@@ -116,7 +116,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [attachments,setAttachments]=useState<string[]>([]);
   const [files, setFiles] = useState<ProjectFile[]>([]);
   const [directories, setDirectories] = useState<string[]>([]);
-  const { catalog: skillCatalog } = useSkillCatalog(project.id, ready);
+  const { catalog: skillCatalog, reload: reloadSkills } = useSkillCatalog(project.id, ready);
   const [fileBusy, setFileBusy] = useState(false);
   const [fileError, setFileError] = useState('');
   const [fileNotice,setFileNotice]=useState('');
@@ -280,6 +280,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const onFocus = () => {
       if (!activeRef.current) return;
       void scanFiles();
+      void reloadSkills('refresh');
     };
     window.addEventListener('focus', onFocus);
     return () => {
@@ -287,7 +288,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       requestSeqRef.current++;
       scanSeqRef.current++;
     };
-  }, [project.id, ready, loadCanvas, scanFiles]);
+  }, [project.id, ready, loadCanvas, scanFiles, reloadSkills]);
 
   // Project-scoped commit subscription: reflects changes from UI and any other domain caller (e.g. future Agent tools).
   useEffect(() => {

@@ -680,7 +680,11 @@ export class SkillService {
     try {
       const r = SkillRequest.parse(raw);
       if (r.type === 'list') return { ok: true, value: this.catalog(r.projectId, false) };
-      if (r.type === 'refresh') return { ok: true, value: this.catalog(r.projectId, true) };
+      if (r.type === 'refresh') {
+        const value = this.catalog(r.projectId, true);
+        this.emit(r.projectId ? { projectId: r.projectId } : {});
+        return { ok: true, value };
+      }
       if (r.type === 'setGlobal') return { ok: true, value: this.setGlobalState(r.skillId, r.enabled, r.projectId) };
       if (r.type === 'setProject') return { ok: true, value: this.setProjectOverride(r.projectId, r.skillId, r.mode) };
       if (r.type === 'mount') return { ok: true, value: this.mountDirectory(r.path, r.label, r.projectId) };
