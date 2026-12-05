@@ -1,6 +1,6 @@
 # PM-16 设置与联网验证
 
-基线 `1161e32e2292fa4a2139f2d2d8f1d37f7ef13a2e`（PM-15 accepted）。PM-16 主体网页端复审已完成，分区临时平移修复待最终复审。正式视觉与 PM-10 的 Windows 默认应用选择、资源管理器双击仍由负责人验收。
+基线 `1161e32e2292fa4a2139f2d2d8f1d37f7ef13a2e`（PM-15 accepted）。PM-16 已通过网页端最终复审（2026-12-05，accepted），接受候选 [`a8eea1d`](https://github.com/Whatnamed/Morpho/commit/a8eea1dfbca87c3ae91eba86134e5dda71391131)。收尾仅更新文档，复用最终受测实现 `2b2272d1de680c74172cef332f4a81b5f7661bb4` 的完整 Windows Quality 验证。正式视觉与 PM-10 的 Windows 默认应用选择、资源管理器双击仍由负责人验收。
 
 ## 实施与验证范围
 

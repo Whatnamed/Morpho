@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-05 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-15 已通过网页端最终复审（accepted）。
+> 2026-12-05 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-16 已通过网页端最终复审（accepted）。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -141,12 +141,12 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：布局/会话切换不丢草稿、输入和运行；阅读历史不抢滚动，后台完成不抢视口；会话删除保留产物及必要来源存根；无模型或冲突时保留现场；直接生成不重复确认。
 - **实施与验证**：[PM-15 会话工作体验验证](pm-15-ai-conversation-validation.md)。网页端最终复审接受 [`0a196f7`](https://github.com/Whatnamed/Morpho/commit/0a196f7313633f8a92ee7b880dfeac4bca3e4d60)，其最终受测实现 [`7a0a49c`](https://github.com/Whatnamed/Morpho/commit/7a0a49c656f60185272ad4ac46c7a4c0f5a4c302) 的 [Windows Quality 47444162281](https://github.com/Whatnamed/Morpho/actions/runs/47444162281/attempts/1) 完整通过（Vitest 171/171、Electron dev 1/1、built 27/27、packaged 27/27），覆盖附件采用版来源与超默认轮次历史位置锚点恢复。正式视觉及 PM-10 Windows 默认应用选择、资源管理器双击仍由负责人验收。
 
-### PM-16｜常用设置、联网与模型管理 — 已实施，待网页端复审
+### PM-16｜常用设置、联网与模型管理 — accepted
 - **目标/范围**：独立全局设置窗、服务商/模型列表与手填 ID、测试连接、能力档案、默认角色/辅助模型/自定义指令；设备导航/发送偏好、高频快捷键与冲突、网络代理、启用的搜索服务与链接原文读取工具、默认项目目录、调试开关/日志入口。
 - **付费操作**：影响原连接的修改前读现有图像账本，提示未取回结果及无法核对的项目。
 - **主要依赖**：PM-05/07/10；PM-11/13/15/18 等消费者接同一配置，低频偏好由 PM-30 补齐。
 - **完成标准**：配置可重开恢复，删除默认模型要求重新选择、不静默替换；会话覆盖不改全局；模型/图像/搜索及链接读取均遵循代理；未配置的联网工具不提供给 Agent，网页内容不扩大权限；设置窗关闭回原现场。
-- **实施与验证**：[PM-16 设置与联网](pm-16-settings-and-network-validation.md)。
+- **实施与验证**：[PM-16 设置与联网](pm-16-settings-and-network-validation.md)。网页端最终复审接受 [`a8eea1d`](https://github.com/Whatnamed/Morpho/commit/a8eea1dfbca87c3ae91eba86134e5dda71391131)，最终受测实现 [`2b2272d`](https://github.com/Whatnamed/Morpho/commit/2b2272d1de680c74172cef332f4a81b5f7661bb4) 的 [Windows Quality 47493950770](https://github.com/Whatnamed/Morpho/actions/runs/47493950770/attempts/2) 完整通过（Vitest 172/172、Electron dev 1/1、built 29/29、packaged 29/29）。正式视觉及 PM-10 Windows 默认应用选择、资源管理器双击仍由负责人验收。
 
 ### PM-17｜基础 Skill 管理与方法种子
 - **目标/范围**：内置/我的/外部目录/项目来源、挂载/解除、搜索预览/参考文件、新建/复制/删除、启停、全局继承与项目覆写、热重载/刷新及聊天显式选用；旧有效方法按需转内置种子。
@@ -263,6 +263,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-15 已 accepted，PM-16 已实施，待网页端复审。
+**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-16 已 accepted。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。
