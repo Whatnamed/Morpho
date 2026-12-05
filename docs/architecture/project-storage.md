@@ -1,15 +1,15 @@
 # 本地项目存储与文件管理
 
-PM-02 项目存储与领域命令已通过网页端最终复审（accepted），实际范围及接口见[当前项目服务](project-services.md)；PM-03 文件管线及真实资料读取已通过网页端最终复审（accepted），固定验收基线为 [`46761bd6e00922bbb00f8ff53fd6e6245b6f142e`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e)，[Windows Quality CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313) 成功，见[资产服务](asset-services.md)；检索和备份产品仍是目标架构。
+当前宿主使用每项目独立的 SQLite，Schema 12。已实施的项目管理、资源与版本、文档阅读和项目检索分别见 [PM-10](../operations/pm-10-desktop-projects-validation.md)、[PM-12](../operations/pm-12-resources-validation.md)、[PM-13](../operations/pm-13-document-reader-validation.md) 与 [PM-14](../operations/pm-14-project-search-validation.md) 的验收记录；基础存储和资产接口见[当前项目服务](project-services.md)及[资产服务](asset-services.md)。项目复制与可编辑整包备份/恢复仍是目标，现有抢救导出和迁移前 SQLite 备份不是这两个产品入口。
 
-> 已确认的桌面端目标架构，PM-02 实施部分见上方说明。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)；探针结论仅适用于原验证环境。
+> 以下描述已确认的桌面端架构，现有实现与后续能力按上方边界区分。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)；探针结论仅适用于原验证环境。
 
 ## 本地存储底座、开放目录与文件所有权
 
 ### 存储引擎与运行边界
 
 - **每项目独立 SQLite**：每个项目在 `.morpho/project.sqlite` 维护全部结构化事实，不建跨项目全局大库，也不维持全量 Workspace JSON 自动保存或 DB/Markdown 双向同步。项目目录天然自包含，关闭项目后可整体搬迁或打包。
-- **驱动与访问层**：优先采用 Electron 内置 `node:sqlite`（`DatabaseSync` + `backup`）[E-NODE]，在存储模块内部使用参数化 SQL、类型化查询函数与递增编号顺序迁移，不引入 ORM 或双驱动兼容层。原研究使用 `Node v22.23.5` 实测内置 SQLite `3.54.1` 已通过 WAL / `FULL` / 外键 / OCC / 在线备份 / `FTS5` 等原语探针 [C-EV]；最终宿主可用性仍须在目标 Electron `utilityProcess` 与打包产物中实测验证 [E-ELECTRON]。
+- **驱动与访问层**：优先采用 Electron 内置 `node:sqlite`（`DatabaseSync` + `backup`）[E-NODE]，在存储模块内部使用参数化 SQL、类型化查询函数与递增编号顺序迁移，不引入 ORM 或双驱动兼容层。原研究使用 `Node v22.23.5` 实测内置 SQLite `3.54.1` 已通过 WAL / `FULL` / 外键 / OCC / 在线备份 / `FTS5` 等原语探针 [C-EV]；目标 Electron `utilityProcess` 与打包产物中的 `node:sqlite` 已通过 Windows 宿主验证；不外推至其他平台。
 - **连接与事务约定**：
   - 每个打开的项目由 `utilityProcess` 内的本地后端持有**唯一写连接**；UI、Pi Agent 工具、`ImageService` 与文件扫描均经同一项目服务提交。
   - 启用 `PRAGMA journal_mode = WAL`、`PRAGMA synchronous = FULL`、`PRAGMA foreign_keys = ON`（兼顾并发读与已确认保存/付费意图落盘耐久，不承诺克服硬件故障）[E-WAL][E-PRAGMA][E-FK]；事务必须短小，绝不在事务内等待模型流、网络下载、PDF 解析或用户确认。
@@ -105,13 +105,13 @@ Electron Main Process 注册特权自定义协议 **`morpho-asset://`**：
 
 ## 实施验证
 
-以下事项尚未在真实 Electron 运行环境与代表性设计项目中实测，需在工程实施早期优先验证，不作为本文已证明结论：
+Windows 现有实现与尚未覆盖的边界分开看：
 
 1. **目标 Electron `utilityProcess` 与打包产物中的 `node:sqlite`**：PM-01 已在 Windows Electron 45.5.0 / Node 24.22.3 / SQLite 3.54.1 的开发与 asar 打包宿主通过临时文件 DB 的 WAL/FULL/外键/事务/FTS5/backup 探针，见[M0 阶段验收记录](../operations/m0-validation.md#pm-01-验证证据)。PM-02 项目级并发、撤销、保存失败及抢救已通过真实 SQLite 与 Windows 宿主验收，见[PM-02 验证](../operations/m0-validation.md#pm-02-项目操作与验证)；macOS 尚未验证；当前无需替换驱动。
-2. **缩略图与扫描版 PDF 页面栅格化选型**：实测 `sharp` vs Electron `nativeImage` 批量处理高分辨率设计图的打包成本与耗时，以及 `pdfjs-dist` 在 `utilityProcess` 中按需渲染 PDF 页面的依赖与稳定性。
-3. **跨平台文件系统行为与持久性**：实测 Windows/macOS 下 `fs.watch` 补扫在大批量拖入/外部改名时的稳定性、同卷原子替换在 NTFS/APFS 上的真实表现与磁盘满/权限失败的抢救链路。
+2. **缩略图和 PDF 栅格化**：Windows 已用 `sharp` 生成缩略图，PDF 按需栅格化使用 `pdfjs-dist` 和 `@napi-rs/canvas`，见[资产服务](asset-services.md)和 [PM-13 验收](../operations/pm-13-document-reader-validation.md)。未做其他平台、大批高清图的性能对比。
+3. **文件系统与持久性**：Windows 已覆盖项目资料扫描、版本一致性及保存失败抢救；跨平台批量导入、外部连续改名与 APFS 行为不由当前 Windows 验收保证。
 4. **真实规模项目性能与中文检索效果**：基于包含大量高清图片、长 PDF 与多条长会话的真实工业设计项目，实测启动扫描、`Intl.Segmenter` + `FTS5` 召回质量、在线流式备份耗时及 React Flow / 演进图渲染表现。
-5. **端到端恢复回归**：实测付费生图断网/重启查回、迟到结果归档、新版备份恢复（含省略完整会话）与项目复制不重复扣费。
+5. **端到端恢复**：图像断线、重开续查及保存恢复看 [PM-08 验收](../operations/pm-08-image-validation.md)与 [PM-16 回归](../operations/pm-16-settings-and-network-validation.md)；项目复制与新版整包备份恢复随对应任务验证。
 
 ## 引用依据
 

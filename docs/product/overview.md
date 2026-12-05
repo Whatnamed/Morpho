@@ -1,6 +1,6 @@
 # 产品定义与整体信息架构
 
-> 桌面端目标规格（已确认，尚未实施）。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
+> 桌面端目标规格已确认；实际任务状态见 [Program Map](../operations/program-map.md)。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
 
 ## 产品定位与边界
 

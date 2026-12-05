@@ -1,6 +1,6 @@
 # 当前项目与 Workspace 接口
 
-PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6) / [CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668)）、PM-03（[`46761bd`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e) / [CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313)）与 PM-04 基础工作台及画布闭环（[`3604bc2a3bfaf0a575818d2c5be168caadfe99f6`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6) / [CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315)）均已通过网页端最终复审（accepted）。本文供 PM-06 / PM-08 / PM-10–11 及后续模块接入。领域语义见 [Workspace](workspace-data.md)，文件所有权见 [项目存储](project-storage.md)。
+PM-02（[`8791b0f`](https://github.com/Whatnamed/Morpho/commit/8791b0f6b3b5f699d86681058059e8ce992782f6) / [CI 46544075668](https://github.com/Whatnamed/Morpho/actions/runs/46544075668)）、PM-03（[`46761bd`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e) / [CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313)）与 PM-04 基础工作台及画布闭环（[`3604bc2a3bfaf0a575818d2c5be168caadfe99f6`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6) / [CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315)）均已通过网页端最终复审（accepted）。下文记录当前项目与 Workspace 接口；主页和系统入口的实测见 [PM-10 验收](../operations/pm-10-desktop-projects-validation.md)。领域语义见 [Workspace](workspace-data.md)，文件所有权见 [项目存储](project-storage.md)。
 
 ## 项目服务与连接
 

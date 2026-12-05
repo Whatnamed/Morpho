@@ -4,14 +4,14 @@ PM-06（[`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe4
 
 纯 Node 入口为 `src/backend/agent/runtime.ts` 的 `AgentRuntime(projects, assets, models, emit, options?)`，并通过 `options` 共享纯 Node `AppPreferencesService`、`MemoryService` 与 `SkillService`。PM-09 直接实例化该 Runtime、Workspace、Asset 和 ImageService。离线只注入 `streamFn` 与回环服务商，保留生产工具和权限。纯 Node `inspect` 复用输入准备与请求投影。
 
-## 服务与 Schema 5 所有权
+## 运行服务与存储所有权
 
-Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`project_settings`（项目概况与项目指令，含 `row_version` OCC）、`project_skill_overrides`（项目级 Skill `inherit/enable/disable`）、`memory_revisions`（不可变记忆修订与来源存根）、`memory_state`（唯一当前指针与 OCC `row_version`）、`revision_memory_refs`（产物修订实际带入的记忆版本/覆盖范围，不可变触发器保护）、`run_deliveries`（单次 Run 实际送达模型的最大消息序号及记忆送达范围）。全局自定义指令与 Skill 全局配置/外部挂载目录存于应用数据目录 `preferences.json`，独立于 `model-config.json` 与安全凭证。
+当前项目库为 Schema 12；其中 PM-07 的 Schema 5 通过加表迁移（4→5）在原项目 SQLite 中追加：`project_settings`（项目概况与项目指令，含 `row_version` OCC）、`project_skill_overrides`（项目级 Skill `inherit/enable/disable`）、`memory_revisions`（不可变记忆修订与来源存根）、`memory_state`（唯一当前指针与 OCC `row_version`）、`revision_memory_refs`（产物修订实际带入的记忆版本/覆盖范围，不可变触发器保护）、`run_deliveries`（单次 Run 实际送达模型的最大消息序号及记忆送达范围）。全局自定义指令与 Skill 全局配置/外部挂载目录存于应用数据目录 `preferences.json`，独立于 `model-config.json` 与安全凭证。
 
 | 入口 | 行为与边界 |
 | --- | --- |
-| `AgentRuntime.request` / `window.morpho.session` | 沿用 `list/create/select/get/draft/settings/send/steer/stop/compact/retrySave/activity`。`ChatDraft` 可选 `skills`（最多 8 项），发送前校验有效性/冲突与预算，失败保留草稿。 |
-| `AppPreferencesService` / `window.morpho.preferences` | 读写 `globalInstructions`（默认空）及项目 `overview`/`instructions`（OCC 保护）；保存失败后可通过重新成功保存或显式 `discardProjectFailure` 解除该项失败标记，不清除其他未解决故障。全局指令不写入项目备份或 Memory。 |
+| `AgentRuntime.request` / `window.morpho.session` | 当前 [`SessionRequest`](../../src/shared/sessions.ts) 除 `list/create/select/get/draft/settings/send/steer/stop/compact/retrySave/activity` 外，还提供 `rename/delete/position/copyEntry/reviewImages`。`ChatDraft` 可选 `skills`（最多 8 项），发送前校验有效性/冲突与预算，失败保留草稿。 |
+| `AppPreferencesService` / `window.morpho.preferences` | [`PreferencesRequest`](../../src/shared/preferences.ts) 管理全局指令、发送方式、画布导航与快捷键、默认父目录和调试设置；项目 `overview`/`instructions` 单独按 `rowVersion` 保存。重新成功保存或显式 `discardProjectFailure` 只解除该项保存故障。模型、代理与 Tavily 配置另走模型服务，凭证不经过该接口。 |
 | `MemoryService` / `window.morpho.memory` | 单份连续 Markdown 文档的读取、手工整篇保存（OCC）、UI 显式记入（校验消息身份）、Agent Tier 1 局部更新（`append/replace/remove`，要求唯一 `targetText`）、独立进程内前向撤销（不触碰画布 Ctrl+Z 栈，遇后续新版拒绝覆盖）、显式故障解除（`discardFailure` 或后续手工成功保存仅解除记忆失败，不重放 Agent 操作）及经 Main 原生对话框的只读 Markdown 导出（`exportMemoryMarkdown`）。 |
 | `SkillService` / `window.morpho.skills` | 四类来源：内置只读 `resources/skills`（打包经 `extraResources` 位于 `resources/skills`）、`<dataDir>/skills`、经 Main 原生对话框挂载的外部目录（`mountSkillDirectory`）、`<project>/.morpho/skills`。扫描与读取均校验来源根目录及包内完整权限链（拒根目录 junction/重定向与包内逃逸）；安全 YAML 1.2 解析拒绝自定义标签；内置默认启用、非内置与项目专属默认停用；同名启用的副本标记冲突并排除出有效 L1。 |
 | `window.morpho.onSession` / `onMemoryChange` | 增量文本、思考、工具进度、画布对象读取呼吸事件（`reading`）、记忆更新轻回执（`memory`）及保存告警均按 `projectId/sessionId/runId` 隔离。 |
@@ -29,7 +29,7 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 
 `workspaceTools` 提供 `list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（读取项目保存的链接信息）、`search_project`（**Tier 0** 项目内检索）、`read_material`（真实 PDF 页、Markdown/DOCX 段和 PPTX 幻灯片，PDF 可读原页像素）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
 
-Tavily 已启用且凭证有效时，Runtime 注册 Tier 0 的 `search_web` 和 `read_link`。前者只发送查询和结果限制，返回至多 10 条真实 URL、标题和有界摘要。后者向固定 Extract API 发送单条公开 URL，保留实际来源和最多 4,000 字符的 Markdown，并标记截断。工具执行前复核当前配置与凭证，出站使用 Run 的取消信号。网页资料使用现有 ToolResult 持久化、预算和送达记录，在会话执行过程可打开或复制 URL。
+Tavily 已启用且应用能取得相应凭证时，Runtime 注册 Tier 0 的 `search_web` 和 `read_link`。前者只发送查询和结果限制，返回至多 10 条真实 URL、标题和有界摘要。后者向固定 Extract API 发送单条公开 URL，保留实际来源和最多 4,000 字符的 Markdown，并标记截断。工具执行前复核当前配置与凭证，出站使用 Run 的取消信号。网页资料使用现有 ToolResult 持久化、预算和送达记录，在会话执行过程可打开或复制 URL。
 
 `search_project` 与桌面项目搜索共用后端核心；Agent 单次最多 20 条，默认排除全隐藏对象、回收及其他会话正文。版本、位置及索引覆盖仅是发现线索，不登记为已读。使用返回的身份、版本和偏移调用 `read_material`，源已变更则要求重新检索；已有冻结输入仍按实际冻结版本和授权范围读取。
 

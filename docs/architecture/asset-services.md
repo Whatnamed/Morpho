@@ -5,7 +5,7 @@ PM-03 已通过网页端最终复审（accepted，[`46761bd`](https://github.com
 ## 所有权和存储
 
 - `AssetService(ProjectService)` 位于 `src/backend/assets/service.ts`，业务无 Electron 依赖，PDF 使用 Node worker_threads；Main 只负责系统选择和流式协议响应。
-- 生产 Schema 2 通过顺序迁移从 accepted PM-02 Schema 1 增加 `project_files` 和 `asset_metadata`。这是加表迁移，不改原对象、修订、引用或布局；沿用 PM-02 不可逆迁移的一致备份机制，本次可逆加表不产生无意义备份。
+- PM-03 的 Schema 2 迁移在 PM-02 Schema 1 基础上增加 `project_files` 和 `asset_metadata`。这是加表迁移，不改原对象、修订、引用或布局；沿用 PM-02 不可逆迁移的一致备份机制，该次加表不另行备份。当前 Schema 见[项目服务](project-services.md)。
 - ProjectFile：稳定 `id`、POSIX `path`、`name/type/bytes/mtime/status/assetId`。`scan` 核对磁盘并发布 `available/changed/missing` 事实，`listFiles` 读取最近提交的索引和目录树。扫描保留缺失记录和绑定，权限异常保留上一次索引并返回实际原因。
 - Asset 沿用原合同 `{id,path,ownership,mime,bytes,sha256}`；尺寸、PDF 页数及登记时的文件状态在 `asset_metadata`，不可变资产、元数据与本次公开文件索引/assetId 绑定在同一领域事务提交；snapshot 不登记普通 ProjectFile。
 - 普通目录扫描与每次按 ID 读取均排除实际数据库/sidecar、入口及内部存储（包括 `.morpho` 或数据库合法项目内重定向后的实际路径别名）；旧索引中的受保护 ID 也拒读。冻结引用保存项目相对临时路径，读取、释放及关闭清理重新执行项目边界检查，越界不读取/删除。

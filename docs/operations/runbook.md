@@ -26,7 +26,7 @@ npm.cmd run dev
 
 ## 宿主诊断与边界
 
-- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange/skills/mountSkillDirectory`、`search` 及 `image/onImage`。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
+- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange/skills/mountSkillDirectory`、`session/onSession`、`search` 及 `image/onImage`。主窗口通过 `settingsWindow` 打开或定位独立设置窗，设置窗使用[单独的 preload](../architecture/desktop.md)。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
 - 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中。普通请求 5 秒超时，资料请求 300 秒，PDF worker 60 秒，文本/Office worker 15 秒。启动握手上限 15 秒，模型诊断推理上限 45 秒，获取模型列表上限 25 秒。后端断开时拒绝在途请求，重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。关闭项目和窗口时先等待聊天草稿与画布视口保存结果，若存在未保存工作或待抢救后台图像，提示对应项目与处理入口。异常会在 Main 日志中明确报告。
 - 默认单窗口、单后端。重复启动聚焦已有窗口，并交付有效的 `.morpho` 入口。`morpho-asset://thumb|original/<projectId>/<assetId>` 依打开项目、真实资产记录与有效源文件授权。`morpho-asset://cover/<projectId>/<revision>` 支持已关闭项目的指定封面，校验真实列表和库身份。非法路径参数返回 400。[资产服务](../architecture/asset-services.md)
@@ -35,14 +35,16 @@ npm.cmd run dev
 
 ## 当前桌面操作入口
 
+下列组合键是默认值。设置、项目搜索、问 AI、返回工作位置可在「设置 → 操作与快捷键」中改绑；阅读器和会话各自的 `Ctrl+F` 查找不在这组改绑项内。
+
 - **项目与工作台**支持从主页或标签栏 `+` 新建。用「导入 → 本地文件夹」或拖入目录打开项目或确认原地初始化。主页可搜索、排序、置顶、归档、重定位、改名、更换封面、移出列表和回收项目。单窗口内可切换与拖动标签，右键可关闭其他或右侧标签。资料、画布与问 AI 保留在各自工作台。
 - **阅读与摘录**可从文档节点、资源内容/文件页、保留版本和摘录的「查看原文」打开。阅读器内 `Ctrl+F` 检索，`Alt+←` 返回上次跨区工作位置。PDF 可选原页文字或截图，Markdown、DOCX 和 PPTX 使用可选择的文本视图。外部打开所读版本时使用临时副本。[PM-13 实施验证](pm-13-document-reader-validation.md)
 - **项目搜索**用工作台「搜索」或 `Ctrl+K`。按画布、资源、探索、记忆、交付和命令筛选，回车打开结果，`Alt+←` 返回。扫描期间可先使用已有结果；正文索引失败时仍可按文件名查找，也可在浮层重新索引，不需要配置模型。[PM-14 实施验证](pm-14-project-search-validation.md)
-- **全局设置**可通过主页或 `Ctrl+,` 打开同一个独立窗，关闭后返回调用现场。「操作与快捷键」可改画布导航、框选、会话发送方式和常用快捷键。「存储与诊断」可修改默认项目父目录及调试开关。「通用」可重新创建独立示例项目。默认父目录优先使用可写的非系统固定盘，回退至用户目录的 `Morpho Projects`，手动选择存入 `preferences.json`。[PM-16 实施验证](pm-16-settings-and-network-validation.md)
-- **Windows 文件关联**可在打包版设置的「项目和文件」中显式注册当前用户候选程序。确认后系统打开默认应用设置。在 Windows 中为 `.morpho` 选择 Morpho，再双击真实项目入口。自动化验证直接用解析后的 Windows argv 运行两个进程。账户的默认应用选择与资源管理器双击见 PM-10 人工验收项。[PM-10 实施验证](pm-10-desktop-projects-validation.md)
+- **全局设置**可通过主页或 `Ctrl+,` 打开同一个独立窗，关闭后返回调用现场。「操作与快捷键」可改画布导航、框选、会话发送方式和常用快捷键。区域工具启用时，按住 `Space` 再左键拖动可临时平移；松开后仍可绘制分区。「存储与诊断」可修改默认项目父目录及调试开关。「通用」可重新创建独立示例项目。默认父目录优先使用可写的非系统固定盘，回退至用户目录的 `Morpho Projects`，手动选择存入 `preferences.json`。[PM-16 实施验证](pm-16-settings-and-network-validation.md)
+- **Windows 文件关联**可在打包版「设置 → 存储与诊断 → 项目和文件」中显式注册当前用户候选程序。确认后系统打开默认应用设置。在 Windows 中为 `.morpho` 选择 Morpho，再双击真实项目入口。自动化验证直接用解析后的 Windows argv 运行两个进程。账户的默认应用选择与资源管理器双击仍属 [PM-10 人工验收项](pm-10-desktop-projects-validation.md#windows-文件关联人工验收)。
 - **保存失败与抢救**：真实保存失败逐项保留未保存命令并持续告警，可明确「重试保存」或「放弃此未保存操作」。抢救导出包含已提交 Workspace JSON、一致 DB、单独标记为 `uncommitted` 的未保存命令及草稿（`draft`/`chatDraft`/`memoryDraft`）与缺失说明；打不开的库可通过「导出所选目录原始数据库」保留原始文件。断连重连不自动重放写入。
 - **模型、代理与搜索**：「模型与服务」管理 Responses/GrsAI 档案、凭证与显式诊断。「AI 偏好」管理默认模型和全局指令。「网络与搜索」管理公共出站代理及 Tavily 凭证和开关。每次 Responses 测试或 Tavily 测试都会发出一次对应请求，可能产生额度消耗。回环验证使用隔离 profile 和合成凭证。
-- **AI 会话、项目记忆与 Skills**：工作台顶栏「项目设置」维护项目概况、指令与 Skill 覆写，「项目记忆」可编辑、导出及前向撤销。右下角「问 AI」或 `Ctrl+L` 打开会话窗口，布局可在自由浮窗、贴靠、半屏和全屏间切换。会话各自保存草稿、模型、滚动锚点及工作位置，面板内 `Ctrl+F` 查找消息和过程。添加内容可带入画布选区、项目资源、本地资料和有效 Skill。会话直接导入的资料登记在项目内。默认 Enter 发送，输入工具栏可改为 Ctrl+Enter。运行中可补充或停止，待确认及处理中的图像保留原槽位入口。[PM-15 实施验证](pm-15-ai-conversation-validation.md)
+- **AI 会话、项目记忆与 Skills**：工作台顶栏「项目设置」维护项目概况、指令与 Skill 覆写，「项目记忆」可编辑、导出及前向撤销。右下角「问 AI」或 `Ctrl+L` 打开会话窗口，布局可在自由浮窗、贴靠、半屏和全屏间切换。会话各自保存草稿、模型、滚动锚点及工作位置，面板内 `Ctrl+F` 查找消息和过程。添加内容可带入画布选区、项目资源、本地资料和有效 Skill。会话直接导入的资料登记在项目内。默认 Enter 发送，可在「设置 → 操作与快捷键」或会话输入工具栏改为 Ctrl+Enter。运行中可补充或停止，待确认及处理中的图像保留原槽位入口。[PM-15 实施验证](pm-15-ai-conversation-validation.md)
 - **图像快速生成与恢复**：配置 GrsAI 模型后，画布「文字生图」或单选图片后「生图」直接授权，会话确认卡确认后逐张执行（1–2 张自动落空位，3 张以上留批次卡）。「查询 / 恢复保存」沿用原 attempt 与 task ID，仅在明确点击重新生成时创建新 attempt；轮询到上限后保留已提交回执与「继续查询原任务」入口。
 
 ## 旧 Web 保留与隔离（V01）

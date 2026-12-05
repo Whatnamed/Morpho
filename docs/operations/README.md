@@ -1,10 +1,10 @@
 # 运行与开发管理
 
-当前根工程为 Electron 桌面工程；M0 的 PM-01～PM-09 及工程整改批次 M0-Fix-01～03 均已通过网页端最终复审（accepted），**I0 本地闭环与 I1 Agent 和图像闭环均已达成**，V1 尚未开始。
+当前根工程为 Electron 桌面工程。运行和复现从运行手册进入；阶段、依赖及任务状态统一看 [Program Map](program-map.md)，这里不另维护状态表。
 
 - [桌面运行手册](runbook.md)：环境与命令、宿主诊断与边界、当前桌面操作入口、旧 Web 隔离状态及 M0 验收索引。
 - [M0 阶段验收记录](m0-validation.md)：PM-01～PM-09 与 M0-Fix-01～03 的详细验收证据与复审修复记录。
 - [PM-08 图像服务验证](pm-08-image-validation.md)：ImageService 离线/宿主验收及 GrsAI 国内节点真实实测、回执与样图。
 - [PM-09 Agent Lab 运行与验证](pm-09-agent-lab-validation.md)：同核 CLI 命令、桌面调试记录边界及 AiJWS 真实实测证据。
-- [Program Map](program-map.md)：已确认的 M0 / V1 / V2 路线、依赖与任务状态。
+- V1 验收入口：[主页与项目](pm-10-desktop-projects-validation.md) · [工作台画布](pm-11-workspace-canvas-validation.md) · [资源](pm-12-resources-validation.md) · [阅读器](pm-13-document-reader-validation.md) · [项目检索](pm-14-project-search-validation.md) · [AI 会话](pm-15-ai-conversation-validation.md) · [设置与联网](pm-16-settings-and-network-validation.md)。
 - [历史基线](../archive/README.md)：旧 Web 运行、案例、部署及验收资料；旧 Web 不再常态维护。

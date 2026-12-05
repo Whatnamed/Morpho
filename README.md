@@ -2,7 +2,7 @@
 
 Morpho 面向产品与工业设计前期、概念设计和视觉迭代，以 Design Agent、工作画布及本地资料支持研究、方案比较和交付。
 
-当前根工程为 **Electron 桌面工程**。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已通过网页端最终复审（accepted），**I0 本地使用闭环与 I1 Agent 和图像闭环均已达成**，V1 尚未开始。I1 覆盖模型接入、Pi Runtime、持久会话、真实资料读取、项目记忆、授权生图及同核 Agent Lab。PM-08 保留 4 次真实 GrsAI 图像实测，PM-09 完成 3 次真实 AiJWS Responses 请求，验证 Skill 读取、主题卡创建和回复。[Program Map](docs/operations/program-map.md) · [桌面运行手册](docs/operations/runbook.md) · [M0 验收记录](docs/operations/m0-validation.md) · [图像生成与恢复验收](docs/operations/pm-08-image-validation.md) · [Agent Lab 验收](docs/operations/pm-09-agent-lab-validation.md)
+当前根工程为 **Electron 桌面工程**。目前可在同一桌面工作台管理本地项目和标签页，组织画布与资料、阅读摘录、搜索并打开实际来源，或在独立会话中继续与 AI 协作。全局设置提供模型、操作与快捷键、网络和诊断；正式视觉尚未定稿。M0 的 I0 本地闭环与 I1 Agent 和图像闭环已经达成。阶段与任务状态以 [Program Map](docs/operations/program-map.md) 为准，具体验收及付费实测证据见 [运行与开发管理](docs/operations/README.md)。
 
 ## 开发与验证
 
@@ -13,7 +13,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-`dev` 打开真实 Electron 窗口，提供最小主页与 React Flow 项目工作台：新建/打开/原地初始化项目、导入/拖放/智能粘贴图片/PDF/Markdown/链接/主题卡、移动与等比缩放、双击编辑、移出画布、共享撤销重做、视口恢复与显式问 AI。会话可流式回复、按需读取资料与像素、维护连续项目记忆、按作用域读取或显式选用 Skills 及写入画布。配置图像模型后，可从画布直接生图或在会话中确认 Agent 的生图计划。见[运行手册](docs/operations/runbook.md#当前桌面操作入口)。
+`dev` 打开真实 Electron 窗口。可从主页新建项目、通过「导入 → 本地文件夹」打开已有项目或原地初始化；工作台可用「搜索」（默认 `Ctrl+K`）查找项目资料，打开原文并摘录，用「问 AI」（默认 `Ctrl+L`）进入会话。配置图像模型后，可从画布直接生图或在会话中确认 Agent 的生图计划。没有模型仍可使用本地工作台。见 [当前桌面操作入口](docs/operations/runbook.md#当前桌面操作入口)。
 
 ```powershell
 npm.cmd run lint
