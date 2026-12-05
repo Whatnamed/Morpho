@@ -1,4 +1,13 @@
-import type { Page } from '@playwright/test';
+import { expect, type ElectronApplication, type Page } from '@playwright/test';
+
+export async function openSettingsWindow(page: Page, app: ElectronApplication | undefined,
+  open = () => page.getByRole('button', { name: '模型设置', exact: true }).click()) {
+  const pending = app ? app.waitForEvent('window') : page.context().waitForEvent('page');
+  await open();
+  const settings = await pending;
+  await expect(settings.getByRole('main', { name: 'Morpho 设置' })).toBeVisible();
+  return settings;
+}
 
 export async function createProject(page: Page, name: string, chooseLocation = false) {
   await page.getByRole('button', { name: '＋ 新建项目', exact: true }).click();

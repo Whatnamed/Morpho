@@ -19,7 +19,7 @@ function shutdown(server: Server | HttpServer, sockets = new Set<Socket>()) {
 }
 type WirePart = { type: string; image_url?: string; text?: string };
 export type WireInput = { type?: string; role?: string; call_id?: string; content?: WirePart[]; output?: string | WirePart[] };
-type WireRequest = { input: WireInput[]; model: string; reasoning?: { effort: string; summary: string }; max_output_tokens?: number; prompt_cache_key?: string; stream: boolean; store: boolean };
+type WireRequest = { input: WireInput[]; model: string; tools?: { name: string }[]; reasoning?: { effort: string; summary: string }; max_output_tokens?: number; prompt_cache_key?: string; stream: boolean; store: boolean };
 export type FixtureResponse = { url: string; authorization?: string; body?: WireRequest };
 
 export async function responseFixture() {
@@ -148,6 +148,33 @@ export async function httpProxy() {
   });
   const address = await listen(server);
   return { address, targets, close: () => shutdown(server, sockets) };
+}
+
+export async function tavilyFixture() {
+  const key = 'tavily-synthetic-offline-canary';
+  const link = 'https://example.com/fixture-article';
+  const requests: { path: string; authorization?: string; body: Record<string, unknown> }[] = [];
+  let mode: 'normal' | 'empty' | 'hang' = 'normal';
+  let aborted = 0;
+  const server = createServer(async (request, reply) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+    requests.push({ path: request.url ?? '', authorization: request.headers.authorization, body });
+    reply.on('close', () => { if (!reply.writableEnded) aborted++; });
+    if (request.headers.authorization !== 'Bearer ' + key) { reply.writeHead(401).end(key); return; }
+    const send = (value: unknown) => reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+    if (request.url === '/search') {
+      send({ results: [{ url: link, title: 'Source title', content: 'Search summary only ' + key, score: 0.91 }] });
+    } else if (request.url === '/extract') {
+      if (mode === 'hang') return;
+      if (mode === 'empty') send({ results: [], failed_results: [{ url: link, error: key }] });
+      else send({ results: [{ url: link, raw_content: 'Markdown article body ' + key + ' ' + 'x'.repeat(4200) }] });
+    } else reply.writeHead(404).end();
+  });
+  const address = await listen(server);
+  return { key, link, requests, address, origin: 'http://' + address, setMode: (value: typeof mode) => { mode = value; },
+    get aborted() { return aborted; }, close: () => shutdown(server) };
 }
 
 function track(sockets: Set<Socket>, socket: Socket) {

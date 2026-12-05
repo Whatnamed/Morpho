@@ -10,6 +10,8 @@ import { resultGeometry,type ImageCard } from '../../../shared/images';
 import { canvasWorkPoint } from '../../../shared/canvas-placement';
 import { QuickImage,SlotActions } from '../image-generation';
 import type { ModelSettings } from '../../../shared/model-config';
+import type { CanvasNavigation } from '../../../shared/preferences';
+import { matchesShortcut, shortcuts as shortcutDefaults, type ShortcutOverrides } from '../../../shared/shortcuts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,ViewportPortal,
@@ -58,6 +60,8 @@ export interface EditingTopic {
 }
 
 interface CanvasViewProps {
+  navigation: CanvasNavigation;
+  shortcuts: ShortcutOverrides;
   capturePanels:()=>()=>void;
   onMessage:(text:string)=>void; modalOpen:boolean;
   imageSettings:ModelSettings|null;
@@ -148,6 +152,7 @@ export function CanvasView(props: CanvasViewProps) {
   const [quick,setQuick]=useState<{instanceId?:string;revisionId?:string;x:number;y:number}|null>(null);
   const rf = useReactFlow<MorphoFlowNode>();
   const containerRef = useRef<HTMLDivElement>(null);
+  const rightStart = useRef<{x: number; y: number; dragged: boolean} | null>(null);
   const initialViewport = useMemo(() => projection.viewState?.viewport ?? DEFAULT_VIEWPORT, [projectId]);
   const [zoomPercent, setZoomPercent] = useState(() => Math.round(initialViewport.zoom * 100));
   const readingKey = (readingObjectIds ?? []).join(',');
@@ -532,7 +537,7 @@ export function CanvasView(props: CanvasViewProps) {
         else if (!group && canStack) { event.preventDefault(); createGroup('stack', selected, bounds(selected)); }
         return;
       }
-      if(!mod && key==='i'){setDetails(v=>!v);return;}
+      if(!mod && !event.altKey && !event.shiftKey && key==='i'){setDetails(v=>!v);return;}
       if(group && event.key==='Delete'){event.preventDefault();dissolve(group,event.shiftKey);return;}
       if (mod && key === 'z' && !event.shiftKey) {
         event.preventDefault();
@@ -546,13 +551,13 @@ export function CanvasView(props: CanvasViewProps) {
       } else if (mod && key === 'a') {
         event.preventDefault();
         selectAllVisible();
-      } else if (mod && key === '0') {
+      } else if (matchesShortcut(event.nativeEvent, 'resetZoom', props.shortcuts)) {
         event.preventDefault();
         void resetZoom100();
-      } else if (event.shiftKey && event.key === '!') {
+      } else if (matchesShortcut(event.nativeEvent, 'fit', props.shortcuts)) {
         event.preventDefault();
         void fitAll();
-      } else if (event.shiftKey && event.key === '@') {
+      } else if (matchesShortcut(event.nativeEvent, 'selection', props.shortcuts)) {
         event.preventDefault();
         void focusSelection();
       } else if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -572,11 +577,10 @@ export function CanvasView(props: CanvasViewProps) {
           setNodes(prev => prev.map(n => (n.selected ? { ...n, selected: false } : n)));
           selectedIdsRef.current = new Set();
         }
-      } else if (!mod && !event.altKey && !event.shiftKey) {
-        if (key === 'v') onToolChange('select');
-        else if (key === 'h') onToolChange('hand');
-        else if (key === 's') onToolChange('section');
-        else if (key === 't') onToolChange('topic');
+      } else {
+        const next = (['select', 'hand', 'section', 'topic'] as const)
+          .find(action => matchesShortcut(event.nativeEvent, action, props.shortcuts));
+        if (next) { event.preventDefault(); onToolChange(next); }
       }
   };
 
@@ -609,8 +613,20 @@ export function CanvasView(props: CanvasViewProps) {
   return (
     <div
       tabIndex={-1} ref={containerRef} onKeyDown={onKeyDown}
+      onPointerMoveCapture={event => {
+        const start = rightStart.current;
+        if (start && event.buttons & 2 && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 3) start.dragged = true;
+      }}
+      onContextMenuCapture={event => {
+        if (event.button !== 2 || !rightStart.current?.dragged) return;
+        rightStart.current = null;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       onPointerDownCapture={e=>{
         const target=e.target as HTMLElement;
+        rightStart.current = e.button === 2 && props.navigation.rightDrag && !!target.closest('.react-flow')
+          ? { x: e.clientX, y: e.clientY, dragged: false } : null;
         if(target.closest('.react-flow__pane,.react-flow__node')&&!target.closest('input,textarea,button,[contenteditable]'))containerRef.current?.focus({preventScroll:true});
         if(!target.closest('.m-menu'))setMenu(null);
         if(disabled||tool!=='section'||!target.closest('.react-flow')||e.button!==0)return;
@@ -681,10 +697,12 @@ export function CanvasView(props: CanvasViewProps) {
           }}
           deleteKeyCode={null}
           selectionOnDrag={tool === 'select'}
-          selectionMode={SelectionMode.Partial}
-          panOnDrag={tool === 'hand' ? true : [1, 2]}
-          panOnScroll={false}
-          zoomOnScroll
+          selectionMode={props.navigation.selection === 'partial' ? SelectionMode.Partial : SelectionMode.Full}
+          panOnDrag={tool === 'hand' ? (props.navigation.rightDrag ? [0, 1, 2] : [0, 1]) : (props.navigation.rightDrag ? [1, 2] : [1])}
+          panActivationKeyCode="Space"
+          panOnScroll={props.navigation.wheel === 'pan'}
+          zoomOnScroll={props.navigation.wheel === 'zoom'}
+          zoomActivationKeyCode="Control"
           zoomOnDoubleClick={false}
           minZoom={0.1}
           maxZoom={4}
@@ -788,8 +806,8 @@ export function CanvasView(props: CanvasViewProps) {
       )}
 
       <div className="m-canvas-toolbar" role="toolbar" aria-label="画布工具" data-testid="canvas-toolbar">
-        <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} onClick={() => onToolChange('select')}>选择 (V)</button>
-        <button type="button" className={tool === 'hand' ? 'is-active' : ''} aria-pressed={tool === 'hand'} onClick={() => onToolChange('hand')}>抓手 (H)</button>
+        <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} onClick={() => onToolChange('select')}>选择 ({props.shortcuts.select ?? shortcutDefaults.select.key})</button>
+        <button type="button" className={tool === 'hand' ? 'is-active' : ''} aria-pressed={tool === 'hand'} onClick={() => onToolChange('hand')}>抓手 ({props.shortcuts.hand ?? shortcutDefaults.hand.key})</button>
         <button
           type="button"
           className={tool === 'topic' ? 'is-active' : ''}
@@ -797,9 +815,9 @@ export function CanvasView(props: CanvasViewProps) {
           disabled={disabled}
           onClick={() => onToolChange(tool === 'topic' ? 'select' : 'topic')}
         >
-          主题卡 (T)
+          主题卡 ({props.shortcuts.topic ?? shortcutDefaults.topic.key})
         </button>
-        <button aria-pressed={tool==='section'} onClick={()=>onToolChange('section')}>分区 (S)</button>
+        <button aria-pressed={tool==='section'} onClick={()=>onToolChange('section')}>分区 ({props.shortcuts.section ?? shortcutDefaults.section.key})</button>
         <button type="button" disabled={disabled} onClick={e=>setQuick({x:e.clientX,y:e.clientY-200})}>文字生图</button>
         <button type="button" disabled={disabled} onClick={() => void createTopicAt(getViewportCenter())}>新建主题卡</button>
         <span className="m-sep" />

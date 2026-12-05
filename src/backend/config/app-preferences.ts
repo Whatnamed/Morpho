@@ -12,10 +12,6 @@ import { ProjectError, transaction } from '../storage/database';
 import type { ProjectService } from '../projects/service';
 import { writeAtomicJson } from './atomic-json';
 
-function defaultPreferences(): AppPreferences {
-  return { version: 1, sendShortcut: 'enter', debugTraces: false, globalInstructions: '', skills: { mountedDirs: [], states: {} } };
-}
-
 export class AppPreferencesService {
   readonly path: string;
   constructor(
@@ -29,7 +25,7 @@ export class AppPreferencesService {
     try {
       return AppPreferences.parse(JSON.parse(readFileSync(this.path, 'utf8')));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return defaultPreferences();
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return AppPreferences.parse({ version: 1 });
       throw new ProjectError('storage', '无法读取应用偏好配置（preferences.json），原文件已保留。');
     }
   }
@@ -161,10 +157,19 @@ export class AppPreferencesService {
         const { sendShortcut } = this.updateGlobal(current => ({ ...current, sendShortcut: r.shortcut }));
         return { ok: true, value: { sendShortcut } };
       }
+      if (r.type === 'setCanvasNavigation') {
+        const { canvasNavigation } = this.updateGlobal(current => ({ ...current, canvasNavigation: r.navigation }));
+        return { ok: true, value: { canvasNavigation } };
+      }
+      if (r.type === 'setShortcuts') {
+        const { shortcuts } = this.updateGlobal(current => ({ ...current, shortcuts: r.shortcuts }));
+        return { ok: true, value: { shortcuts } };
+      }
       if (r.type === 'getGlobal' || r.type === 'setDebugTraces') {
         const config = r.type === 'getGlobal' ? this.readGlobal() :
           this.updateGlobal(current => ({ ...current, debugTraces: r.enabled }));
-        return { ok: true, value: { globalInstructions: config.globalInstructions, sendShortcut: config.sendShortcut, debugTraces: config.debugTraces, debugTraceError, projectParent: config.projectParent, sampleCreated: config.sampleCreated } };
+        const { globalInstructions, sendShortcut, canvasNavigation, shortcuts, debugTraces, projectParent, sampleCreated } = config;
+        return { ok: true, value: { globalInstructions, sendShortcut, canvasNavigation, shortcuts, debugTraces, debugTraceError, projectParent, sampleCreated } };
       }
       if (r.type === 'openDebugTraces') return { ok: false, error: { code: 'invalid', message: '请从桌面设置打开调试目录。' } };
       if (r.type === 'setGlobalInstructions') {

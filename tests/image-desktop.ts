@@ -6,6 +6,7 @@ import { ProjectService } from '../src/backend/projects/service';
 import { ModelConfigService } from '../src/backend/config/model-config';
 import type { imageFixture } from './image-fixture';
 import { canary, responseFixture } from './model-fixtures';
+import { openSettingsWindow } from './project-ui';
 
 export async function imageDesktop(
   page: Page,
@@ -70,15 +71,17 @@ export async function imageDesktop(
       defaults: { image: profileId, ratio: '1:1', resolution: '1K', chat, auxiliary: null }
     });
     config.change({ type: 'network', network: { mode: 'direct' } });
+    const settings = await openSettingsWindow(page, app);
     for (const provider of [grs, llm]) {
       const popup = app ? app.waitForEvent('window') : page.context().waitForEvent('page');
-      const saved = page.evaluate((id) => window.morpho.credential({ providerId: id, action: 'enter' }), provider.id);
+      const saved = settings.evaluate((id) => window.morpho.credential({ providerId: id, action: 'enter' }), provider.id);
       const form = await popup;
       await form.getByLabel('API Key', { exact: true }).fill(canary);
       await form.getByLabel('仅当次使用').check();
       await form.getByRole('button', { name: '保存凭证' }).click();
       await saved;
     }
+    await settings.getByRole('button', { name: '关闭设置' }).click();
     await page.reload();
     await page.getByRole('button', { name: 'Image Studio', exact: true }).click();
     const canvas = page.getByTestId('canvas-host');
@@ -124,6 +127,14 @@ export async function imageDesktop(
     await expect(imageTab).toContainText('运行中');
     await expect(imageTab).toContainText('待处理', { timeout: 15_000 });
     await navigation.getByRole('button', { name: 'Image Studio', exact: true }).click();
+    const connectionSettings = await openSettingsWindow(page, app);
+    await connectionSettings.getByRole('button', { name: '编辑服务商', exact: true }).click();
+    await connectionSettings.getByLabel('Base URL').fill(fixture.origin.replace('127.0.0.1', 'localhost'));
+    await connectionSettings.getByRole('button', { name: '保存服务商', exact: true }).click();
+    await expect(connectionSettings.getByRole('group', { name: '确认配置变更' })).toContainText('尚未取回的图像结果：「Image Studio」1 项');
+    await connectionSettings.getByRole('button', { name: '取消确认', exact: true }).click();
+    expect(config.read().providers[0].baseUrl).toBe(fixture.origin);
+    await connectionSettings.getByRole('button', { name: '关闭设置' }).click();
     const quickTask = await recoverAfterObservation(canvas.locator('.m-image-placeholder'), 0);
     await expect(page.getByTestId('canvas-node')).toHaveCount(1);
     expect(fixture.posts).toHaveLength(1);

@@ -20,6 +20,8 @@ import type {
 import { useChat } from './use-chat';
 import type { ChatDraft, ChatSource, TopicConflict } from '../../shared/sessions';
 import type { ModelSettings } from '../../shared/model-config';
+import type { CanvasNavigation, SendShortcut } from '../../shared/preferences';
+import { matchesShortcut, shortcuts as shortcutDefaults, type ShortcutOverrides } from '../../shared/shortcuts';
 import type { SkillCatalog } from '../../shared/skills';
 import { ImageOperationCard,useImages } from './image-generation';
 import type { ChatEntry } from './chat-history';
@@ -95,13 +97,16 @@ interface ProjectWorkbenchProps {
   onMessage: (message: string) => void;
   registerBeforeLeave: (projectId: string, fn: () => Promise<void>) => () => void;
   modelSettings: ModelSettings|null;
+  navigation: CanvasNavigation;
+  shortcuts: ShortcutOverrides;
+  sendShortcut: SendShortcut;
   onModelSettings: () => void;
 }
 
 export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const {
     active, project, ready, busy, uiState, onUpdateUiState, unresolved, onFailedCommands, extraFailure,
-    onExecuteCommand, onDiscardFailed, onRescue, onSaveFailure, onCloseProject, onGoHome, onMessage, registerBeforeLeave
+    onExecuteCommand, onDiscardFailed, onRescue, onSaveFailure, onCloseProject, onGoHome, onMessage, registerBeforeLeave, shortcuts
   } = props;
 
   const { editing, aiOpen, chatWindow, settingsOpen, resourcesOpen, resourcesTouched, tool, imports, unsavedMemory } = uiState;
@@ -178,7 +183,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   useEffect(()=>{
     if(!active||!ready){closeSearch(false);return;}
     const key=(event:KeyboardEvent)=>{
-      if(event.isComposing || !(event.ctrlKey||event.metaKey) || event.key.toLowerCase()!=='k' || event.altKey) return;
+      if (!matchesShortcut(event, 'search', shortcuts)) return;
       if (document.querySelector('dialog[open]:not(.m-project-search)')) return;
       event.preventDefault();event.stopPropagation();
       if (searching.current) root.current?.querySelector<HTMLInputElement>('.m-project-search input')?.focus();
@@ -186,7 +191,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     };
     window.addEventListener('keydown',key,true);
     return ()=>window.removeEventListener('keydown',key,true);
-  },[active,ready,closeSearch,openSearch]);
+  },[active,ready,closeSearch,openSearch,shortcuts]);
 
   const updateUi = useCallback((updater: (prev: ProjectUiState) => ProjectUiState) => {
     onUpdateUiState(project.id, updater);
@@ -205,7 +210,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   useEffect(() => {
     if (!active || !ready) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'l'
+      if (!matchesShortcut(event, 'ask', shortcuts)
         || document.querySelector('dialog[open]')) return;
       event.preventDefault();
       event.stopPropagation();
@@ -219,7 +224,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [active, ready, aiOpen, canFocusAi, memoryView, updateUi]);
+  }, [active, ready, aiOpen, canFocusAi, memoryView, updateUi, shortcuts]);
   const flushChat = chat.flush;
   const loadCanvas = useCallback(async () => {
     const seq = ++requestSeqRef.current;
@@ -1035,7 +1040,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   return (
     <section ref={root} className="m-workbench" onKeyDown={e=>{
       if(!active||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
-      if(e.altKey&&e.key==='ArrowLeft'){e.preventDefault();viewportBridgeRef.current?.back();return;}
+      if(matchesShortcut(e.nativeEvent, 'back', shortcuts)){e.preventDefault();viewportBridgeRef.current?.back();return;}
       const el=e.target as HTMLElement;
       if(el.closest('[data-focus-panel],.m-menu,.m-quick-image')||(e.key!=='Escape'&&el.closest('textarea,input,select,[contenteditable="true"]')))return;
       if(e.key==='Escape'&&el.closest('aside')){
@@ -1051,8 +1056,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           <span>主画布</span><small title={project.path}>{project.path} · Schema {project.schemaVersion}</small>
         </div>
         <div className="actions">
-          <button type="button" title="Alt+←" onClick={()=>viewportBridgeRef.current?.back()}>返回上一位置</button>
-          <button type="button" title="Ctrl+K" disabled={!ready} onClick={openSearch}>搜索</button>
+          <button type="button" title={(shortcuts.back ?? shortcutDefaults.back.key).replace('ArrowLeft', '←').replace('ArrowRight', '→')} onClick={()=>viewportBridgeRef.current?.back()}>返回上一位置</button>
+          <button type="button" title={shortcuts.search ?? shortcutDefaults.search.key} disabled={!ready} onClick={openSearch}>搜索</button>
           <button
             type="button"
             className={resourcesOpen ? 'is-active' : ''}
@@ -1137,6 +1142,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               <CanvasView
                 capturePanels={capturePanels}
                 onMessage={onMessage} modalOpen={settingsOpen}
+                navigation={props.navigation} shortcuts={shortcuts}
                 imageSettings={props.modelSettings} imageCards={images.cards}
                 projectId={project.id}
                 projection={projection}
@@ -1215,6 +1221,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           inputRef={aiInput}
           chat={chat}
           settings={props.modelSettings}
+          shortcut={props.sendShortcut}
           skillCatalog={skillCatalog}
           unsavedMemory={unsavedMemory}
           memoryView={memoryView} onMemoryView={setMemoryView}

@@ -17,9 +17,9 @@ import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame, materialExtensions } from './security';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo } from '../shared/contracts';
+import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, SettingsAction, type SettingsSection, type SettingsNotice } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, type ProjectResult } from '../shared/projects';
-import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult } from '../shared/model-config';
+import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult, tavily } from '../shared/model-config';
 import { Credentials } from './credentials';
 import { openCredentialWindow } from './credential-window';
 import { traceDirectory } from '../backend/models/debug-traces';
@@ -38,6 +38,7 @@ const credentials = new Credentials(dataDirectory, {
 });
 const backend = new Backend(async input => {
   if (input.type === 'credential') return { kind: 'credential', ...credentials.resolve(input.provider) };
+  if (input.type === 'searchCredential') return { kind: 'credential', ...credentials.resolve(tavily) };
   if (input.type === 'trashProject') {
     try { await safeTrashTarget(input.path, dataDirectory); await shell.trashItem(input.path); return { kind: 'trash' }; }
     catch (error) { return { kind: 'trash', error: '无法将项目移到系统回收站：' + String(error) }; }
@@ -160,9 +161,68 @@ if (!app.requestSingleInstanceLock()) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event) => event.preventDefault());
     window.webContents.on('will-frame-navigate', (event) => event.preventDefault());
+    const settingsEntry = entry + '#settings';
+    let settingsWindow: BrowserWindow | undefined;
+    let settingsSection: SettingsSection = 'general';
+    const settingsRequests = new Set<string>();
+    const settingsSession = session.fromPartition('morpho-settings');
+    settingsSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    settingsSession.setPermissionCheckHandler(() => false);
+    settingsSession.webRequest.onHeadersReceived((details, callback) => callback({
+      responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [csp.replaceAll(' morpho-asset:', '')] }
+    }));
+    function sendTo(target: BrowserWindow | undefined, url: string, channel: string, ...args: unknown[]) {
+      if (target && !target.isDestroyed() && target.webContents.mainFrame.url === url) target.webContents.send(channel, ...args);
+    }
+    function notify(notice: SettingsNotice) {
+      sendTo(window, entry, channels.settingsNotice, notice);
+      if (notice !== 'skills') sendTo(settingsWindow, settingsEntry, channels.settingsNotice, notice);
+    }
+    function isSettings(event: Electron.IpcMainInvokeEvent) {
+      return settingsWindow && !settingsWindow.isDestroyed() &&
+        isTrustedFrame(event.sender.id, settingsWindow.webContents.id, event.senderFrame, settingsEntry);
+    }
+    ipcMain.handle(channels.settingsWindow, async (event, input: unknown) => {
+      const action = SettingsAction.parse(input);
+      if (action.type === 'open') {
+        trusted(event);
+        if (action.section) settingsSection = action.section;
+        if (settingsWindow && !settingsWindow.isDestroyed()) {
+          sendTo(settingsWindow, settingsEntry, channels.settingsSection, settingsSection);
+          if (settingsWindow.isMinimized()) settingsWindow.restore();
+          settingsWindow.focus();
+          return;
+        }
+        const child = new BrowserWindow({
+          parent: window, width: 930, height: 760, minWidth: 540, minHeight: 500, show: false,
+          title: 'Morpho 设置', backgroundColor: '#f7f7f5',
+          webPreferences: {
+            session: settingsSession, preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
+            sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false
+          }
+        });
+        settingsWindow = child;
+        child.setMenu(null);
+        child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        child.webContents.on('will-navigate', event => event.preventDefault());
+        child.webContents.on('will-frame-navigate', event => event.preventDefault());
+        child.once('closed', () => {
+          settingsWindow = undefined;
+          for (const requestId of settingsRequests) void backend.model({ type: 'cancel', requestId }).catch(() => {});
+          settingsRequests.clear();
+        });
+        try { await child.loadURL(settingsEntry); if (!child.isDestroyed()) child.show(); }
+        catch (error) { if (!child.isDestroyed()) child.destroy(); throw error; }
+      } else {
+        if (!isSettings(event)) throw new Error('Untrusted settings sender');
+        if (action.type === 'section') return settingsSection;
+        if (action.type === 'skills') notify('skills');
+        settingsWindow?.close();
+      }
+    });
     for (const channel of [channels.state, channels.runtime, channels.reconnect]) {
       ipcMain.handle(channel, async (event, input: unknown) => {
-        if (!window || !isTrustedFrame(event.sender.id, window.webContents.id, event.senderFrame, entry)) throw new Error('Untrusted IPC sender');
+        if (channel !== channels.state || !isSettings(event)) trusted(event);
         EmptyRequest.parse(input);
         if (channel === channels.runtime) return RuntimeInfo.parse(await backend.runtime());
         if (channel === channels.reconnect) await backend.connect();
@@ -207,7 +267,7 @@ if (!app.requestSingleInstanceLock()) {
     function withStatus(config: ModelConfig): ModelResult {
       return { kind: 'settings', settings: { config, credentials: Object.fromEntries(
         config.providers.map(provider => [provider.id, credentials.resolve(provider).status])
-      ) } };
+      ), searchCredential: credentials.resolve(tavily).status } };
     }
     async function settings(): Promise<ModelResult> {
       const result = await backend.model({ type: 'get' });
@@ -221,15 +281,28 @@ if (!app.requestSingleInstanceLock()) {
       return next;
     }
     ipcMain.handle(channels.model, async (event, input: unknown) => {
-      trusted(event);
       const request = ModelRequest.parse(input);
+      const inSettings = isSettings(event);
+      if (!inSettings) {
+        trusted(event);
+        if (request.type !== 'get') throw new Error('Use the settings window to change or test model connections');
+      }
       if (request.type === 'get') return settings();
+      if (request.type === 'checkImageRecovery') throw new Error('Host-only recovery check');
+      const id = request.type === 'diagnose' ? request.diagnostic.requestId :
+        request.type === 'listModels' || request.type === 'testSearch' ? request.requestId : undefined;
+      if (id) {
+        if (settingsRequests.has(id)) return { kind: 'error', code: 'duplicate', message: '请求标识已在使用。' };
+        settingsRequests.add(id);
+      }
+      if (request.type === 'cancel' && !settingsRequests.has(request.requestId)) return { kind: 'ack' };
       if (request.type === 'provider' || request.type === 'deleteProvider') {
         return serialize(async () => {
           const before = await backend.model({ type: 'get' });
           if (before.kind !== 'config') return before;
           const result = await backend.model(request);
           if (result.kind !== 'config') return result;
+          notify('models');
           const active = new Set(result.config.providers.map(provider => provider.credentialRef));
           for (const provider of before.config.providers) {
             if (active.has(provider.credentialRef)) continue;
@@ -239,23 +312,43 @@ if (!app.requestSingleInstanceLock()) {
           return withStatus(result.config);
         });
       }
-      const result = await backend.model(request);
-      return result.kind === 'config' ? withStatus(result.config) : result;
+      try {
+        const result = await backend.model(request);
+        if (result.kind === 'config') {
+          notify('models');
+          return withStatus(result.config);
+        }
+        if (id && result.kind === 'error') settingsRequests.delete(id);
+        return result;
+      } finally {
+        if (id && request.type !== 'diagnose') settingsRequests.delete(id);
+      }
     });
     ipcMain.handle(channels.credential, async (event, input: unknown) => {
-      trusted(event);
+      if (!isSettings(event)) throw new Error('Untrusted settings sender');
+      const owner = settingsWindow!;
       const request = CredentialRequest.parse(input);
       const config = await backend.model({ type: 'get' });
       if (config.kind !== 'config') return config;
-      const provider = config.config.providers.find(provider => provider.id === request.providerId);
+      const provider = request.providerId === tavily.id ? tavily : config.config.providers.find(provider => provider.id === request.providerId);
       if (!provider) return { kind: 'error', code: 'invalid-provider', message: '服务商已移除。' };
+      async function recoveryCheck() {
+        if (provider?.protocol !== 'grsai' || request.confirmRecovery) return { kind: 'ack' } as const;
+        return backend.model({ type: 'checkImageRecovery', providerId: provider.id, credentialRef: provider.credentialRef });
+      }
+      const warning = await recoveryCheck();
+      if (warning.kind !== 'ack') return warning;
       const apply = (action: () => void) => serialize(async () => {
         const current = await backend.model({ type: 'get' }).catch(() => null);
-        if (current?.kind !== 'config' || !current.config.providers.some(item =>
+        if (owner.isDestroyed() || current?.kind !== 'config' || provider.protocol !== 'tavily' && !current.config.providers.some(item =>
           item.id === provider.id && item.credentialRef === provider.credentialRef && item.baseUrl === provider.baseUrl && item.protocol === provider.protocol)) {
           throw new Error('服务商连接已变更或不可用，请重新打开凭证入口。');
         }
+        const warning = await recoveryCheck();
+        if (warning.kind !== 'ack') throw new Error(warning.kind === 'error' ? warning.message : '请重新核对原图像任务。');
+        if (owner.isDestroyed()) throw new Error('原设置窗口已关闭，请重新打开凭证入口。');
         action();
+        notify('models');
       });
       if (request.action === 'delete') {
         try { await apply(() => credentials.remove(provider.credentialRef)); }
@@ -263,7 +356,7 @@ if (!app.requestSingleInstanceLock()) {
       } else if (!credentialWindowOpen) {
         credentialWindowOpen = true;
         try {
-          await openCredentialWindow(window!, submission => apply(() => credentials.save(provider, submission.key, submission.temporary)));
+          if (!owner.isDestroyed()) await openCredentialWindow(owner, submission => apply(() => credentials.save(provider, submission.key, submission.temporary)));
         } finally { credentialWindowOpen = false; }
       }
       return settings();
@@ -406,21 +499,26 @@ if (!app.requestSingleInstanceLock()) {
       return remember(result);
     });
     ipcMain.handle(channels.desktopProject, async (event, input: unknown) => {
-      trusted(event);
       const action = DesktopProjectAction.parse(input);
+      const inSettings = isSettings(event);
+      if (!inSettings) trusted(event);
+      else if (!['location', 'chooseLocation', 'sample', 'association'].includes(action.type))
+        throw new Error('Project access is unavailable in settings');
+      const owner = inSettings ? settingsWindow! : window!;
       switch (action.type) {
         case 'location': {
           const { parent, syncWarning, canRegisterAssociation } = await projectLocation();
           return { parent, syncWarning, canRegisterAssociation };
         }
         case 'chooseLocation': {
-          const selected = await dialog.showOpenDialog(window!, { properties: ['openDirectory', 'createDirectory'] });
+          const selected = await dialog.showOpenDialog(owner, { properties: ['openDirectory', 'createDirectory'] });
           if (selected.canceled || !selected.filePaths[0]) return { cancelled: true };
           const parent = await realpath(selected.filePaths[0]);
           if (!(await lstat(parent)).isDirectory()) throw new Error('请选择真实目录。');
           const result = await backend.preferences({ type: 'setProjectParent', parent });
           if (!result.ok) throw new Error(result.error.message);
           directories.add(parent);
+          notify('location');
           return { parent, syncWarning: syncFolder(parent), canRegisterAssociation };
         }
         case 'sample': {
@@ -428,6 +526,7 @@ if (!app.requestSingleInstanceLock()) {
           if (action.automatic && location.sampleCreated) return {};
           await ensureProjectParent(location.parent);
           successful(await backend.project({ type: 'sample', parent: location.parent, automatic: action.automatic }));
+          if (!action.automatic && inSettings) notify('sample');
           return {};
         }
         case 'chooseCover': {
@@ -450,7 +549,7 @@ if (!app.requestSingleInstanceLock()) {
         }
         case 'association': {
           if (!canRegisterAssociation) throw new Error('请在 Windows 的打包版 Morpho 中注册文件关联。');
-          const { response } = await dialog.showMessageBox(window!, { type: 'question', message: '将此 Morpho 注册为 .morpho 文件的可选应用？',
+          const { response } = await dialog.showMessageBox(owner, { type: 'question', message: '将此 Morpho 注册为 .morpho 文件的可选应用？',
             detail: process.execPath, buttons: ['取消', '注册并打开默认应用设置'], defaultId: 0, cancelId: 0, noLink: true });
           if (response !== 1) return { cancelled: true };
           await registerProjectAssociation(process.execPath);
@@ -488,10 +587,15 @@ if (!app.requestSingleInstanceLock()) {
       return { kind:'saved' };
     });
     ipcMain.handle(channels.preferences, async (event, input: unknown) => {
-      trusted(event);
       const request = PreferencesRequest.parse(input);
+      if (!isSettings(event)) trusted(event);
+      else if ('projectId' in request) throw new Error('Project preferences are unavailable in settings');
       if (request.type === 'setProjectParent') throw new Error('Use the directory picker to set the project location');
-      if (request.type !== 'openDebugTraces') return backend.preferences(request);
+      if (request.type !== 'openDebugTraces') {
+        const result = await backend.preferences(request);
+        if (result.ok && request.type !== 'getGlobal' && !('projectId' in request)) notify('preferences');
+        return result;
+      }
       const path = join(dataDirectory, traceDirectory);
       try {
         const directory = lstatSync(path);
@@ -545,11 +649,14 @@ if (!app.requestSingleInstanceLock()) {
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.projectChanged, change);
     });
     backend.on('diagnostic', (event: DiagnosticEvent) => {
-      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.diagnostic, event);
+      if (!settingsRequests.has(event.requestId)) return;
+      sendTo(settingsWindow, settingsEntry, channels.diagnostic, event);
+      if (event.type === 'done' || event.type === 'error') settingsRequests.delete(event.requestId);
     });
     backend.on('state', (state: ConnectionState) => {
       if(state.status!=='ready')closePreviews();
       if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.changed, state);
+      sendTo(settingsWindow, settingsEntry, channels.changed, state);
     });
     await window.loadURL(entry);
     backend.connect().catch((error: unknown) => console.error('Backend connection failed:', error));

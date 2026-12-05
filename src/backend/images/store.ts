@@ -1,14 +1,29 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { ImageCard, ImagePlan } from '../../shared/images';
 
+const unresolvedAttempts = `FROM image_attempts a JOIN image_slots s ON s.id=a.slotId
+    JOIN image_operations o ON o.id=s.operationId LEFT JOIN image_results r ON r.attemptId=a.id
+    WHERE o.projectId=? AND r.attemptId IS NULL AND a.remote!='failed'`;
+
 export function imageRecoveryPending(db: DatabaseSync, id: string, recoverableOnly = false) {
   if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < 6) return false;
   return !!db.prepare(
-    `SELECT 1 FROM image_attempts a JOIN image_slots s ON s.id=a.slotId
-    JOIN image_operations o ON o.id=s.operationId LEFT JOIN image_results r ON r.attemptId=a.id
-    WHERE o.projectId=? AND r.attemptId IS NULL AND a.remote!='failed'
+    `SELECT 1 ${unresolvedAttempts}
     AND (?=0 OR a.taskId IS NOT NULL OR (a.remote='succeeded' AND (a.locator IS NOT NULL OR a.digest IS NOT NULL))) LIMIT 1`
   ).get(id, Number(recoverableOnly));
+}
+
+export function connectionRecovery(db: DatabaseSync, id: string, connection: { id: string; credentialRef: string; baseUrl: string }, modelId?: string) {
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < 6) return { count: 0, uncertain: 0 };
+  const row = db.prepare(`SELECT
+    count(*) FILTER (WHERE json_extract(a.identity,'$[0]')=? AND json_extract(a.identity,'$[2]')=?
+      AND json_extract(a.identity,'$[4]')=? AND (? IS NULL OR json_extract(a.identity,'$[3]')=?)) AS count,
+    count(*) FILTER (WHERE a.remote IN ('intent','unknown') AND json_extract(a.identity,'$[0]')=?
+      AND json_extract(a.identity,'$[2]')=? AND json_extract(a.identity,'$[4]')=?
+      AND (? IS NULL OR json_extract(a.identity,'$[3]')=?)) AS uncertain
+    ${unresolvedAttempts}`).get(connection.id, connection.baseUrl, connection.credentialRef, modelId ?? null, modelId ?? null,
+    connection.id, connection.baseUrl, connection.credentialRef, modelId ?? null, modelId ?? null, id);
+  return { count: Number(row?.count), uncertain: Number(row?.uncertain) };
 }
 
 export function sessionImageStatus(db: DatabaseSync, sessionId: string) {

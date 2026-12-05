@@ -7,6 +7,7 @@ import { ModelConfigService, ModelError } from '../config/model-config';
 import { OutboundNetwork } from '../network/outbound';
 import { ModelAdapter, redactDeltas, requestFailure, responsePreset } from './adapter';
 import type { DebugTraces } from './debug-traces';
+import { WebSearchService } from '../search/web';
 
 function publicError(error: unknown) {
   if (error instanceof ModelError) return error;
@@ -40,17 +41,37 @@ async function diagnosticContext(input: DiagnosticInput): Promise<Context> {
 export class ModelService {
   readonly outbound: OutboundNetwork;
   readonly adapter: ModelAdapter;
+  readonly webSearch: WebSearchService;
   private readonly runs = new Map<string, AbortController>();
 
   constructor(private readonly config: ModelConfigService, private readonly host: Capability,
     private readonly emit: (event: DiagnosticEvent) => void, private readonly timeoutMs = 45_000,
-    options: { traces?: DebugTraces; beforeFetch?: (target: URL) => void } = {}) {
+    private readonly options: {
+      traces?: DebugTraces;
+      beforeFetch?: (target: URL) => void;
+      searchFixtureOrigin?: string;
+      imageConnectionWarning?: (provider: Provider, modelId?: string) => string | null;
+    } = {}) {
     this.outbound = new OutboundNetwork(async url => {
       const result = await host({ type: 'systemProxy', url });
       if (result.kind !== 'proxy') throw new ModelError('proxy', '无法解析系统代理。');
       return result.route;
     }, options.beforeFetch);
     this.adapter = new ModelAdapter(this.outbound, options.traces);
+    this.webSearch = new WebSearchService(config, this.outbound, host, options.searchFixtureOrigin);
+  }
+
+  private checkRecovery(provider: Provider | undefined, modelId?: string) {
+    const warning = provider && this.options.imageConnectionWarning?.(provider, modelId);
+    if (warning) throw new ModelError('unretrieved-images', warning);
+  }
+
+  private async cancellable<T>(id: string | undefined, run: (signal: AbortSignal) => Promise<T>) {
+    if (id && this.runs.has(id)) throw new ModelError('duplicate', '请求标识已在使用。');
+    const controller = new AbortController();
+    if (id) this.runs.set(id, controller);
+    try { return await run(controller.signal); }
+    finally { if (id) this.runs.delete(id); }
   }
 
   private async key(provider: Provider) {
@@ -91,7 +112,16 @@ export class ModelService {
           const provider = this.config.read().providers.find(provider => provider.id === request.providerId);
           return { kind: 'preset', model: provider?.protocol === 'openai-responses' ? responsePreset(provider.id, request.modelId) : provider ? imagePreset(provider,request.modelId) : null };
         }
-        case 'listModels': return { kind: 'modelIds', ids: await this.list(request.providerId) };
+        case 'listModels': return { kind: 'modelIds', ids: await this.cancellable(request.requestId, signal => this.list(request.providerId, signal)) };
+        case 'testSearch':
+          await this.cancellable(request.requestId, signal => this.webSearch.search('Tavily', 1, signal, true));
+          return { kind: 'ack' };
+        case 'checkImageRecovery': {
+          const provider = this.config.read().providers.find(p => p.id === request.providerId && p.credentialRef === request.credentialRef);
+          if (!provider) throw new ModelError('invalid-provider', '服务商连接已变更，请刷新设置。');
+          this.checkRecovery(provider);
+          return { kind: 'ack' };
+        }
         case 'diagnose': {
           const input = request.diagnostic;
           if (this.runs.has(input.requestId)) throw new ModelError('duplicate', '诊断请求标识已在使用。');
@@ -103,7 +133,24 @@ export class ModelService {
         case 'cancel':
           this.runs.get(request.requestId)?.abort();
           return { kind: 'ack' };
-        default: return { kind: 'config', config: this.config.change(request) };
+        default: {
+          if ('confirmRecovery' in request && request.confirmRecovery) return { kind: 'config', config: this.config.change(request) };
+          if (request.type === 'provider' || request.type === 'deleteProvider') {
+            const id = request.type === 'provider' ? request.provider.id : request.id;
+            const previous = this.config.read().providers.find(provider => provider.id === id);
+            if (previous && (request.type === 'deleteProvider' || request.provider.baseUrl !== previous.baseUrl || request.provider.protocol !== previous.protocol))
+              this.checkRecovery(previous);
+          }
+          if (request.type === 'model' || request.type === 'deleteModel') {
+            const config = this.config.read();
+            const previous = config.models.find(model => model.id === (request.type === 'model' ? request.model.id : request.id));
+            if (previous?.kind === 'image' && (request.type === 'deleteModel' || request.model.modelId !== previous.modelId ||
+              request.model.providerId !== previous.providerId || request.model.kind !== previous.kind)) {
+              this.checkRecovery(config.providers.find(provider => provider.id === previous.providerId), previous.modelId);
+            }
+          }
+          return { kind: 'config', config: this.config.change(request) };
+        }
       }
     } catch (error) {
       const { code, message } = publicError(error);
@@ -111,11 +158,12 @@ export class ModelService {
     }
   }
 
-  private async list(providerId: string) {
+  private async list(providerId: string, cancellation: AbortSignal) {
     const config = this.config.read();
     const provider = config.providers.find(provider => provider.id === providerId);
     if (!provider || provider.protocol !== 'openai-responses') throw new ModelError('model-list', '该服务商协议没有已接入的模型目录。');
-    const signal = AbortSignal.timeout(25_000);
+    const timeout = AbortSignal.timeout(25_000);
+    const signal = AbortSignal.any([timeout, cancellation]);
     try {
       const key = await this.key(provider);
       return await this.outbound.withRoute(config.network, signal, async fetch => {
@@ -126,7 +174,8 @@ export class ModelService {
         return [...new Set(parsed.data.data.map(model => model.id).filter(id => !id.includes(key)))];
       });
     } catch (error) {
-      if (signal.aborted) throw new ModelError('timeout', '获取模型列表超时。');
+      if (cancellation.aborted) throw new ModelError('cancelled', '已停止获取模型列表。');
+      if (timeout.aborted) throw new ModelError('timeout', '获取模型列表超时。');
       throw error;
     }
   }

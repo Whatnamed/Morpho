@@ -689,7 +689,7 @@ it('V04: discovers items beyond recent 20 via list_workspace, reads PDF/MD/link/
         const results = ctx.messages.filter((m) => m.role === 'toolResult');
         expect(JSON.stringify(results[0])).toContain(firstObjId);
         expect(JSON.stringify(results[1])).toContain('Beyond 20 content');
-        expect(JSON.stringify(results[2])).toContain('未配置联网读取能力');
+        expect(JSON.stringify(results[2])).toContain('仅为项目内保存的链接信息');
         expect(JSON.stringify(results[3])).toContain('Second distinct page');
         expect(JSON.stringify(results[4])).toContain('Second paragraph real text');
         expect(results[5]).toMatchObject({ isError: true });

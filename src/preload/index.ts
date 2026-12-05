@@ -6,7 +6,7 @@ import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
 import { SkillRequest, SkillResult } from '../shared/skills';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, type DesktopApi } from '../shared/contracts';
+import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, SettingsAction, SettingsNotice, SettingsSection, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, ProjectResult } from '../shared/projects';
 import { CredentialRequest, DiagnosticEvent, ModelRequest, ModelResult } from '../shared/model-config';
@@ -94,6 +94,17 @@ const api: DesktopApi = {
   },
   chooseDirectory: async () => z.string().nullable().parse(await ipcRenderer.invoke(channels.directory, {})),
   model: async input => ModelResult.parse(await ipcRenderer.invoke(channels.model, ModelRequest.parse(input))),
+  settingsWindow: async input => SettingsSection.optional().parse(await ipcRenderer.invoke(channels.settingsWindow, SettingsAction.parse(input))),
+  onSettingsSection(listener) {
+    const receive = (_event: unknown, value: unknown) => listener(SettingsSection.parse(value));
+    ipcRenderer.on(channels.settingsSection, receive);
+    return () => { ipcRenderer.removeListener(channels.settingsSection, receive); };
+  },
+  onSettingsNotice(listener) {
+    const receive = (_event: unknown, value: unknown) => listener(SettingsNotice.parse(value));
+    ipcRenderer.on(channels.settingsNotice, receive);
+    return () => { ipcRenderer.removeListener(channels.settingsNotice, receive); };
+  },
   credential: async input => ModelResult.parse(await ipcRenderer.invoke(channels.credential, CredentialRequest.parse(input))),
   onDiagnostic(listener) {
     const receive = (_event: unknown, value: unknown) => listener(DiagnosticEvent.parse(value));
@@ -132,6 +143,13 @@ if (location.protocol === 'data:') {
     document.querySelector('#cancel')?.addEventListener('click', event => {
       if (event.isTrusted) void ipcRenderer.invoke('credential-input:cancel').catch(() => undefined);
     });
+  });
+} else if (location.hash === '#settings') {
+  const { model, credential, preferences, desktopProject, getState, onState,
+    settingsWindow, onSettingsSection, onSettingsNotice, onDiagnostic } = api;
+  contextBridge.exposeInMainWorld('morpho', {
+    model, credential, preferences, desktopProject, getState, onState,
+    settingsWindow, onSettingsSection, onSettingsNotice, onDiagnostic
   });
 } else {
   contextBridge.exposeInMainWorld('morpho', api);

@@ -18,7 +18,7 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 
 ## 三段式 Context、预算与真实送达
 
-1. **稳定前缀（Segment 1）**：Core System Prompt（角色、产出落点、诚实边界与不可信资料约束）+ 固定顺序的 11 个 Zod v4 工具声明 + 当前项目有效非冲突 L1 Skill 目录（`id/name/description` 固定排序）。配置不变时前缀逐字节稳定；仅在有效 Skill 集合变化时刷新。
+1. **稳定前缀（Segment 1）**：Core System Prompt（角色、产出落点、诚实边界与不可信资料约束）+ 固定顺序的有效工具声明 + 当前项目有效非冲突 L1 Skill 目录（`id/name/description` 固定排序）。有效 Skill 和工具集合变化时，在 step 边界更新前缀。
 2. **会话轨迹（Segment 2）**：最新 `CompactionCheckpoint` 及其后的有效消息与配对 `toolCall`/`toolResult`。已持久化的 `awaiting_approval` Run 可纳入压缩，保留最近完整轮次和仍在写入的 Run。每次从 checkpoint 装配历史时，按覆盖序号读取图像账本，附上仍待批准或有未决槽位的操作 ID 与状态。付费授权、恢复和评阅继续读取原始记录。
 3. **动态尾部（Segment 3）**：每步由 `transformContext` 现算瞬态投影，绝不持久化或跨步累积。包含实时项目概况/对象与摆放前 20 项及总数提示、项目指令（优先）与全局指令、当前权威项目记忆（附 `memoryRevisionId/memoryVersion/coverage/deliveredChars/totalChars`）、本轮冻结引用与最新 head 的差异标注、本会话可引用的真实用户消息 `seq` 列表及预算折叠说明。
 
@@ -27,7 +27,9 @@ Schema 5 通过可逆加表迁移（4→5）在原项目 SQLite 中追加：`pro
 
 ## 工具、Tier 1 授权与 PM-08/09 接口
 
-`workspaceTools` 固定注册 12 个工具：`list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（链接附未联网说明）、`search_project`（**Tier 0** 项目内检索）、`read_material`（真实 PDF 页、Markdown/DOCX 段和 PPTX 幻灯片，PDF 可读原页像素）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
+`workspaceTools` 提供 `list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（读取项目保存的链接信息）、`search_project`（**Tier 0** 项目内检索）、`read_material`（真实 PDF 页、Markdown/DOCX 段和 PPTX 幻灯片，PDF 可读原页像素）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
+
+Tavily 已启用且凭证有效时，Runtime 注册 Tier 0 的 `search_web` 和 `read_link`。前者只发送查询和结果限制，返回至多 10 条真实 URL、标题和有界摘要。后者向固定 Extract API 发送单条公开 URL，保留实际来源和最多 4,000 字符的 Markdown，并标记截断。工具执行前复核当前配置与凭证，出站使用 Run 的取消信号。网页资料使用现有 ToolResult 持久化、预算和送达记录，在会话执行过程可打开或复制 URL。
 
 `search_project` 与桌面项目搜索共用后端核心；Agent 单次最多 20 条，默认排除全隐藏对象、回收及其他会话正文。版本、位置及索引覆盖仅是发现线索，不登记为已读。使用返回的身份、版本和偏移调用 `read_material`，源已变更则要求重新检索；已有冻结输入仍按实际冻结版本和授权范围读取。
 

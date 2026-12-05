@@ -1,4 +1,4 @@
-import { createProject } from './project-ui';
+import { createProject, openSettingsWindow } from './project-ui';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,13 +11,6 @@ import { join, resolve } from 'node:path';
 import sharp from 'sharp';
 import { canary, httpProxy, modelId, responseFixture } from './model-fixtures';
 
-async function openSettings(page: Page) {
-  await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status', 'ready');
-  await page.getByRole('button', { name: '模型设置', exact: true }).click();
-  const settings = page.getByRole('dialog', { name: '模型设置' });
-  await expect(settings).toBeVisible();
-  return settings;
-}
 async function enterKey(app: ElectronApplication, page: Page, temporary: boolean) {
   const passwordWindow = app.waitForEvent('window');
   await page.getByRole('button', { name: '录入凭证', exact: true }).click();
@@ -75,9 +68,9 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
       dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[directory] });
     }, profile);
     await createProject(page,'Conversation Studio',true);
-    await openSettings(page);
-    await enterKey(app,page,false);
-    await page.getByRole('button',{name:'关闭设置',exact:true}).click();
+    const settings = await openSettingsWindow(page, app);
+    await enterKey(app,settings,false);
+    await settings.getByRole('button',{name:'关闭设置',exact:true}).click();
     const panel = () => page.getByTestId('ask-ai-panel');
     const input = () => panel().getByLabel('问 AI 输入',{exact:true});
     const button = (name:string) => panel().getByRole('button',{name,exact:true});
@@ -177,6 +170,9 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     await expect(history().getByText('已送达模型',{exact:true})).toBeVisible();
     await button('关闭查找').click();
     await history().getByRole('button',{name:/^查看来源 · 第/}).click();
+    await expect(page.getByTestId('document-reader')).toContainText('PM15 fixed reading bytes');
+    const readerSettings = await openSettingsWindow(page, app, () => page.keyboard.press('Control+,'));
+    await readerSettings.getByRole('button', { name: '关闭设置' }).click();
     await expect(page.getByTestId('document-reader')).toContainText('PM15 fixed reading bytes');
     await page.keyboard.press('Alt+ArrowLeft');
     await expect(page.getByTestId('document-reader')).toHaveCount(0);
@@ -346,9 +342,9 @@ test('PM-15 attachments use adopted document and image bytes after the files cha
       dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[directory] });
     }, profile);
     await createProject(page, 'Attachment Versions', true);
-    await openSettings(page);
-    await enterKey(app, page, true);
-    await page.getByRole('button',{ name:'关闭设置', exact:true }).click();
+    const settings = await openSettingsWindow(page, app);
+    await enterKey(app, settings, true);
+    await settings.getByRole('button',{ name:'关闭设置', exact:true }).click();
 
     const bench = page.getByTestId('project-workbench');
     const projectId = (await bench.getAttribute('data-project-id'))!;
@@ -594,7 +590,7 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
   }
   try {
     let page = await launch();
-    let settings = await openSettings(page);
+    let settings = await openSettingsWindow(page, app);
     const button = (name: string) => settings.getByRole('button', { name, exact: true });
     const label = (name: string) => settings.getByLabel(name, { exact: true });
     const status = () => settings.getByTestId('model-diagnostic-status');
@@ -605,22 +601,24 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
       await label('Base URL').fill(url);
       await button('保存服务商').click();
       await expect(button('保存服务商')).toHaveCount(0);
-      await label('服务商').selectOption({ label: name });
+      await expect(button(name)).toHaveAttribute('aria-pressed', 'true');
     }
     async function run() { await button('运行模型测试').click(); }
     async function confirm(name: string) {
-      page.once('dialog', dialog => dialog.accept());
+      settings.once('dialog', dialog => dialog.accept());
       await button(name).click();
     }
     await addProvider('Fixture Responses', fixture.baseUrl + '/', 'openai-responses');
     const before = await page.evaluate(() => window.morpho.model({ type: 'get' }));
     expect(before).toMatchObject({ kind: 'settings', settings: { config: { providers: [{ baseUrl: fixture.baseUrl }] } } });
+    await button('网络与搜索').click();
     await label('出站模式').selectOption('direct');
     await button('保存代理').click();
     await expect.poll(async () => page.evaluate(() => window.morpho.model({ type: 'get' }))).toMatchObject({
       kind: 'settings', settings: { config: { network: { mode: 'direct' } } }
     });
-    await enterKey(app!, page, false);
+    await button('模型与服务').click();
+    await enterKey(app!, settings, false);
 
     await button('添加模型').click();
     await label('模型 ID').fill('gpt-5');
@@ -638,9 +636,11 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
     await button('保存模型').click();
     await expect(button('编辑 ' + modelId)).toBeVisible();
     expect(fixture.requests[0]).toMatchObject({ url: '/v1/models', authorization: 'Bearer ' + canary });
+    await button('AI 偏好').click();
     await label('默认对话模型').selectOption({ label: modelId + ' · Fixture Responses' });
     await button('保存默认角色').click();
 
+    await button('模型与服务').click();
     await addProvider('Fixture GrsAI', 'https://grs.example.test', 'grsai');
     await button('添加模型').click();
     await label('模型 ID').fill('manual-image-id');
@@ -650,6 +650,7 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
     await label('分辨率（逗号分隔）').fill('1024, 2048');
     await button('保存模型').click();
     await expect(button('编辑 manual-image-id')).toBeVisible();
+    await button('AI 偏好').click();
     await label('默认图像模型').selectOption({ label: 'manual-image-id · Fixture GrsAI' });
     await label('默认图像比例').selectOption('4:3');
     await label('默认图像分辨率').selectOption('2048');
@@ -657,7 +658,8 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
     await expect.poll(async () => page.evaluate(() => window.morpho.model({ type: 'get' }))).toMatchObject({
       kind: 'settings', settings: { config: { defaults: { ratio: '4:3', resolution: '2048' } } }
     });
-    await label('服务商').selectOption({ label: 'Fixture Responses' });
+    await button('模型与服务').click();
+    await button('Fixture Responses').click();
     await button('编辑 ' + modelId).click();
     await label('模型显示名（可选）').fill('Offline fixture');
     await button('保存模型').click();
@@ -683,11 +685,13 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
 
     await app!.close();
     page = await launch();
-    settings = await openSettings(page);
+    settings = await openSettingsWindow(page, app);
     await expect(settings.getByTestId('credential-status')).toContainText('已加密保存');
+    await button('AI 偏好').click();
     await expect(label('默认对话模型')).not.toHaveValue('');
     await expect(label('默认图像比例')).toHaveValue('4:3');
     await expect(label('默认图像分辨率')).toHaveValue('2048');
+    await button('模型与服务').click();
     fixture.setMode('normal');
     await run();
     await expect(status()).toContainText('已结束');
@@ -708,18 +712,20 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
     await page.getByTestId('selection-bar').getByRole('button', { name: '问 AI', exact: true }).click();
     await expect(page.getByTestId('ai-ref-item')).toHaveCount(1);
     await page.getByLabel('问 AI 输入', { exact: true }).fill('I0 draft survives model settings');
-    settings = await openSettings(page);
+    settings = await openSettingsWindow(page, app);
 
     await app!.evaluate(async ({ session }, address) => {
       await session.fromPartition('morpho-model-network').setProxy({
         mode: 'fixed_servers', proxyRules: address, proxyBypassRules: '<-loopback>'
       });
     }, proxy.address);
+    await button('网络与搜索').click();
     await label('出站模式').selectOption('system');
     await button('保存代理').click();
     await expect.poll(async () => page.evaluate(() => window.morpho.model({ type: 'get' }))).toMatchObject({
       kind: 'settings', settings: { config: { network: { mode: 'system' } } }
     });
+    await button('模型与服务').click();
     await run();
     await expect(status()).toContainText('已结束');
     expect(proxy.targets).toEqual([fixture.address]);
@@ -751,7 +757,9 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
     await button('确认清除并保存').click();
     await expect(settings.getByTestId('credential-status')).toHaveText('凭证 · 未录入');
     expect(await readdir(join(data, 'credentials'))).toHaveLength(0);
-    expect(await label('默认对话模型').inputValue()).toBe('');
+    await button('AI 偏好').click();
+    await expect(label('默认对话模型')).toHaveValue('');
+    await button('模型与服务').click();
     const previous = fixture.requests.length;
     await run();
     await expect(status()).toContainText('缺少此服务商的凭证');
@@ -762,8 +770,8 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
     await label('Base URL').fill(fixture.baseUrl);
     await button('保存服务商').click();
     await button('确认清除并保存').click();
-    await expect(label('服务商').locator('option:checked')).toHaveText('Edited Responses');
-    await enterKey(app!, page, true);
+    await expect(button('Edited Responses')).toHaveAttribute('aria-pressed', 'true');
+    await enterKey(app!, settings, true);
     await run();
     await expect(status()).toContainText('已结束');
     expect(await readdir(join(data, 'credentials'))).toHaveLength(0);
@@ -777,16 +785,16 @@ test('PM-05 settings, OS credential restart, Responses stream and system proxy',
     await app!.close();
 
     page = await launch();
-    settings = await openSettings(page);
+    settings = await openSettingsWindow(page, app);
     await expect(settings.getByTestId('credential-status')).toHaveText('凭证 · 未录入');
     await confirm('删除 ' + modelId);
     await expect(button('编辑 ' + modelId)).toHaveCount(0);
     await confirm('删除服务商');
-    await expect(label('服务商').locator('option:checked')).toHaveText('Fixture GrsAI');
+    await expect(button('Fixture GrsAI')).toHaveAttribute('aria-pressed', 'true');
     await confirm('删除服务商');
     await expect(settings.getByRole('group', { name: '确认配置变更' })).toContainText('图像');
     await button('确认清除并保存').click();
-    await expect(label('服务商').locator('option:checked')).toHaveText('未配置');
+    await expect(settings.getByTestId('credential-status')).toHaveCount(0);
     const configPath = join(data, 'model-config.json');
     await writeFile(configPath, 'corrupted config fixture');
     await button('重新查询模型设置').click();
@@ -826,12 +834,17 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     await page.getByRole('button',{name:/^问 AI \(/}).click();
     const input=page.getByLabel('问 AI 输入',{exact:true}),current=page.getByLabel('当前会话'),history=page.getByLabel('消息历史');
     await input.fill('Create the target topic');await expect(button('发送（未接入模型）')).toBeDisabled();
-    await button('配置模型').click();await enterKey(app,page,true);
-    await expect(page.getByRole('checkbox', { name: '启用调试记录' })).not.toBeChecked();
-    await button('关闭设置').click();
+    const settings = await openSettingsWindow(page, app, () => button('配置模型').click());
+    await enterKey(app,settings,true);
+    await settings.getByRole('button', { name: '存储与诊断' }).click();
+    await expect(settings.getByRole('checkbox', { name: '启用调试记录' })).not.toBeChecked();
+    await settings.getByRole('button', { name: '关闭设置' }).click();
     await expect(input).toHaveValue('Create the target topic');
     fixture.tool('create_topic',{title:'Workbench topic',text:'through Responses',x:120,y:140});fixture.setMode('gate');
     await button('发送').click();await expect(page.getByTestId('chat-live')).toContainText('fixture ');
+    const runningSettings = await openSettingsWindow(page, app);
+    await runningSettings.getByRole('button', { name: '关闭设置' }).click();
+    await expect(page.getByTestId('chat-live')).toContainText('fixture ');
     const navigation = page.getByRole('navigation', { name: '应用导航' });
     await navigation.getByRole('button', { name: '主页', exact: true }).click();
     await expect(navigation.getByTestId('project-tab')).toContainText('运行中');
@@ -850,10 +863,12 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     await expect(history).toContainText('已完成');expect(JSON.stringify(fixture.requests.at(-1)?.body)).toContain('continue at the next boundary');
     const traces = join(data, 'debug-traces');
     await expect(readdir(traces)).rejects.toMatchObject({ code: 'ENOENT' });
-    let traceSettings = await openSettings(page);
-    await traceSettings.getByRole('checkbox', { name: '启用调试记录' }).check();
+    let traceSettings = await openSettingsWindow(page, app);
+    await traceSettings.getByRole('button', { name: '存储与诊断' }).click();
+    await traceSettings.getByRole('checkbox', { name: '启用调试记录' }).click();
+    await expect(traceSettings.getByRole('checkbox', { name: '启用调试记录' })).toBeChecked();
     await expect.poll(async () => JSON.parse(await readFile(join(data, 'preferences.json'), 'utf8')).debugTraces).toBe(true);
-    await button('关闭设置').click();
+    await traceSettings.getByRole('button', { name: '关闭设置' }).click();
     const node=page.getByTestId('canvas-node'),objectId=(await node.getAttribute('data-object-id'))!,instanceId=(await node.getAttribute('data-instance-id'))!;
     const db=new DatabaseSync(join(profile,'Agent Studio','.morpho','project.sqlite'),{readOnly:true});
     try {
@@ -900,7 +915,8 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     await app.evaluate(({ shell }, expected) => {
       shell.openPath = async path => path === expected ? '' : 'unexpected path';
     }, traces);
-    traceSettings = await openSettings(page);
+    traceSettings = await openSettingsWindow(page, app);
+    await traceSettings.getByRole('button', { name: '存储与诊断' }).click();
     const checkbox = traceSettings.getByRole('checkbox', { name: '启用调试记录' });
     await expect(checkbox).toBeChecked();
     await traceSettings.getByRole('button', { name: '打开调试目录' }).click();
@@ -908,9 +924,10 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     expect(await page.evaluate(async () => window.morpho.preferences(
       { type: 'openDebugTraces', path: 'C:\\' } as Parameters<typeof window.morpho.preferences>[0]
     ).then(() => true, () => false))).toBe(false);
-    await checkbox.uncheck();
+    await checkbox.click();
+    await expect(checkbox).not.toBeChecked();
     await expect.poll(async () => JSON.parse(await readFile(join(data, 'preferences.json'), 'utf8')).debugTraces).toBe(false);
-    await button('关闭设置').click();
+    await traceSettings.getByRole('button', { name: '关闭设置' }).click();
     fixture.setMode('normal');
     await input.fill('Trace switched off');
     await button('发送').click();
@@ -920,7 +937,8 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     await noKeyInFiles(join(profile,'Agent Studio'));
     await app.close();
     app = await launch();
-    const restarted = await openSettings(await app.firstWindow());
+    const restarted = await openSettingsWindow(await app.firstWindow(), app);
+    await restarted.getByRole('button', { name: '存储与诊断' }).click();
     await expect(restarted.getByRole('checkbox', { name: '启用调试记录' })).not.toBeChecked();
     expect(await readdir(traces)).toEqual(traceFiles);
   } finally {await app?.close();await fixture.close();await rm(profile,{recursive:true,force:true});}

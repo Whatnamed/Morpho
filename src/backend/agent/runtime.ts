@@ -52,7 +52,7 @@ import {
   MAX_STEP_IMAGE_BYTES,
   type Project
 } from './context';
-import { workspaceTools, type RuntimeTool, type ToolHost } from './tools';
+import { webTools, workspaceTools, type RuntimeTool, type ToolHost } from './tools';
 import { SearchService } from '../search/service';
 import { compact } from './compaction';
 import type { DebugTrace } from '../models/debug-traces';
@@ -677,6 +677,8 @@ export class AgentRuntime {
       prefs: this.preferences,
       memory: this.memory,
       search: this.search,
+      webSearch: this.options.tools ? undefined : this.models.webSearch,
+      signal: j.controller.signal,
       skills: this.skills,
       sessionId: j.sessionId,
       runId: j.id,
@@ -694,10 +696,12 @@ export class AgentRuntime {
         this.stop(j, 'failed', saveWarning);
       }
     };
-    const tools = (this.options.tools ?? workspaceTools)(host);
-    const toolDecls = tools.map(toToolDeclaration);
+    const localTools = (this.options.tools ?? workspaceTools)(host);
+    const onlineTools = webTools(host);
+    let online = onlineTools.length > 0 && await this.models.webSearch.available();
+    let tools = online ? [...localTools, ...onlineTools] : localTools;
     let currentSystemPromptText = buildSystemPrompt(this.skills.effectiveSkills(p.info.id));
-    const buildPrefix = (text: string) => createInitialSystemMessage(text, toolDecls)!;
+    const buildPrefix = (text: string) => createInitialSystemMessage(text, tools.map(toToolDeclaration))!;
     let prefix = buildPrefix(currentSystemPromptText);
 
     const estimateMessages = (messages: Message[], c: ModelConnection, replayPastPixels: boolean) =>
@@ -824,10 +828,12 @@ export class AgentRuntime {
           usage = null;
           delta = redactDeltas(connection.key, emitDelta);
 
-          // Update stable prefix ONLY when the effective Skill catalog actually changed.
+          const nextOnline = onlineTools.length > 0 && await this.models.webSearch.available();
           const nextSystemText = buildSystemPrompt(this.skills.effectiveSkills(p.info.id));
           let baseMessages = context.messages;
-          if (nextSystemText !== currentSystemPromptText) {
+          if (nextSystemText !== currentSystemPromptText || nextOnline !== online) {
+            online = nextOnline;
+            tools = online ? [...localTools, ...onlineTools] : localTools;
             currentSystemPromptText = nextSystemText;
             prefix = buildPrefix(currentSystemPromptText);
             baseMessages =
@@ -839,7 +845,7 @@ export class AgentRuntime {
           const messages = compacted ? [prefix, ...(await history())] : baseMessages;
           guard();
           return {
-            context: { ...context, messages },
+            context: { ...context, messages, tools },
             model: this.models.adapter.model(connection),
             thinkingLevel: thinking ?? 'off'
           };

@@ -45,6 +45,7 @@ export function AskAiPanel({
   open,imageCards,inputRef,
   chat,
   settings,
+  shortcut,
   skillCatalog,
   unsavedMemory,
   memoryView,onMemoryView,
@@ -78,6 +79,7 @@ export function AskAiPanel({
   inputRef: Ref<HTMLTextAreaElement>;
   chat: Chat;
   settings: ModelSettings | null;
+  shortcut: SendShortcut;
   skillCatalog: SkillCatalog | null;
   unsavedMemory: UnsavedMemoryDraft | null;
   memoryView: { hit?:MemoryMatch } | null;
@@ -115,7 +117,6 @@ export function AskAiPanel({
   const [rename, setRename] = useState('');
   const [picked, setPicked] = useState<ExplicitAiRef[]>([]);
   const [finding, setFinding] = useState(false), [query, setQuery] = useState(''), [hit,setHit] = useState(0);
-  const [shortcut, setShortcut] = useState<SendShortcut>('enter');
   const [feedback, setFeedback] = useState('');
   const [reviewParams, setReviewParams] = useState<Record<string, ImageParameters>>({});
   const [processOpen, setProcessOpen] = useState<Record<string, boolean>>({});
@@ -126,14 +127,6 @@ export function AskAiPanel({
   const history = useChatHistory({ view, open: open && activeProject && !memoryOpen, revision: historyRevision,
     savePosition: chat.savePosition, onError: setFeedback });
   onBeforeLeave(history.flush);
-  useEffect(() => {
-    if (!open || !activeProject) return;
-    let current = true;
-    void window.morpho.preferences({ type: 'getGlobal' }).then(result => {
-      if (current && result.ok && result.value.sendShortcut) setShortcut(result.value.sendShortcut);
-    }).catch(e => setFeedback(String(e)));
-    return () => { current = false; };
-  }, [open,activeProject]);
   useEffect(() => () => clearTimeout(imeTimer.current), []);
   const needle = finding ? query.trim().toLocaleLowerCase() : '';
   const hits = useMemo(() => {
@@ -317,6 +310,11 @@ export function AskAiPanel({
       {e.explicitSkills?.length ? <small data-testid="explicit-skills-used">实际读取 Skill · {e.explicitSkills.map(s => s.name).join('、')}</small> : null}
       {e.readingRange && <small data-testid="reading-range">{highlighted(e.readingRange, needle)}</small>}
       {body && <p>{highlighted(body,needle)}</p>}
+      {e.webLinks?.map(url => <div key={url} className="actions">
+        <input aria-label="网页地址" value={url} readOnly onFocus={event => event.currentTarget.select()} />
+        <button title={url} onClick={() => void window.morpho.openExternal(url)
+          .catch(error => setFeedback(String(error)))}>打开网页</button>
+      </div>)}
       {e.sources?.map((source, index) => <button key={index} onClick={() => onSource(source)}>查看来源 · {highlighted(source.title, needle)}{source.purpose ? ' · ' + source.purpose : ''}</button>)}
       <div className="actions">
         {e.instanceId && <button onClick={() => onLocate(e.instanceId!)}>定位到画布</button>}
@@ -627,7 +625,6 @@ export function AskAiPanel({
             try {
               const result = await window.morpho.preferences({ type: 'setSendShortcut', shortcut: mode });
               if (!result.ok) setFeedback(result.error.message);
-              else setShortcut(mode);
             } catch (error) { setFeedback(String(error)); }
           }}>
             <option value="enter">Enter 发送</option><option value="ctrl-enter">Ctrl+Enter 发送</option>
@@ -670,7 +667,8 @@ export function AskAiPanel({
         {feedback && <p role="status">{feedback}</p>}
         {view?.saveError && <p role="alert">{view.saveError} <button onClick={() => void action({ ...id, type: 'retrySave' })}>重试本地保存</button></p>}
         <div className="actions">
-          <small data-testid="ai-not-connected">{model ? (model.name ?? model.modelId) + (available ? ' 已配置。' : ' 的凭证不可用。') : '尚未设置可用对话模型。'}</small>
+          <small data-testid="ai-not-connected">{model ? (model.name ?? model.modelId) + (available ? ' 已配置。' : ' 的凭证不可用。')
+            : session?.modelId ? '此会话选定的模型已移除，请重新选择。' : '尚未设置可用对话模型。'}</small>
           {!available && <button onClick={onSettings}>配置模型</button>}
         </div>
       </div>

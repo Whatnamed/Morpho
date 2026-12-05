@@ -11,7 +11,8 @@ import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath, within } from '../storage/project-paths';
 import { writeAtomicJson } from '../config/atomic-json';
 import { AppPreferencesService } from '../config/app-preferences';
-import { imageRecoveryPending } from '../images/store';
+import { connectionRecovery, imageRecoveryPending } from '../images/store';
+import type { Provider } from '../../shared/model-config';
 import { manualCover, presentation, refreshPreview } from './presentation';
 import { createCanvas } from '@napi-rs/canvas';
 
@@ -245,6 +246,39 @@ export class ProjectService {
       .filter(path => key(path) !== key(root) && within(path, root));
   }
   async settleRequests() { await this.tail; }
+  imageConnectionWarning(provider: Provider, modelId?: string) {
+    if (provider.protocol !== 'grsai') return null;
+    let records: Record[] = [];
+    const unknown: string[] = [];
+    const affected: string[] = [];
+    try { records = this.catalog(); }
+    catch { unknown.push('项目目录无法读取'); }
+    const entries = new Map<string, Pick<ProjectInfo, 'id' | 'name' | 'path'>>(records.map(item => [item.id, item]));
+    for (const p of this.opened.values()) entries.set(p.info.id, p.info);
+    for (const item of entries.values()) {
+      const open = this.opened.get(item.id);
+      let db: DatabaseSync | undefined;
+      try {
+        if (!open) {
+          const root = this.resolveEntry(item.path);
+          if (key(root) !== key(item.path)) throw new Error('Project path changed');
+          db = new DatabaseSync(projectDatabase(root), { readOnly: true });
+          if (Number(db.prepare('PRAGMA application_id').get()?.application_id) !== applicationId ||
+            db.prepare('SELECT id FROM project').get()?.id !== item.id ||
+            Number(db.prepare('PRAGMA user_version').get()?.user_version) > schemaVersion) throw new Error('Project identity changed');
+        }
+        const result = connectionRecovery(open?.db ?? db!, item.id, provider, modelId);
+        if (result.count) affected.push(`「${item.name}」${result.count} 项${result.uncertain ? '（含提交状态未知）' : ''}`);
+      } catch { unknown.push(`「${item.name}」`); }
+      finally { db?.close(); }
+    }
+    if (!affected.length && !unknown.length) return null;
+    return [
+      affected.length ? '尚未取回的图像结果：' + affected.join('、') + '。' : '',
+      unknown.length ? '无法核对待恢复记录：' + unknown.join('、') + '。' : '',
+      '原任务可能还需要旧地址和凭证。可先回原项目查询或恢复，也可确认继续。'
+    ].join('');
+  }
   async openPendingImages() {
     for (const item of this.catalog()) {
       try {

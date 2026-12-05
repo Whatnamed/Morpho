@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
 import { ProjectService } from '../src/backend/projects/service';
-import { activeWorkbench, createProject, importProjectFolder } from './project-ui';
+import { activeWorkbench, createProject, importProjectFolder, openSettingsWindow } from './project-ui';
 
 const sampleName = '示例 · 便携工作灯';
 const location = (profile: string) => join(profile, 'catalog');
@@ -78,9 +78,8 @@ test('PM-10 home manages real local projects, covers, retained tabs and Recycle 
     await activeWorkbench(page).getByLabel('项目名称').fill('Renamed Alpha');
     await activeWorkbench(page).getByRole('button', { name: '保存名称' }).click();
     await expect(tabBar(page).getByRole('button', { name: 'Renamed Alpha', exact: true })).toBeVisible();
-    await page.keyboard.press('Control+,');
-    await expect(page.getByRole('dialog', { name: '模型设置' })).toBeVisible();
-    await page.getByRole('button', { name: '关闭设置' }).click();
+    const settings = await openSettingsWindow(page, app, () => page.keyboard.press('Control+,'));
+    await settings.getByRole('button', { name: '关闭设置' }).click();
     await expect(activeWorkbench(page).getByTestId('project-settings-panel')).toBeVisible();
     await activeWorkbench(page).getByTestId('project-settings-panel').getByRole('button', { name: '收起' }).click();
     await activeWorkbench(page).getByRole('button', { name: /^问 AI \(/ }).click();
@@ -282,10 +281,10 @@ test('PM-10 sample startup failure leaves the home usable and manual creation ca
     await page.reload();
     await expect(card(page, 'Independent work')).toBeVisible();
     await expect(card(page, sampleName)).toHaveCount(0);
-    await home(page).getByRole('button', { name: '设置', exact: true }).click();
-    await page.getByRole('dialog', { name: '模型设置' }).getByRole('button', { name: '重新创建示例项目' }).click();
-    await expect(page.getByText('已创建独立的示例项目。')).toBeVisible();
-    await page.getByRole('button', { name: '关闭设置' }).click();
+    const settings = await openSettingsWindow(page, app, () => home(page).getByRole('button', { name: '设置', exact: true }).click());
+    await settings.getByRole('button', { name: '重新创建示例项目' }).click();
+    await expect(settings.getByText('已创建独立的示例项目。')).toBeVisible();
+    await settings.getByRole('button', { name: '关闭设置' }).click();
     const recreated = (await listProjects(page)).catalog!.find(item => item.example)!;
     expect(recreated.id).not.toBe(saved.id);
     expect(recreated.path).not.toBe(saved.path);

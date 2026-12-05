@@ -1,7 +1,7 @@
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { type CredentialStatus, type Provider } from '../shared/model-config';
+import type { CredentialStatus, CredentialConnection } from '../shared/model-config';
 import { writeAtomicJson } from '../backend/config/atomic-json';
 
 type Vault = { available(): boolean; encrypt(value: string): Buffer; decrypt(value: Buffer): string };
@@ -14,7 +14,7 @@ export class Credentials {
   constructor(private readonly directory: string, private readonly vault: Vault) {}
   private path(ref: string) { return join(this.directory, 'credentials', z.uuid().parse(ref) + '.json'); }
 
-  resolve(provider: Provider): { status: CredentialStatus; key?: string } {
+  resolve(provider: CredentialConnection): { status: CredentialStatus; key?: string } {
     const ref = provider.credentialRef;
     const matches = (value: Binding) => value.providerId === provider.id &&
       value.baseUrl === provider.baseUrl && value.protocol === provider.protocol;
@@ -34,7 +34,7 @@ export class Credentials {
     } catch { return { status: 'unreadable' }; }
   }
 
-  save(provider: Provider, key: string, temporary: boolean) {
+  save(provider: CredentialConnection, key: string, temporary: boolean) {
     const ref = provider.credentialRef;
     const binding = { providerId: provider.id, baseUrl: provider.baseUrl, protocol: provider.protocol, key };
     if (temporary) {

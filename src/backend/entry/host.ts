@@ -43,8 +43,14 @@ function capability(input: HostCapability): Promise<HostCapabilityResult> {
   });
 }
 const traces = new DebugTraces(projects.dataDirectory, () => preferences.readGlobal().debugTraces);
+const testSearchUrl = process.env.MORPHO_TEST_SEARCH_ORIGIN;
+const searchFixture = process.env.MORPHO_DATA_DIRECTORY && testSearchUrl && URL.canParse(testSearchUrl) ? new URL(testSearchUrl) : null;
 const models = new ModelService(new ModelConfigService(projects.dataDirectory), capability,
-  value => send({ type: 'diagnostic', value }), undefined, { traces });
+  value => send({ type: 'diagnostic', value }), undefined, {
+    traces,
+    imageConnectionWarning: (provider, modelId) => projects.imageConnectionWarning(provider, modelId),
+    searchFixtureOrigin: searchFixture?.hostname === '127.0.0.1' && searchFixture.protocol === 'http:' ? searchFixture.origin : undefined
+  });
 const imageFixtureOrigin = process.env.MORPHO_DATA_DIRECTORY ? process.env.MORPHO_TEST_IMAGE_ORIGIN : undefined;
 const images = new ImageService(projects, assets, models, value => send({ type: 'imageEvent', value }),
   imageFixtureOrigin, imageFixtureOrigin ? 30 : undefined);

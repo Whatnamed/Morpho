@@ -1,9 +1,10 @@
-import { cloneElement, useEffect, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
+import { cloneElement, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import {
-  Defaults, DiagnosticInput, ModelProfile, NetworkProfile, ProviderInput, Thinking,
+  Defaults, DiagnosticInput, ModelProfile, NetworkProfile, ProviderInput, tavily, Thinking,
   type ModelRequest, type ModelResult, type ModelSettings as Settings, type Provider, type UsageReport
 } from '../../shared/model-config';
-import { SkillsPanel } from './skills-panel';
+import type { DesktopProjectValue, SettingsSection } from '../../shared/contracts';
+import { OperationSettings } from './operation-settings';
 
 type Request = (input: ModelRequest) => Promise<ModelResult | undefined>;
 
@@ -21,6 +22,8 @@ const protocolLabel = { 'openai-responses': 'OpenAI-compatible Responses', grsai
 
 function ProviderForm({ provider, request, close }: { provider?: Provider; request: Request; close: () => void }) {
   const [error, setError] = useState('');
+  const [protocol, setProtocol] = useState<Provider['protocol']>(provider?.protocol ?? 'openai-responses');
+  const [url, setUrl] = useState(provider?.baseUrl ?? '');
   return <form onSubmit={submit(fields => {
     const parsed = ProviderInput.safeParse({
       id: provider?.id, name: fields.get('name'), protocol: fields.get('protocol'), baseUrl: fields.get('url')
@@ -30,16 +33,20 @@ function ProviderForm({ provider, request, close }: { provider?: Provider; reque
     void request({ type: 'provider', provider: parsed.data }).then(result => { if (result?.kind === 'settings') close(); });
   })}>
     <Field title="服务商名称"><input name="name" defaultValue={provider?.name} required maxLength={300} /></Field>
-    <Field title="协议"><select name="protocol" defaultValue={provider?.protocol}>
+    {!provider && <div className="actions">
+      <button type="button" onClick={() => { setProtocol('openai-responses'); setUrl('https://api.openai.com/v1'); }}>OpenAI 官方地址</button>
+      <button type="button" onClick={() => { setProtocol('grsai'); setUrl('https://grsai.dakka.com.cn'); }}>GrsAI 实测地址</button>
+    </div>}
+    <Field title="协议"><select name="protocol" value={protocol} onChange={event => setProtocol(event.target.value as Provider['protocol'])}>
       {Object.entries(protocolLabel).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
     </select></Field>
-    <Field title="Base URL"><input name="url" placeholder="https://example.com/v1" defaultValue={provider?.baseUrl} required /></Field>
+    <Field title="Base URL"><input name="url" placeholder="https://example.com/v1" value={url} onChange={event => setUrl(event.target.value)} required /></Field>
     {error && <p role="alert">{error}</p>}
     <div className="actions"><button type="submit">保存服务商</button><button type="button" onClick={close}>取消编辑</button></div>
   </form>;
 }
 
-function ModelForm({ provider, profile, request, close }: { provider: Provider; profile?: ModelProfile; request: Request; close: () => void }) {
+function ModelForm({ provider, profile, request, close, active }: { provider: Provider; profile?: ModelProfile; request: Request; close: () => void; active: boolean }) {
   const id = useRef(profile?.id ?? crypto.randomUUID());
   const [modelId, setModelId] = useState(profile?.modelId ?? '');
   const modelIdRef = useRef(modelId);
@@ -47,11 +54,19 @@ function ModelForm({ provider, profile, request, close }: { provider: Provider; 
   const [fieldVersion, setFieldVersion] = useState(0);
   const [ids, setIds] = useState<string[]>([]);
   const [listBusy, setListBusy] = useState(false);
+  const listRequest = useRef<string>(undefined);
   const [error, setError] = useState('');
   const [presetMessage, setPresetMessage] = useState('');
   const reasoning = preset?.kind === 'reasoning' ? preset : undefined;
   const image = preset?.kind === 'image' ? preset : undefined;
   const reasoningProtocol = provider.protocol === 'openai-responses';
+  useEffect(() => {
+    if (!active) { setListBusy(false); return; }
+    return () => {
+      if (listRequest.current) void window.morpho.model({ type: 'cancel', requestId: listRequest.current }).catch(() => undefined);
+      listRequest.current = undefined;
+    };
+  }, [active]);
   function updateModelId(value: string) {
     modelIdRef.current = value;
     setModelId(value);
@@ -73,12 +88,18 @@ function ModelForm({ provider, profile, request, close }: { provider: Provider; 
     });
   }
   function getIds() {
+    const requestId = crypto.randomUUID();
+    listRequest.current = requestId;
     setListBusy(true);
-    void request({ type: 'listModels', providerId: provider.id }).then(result => {
+    setError('');
+    void window.morpho.model({ type: 'listModels', providerId: provider.id, requestId }).then(result => {
+      if (listRequest.current !== requestId) return;
+      if (result.kind === 'error') setError(result.message + ' 可手填模型 ID。');
       if (result?.kind !== 'modelIds') return;
       setIds(result.ids);
       setPresetMessage(result.ids.length ? '已取得模型 ID，端点能力需单独验证。' : '服务未返回模型 ID，可以手填。');
-    }).finally(() => setListBusy(false));
+    }).catch(() => { if (listRequest.current === requestId) setError('模型列表未取得，可手填模型 ID。'); })
+      .finally(() => { if (listRequest.current === requestId) { listRequest.current = undefined; setListBusy(false); } });
   }
   const tri = (name: string, title: string, value?: boolean | null) => <Field title={title}>
     <select name={name} defaultValue={value == null ? 'unknown' : String(value)}>
@@ -112,9 +133,11 @@ function ModelForm({ provider, profile, request, close }: { provider: Provider; 
       </select></Field>}
       <button type="button" onClick={applyPreset}>套用目录能力</button>
     </div>}
-    {!reasoningProtocol&&<button type="button" onClick={applyPreset}>套用实测图像档案</button>}
+    {!reasoningProtocol&&<><p>GrsAI 使用手填模型 ID。</p><button type="button" onClick={applyPreset}>套用实测图像档案</button></>}
     {presetMessage && <p>{presetMessage}</p>}
     <Field title="模型显示名（可选）"><input name="displayName" defaultValue={profile?.name} maxLength={300} /></Field>
+    <details open={!profile || fieldVersion > 0}>
+    <summary>高级能力</summary>
     <div key={fieldVersion} className="m-model-fields">
       {reasoningProtocol ? <>
         <Field title="上下文窗口"><input name="context" type="number" min="16" defaultValue={reasoning?.contextWindow ?? 8192} required /></Field>
@@ -135,6 +158,7 @@ function ModelForm({ provider, profile, request, close }: { provider: Provider; 
         <Field title="分辨率（逗号分隔）"><input name="resolutions" defaultValue={image?.resolutions.join(', ')} /></Field>
       </>}
     </div>
+    </details>
     {error && <p role="alert">{error}</p>}
     <div className="actions"><button type="submit">保存模型</button><button type="button" onClick={close}>取消编辑</button></div>
   </form>;
@@ -154,7 +178,7 @@ function DefaultRoles({ config, request }: { config: Settings['config']; request
   })}>
     {(['chat', 'auxiliary'] as const).map(role => <Field key={role} title={role === 'chat' ? '默认对话模型' : '辅助模型'}>
       <select name={role} defaultValue={config.defaults[role] ?? ''}>
-        <option value="">{role === 'chat' ? '未配置' : '继承默认对话模型'}</option>{config.models.filter(item => item.kind === 'reasoning').map(option)}
+        <option value="">{role === 'chat' ? '未配置' : '使用会话有效模型'}</option>{config.models.filter(item => item.kind === 'reasoning').map(option)}
       </select>
     </Field>)}
     <Field title="默认图像模型"><select name="image" value={imageId} onChange={event => setImageId(event.target.value)}>
@@ -242,7 +266,6 @@ function DebugTraceSettings({ ready }: { ready: boolean }) {
       onChange={event => {
         const checked = event.target.checked;
         setBusy(true);
-        setEnabled(checked);
         void window.morpho.preferences({ type: 'setDebugTraces', enabled: checked }).then(result => {
           if (result.ok) { setEnabled(result.value.debugTraces ?? false); setError(result.value.debugTraceError ?? ''); }
           else { setEnabled(enabled); setError(result.error.message); }
@@ -264,8 +287,8 @@ function formatUsage(usage: UsageReport | null) {
     .map(key => fields[key] + ' ' + (usage[key] ?? '未知')).join(' · ');
 }
 
-function Diagnostics({ config, request, ready }: { config: Settings['config']; request: Request; ready: boolean }) {
-  const models = config.models.filter(model => model.kind === 'reasoning');
+function Diagnostics({ config, request, ready, providerId }: { config: Settings['config']; request: Request; ready: boolean; providerId: string }) {
+  const models = config.models.filter(model => model.kind === 'reasoning' && model.providerId === providerId);
   const [modelId, setModelId] = useState('');
   const [running, setRunning] = useState(false);
   const [text, setText] = useState('');
@@ -338,115 +361,272 @@ function Diagnostics({ config, request, ready }: { config: Settings['config']; r
   </section>;
 }
 
-export function ModelSettings({ value, ready, onUpdate, onClose, projectOptions }: {
-  value: Settings | null; ready: boolean; onUpdate: (value: Settings | null) => void; onClose: () => void; projectOptions?: ReactNode;
+const sections = {
+  general: '通用', models: '模型与服务', ai: 'AI 偏好', operation: '操作与快捷键',
+  network: '网络与搜索', storage: '存储与诊断'
+} as const;
+
+function ProjectOptions({ general, ready }: { general: boolean; ready: boolean }) {
+  const [location, setLocation] = useState<DesktopProjectValue>();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  useEffect(() => {
+    if (!ready || general) return;
+    let current = true;
+    void window.morpho.desktopProject({ type: 'location' }).then(value => {
+      if (current) setLocation(value);
+    }).catch(error => { if (current) setMessage(String(error)); });
+    return () => { current = false; };
+  }, [ready, general]);
+  async function run(action: 'sample' | 'chooseLocation' | 'association') {
+    setBusy(true); setMessage('');
+    try {
+      const result = await window.morpho.desktopProject(action === 'sample' ? { type: action, automatic: false } : { type: action });
+      if (result.cancelled) return;
+      if (action === 'chooseLocation') { setLocation(result); setMessage('已保存默认项目父目录。'); }
+      if (action === 'sample') setMessage('已创建独立的示例项目。');
+      if (action === 'association') setMessage('已注册候选应用，请在系统设置中为 .morpho 选择 Morpho。');
+    } catch (error) { setMessage(String(error)); }
+    finally { setBusy(false); }
+  }
+  return <section>
+    {general ? <button type="button" disabled={!ready || busy} onClick={() => void run('sample')}>重新创建示例项目</button> : <>
+      <h3>项目和文件</h3>
+      {location?.parent && <p className="m-settings-path">默认项目父目录 <strong>{location.parent}</strong></p>}
+      {location?.syncWarning && <p>此父目录位于同步目录，项目打开时请避免跨设备同时编辑。</p>}
+      <div className="actions">
+        <button type="button" disabled={!ready || busy} onClick={() => void run('chooseLocation')}>修改默认项目位置</button>
+        {location?.canRegisterAssociation && <button type="button" disabled={!ready || busy}
+          onClick={() => void run('association')}>注册 .morpho 文件关联</button>}
+      </div>
+    </>}
+    {message && <p role="status">{message}</p>}
+  </section>;
+}
+
+function TavilySettings({ value, request, credential, visible }: {
+  value: Settings; request: Request; credential: (id: string, action: 'enter' | 'delete') => Promise<unknown>; visible: boolean;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [status, setStatus] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const active = useRef<string>(undefined);
+  const canSearch = value.searchCredential === 'saved' || value.searchCredential === 'temporary';
+  useEffect(() => {
+    if (!visible) { setTesting(false); return; }
+    return () => {
+      if (active.current) void window.morpho.model({ type: 'cancel', requestId: active.current }).catch(() => undefined);
+      active.current = undefined;
+    };
+  }, [visible]);
+  async function testConnection() {
+    const requestId = crypto.randomUUID();
+    active.current = requestId;
+    setTesting(true); setStatus('');
+    const result = await window.morpho.model({ type: 'testSearch', requestId }).catch(() => null);
+    if (active.current !== requestId) return;
+    active.current = undefined;
+    setTesting(false);
+    setStatus(result?.kind === 'ack' ? 'Tavily 搜索端点已响应。'
+      : result?.kind === 'error' ? result.message : '未能确认 Tavily 测试结果。');
+  }
+  return <section>
+    <h3>Tavily 搜索与网页正文</h3>
+    <label><input type="checkbox" checked={value.config.search?.enabled ?? false} disabled={saving}
+      onChange={event => {
+        setSaving(true);
+        void request({ type: 'search', enabled: event.target.checked }).finally(() => setSaving(false));
+      }} /> 启用 Morpho 联网工具</label>
+    <p>Agent 可按需搜索公开网页、提取链接正文。搜索、提取与显式连接测试可能消耗 Tavily 额度。</p>
+    <p>此开关控制 Morpho 自己发出的请求。对话端点内部如何联网由服务商决定。</p>
+    {value.config.search?.enabled && !canSearch && <p role="status">录入可用的 Tavily 凭证后，会话才会获得联网工具。</p>}
+    <div className="actions">
+      <span data-testid="search-credential-status">Tavily 凭证 · {statusLabel[value.searchCredential ?? 'missing']}</span>
+      <button type="button" onClick={() => void credential(tavily.id, 'enter')}>录入 Tavily 凭证</button>
+      <button type="button" onClick={() => void credential(tavily.id, 'delete')}>删除 Tavily 凭证</button>
+      <button type="button" disabled={!canSearch || testing} onClick={() => void testConnection()}>测试 Tavily 连接</button>
+      {testing && <button type="button" onClick={() => { if (active.current) void request({ type: 'cancel', requestId: active.current }); }}>停止测试</button>}
+    </div>
+    {status && <p role="status">{status}</p>}
+  </section>;
+}
+
+export function ModelSettings() {
+  const [value, setValue] = useState<Settings | null>(null);
+  const [ready, setReady] = useState(false);
+  const [section, setSection] = useState<SettingsSection>('general');
   const [message, setMessage] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [providerEdit, setProviderEdit] = useState<'new' | 'edit' | null>(null);
   const [modelEdit, setModelEdit] = useState('');
-  const [confirmed, setConfirmed] = useState<{ text: string; input: ModelRequest } | null>(null);
+  const [confirmed, setConfirmed] = useState<{ text: string; run: () => Promise<unknown> } | null>(null);
   const config = value?.config;
   const provider = config?.providers.find(item => item.id === selectedId) ?? config?.providers[0];
   const models = config?.models.filter(item => item.providerId === provider?.id) ?? [];
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  const switchSection = (next: SettingsSection) => {
+    setMessage(''); setConfirmed(null); setSection(next);
+  };
   async function consume(operation: () => Promise<ModelResult>) {
     setMessage('');
     try {
       const result = await operation();
-      if (result.kind === 'settings') onUpdate(result.settings);
+      if (result.kind === 'settings') setValue(result.settings);
       if (result.kind === 'error') {
         setMessage(result.message);
-        if (result.code === 'config-read') onUpdate(null);
+        if (result.code === 'config-read') setValue(null);
       }
       return result;
     } catch { setMessage('请求未确认，请检查后端连接后重新查询配置。'); }
   }
+  async function credential(id: string, action: 'enter' | 'delete', confirmRecovery = false) {
+    const result = await consume(() => window.morpho.credential({ providerId: id, action, confirmRecovery }));
+    if (result?.kind === 'error' && result.code === 'unretrieved-images') {
+      setMessage('');
+      setConfirmed({ text: result.message, run: () => credential(id, action, true) });
+    }
+    return result;
+  }
   const request: Request = async input => {
     const result = await consume(() => window.morpho.model(input));
-    if (result?.kind === 'error' && result.code === 'reset-connection' && input.type === 'provider') {
-      setConfirmed({ text: result.message, input: { ...input, resetConnection: true } });
+    let retry: ModelRequest | undefined;
+    if (result?.kind === 'error') {
+      if (result.code === 'reset-connection' && input.type === 'provider') retry = { ...input, resetConnection: true };
+      if (input.type === 'provider' || input.type === 'model' || input.type === 'deleteModel' || input.type === 'deleteProvider') {
+        if (result.code === 'clear-defaults') retry = { ...input, clearDefaults: true };
+        if (result.code === 'unretrieved-images') retry = { ...input, confirmRecovery: true };
+      }
+      if (retry) {
+        const next = retry;
+        setMessage('');
+        setConfirmed({ text: result.message + (result.code === 'clear-defaults' ? '。也可取消并先重新选择默认模型。' : ''), run: async () => {
+          const saved = await request(next);
+          if (saved?.kind === 'settings') { setProviderEdit(null); setModelEdit(''); }
+        } });
+      }
     }
-    if (result?.kind === 'error' && result.code === 'clear-defaults' &&
-      (input.type === 'provider' || input.type === 'model' || input.type === 'deleteModel' || input.type === 'deleteProvider')) {
-      setConfirmed({ text: result.message + '。也可取消并先重新选择默认模型。', input: { ...input, clearDefaults: true } });
+    if (result?.kind === 'settings' && input.type === 'provider' && !input.provider.id) {
+      setSelectedId(result.settings.config.providers.at(-1)?.id ?? '');
     }
     return result;
   };
   useEffect(() => {
+    let current = true;
+    const state = window.morpho.onState(result => setReady(result.status === 'ready'));
+    const navigate = window.morpho.onSettingsSection(switchSection);
+    void window.morpho.getState().then(result => { if (current) setReady(result.status === 'ready'); })
+      .catch(error => { if (current) setMessage(String(error)); });
+    void window.morpho.settingsWindow({ type: 'section' }).then(section => {
+      if (current && section) setSection(section);
+    }).catch(error => { if (current) setMessage(String(error)); });
+    return () => { current = false; state(); navigate(); };
+  }, []);
+  useEffect(() => {
     if (!ready) return;
-    let active = true;
-    void window.morpho.model({ type: 'get' }).then(result => {
-      if (!active) return;
-      if (result.kind === 'settings') onUpdate(result.settings);
-      else if (result.kind === 'error') { setMessage(result.message); onUpdate(null); }
-    }).catch(() => { if (active) setMessage('无法查询模型设置。'); });
-    return () => { active = false; };
-  }, [ready, onUpdate]);
-  return <dialog ref={dialog} className="m-model-settings" aria-label="模型设置" onCancel={event => { event.preventDefault(); onClose(); }}>
-    <header><h2>模型设置</h2><button type="button" onClick={onClose}>关闭设置</button></header>
-    {projectOptions}
-    <button type="button" disabled={!ready} onClick={() => void request({ type: 'get' })}>重新查询模型设置</button>
-    {!ready && <p>后端已断开。</p>}
+    let current = true;
+    let revision = 0;
+    const read = () => {
+      const token = ++revision;
+      void window.morpho.model({ type: 'get' }).then(result => {
+        if (!current || token !== revision) return;
+        if (result.kind === 'settings') setValue(result.settings);
+        if (result.kind === 'error') setMessage(result.message);
+      }).catch(error => { if (current && token === revision) setMessage(String(error)); });
+    };
+    const unsubscribe = window.morpho.onSettingsNotice(notice => { if (notice === 'models') read(); });
+    read();
+    return () => { current = false; unsubscribe(); };
+  }, [ready]);
+
+  function close() {
+    void window.morpho.settingsWindow({ type: 'close' }).catch(error => setMessage(String(error)));
+  }
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+      if (confirmed) setConfirmed(null);
+      else close();
+    };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [confirmed]);
+  return <main className="m-model-settings" aria-label="Morpho 设置">
+    <header><h1>设置</h1><button type="button" onClick={close}>关闭设置</button></header>
+    <nav aria-label="设置分类" className="actions">
+      {Object.entries(sections).map(([id, title]) => <button type="button" key={id} aria-pressed={section === id}
+        onClick={() => switchSection(id as SettingsSection)}>{title}</button>)}
+      <button type="button" onClick={() => void window.morpho.settingsWindow({ type: 'skills' })
+        .catch(error => setMessage(String(error)))}>Skills</button>
+    </nav>
+    <h2>{sections[section]}</h2>
+    {!ready && <p role="status">正在等待后端连接。</p>}
     {message && <p role="alert">{message}</p>}
     {confirmed && <div role="group" aria-label="确认配置变更">
       <p>{confirmed.text}</p>
       <button type="button" disabled={!ready} onClick={() => {
-        const input = confirmed.input;
-        setConfirmed(null);
-        void request(input).then(result => {
-          if (result?.kind === 'settings') { setProviderEdit(null); setModelEdit(''); }
-        });
+        setConfirmed(null); void confirmed.run();
       }}>确认清除并保存</button>
       <button type="button" onClick={() => setConfirmed(null)}>取消确认</button>
     </div>}
-    {config && <>
-      <fieldset disabled={!ready}>
-        <legend>服务商与模型</legend>
-        <div className="actions">
-          <Field title="服务商"><select value={provider?.id ?? ''} onChange={event => { setSelectedId(event.target.value); setProviderEdit(null); setModelEdit(''); }}>
-            {!provider && <option value="">未配置</option>}
-            {config.providers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select></Field>
-          <button type="button" onClick={() => setProviderEdit('new')}>添加服务商</button>
-          {provider && <>
-            <button type="button" onClick={() => setProviderEdit('edit')}>编辑服务商</button>
-            <button type="button" onClick={() => {
-              if (window.confirm('删除该服务商及其模型和凭证？')) void request({ type: 'deleteProvider', id: provider.id });
-            }}>删除服务商</button>
+    {section === 'general' && <ProjectOptions general ready={ready} />}
+    {section === 'storage' && <><ProjectOptions ready={ready} general={false} /><DebugTraceSettings ready={ready} /></>}
+    <div hidden={section !== 'operation'}><OperationSettings ready={ready} /></div>
+    <div hidden={section !== 'ai'}>
+      {config && <fieldset disabled={!ready}><DefaultRoles key={JSON.stringify([config.models, config.defaults])} config={config} request={request} /></fieldset>}
+      <GlobalInstructionsForm ready={ready} />
+    </div>
+    {config && value && <fieldset hidden={section !== 'network'} disabled={!ready}>
+      <NetworkForm key={JSON.stringify(config.network)} network={config.network} request={request} />
+      <TavilySettings value={value} request={request} credential={credential} visible={section === 'network'} />
+    </fieldset>}
+    <div hidden={section !== 'models'}>
+      <button type="button" disabled={!ready} onClick={() => void request({ type: 'get' })}>重新查询模型设置</button>
+      {config && value && <div className="m-settings-providers">
+        <aside aria-label="服务商列表">
+          <button type="button" disabled={!ready} onClick={() => { setProviderEdit('new'); setModelEdit(''); }}>添加服务商</button>
+          {config.providers.map(item => <button type="button" key={item.id} disabled={!ready}
+            aria-pressed={provider?.id === item.id && providerEdit !== 'new'} aria-label={item.name} onClick={() => {
+              setMessage(''); setConfirmed(null);
+              setSelectedId(item.id); setProviderEdit(null); setModelEdit('');
+            }}>
+            <strong>{item.name}</strong><small>{protocolLabel[item.protocol]} · {statusLabel[value.credentials[item.id] ?? 'missing']}</small>
+          </button>)}
+        </aside>
+        <fieldset disabled={!ready}>
+          <legend>{providerEdit === 'new' ? '添加服务商' : provider?.name ?? '服务商与模型'}</legend>
+          {providerEdit && <ProviderForm key={providerEdit + provider?.id} provider={providerEdit === 'edit' ? provider : undefined}
+            request={request} close={() => { setProviderEdit(null); setConfirmed(null); }} />}
+          {providerEdit !== 'new' && provider && <>
+            <p className="m-settings-path">{protocolLabel[provider.protocol]} · {provider.baseUrl}</p>
+            <div className="actions">
+              <button type="button" onClick={() => setProviderEdit('edit')}>编辑服务商</button>
+              <button type="button" onClick={() => {
+                if (window.confirm('删除该服务商及其模型和凭证？')) void request({ type: 'deleteProvider', id: provider.id });
+              }}>删除服务商</button>
+            </div>
+            <div className="actions">
+              <span data-testid="credential-status">凭证 · {statusLabel[value.credentials[provider.id] ?? 'missing']}</span>
+              <button type="button" onClick={() => void credential(provider.id, 'enter')}>录入凭证</button>
+              <button type="button" onClick={() => {
+                if (window.confirm('删除当前服务商的凭证？')) void credential(provider.id, 'delete');
+              }}>删除凭证</button>
+            </div>
+            <h3>模型</h3>
+            <ul>{models.map(model => <li key={model.id}>
+              <strong>{model.name ?? model.modelId}</strong> {model.kind === 'reasoning' ? '对话' : '图像'} · {model.modelId}
+              {' '}<button type="button" onClick={() => setModelEdit(model.id)}>编辑 {model.modelId}</button>
+              {' '}<button type="button" onClick={() => {
+                if (window.confirm('删除模型 ' + model.modelId + '？')) void request({ type: 'deleteModel', id: model.id });
+              }}>删除 {model.modelId}</button>
+            </li>)}</ul>
+            <button type="button" onClick={() => setModelEdit('new')}>添加模型</button>
+            {modelEdit && <ModelForm key={provider.id + provider.credentialRef + modelEdit} provider={provider}
+              profile={models.find(item => item.id === modelEdit)} request={request} active={section === 'models'}
+              close={() => { setModelEdit(''); setConfirmed(null); }} />}
+            {provider.protocol === 'grsai' ? <p>GrsAI 当前无已接入的独立连接测试。录入后可查看本地凭证状态。</p>
+              : section === 'models' && <Diagnostics key={provider.id + provider.credentialRef} providerId={provider.id} config={config} request={request} ready={ready} />}
           </>}
-        </div>
-        {providerEdit && <ProviderForm key={providerEdit + provider?.id} provider={providerEdit === 'edit' ? provider : undefined} request={request} close={() => setProviderEdit(null)} />}
-        {provider && <>
-          <p>{protocolLabel[provider.protocol]} · {provider.baseUrl}</p>
-          <div className="actions">
-            <span data-testid="credential-status">凭证 · {statusLabel[value.credentials[provider.id] ?? 'missing']}</span>
-            <button type="button" onClick={() => void consume(() => window.morpho.credential({ providerId: provider.id, action: 'enter' }))}>录入凭证</button>
-            <button type="button" onClick={() => {
-              if (window.confirm('删除当前服务商的凭证？')) void consume(() => window.morpho.credential({ providerId: provider.id, action: 'delete' }));
-            }}>删除凭证</button>
-          </div>
-          <ul>{models.map(model => <li key={model.id}>
-            <strong>{model.name ?? model.modelId}</strong> {model.kind === 'reasoning' ? '对话' : '图像'} · {model.modelId}
-            {' '}<button type="button" onClick={() => setModelEdit(model.id)}>编辑 {model.modelId}</button>
-            {' '}<button type="button" onClick={() => {
-              if (window.confirm('删除模型 ' + model.modelId + '？')) void request({ type: 'deleteModel', id: model.id });
-            }}>删除 {model.modelId}</button>
-          </li>)}</ul>
-          <button type="button" onClick={() => setModelEdit('new')}>添加模型</button>
-          {modelEdit && <ModelForm key={provider.id + modelEdit} provider={provider} profile={models.find(item => item.id === modelEdit)} request={request} close={() => setModelEdit('')} />}
-        </>}
-      </fieldset>
-      <fieldset disabled={!ready}>
-        <legend>全局配置</legend>
-        <DefaultRoles key={JSON.stringify([config.models, config.defaults])} config={config} request={request} />
-        <NetworkForm key={JSON.stringify(config.network)} network={config.network} request={request} />
-        <GlobalInstructionsForm ready={ready} />
-        <DebugTraceSettings ready={ready} />
-        <SkillsPanel ready={ready} />
-      </fieldset>
-      <Diagnostics config={config} request={request} ready={ready} />
-    </>}
-  </dialog>;
+        </fieldset>
+      </div>}
+    </div>
+  </main>;
 }

@@ -1,19 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ModelConfig, type ModelRequest } from '../../shared/model-config';
+import { ModelConfig, tavily, type ModelRequest } from '../../shared/model-config';
 import { writeAtomicJson } from './atomic-json';
 
 export class ModelError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
-export type ConfigChange = Extract<ModelRequest, { type: 'provider' | 'deleteProvider' | 'model' | 'deleteModel' | 'defaults' | 'network' }>;
+export type ConfigChange = Extract<ModelRequest, { type: 'provider' | 'deleteProvider' | 'model' | 'deleteModel' | 'defaults' | 'network' | 'search' }>;
 
 function validate(config: ModelConfig) {
   const providers = new Map(config.providers.map(provider => [provider.id, provider]));
   const modelIds = new Set(config.models.map(model => model.id));
   if (providers.size !== config.providers.length || modelIds.size !== config.models.length ||
-      new Set(config.providers.map(provider => provider.credentialRef)).size !== config.providers.length) {
+      new Set(config.providers.map(provider => provider.credentialRef)).size !== config.providers.length ||
+      config.providers.some(provider => provider.id === tavily.id || provider.credentialRef === tavily.credentialRef)) {
     throw new ModelError('invalid-config', '配置中存在重复标识。');
   }
   for (const model of config.models) {
@@ -110,6 +111,9 @@ export class ModelConfigService {
         break;
       case 'defaults': config.defaults = request.defaults; break;
       case 'network': config.network = request.network; break;
+      case 'search':
+        config.search = { enabled: request.enabled, service: tavily.protocol, credentialRef: tavily.credentialRef, baseUrl: tavily.baseUrl };
+        break;
     }
     const next = validate(ModelConfig.parse(config));
     try { writeAtomicJson(this.path, next); }

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react
 import { createRoot } from 'react-dom/client';
 import type { ConnectionState, DesktopProjectValue, FlushResult, RuntimeInfo } from '../../shared/contracts';
 import type { ModelSettings as Settings } from '../../shared/model-config';
+import { defaultNavigation, type CanvasNavigation, type SendShortcut } from '../../shared/preferences';
+import { matchesShortcut, type ShortcutOverrides } from '../../shared/shortcuts';
 import { WorkspaceCommand, type CatalogItem, type Content, type FailedCommand, type ProjectActivity, type ProjectInfo, type ProjectRequest, type ProjectValue } from '../../shared/projects';
 import { HomeView } from './home';
 import { ModelSettings } from './model-settings';
@@ -14,8 +16,11 @@ function App() {
   const [runtime, setRuntime] = useState<RuntimeInfo>();
   const [hostError, setHostError] = useState('');
   const [diagOpen, setDiagOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [modelSettings, setModelSettings] = useState<Settings | null>(null);
+  const [operations, setOperations] = useState<{ navigation: CanvasNavigation; shortcuts: ShortcutOverrides; sendShortcut: SendShortcut }>({
+    navigation: defaultNavigation, shortcuts: {}, sendShortcut: 'enter'
+  });
+  const [skillsVisit, setSkillsVisit] = useState(0);
 
   const [catalog, setCatalog] = useState<CatalogItem[]>();
   const [catalogError, setCatalogError] = useState<string>();
@@ -30,7 +35,6 @@ function App() {
   const [choosingLocation, setChoosingLocation] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [sampleError, setSampleError] = useState('');
-  const [settingsMessage, setSettingsMessage] = useState('');
   const [confirmClose, setConfirmClose] = useState<{ report: FlushResult; resolve: (accepted: boolean) => void }>();
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; actions: MenuAction[] }>();
   const [activity, setActivity] = useState<Partial<Record<string, ProjectActivity>>>({});
@@ -85,11 +89,32 @@ function App() {
   }, [ready]);
 
   useEffect(() => {
-    let active = true;
-    if (ready) void window.morpho.model({ type: 'get' }).then(result => {
-      if (active) setModelSettings(result.kind === 'settings' ? result.settings : null);
-    }).catch(() => { if (active) setModelSettings(null); });
-    return () => { active = false; };
+    if (!ready) return;
+    let active = true, modelRead = 0, preferencesRead = 0;
+    const readModels = async () => {
+      const revision = ++modelRead;
+      try {
+        const result = await window.morpho.model({ type: 'get' });
+        if (active && revision === modelRead) setModelSettings(result.kind === 'settings' ? result.settings : null);
+      } catch { if (active && revision === modelRead) setModelSettings(null); }
+    };
+    const readPreferences = async () => {
+      const revision = ++preferencesRead;
+      try {
+        const result = await window.morpho.preferences({ type: 'getGlobal' });
+        if (!active || revision !== preferencesRead) return;
+        if (!result.ok) { setMessage(result.error.message); return; }
+        const { canvasNavigation, shortcuts, sendShortcut } = result.value;
+        setOperations({ navigation: canvasNavigation ?? defaultNavigation, shortcuts: shortcuts ?? {}, sendShortcut: sendShortcut ?? 'enter' });
+      } catch (error) { if (active && revision === preferencesRead) setMessage(String(error)); }
+    };
+    const unsubscribe = window.morpho.onSettingsNotice(notice => {
+      if (notice === 'models') void readModels();
+      if (notice === 'preferences') void readPreferences();
+    });
+    void readModels();
+    void readPreferences();
+    return () => { active = false; unsubscribe(); };
   }, [ready]);
 
   const callProject = useCallback(async (request: ProjectRequest): Promise<ProjectValue | undefined> => {
@@ -177,6 +202,18 @@ function App() {
     if (nextId) setActivity(previous => previous[nextId] === 'idle' ? { ...previous, [nextId]: undefined } : previous);
     else await refreshList().catch(error => setMessage(String(error)));
   }, [refreshList]);
+
+  useEffect(() => window.morpho.onSettingsNotice(notice => {
+    if (notice === 'skills') void switchProject(null).then(() => setSkillsVisit(value => value + 1))
+      .catch(error => setMessage(String(error)));
+    if (notice === 'sample') void refreshList().then(() => setSampleError('')).catch(error => setMessage(String(error)));
+    if (notice === 'location') {
+      const revision = ++locationRevision.current;
+      void window.morpho.desktopProject({ type: 'location' }).then(result => {
+        if (revision === locationRevision.current) setLocation(result);
+      }).catch(error => setMessage(String(error)));
+    }
+  }), [refreshList, switchProject]);
 
   const runHomeRequest = useCallback(async (request: ProjectRequest): Promise<boolean> => {
     setBusy(true);
@@ -395,28 +432,31 @@ function App() {
     setChoosingLocation(true);
     try {
       const value = await window.morpho.desktopProject({ type: 'chooseLocation' });
-      if (!value.cancelled) { locationRevision.current++; setLocation(value); setMessage(''); setSettingsMessage(''); }
-    } catch (error) { setMessage(String(error)); setSettingsMessage(String(error)); }
+      if (!value.cancelled) { locationRevision.current++; setLocation(value); setMessage(''); }
+    } catch (error) { setMessage(String(error)); }
     finally { setChoosingLocation(false); }
   };
   const createSample = async () => {
     try {
       await window.morpho.desktopProject({ type: 'sample', automatic: false });
-      setSampleError(''); setSettingsMessage('已创建独立的示例项目。');
+      setSampleError('');
       await refreshList();
-    } catch (error) { setSampleError('示例项目未能创建。' + String(error)); setSettingsMessage(String(error)); }
+    } catch (error) { setSampleError('示例项目未能创建。' + String(error)); }
   };
-  const openSettings = useCallback(() => { setSettingsMessage(''); setSettingsOpen(true); }, []);
+  const openSettings = useCallback(() => {
+    void window.morpho.settingsWindow({ type: 'open', section: 'models' }).catch(error => setMessage(String(error)));
+  }, []);
   const openCreate = () => { setMessage(''); setNewOpen(true); };
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === ',' && !document.querySelector('dialog[open]')) {
-        event.preventDefault(); openSettings();
+      if (!event.defaultPrevented && matchesShortcut(event, 'settings', operations.shortcuts) && !document.querySelector('dialog[open]')) {
+        event.preventDefault();
+        void window.morpho.settingsWindow({ type: 'open' }).catch(error => setMessage(String(error)));
       }
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [openSettings]);
+  }, [operations.shortcuts]);
 
   function showTabMenu(event: MouseEvent, item: ProjectInfo) {
     event.preventDefault();
@@ -511,7 +551,7 @@ function App() {
       <main className="m-shell-main">
         {opened.map(project => <div key={project.id} className="m-project-surface" data-active={project.id === activeId} inert={project.id !== activeId}>
           <ProjectWorkbench
-            active={project.id === activeId && !settingsOpen && !newOpen && !confirmClose && !tabMenu}
+            active={project.id === activeId && !newOpen && !confirmClose && !tabMenu}
             project={project}
             ready={ready}
             busy={busy}
@@ -530,6 +570,7 @@ function App() {
             onMessage={setMessage}
             registerBeforeLeave={registerBeforeLeave}
             modelSettings={ready ? modelSettings : null}
+            {...operations}
             onModelSettings={openSettings}
           />
         </div>)}
@@ -541,10 +582,11 @@ function App() {
             catalogError={catalogError}
             sampleError={sampleError}
             problem={message}
+            skillsVisit={skillsVisit}
             onRun={runHomeRequest}
             onRemove={removeProject}
             onNew={openCreate}
-            onSettings={openSettings}
+            onSettings={() => void window.morpho.settingsWindow({ type: 'open', section: 'general' }).catch(error => setMessage(String(error)))}
             onSample={createSample}
             onMessage={setMessage}
             onRefresh={async () => { await refreshList(); }}
@@ -557,24 +599,8 @@ function App() {
         onCancel={() => { if (!busy && !choosingLocation) setNewOpen(false); }} onSave={name => {
           if (location?.parent) void runHomeRequest({ type: 'create', parent: location.parent, name }).then(ok => { if (ok) setNewOpen(false); });
         }} />}
-      {settingsOpen && <ModelSettings value={modelSettings} ready={ready} onUpdate={setModelSettings} onClose={() => setSettingsOpen(false)}
-        projectOptions={<section>
-          <h3>项目和文件</h3>
-          {location?.parent && <p>默认项目位置 <strong>{location.parent}</strong></p>}
-          {location?.syncWarning && <p className="m-muted">这是同步目录。</p>}
-          <div className="actions">
-            <button type="button" disabled={!ready || choosingLocation} onClick={() => void chooseLocation()}>修改默认项目位置</button>
-            <button type="button" disabled={!ready} onClick={() => void createSample()}>重新创建示例项目</button>
-            {location?.canRegisterAssociation && <button type="button" disabled={!ready} onClick={() => {
-              void window.morpho.desktopProject({ type: 'association' }).then(result => {
-                if (!result.cancelled) setSettingsMessage('已注册候选应用，请在系统设置中为 .morpho 选择 Morpho。');
-              }).catch(error => setSettingsMessage(String(error)));
-            }}>注册 .morpho 文件关联</button>}
-          </div>
-          {settingsMessage && <p aria-live="polite">{settingsMessage}</p>}
-        </section>} />}
     </div>
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(location.hash === '#settings' ? <ModelSettings /> : <App />);

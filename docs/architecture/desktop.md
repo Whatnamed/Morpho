@@ -67,6 +67,7 @@ flowchart TB
 Renderer 通过 contextBridge 暴露的窄业务 API 与 Main 通信。读写采用 invoke/handle 请求响应，流式输出与提交变更采用事件订阅；Main 与 utilityProcess 通过原生消息通道传递请求与响应。使用进程内请求 ID、项目/Session/Run ID 区分并发返回即可，不建持久消息总线。
 
 - Main 验证调用窗口/frame、当前打开项目与 IPC 输入；后端按领域合同继续验证权限、引用、版本和数据。Renderer 无原始 ipcRenderer、任意 SQL、Shell 或全盘文件 API。
+- PM-16 设置窗复用 renderer 构建的 `#settings` 入口和同一个 utilityProcess。Main 按 WebContents、主 frame 和入口 URL 核验设置 IPC。设置使用独立 Electron Session 和专用 preload 接口子集。目录选择、示例和文件关联使用已有宿主动作，资产协议与项目命令仍由工作台持有。配置提交后通知工作台读取有效值，诊断事件只发给设置窗。
 - 后端 COMMIT 后返回已保存结果并发送受影响 ID/版本的变更通知；Renderer 重连按实际状态重新查询。流式 token 只更新运行视图，避免每个 token 广播全项目；必要时合并 UI 高频增量，不压缩真实会话语义。
 - 原生文件选择/拖入路径经宿主取得并限定授权范围；大文件以受控路径/流/资产 ID 传递，不把 File DOM 对象、Base64 或全部二进制经通用 IPC 往返。
 - **项目入口及系统操作**：注册 `.morpho` 文件关联，Main 处理冷启动与已运行时的项目打开请求，入口仅定位同目录项目，由后端核验真实项目身份；入口丢失可从目录打开并重建。文件选择、打开目录/外部软件、项目删除到系统回收站由宿主 API 完成，不将通用文件或 Shell 权限暴露给 Renderer。项目内部回收站由[项目存储](project-storage.md)负责。

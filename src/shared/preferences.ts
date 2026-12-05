@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Id } from './projects';
+import { ShortcutOverrides } from './shortcuts';
 
 export const InstructionText = z.string().max(16_000);
 export const OverviewText = z.string().max(8_000);
@@ -16,10 +17,19 @@ export type SkillGlobalState = z.infer<typeof SkillGlobalState>;
 
 export const SendShortcut = z.enum(['enter', 'ctrl-enter']);
 export type SendShortcut = z.infer<typeof SendShortcut>;
+export const CanvasNavigation = z.strictObject({
+  wheel: z.enum(['zoom', 'pan']),
+  rightDrag: z.boolean(),
+  selection: z.enum(['partial', 'full'])
+});
+export type CanvasNavigation = z.infer<typeof CanvasNavigation>;
+export const defaultNavigation: CanvasNavigation = { wheel: 'zoom', rightDrag: true, selection: 'partial' };
 export const AppPreferences = z.strictObject({
   version: z.literal(1),
   debugTraces: z.boolean().default(false),
   sendShortcut: SendShortcut.default('enter'),
+  canvasNavigation: CanvasNavigation.default(defaultNavigation),
+  shortcuts: ShortcutOverrides.default({}),
   globalInstructions: InstructionText.default(''),
   projectParent: z.string().min(1).optional(),
   sampleCreated: z.boolean().optional(),
@@ -43,6 +53,8 @@ export type ProjectInstructions = z.infer<typeof ProjectInstructions>;
 export const PreferencesRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('getGlobal') }),
   z.strictObject({ type: z.literal('setSendShortcut'), shortcut: SendShortcut }),
+  z.strictObject({ type: z.literal('setCanvasNavigation'), navigation: CanvasNavigation }),
+  z.strictObject({ type: z.literal('setShortcuts'), shortcuts: ShortcutOverrides }),
   z.strictObject({ type: z.literal('setProjectParent'), parent: z.string().min(1), onlyIfUnset: z.boolean().optional() }),
   z.strictObject({ type: z.literal('setDebugTraces'), enabled: z.boolean() }),
   z.strictObject({ type: z.literal('openDebugTraces') }),
@@ -65,6 +77,8 @@ export const PreferencesResult = z.discriminatedUnion('ok', [
     value: z.strictObject({
       globalInstructions: InstructionText.optional(),
       sendShortcut: SendShortcut.optional(),
+      canvasNavigation: CanvasNavigation.optional(),
+      shortcuts: ShortcutOverrides.optional(),
       debugTraces: z.boolean().optional(),
       debugTraceError: z.string().nullable().optional(),
       projectParent: z.string().optional(),

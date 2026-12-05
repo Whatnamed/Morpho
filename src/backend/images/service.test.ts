@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, readdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, readdir, unlink, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,7 +78,8 @@ beforeEach(async () => {
   models = new ModelService(
     config,
     async () => ({ kind: 'credential', key, status: 'temporary' }),
-    () => {}
+    () => {}, undefined,
+    { imageConnectionWarning: (provider, modelId) => projects.imageConnectionWarning(provider, modelId) }
   );
   params = { profileId: profile.id, ratio: '1:1', resolution: '1K', count: 1 };
   wire();
@@ -108,6 +109,45 @@ it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
     ImageRequest.safeParse({ type: 'approve', projectId, operationId: randomUUID(), parameters: params, key: 'no' })
       .success
   ).toBe(false);
+});
+it('PM-16 guards a connection change with the original closed project ledger', async () => {
+  const [provider] = config.read().providers;
+  fixture.setNext('running');
+  await direct();
+  await expect.poll(() => fixture.queries.length).toBeGreaterThan(0);
+  await images.pause(p());
+  p().db.exec("UPDATE image_attempts SET remote='unknown'");
+  const before = rows('image_attempts');
+  const path = p().info.path;
+  const request = { type: 'provider', provider: {
+    id: provider.id, protocol: provider.protocol, name: provider.name, baseUrl: provider.baseUrl.replace('127.0.0.1', 'localhost')
+  }, resetConnection: true } as const;
+  expect(await models.request(request)).toMatchObject({ kind: 'error', code: 'unretrieved-images' });
+  expect(await projects.request({ type: 'close', projectId })).toMatchObject({ ok: true });
+  const warning = await models.request(request);
+  expect(warning).toMatchObject({ kind: 'error', code: 'unretrieved-images', message: expect.stringContaining('「Studio」1 项（含提交状态未知）') });
+  expect(JSON.stringify(warning)).not.toContain(provider.baseUrl);
+  expect(config.read().providers[0]).toEqual(provider);
+
+  const unrelated = config.change({ type: 'provider', provider: {
+    protocol: 'grsai', name: 'Different provider', baseUrl: provider.baseUrl
+  } }).providers[1];
+  expect(await models.request({ type: 'deleteProvider', id: unrelated.id })).toMatchObject({ kind: 'config' });
+  const moved = join(root, 'moved');
+  await rename(path, moved);
+  try {
+    expect(await models.request(request)).toMatchObject({ kind: 'error', code: 'unretrieved-images', message: expect.stringContaining('无法核对') });
+  } finally { await rename(moved, path); }
+
+  const queries = fixture.queries.length;
+  expect(await models.request({ ...request, confirmRecovery: true })).toMatchObject({ kind: 'config' });
+  expect(config.read().providers[0].credentialRef).not.toBe(provider.credentialRef);
+  await projects.request({ type: 'open', path });
+  expect(rows('image_attempts')).toEqual(before);
+  images.resume(p());
+  await expect.poll(() => String(rows('image_attempts')[0].error ?? '')).toContain('原服务商');
+  expect(fixture.queries).toHaveLength(queries);
+  expect(fixture.posts).toHaveLength(1);
 });
 it('PM-10 checks the current recovery entry before every new submission and can still recover the original task', async () => {
   fixture.setNext('running');

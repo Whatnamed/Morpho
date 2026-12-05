@@ -84,6 +84,7 @@ const EntryView = z.object({
   usage: UsageReport.nullish(),
   deliveryStatus: z.enum(['sent', 'read_not_sent']).optional(),
   readingRange: z.string().optional(),
+  webLinks: z.array(z.url().max(2048)).max(10).optional(),
   skillUsed: z
     .object({ id: z.string(), name: z.string(), path: z.string(), explicit: z.boolean() })
     .optional(),

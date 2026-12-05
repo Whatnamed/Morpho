@@ -31,6 +31,16 @@ export type NetworkProfile = z.infer<typeof NetworkProfile>;
 export const ProviderInput = z.strictObject({ id: Id.optional(), name: Name, protocol: Protocol, baseUrl: Endpoint });
 export const Provider = ProviderInput.extend({ id: Id, credentialRef: Id });
 export type Provider = z.infer<typeof Provider>;
+export const tavily = {
+  id: 'e0230055-450f-41c6-bc99-fc0c40c06879',
+  credentialRef: 'e76c5546-0192-4742-9a95-ecf99433c8b7',
+  protocol: 'tavily',
+  baseUrl: 'https://api.tavily.com'
+} as const;
+export type CredentialConnection = Pick<Provider, 'id' | 'credentialRef' | 'protocol' | 'baseUrl'> | typeof tavily;
+const SearchConfig = z.strictObject({
+  enabled: z.boolean(), service: z.literal('tavily'), credentialRef: z.literal(tavily.credentialRef), baseUrl: z.literal(tavily.baseUrl)
+});
 
 export const Thinking = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const Limit = z.number().int().positive().max(10_000_000);
@@ -63,12 +73,12 @@ export const Defaults = z.strictObject({
 });
 export const ModelConfig = z.strictObject({
   version: z.literal(1), providers: z.array(Provider), models: z.array(ModelProfile),
-  defaults: Defaults, network: NetworkProfile
+  defaults: Defaults, network: NetworkProfile, search: SearchConfig.optional()
 });
 export type ModelConfig = z.infer<typeof ModelConfig>;
 export const CredentialStatus = z.enum(['missing', 'saved', 'temporary', 'unavailable', 'unreadable']);
 export type CredentialStatus = z.infer<typeof CredentialStatus>;
-export const ModelSettings = z.strictObject({ config: ModelConfig, credentials: z.record(Id, CredentialStatus) });
+export const ModelSettings = z.strictObject({ config: ModelConfig, credentials: z.record(Id, CredentialStatus), searchCredential: CredentialStatus.optional() });
 export type ModelSettings = z.infer<typeof ModelSettings>;
 
 export const DiagnosticInput = z.strictObject({
@@ -92,14 +102,17 @@ export type DiagnosticEvent = z.infer<typeof DiagnosticEvent>;
 
 export const ModelRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('get') }),
-  z.strictObject({ type: z.literal('provider'), provider: ProviderInput, resetConnection: z.boolean().optional(), clearDefaults: z.boolean().optional() }),
-  z.strictObject({ type: z.literal('deleteProvider'), id: Id, clearDefaults: z.boolean().optional() }),
-  z.strictObject({ type: z.literal('model'), model: ModelProfile, clearDefaults: z.boolean().optional() }),
-  z.strictObject({ type: z.literal('deleteModel'), id: Id, clearDefaults: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('provider'), provider: ProviderInput, resetConnection: z.boolean().optional(), clearDefaults: z.boolean().optional(), confirmRecovery: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('deleteProvider'), id: Id, clearDefaults: z.boolean().optional(), confirmRecovery: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('model'), model: ModelProfile, clearDefaults: z.boolean().optional(), confirmRecovery: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('deleteModel'), id: Id, clearDefaults: z.boolean().optional(), confirmRecovery: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('checkImageRecovery'), providerId: Id, credentialRef: Id }),
   z.strictObject({ type: z.literal('defaults'), defaults: Defaults }),
+  z.strictObject({ type: z.literal('search'), enabled: z.boolean() }),
+  z.strictObject({ type: z.literal('testSearch'), requestId: Id }),
   z.strictObject({ type: z.literal('network'), network: NetworkProfile }),
   z.strictObject({ type: z.literal('catalog'), providerId: Id, modelId: Name }),
-  z.strictObject({ type: z.literal('listModels'), providerId: Id }),
+  z.strictObject({ type: z.literal('listModels'), providerId: Id, requestId: Id.optional() }),
   z.strictObject({ type: z.literal('diagnose'), diagnostic: DiagnosticInput }),
   z.strictObject({ type: z.literal('cancel'), requestId: Id })
 ]);
@@ -114,12 +127,13 @@ export const ModelResult = z.discriminatedUnion('kind', [
 ]);
 export type ModelResult = z.infer<typeof ModelResult>;
 
-export const CredentialRequest = z.strictObject({ providerId: Id, action: z.enum(['enter', 'delete']) });
+export const CredentialRequest = z.strictObject({ providerId: Id, action: z.enum(['enter', 'delete']), confirmRecovery: z.boolean().optional() });
 export const CredentialSubmission = z.strictObject({
   key: z.string().trim().min(1).max(8192).regex(/^[!-~]+$/), temporary: z.boolean()
 });
 export const HostCapability = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('credential'), provider: Provider }),
+  z.strictObject({ type: z.literal('searchCredential') }),
   z.strictObject({ type: z.literal('systemProxy'), url: z.url() }),
   z.strictObject({ type: z.literal('trashProject'), path: z.string().min(1) })
 ]);

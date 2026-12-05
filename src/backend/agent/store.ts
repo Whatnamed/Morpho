@@ -1,6 +1,7 @@
 import type { Message } from '@earendil-works/pi-ai';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
 import { ChatSource, TopicConflict, SessionInfo, type ChatPosition, type SessionView, type RunStatus } from '../../shared/sessions';
 import type { MemoryProvenance } from '../../shared/projects';
 import type { UsageReport } from '../../shared/model-config';
@@ -296,6 +297,8 @@ export function entryView(
 
   const explicitSkills = skills?.length ? skills.map((s) => ({ id: s.id, name: s.name })) : undefined;
   const readingRange = isTool ? summarizeReadingRange(details) : undefined;
+  const webLinks = isTool && ['search_web', 'read_link'].includes(message.toolName)
+    ? z.array(z.url().max(2048)).max(10).safeParse(details?.webLinks).data : undefined;
 
   if (isTool && deliveryStatus && details && ['read_material', 'read_image', 'read_object'].includes(message.toolName)) {
     const source = ChatSource.safeParse({
@@ -330,6 +333,7 @@ export function entryView(
     usage,
     ...(deliveryStatus ? { deliveryStatus } : {}),
     ...(readingRange ? { readingRange } : {}),
+    ...(webLinks?.length ? { webLinks } : {}),
     ...(skillUsed ? { skillUsed } : {}),
     ...(explicitSkills ? { explicitSkills } : {}),
     ...(memoryUpdate ? { memoryUpdate } : {}),

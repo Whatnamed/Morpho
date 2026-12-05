@@ -87,6 +87,14 @@ export const DesktopProjectAction = z.discriminatedUnion('type', [
 export const DesktopProjectValue = z.strictObject({ parent: z.string().optional(), syncWarning: z.boolean().optional(), canRegisterAssociation: z.boolean().optional(), cancelled: z.boolean().optional() });
 export type DesktopProjectAction = z.infer<typeof DesktopProjectAction>;
 export type DesktopProjectValue = z.infer<typeof DesktopProjectValue>;
+export const SettingsSection = z.enum(['general', 'models', 'ai', 'operation', 'network', 'storage']);
+export type SettingsSection = z.infer<typeof SettingsSection>;
+export const SettingsAction = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('open'), section: SettingsSection.optional() }),
+  z.strictObject({ type: z.enum(['section', 'close', 'skills']) })
+]);
+export const SettingsNotice = z.enum(['models', 'preferences', 'location', 'sample', 'skills']);
+export type SettingsNotice = z.infer<typeof SettingsNotice>;
 export const channels = {
   asset: 'asset:request', importFiles: 'asset:import-files', importDropped: 'asset:import-dropped',
   search: 'project:search',
@@ -99,7 +107,7 @@ export const channels = {
   image:'image:request', imageEvent:'image:event',
   session: 'session:request', sessionEvent: 'session:event',
   model: 'model:request', credential: 'model:credential', diagnostic: 'model:diagnostic',
-  preferences: 'preferences:request',
+  preferences: 'preferences:request', settingsWindow: 'settings:window', settingsSection: 'settings:section', settingsNotice: 'settings:notice',
   memory: 'memory:request', memoryChanged: 'memory:changed', exportMemoryMarkdown: 'memory:export-markdown',
   skills: 'skills:request', mountSkillDir: 'skills:mount-directory'
 } as const;
@@ -137,4 +145,7 @@ export interface DesktopApi {
   model(request: ModelRequest): Promise<ModelResult>;
   credential(request: z.infer<typeof CredentialRequest>): Promise<ModelResult>;
   onDiagnostic(listener: (event: DiagnosticEvent) => void): () => void;
+  settingsWindow(request: z.infer<typeof SettingsAction>): Promise<SettingsSection | undefined>;
+  onSettingsSection(listener: (section: SettingsSection) => void): () => void;
+  onSettingsNotice(listener: (notice: SettingsNotice) => void): () => void;
 }

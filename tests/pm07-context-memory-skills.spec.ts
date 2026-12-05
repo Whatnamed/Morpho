@@ -1,4 +1,4 @@
-import { createProject } from './project-ui';
+import { createProject, openSettingsWindow } from './project-ui';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -76,17 +76,17 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
     await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status', 'ready');
 
     // 1. Set global instructions & enter temporary synthetic credential via Model Settings
-    await button('模型设置').click();
-    const settings = page.getByRole('dialog', { name: '模型设置' });
-    await expect(settings).toBeVisible();
-    await enterKey(app, page, true);
+    const settings = await openSettingsWindow(page, app);
+    await enterKey(app, settings, true);
+    await settings.getByRole('button', { name: 'AI 偏好', exact: true }).click();
     await settings.getByLabel('全局自定义指令', { exact: true }).fill('全局偏好：使用公制 mm');
     await settings.getByRole('button', { name: '保存全局指令', exact: true }).click();
     await expect(settings.getByTestId('global-instructions-status')).toContainText('已保存');
     // Built-in skills must be readable in both built and packaged hosts
-    await expect(settings.getByTestId('global-skills-panel')).toContainText('research-synthesis');
-    await expect(settings.getByTestId('global-skills-panel')).toContainText('design-definition');
-    await settings.getByRole('button', { name: '关闭设置', exact: true }).click();
+    await settings.getByRole('button', { name: 'Skills', exact: true }).click();
+    await expect(page.getByTestId('global-skills-panel')).toContainText('research-synthesis');
+    await expect(page.getByTestId('global-skills-panel')).toContainText('design-definition');
+    await page.getByRole('button', { name: '项目', exact: true }).click();
 
     // 2. Create project, put an image in project root, scan, place on canvas
     await app.evaluate(({ dialog }, dir) => {

@@ -1,9 +1,10 @@
-import { useState, type MouseEvent } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import type { CatalogItem, ProjectRequest } from '../../shared/projects';
 import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
 import { SkillsPanel } from './skills-panel';
 
 interface HomeViewProps {
+  skillsVisit: number;
   ready: boolean; busy: boolean; catalog?: CatalogItem[]; catalogError?: string; sampleError: string; problem: string;
   onRun: (request: ProjectRequest) => Promise<boolean>;
   onRemove: (item: CatalogItem, trash: boolean) => Promise<boolean>;
@@ -25,8 +26,9 @@ function Cover({ item }: { item: CatalogItem }) {
 }
 
 export function HomeView({ ready, busy, catalog, catalogError, sampleError, problem, onRun, onRemove, onRefresh, onChooseDirectory,
-  onNew, onSettings, onSample, onMessage }: HomeViewProps) {
+  onNew, onSettings, onSample, onMessage, skillsVisit }: HomeViewProps) {
   const [section, setSection] = useState<'projects' | 'archived' | 'skills'>('projects');
+  useEffect(() => { if (skillsVisit) setSection('skills'); }, [skillsVisit]);
   const [query, setQuery] = useState('');
   const [order, setOrder] = useState<'opened' | 'updated' | 'name'>('opened');
   const [compact, setCompact] = useState(false);
