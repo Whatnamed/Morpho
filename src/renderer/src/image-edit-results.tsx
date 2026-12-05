@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Source } from '../../shared/assets';
 import type { EditorTarget, ImageCard, ImageRequest } from '../../shared/images';
 import type { CanvasPoint } from '../../shared/projects';
@@ -16,11 +16,17 @@ export function ImageEditResults({ projectId, card, getWorkPoint, targetForObjec
   const [active, setActive] = useState<string>(), [picked, setPicked] = useState<string[]>([]);
   const [slider, setSlider] = useState(50), [original, setOriginal] = useState(false);
   const [dimensions, setDimensions] = useState<Record<string, [number, number]>>({});
-  const [aligned, setAligned] = useState(false), [feather, setFeather] = useState(0);
-  const [preview, setPreview] = useState<Source>(), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [blend, setBlend] = useState<{ attemptId: string; aligned: boolean; feather: number; preview?: Source }>();
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const currentSlot = card.slots.find(slot => slot.id === active) ?? card.slots[0];
   const attempt = currentSlot?.attempts.at(-1);
+  const attemptId = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    attemptId.current = attempt?.id;
+    return () => { attemptId.current = undefined; };
+  }, [attempt?.id, projectId]);
+  const { aligned = false, feather = 0, preview } = blend?.attemptId === attempt?.id ? blend ?? {} : {};
   const saved = card.slots.flatMap(slot => {
     const item = slot.attempts.at(-1);
     return item?.saved ? [item.id] : [];
@@ -47,7 +53,13 @@ export function ImageEditResults({ projectId, card, getWorkPoint, targetForObjec
     setBusy(true); setError('');
     try {
       const result = await requestImage(r);
-      if (result.kind === 'editApplied') setPreview(result.source);
+      if (r.type === 'editBlend' && result.kind === 'editApplied') {
+        if (attemptId.current === r.attemptId) {
+          setBlend({ attemptId: r.attemptId, aligned: r.aligned, feather: r.feather, preview: result.source });
+        } else if (result.source) {
+          await window.morpho.asset({ type: 'release', projectId, source: result.source });
+        }
+      }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { lock.current = false; setBusy(false); }
   }
@@ -78,10 +90,12 @@ export function ImageEditResults({ projectId, card, getWorkPoint, targetForObjec
       }}>继续编辑结果</button>}
       {partial && attempt?.saved && b && <>
         <label><input type="checkbox" checked={aligned} disabled={!sameSize || busy} onChange={e => {
-          setAligned(e.target.checked); if (!e.target.checked) setPreview(undefined);
+          if (!lock.current) setBlend({ attemptId: attempt.id, aligned: e.target.checked, feather });
         }} />已对照并确认像素位置对应</label>
-        {sameSize && <><label>羽化 <input aria-label="羽化像素" type="number" min={0} max={32} value={feather}
-          onChange={e => { setFeather(Math.min(32, Math.max(0, Number(e.target.value)))); setPreview(undefined); }} /></label>
+        {sameSize && <><label>羽化 <input aria-label="羽化像素" type="number" min={0} max={32} value={feather} disabled={busy}
+          onChange={e => {
+            if (!lock.current) setBlend({ attemptId: attempt.id, aligned, feather: Math.min(32, Math.max(0, Number(e.target.value))) });
+          }} /></label>
           <button disabled={!aligned || busy} onClick={() => void act({ type: 'editBlend', projectId, attemptId: attempt.id,
             action: 'preview', aligned, feather })}>预览保留未选区域</button>
           <button disabled={!aligned || !preview || busy} onClick={() => void act({ type: 'editBlend', projectId, attemptId: attempt.id,
@@ -94,7 +108,10 @@ export function ImageEditResults({ projectId, card, getWorkPoint, targetForObjec
       {card.slots.map(slot => {
         const item = slot.attempts.at(-1);
         return <div key={slot.id} className={slot === currentSlot ? 'is-active' : ''}>
-          <button aria-pressed={slot === currentSlot} onClick={() => { setActive(slot.id); setAligned(false); setPreview(undefined); setError(''); }}>
+          <button aria-pressed={slot === currentSlot} disabled={busy} onClick={() => {
+            if (lock.current || slot === currentSlot) return;
+            setActive(slot.id); setBlend(undefined); setError('');
+          }}>
             {item?.assetId && <img src={materialUrl(projectId, { kind: 'asset', id: item.assetId }, 'thumb')!} alt="" />}
             <span>第 {slot.position + 1} 张{item?.saved ? '' : slot.cancelled ? ' · 已取消' : ' · 待处理'}</span>
           </button>

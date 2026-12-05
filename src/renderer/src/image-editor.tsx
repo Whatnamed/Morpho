@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { effectiveSize, identityTransform, ImageNotes, MaskStrokes, noExpansion, pixelBox,
+import { effectiveSize, identityTransform, ImageNotes, MaskStrokes, noExpansion, noteInFrame, pixelBox, pixelFrame,
   type Expansion, type ImageNote, type MaskStroke, type PixelBox, type PixelPoint, type PixelTransform } from '../../shared/image-edit';
 import type { EditorReference, EditorSource, EditorTarget, ImageCard, ImageRequest } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
@@ -163,7 +163,8 @@ export function ImageEditor(props: Props) {
   }
   function editArguments(editor: EditorSource, transform = state.transform) {
     return { projectId, editorId: editor.id, transform, strokes: state.strokes, notes: state.notes,
-      selectedNotes: selectedNotes.filter(id => state.notes.some(n => n.id === id)), workPoint: props.getWorkPoint() };
+      selectedNotes: state.notes.filter(note => selectedNotes.includes(note.id) &&
+        noteInFrame(note, pixelFrame(editor.root, transform))).map(note => note.id), workPoint: props.getWorkPoint() };
   }
   async function commit(editor: EditorSource, independent = false) {
     const transform = tool === 'crop' ? { ...state.transform, crop } : state.transform;
@@ -223,6 +224,7 @@ export function ImageEditor(props: Props) {
     setExtra(prev => prev.length < 7 && !prev.some(item => item.key === option.key) ? [...prev, option] : prev);
   }
   const effective = view && effectiveSize(view.root, state.transform);
+  const noteFrame = view && pixelFrame(view.root, tool === 'crop' ? { ...state.transform, crop } : state.transform);
   const cropOriginal = view && (state.transform.turn % 2 ? view.root.height / view.root.width : view.root.width / view.root.height);
   const ratio = cropAspect === '原图' ? cropOriginal ?? null : cropAspect === '自由' ? null :
     Number(cropAspect.split(':')[0]) / Number(cropAspect.split(':')[1]);
@@ -309,14 +311,18 @@ export function ImageEditor(props: Props) {
           onCrop={setCrop} expansion={expansion} onExpansion={setExpansion} onError={setError} />
         {(showNotes || tool === 'note') && <aside aria-label="图像批注" className="m-edit-notes">
           {!state.notes.length && <small>点按添加编号，拖动标记一个区域。</small>}
-          {state.notes.map(note => <div key={note.id} className={focusedNote === note.id ? 'is-active' : ''}>
-            <label><input type="checkbox" checked={selectedNotes.includes(note.id)}
-              onChange={e => setSelectedNotes(prev => e.target.checked ? [...prev, note.id] : prev.filter(id => id !== note.id))} />带入批注 {note.number}</label>
-            <textarea aria-label={'批注 ' + note.number} maxLength={500} key={note.id + ':' + note.text}
-              defaultValue={note.text} onFocus={() => setFocusedNote(note.id)}
-              onBlur={e => push({ notes: state.notes.map(n => n.id === note.id ? { ...n, text: e.target.value } : n) })} />
-            <button onClick={() => push({ notes: state.notes.filter(n => n.id !== note.id) })}>删除批注 {note.number}</button>
-          </div>)}
+          {state.notes.map(note => {
+            const included = noteFrame && noteInFrame(note, noteFrame);
+            return <div key={note.id} className={focusedNote === note.id ? 'is-active' : ''}>
+              <label><input type="checkbox" checked={included && selectedNotes.includes(note.id)} disabled={!included}
+                onChange={e => setSelectedNotes(prev => e.target.checked ? [...prev, note.id] : prev.filter(id => id !== note.id))} />带入批注 {note.number}</label>
+              {!included && <small>在当前裁剪范围外，无法带入。</small>}
+              <textarea aria-label={'批注 ' + note.number} maxLength={500} key={note.id + ':' + note.text}
+                defaultValue={note.text} onFocus={() => setFocusedNote(note.id)}
+                onBlur={e => push({ notes: state.notes.map(n => n.id === note.id ? { ...n, text: e.target.value } : n) })} />
+              <button onClick={() => push({ notes: state.notes.filter(n => n.id !== note.id) })}>删除批注 {note.number}</button>
+            </div>;
+          })}
         </aside>}
       </div>
       <footer className="m-edit-footer">

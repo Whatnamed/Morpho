@@ -93,6 +93,11 @@ export function overlap(a: PixelBox, b: PixelBox): PixelBox | undefined {
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
+export function noteInFrame(note: ImageNote, frame: PixelBox) {
+  return note.area ? overlap(note.area, frame) !== undefined :
+    note.at.x >= frame.x && note.at.y >= frame.y && note.at.x < frame.x + frame.width && note.at.y < frame.y + frame.height;
+}
+
 type MaskContext = {
   beginPath(): void;
   moveTo(x: number, y: number): void;

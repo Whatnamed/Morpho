@@ -182,6 +182,81 @@ it('PM-18 edits real fixed and current revisions, preserves bytes and undoes ind
   expect(fixture.posts).toHaveLength(0);
 });
 
+it('PM-18 keeps the original JPEG bytes readable by the old fixed revision after editing', async () => {
+  const local = join(root, 'original.jpg');
+  const jpeg = await sharp({ create: { width: 33, height: 21, channels: 3, background: '#376885' } })
+    .jpeg().withMetadata({ orientation: 6 }).toBuffer();
+  await writeFile(local, jpeg);
+  const imported = await assets.publish(projectId, local, 'original.jpg', 'sources');
+  const objectId = randomUUID(), revisionId = randomUUID();
+  p().workspace.execute({ type: 'batch', actions: [
+    { type: 'create', kind: 'image', objectId, revisionId, content: { version: 1, title: '源 JPEG', text: '' },
+      assets: [{ assetId: imported.asset.id, role: 'original' }], inputs: [],
+      files: [{ fileId: imported.file!.id, role: 'original' }] }
+  ] });
+  const opened = await request({ type: 'editOpen', projectId, target: { objectId, revisionId } });
+  if (opened.kind !== 'editor') throw new Error('missing editable JPEG');
+  expect(opened.editor.root).toEqual({ width: 21, height: 33 });
+  expect(rows('assets').filter(asset => asset.ownership === 'snapshot')).toHaveLength(0);
+  const edit = await request({ type: 'editApply', projectId, editorId: opened.editor.id,
+    transform: { crop: { x: 2, y: 6, width: 13, height: 22 }, turn: 1, mirror: false },
+    strokes: [], notes: [], selectedNotes: []
+  });
+  if (edit.kind !== 'editApplied' || !edit.target) throw new Error('missing edited JPEG revision');
+  const saved = p().workspace.revision(edit.target.revisionId);
+  const raw = saved.assets.find(ref => ref.role === 'edit-original')!;
+  const normalized = saved.assets.find(ref => ref.role === 'edit-root')!;
+  expect(raw.assetId).not.toBe(normalized.assetId);
+  const readAsset = async (id: string) => readFile((await assets.source(projectId, { kind: 'asset', id })).path);
+  expect(await readAsset(raw.assetId)).toEqual(jpeg);
+  expect(await sharp(await readAsset(normalized.assetId)).metadata()).toMatchObject({ format: 'png', width: 21, height: 33 });
+  await request({ type: 'editRelease', projectId, editorId: opened.editor.id });
+  const directory = p().info.path;
+  const modified = await sharp(jpeg).negate().jpeg().toBuffer();
+  await writeFile(join(directory, imported.asset.path), modified);
+  expect(await projects.request({ type: 'close', projectId })).toMatchObject({ ok: true });
+  expect(await projects.request({ type: 'open', path: directory })).toMatchObject({ ok: true });
+  const history = p().workspace.revision(revisionId);
+  const ordinary = p().workspace.revisionMediaSource(history, false)!;
+  const fixed = p().workspace.revisionMediaSource(history, true)!;
+  expect(ordinary).toEqual({ kind: 'file', id: imported.file!.id });
+  expect(fixed).toEqual({ kind: 'asset', id: imported.asset.id });
+  expect(await readFile((await assets.source(projectId, ordinary)).path)).toEqual(modified);
+  const original = await readFile((await assets.source(projectId, fixed)).path);
+  expect(original).toEqual(jpeg);
+  expect((await sharp(original).metadata()).orientation).toBe(6);
+  expect(await request({ type: 'editOpen', projectId, target: edit.target })).toMatchObject({ kind: 'editor', editor: {
+    root: { width: 21, height: 33 }, transform: { crop: { x: 2, y: 6, width: 13, height: 22 }, turn: 1, mirror: false }
+  } });
+  expect(await request({ type: 'list', projectId })).toMatchObject({ kind: 'images', cards: [] });
+  expect(fixture.posts).toHaveLength(0);
+}, 12_000);
+
+it('PM-18 refuses blank generation from cropped-out notes and asks with only visible notes', async () => {
+  await direct();
+  await results(1);
+  const source = p().workspace.canvas().nodes[0];
+  const opened = await request({ type: 'editOpen', projectId, target: {
+    objectId: source.objectId, revisionId: source.revisionId, instanceId: source.instanceId
+  } });
+  if (opened.kind !== 'editor') throw new Error('missing opened image');
+  const outside = { id: randomUUID(), number: 1, at: { x: 50, y: 12 }, text: '裁剪范围外的文字' };
+  const crossing = { id: randomUUID(), number: 2, at: { x: 5, y: 10 }, area: { x: 5, y: 10, width: 12, height: 7 }, text: '部分可见的批注' };
+  const input = { projectId, editorId: opened.editor.id, prompt: '', extra: [], strokes: [],
+    transform: { crop: { x: 10, y: 8, width: 40, height: 33 }, turn: 1, mirror: true },
+    notes: [outside, crossing], selectedNotes: [outside.id]
+  };
+  await expect(images.request({ ...input, type: 'editGenerate', operationId: randomUUID(), parameters: params, optimize: false }))
+    .resolves.toMatchObject({ kind: 'imageError', message: expect.stringContaining('裁剪范围内有文字') });
+  expect(rows('image_operations')).toHaveLength(1);
+  expect(fixture.posts).toHaveLength(1);
+  const draft = await request({ ...input, selectedNotes: [outside.id, crossing.id], type: 'editAsk' });
+  expect(draft).toMatchObject({ kind: 'editDraft', text: expect.stringContaining(crossing.text) });
+  if (draft.kind !== 'editDraft') throw new Error('missing edit draft');
+  expect(draft.text).not.toContain(outside.text);
+  expect(fixture.posts).toHaveLength(1);
+}, 12_000);
+
 it('PM-18 sends only frozen guide/clean bytes, binds three outlets and locally preserves result pixels', async () => {
   const text = await responseFixture();
   try {

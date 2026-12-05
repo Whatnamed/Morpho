@@ -5,7 +5,7 @@ import type { AssetService } from '../assets/service';
 import type { ModelService } from '../models/service';
 import type { MemoryService } from '../memory/service';
 import type { Source } from '../../shared/assets';
-import { MAX_EDIT_BYTES, effectiveSize, identityTransform } from '../../shared/image-edit';
+import { MAX_EDIT_BYTES, effectiveSize, identityTransform, noteInFrame, pixelFrame } from '../../shared/image-edit';
 import { ImagePlan, ImagePrompt, resultGeometry, type EditorReference, type EditorSource, type EditorTarget, type ImageRequest } from '../../shared/images';
 import { inputBudget } from '../../shared/model-config';
 import { PREVIOUS_REVISION_PURPOSE, type ExplicitAiRef, type WorkspaceAction } from '../../shared/projects';
@@ -33,7 +33,7 @@ export function targetImage(p: Project, target: EditorTarget) {
   return { object, instance, revision, source };
 }
 
-type OpenImage = { view: EditorSource; version: string; rowVersion: number; rootAsset?: string };
+type OpenImage = { view: EditorSource; version: string; rowVersion: number; rootAsset?: string; originalSource?: Source };
 
 export class ImageEditor {
   private opened = new WeakMap<Project, Map<string, OpenImage>>();
@@ -46,21 +46,29 @@ export class ImageEditor {
     const meta = revision.content.imageEdit;
     const rootAsset = meta ? revision.assets.find(a => a.role === 'edit-root')?.assetId : undefined;
     const pixelSource: Source = rootAsset ? { kind: 'asset', id: rootAsset } : source;
-    const original = await this.frozen(p, pixelSource, !!rootAsset);
-    const version = rootAsset ? hash(await this.read(p, source, true)) : original.version;
-    const preview = await this.assets.stageImage(p, original.data, pixelSource);
-    const view: EditorSource = { id: randomUUID(), target, name: revision.content.title, root: original.size,
-      transform: meta?.transform ?? identityTransform, notes: meta?.notes ?? [], source: preview, fixed: !!instance?.fixedRevisionId };
-    const open = this.opened.get(p) ?? new Map();
-    this.opened.set(p, open);
-    open.set(view.id, { view, version, rowVersion: object.rowVersion, rootAsset });
-    return view;
+    const original = await this.frozen(p, pixelSource, !!rootAsset, pixelSource.kind === 'file');
+    try {
+      const version = rootAsset ? hash(await this.read(p, source, true)) : original.version;
+      const preview = await this.assets.stageImage(p, original.data, pixelSource);
+      const view: EditorSource = { id: randomUUID(), target, name: revision.content.title, root: original.size,
+        transform: meta?.transform ?? identityTransform, notes: meta?.notes ?? [], source: preview, fixed: !!instance?.fixedRevisionId };
+      const open = this.opened.get(p) ?? new Map();
+      this.opened.set(p, open);
+      open.set(view.id, { view, version, rowVersion: object.rowVersion, rootAsset, originalSource: original.retained });
+      return view;
+    } catch (error) {
+      if (original.retained) await this.releaseSource(p, original.retained);
+      throw error;
+    }
   }
 
   async release(p: Project, id: string) {
     const entry = this.opened.get(p)?.get(id);
     this.opened.get(p)?.delete(id);
-    if (entry) await this.releaseSource(p, entry.view.source);
+    if (entry) {
+      await this.releaseSource(p, entry.view.source);
+      if (entry.originalSource) await this.releaseSource(p, entry.originalSource);
+    }
   }
 
   private async releaseSource(p: Project, source: Source) {
@@ -78,16 +86,19 @@ export class ImageEditor {
     return bytes;
   }
 
-  private async frozen(p: Project, source: Source, expanded = false) {
+  private async frozen(p: Project, source: Source, expanded = false, keepOriginal = false) {
     const info = await this.assets.source(p.info.id, source);
     if (!expanded && (await stat(info.path)).size > MAX_EDIT_BYTES) throw new Error('图像原始文件超过 16 MiB。');
     const frozen = await assetRequest(this.assets, { type: 'freeze', projectId: p.info.id, source });
+    let retained: Source | undefined;
     try {
       const bytes = await this.read(p, frozen.source!, expanded);
       if (hash(bytes) !== frozen.version) throw new Error('原图字节已变化，请重新选择。');
-      return { ...await normalizeEditorImage(bytes), version: frozen.version! };
+      const image = await normalizeEditorImage(bytes);
+      if (keepOriginal) retained = frozen.source;
+      return { ...image, version: frozen.version!, retained };
     } finally {
-      await this.releaseSource(p, frozen.source!);
+      if (!retained) await this.releaseSource(p, frozen.source!);
     }
   }
 
@@ -128,16 +139,26 @@ export class ImageEditor {
       await this.verify(p, entry, independent);
       const size = extract ? { width: selection!.bounds.width, height: selection!.bounds.height } : effectiveSize(view.root, r.transform);
       const entries: Material[] = [{ source: result, name: (extract ? '局部 ' : '编辑 ') + objectId.slice(0, 8) + '.png', output: extract }];
-      if (!extract) entries.push({ source: entry.rootAsset ? { kind: 'asset', id: entry.rootAsset } : view.source, name: '原图.png' });
+      if (!extract) {
+        entries.push({ source: entry.rootAsset ? { kind: 'asset', id: entry.rootAsset } : view.source, name: '原图.png' });
+        if (entry.originalSource) {
+          const { name } = await this.assets.source(p.info.id, entry.originalSource);
+          entries.push({ source: entry.originalSource, name });
+        }
+      }
       const title = extract ? revision.content.title.slice(0, 990) + ' · 局部' : revision.content.title;
       const target: EditorTarget = { objectId, revisionId, instanceId: extract ? randomUUID() : independent && !detach ? undefined : instance?.id };
-      await this.assets.publishEditorImages(p, entries, ([current, root = current]) => {
+      await this.assets.publishEditorImages(p, entries, ([current, root = current, original]) => {
         if (!independent || detach) {
           const live = targetImage(p, view.target);
           if (live.object.rowVersion !== entry.rowVersion) throw new ProjectError('conflict', '来源已有新版。请刷新或另存独立图片。');
         }
         const change = {
-          objectId, revisionId, files: [], assets: [{ assetId: current.id, role: 'entry' }, { assetId: root.id, role: 'edit-root' }],
+          objectId, revisionId, files: [], assets: [
+            { assetId: current.id, role: 'entry' }, { assetId: root.id, role: 'edit-root' },
+            ...(extract ? [] : original ? [{ assetId: original.id, role: 'edit-original' }] :
+              revision.assets.filter(ref => ref.role === 'edit-original'))
+          ],
           inputs: [{ revisionId: revision.id, purpose: extract ? '选区' : PREVIOUS_REVISION_PURPOSE,
             intent: extract ? 'cropped_from' as const : 'derived_from' as const },
           ...(!extract ? revision.inputs.filter(ref => ref.intent === 'cropped_from') : [])],
@@ -188,7 +209,10 @@ export class ImageEditor {
       if (!w || !h || Math.abs(x - y * w / h) > Math.max(0.5, w / h / 2))
         throw new Error('扩图边界与生成比例不一致，请调整边界或选择支持的比例。');
     }
-    const notes = r.notes.filter(n => r.selectedNotes.includes(n.id));
+    const frame = pixelFrame(view.root, r.transform);
+    const notes = r.notes.filter(n => r.selectedNotes.includes(n.id) && noteInFrame(n, frame));
+    if (r.type === 'editGenerate' && !r.prompt.trim() && !r.expand && !notes.some(note => note.text.trim()))
+      throw new Error('请输入生成指令或选择裁剪范围内有文字的批注。');
     const compiled = await compileEdit(clean, { kind: 'editor', root: view.root, transform: r.transform,
       selection, notes, expansion: r.expand }, limit);
     if (compiled.images.length + r.extra.length > limit) throw new Error('引导图、原图及所选参考超出模型上限，请减少参考或选择其他模型。');
@@ -268,8 +292,6 @@ export class ImageEditor {
 
   private async generatePlan(p: Project, r: Extract<EditWork, { type: 'editGenerate' }>, signal: AbortSignal,
     guard: () => void, authorize: (plan: ImagePlan, beforeCommit: (identity: string) => void) => Promise<void>) {
-    if (!r.prompt && !r.expand && !r.selectedNotes.some(id => r.notes.some(note => note.id === id && note.text.trim())))
-      throw new Error('请输入生成指令或选择有文字的批注。');
     const connection = await this.models.imageConnection(r.parameters.profileId);
     const { profile, provider } = connection;
     const limit = referenceCapacity(profile, provider);

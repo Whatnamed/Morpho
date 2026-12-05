@@ -2,6 +2,7 @@ import { expect, type ElectronApplication, type Locator, type Page } from '@play
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { stat } from 'node:fs/promises';
 import sharp from 'sharp';
 import { ProjectService } from '../src/backend/projects/service';
 import { ModelConfigService } from '../src/backend/config/model-config';
@@ -310,9 +311,78 @@ export async function imageDesktop(
     await expect(comparison).toHaveCount(0);
     expect((await workLocation()).transform).toBe(beforeEditor.transform);
     expect(fixture.posts).toHaveLength(4);
+
+    await sourceNode.dblclick();
+    await expect(editorStage).toHaveAttribute('data-image-ready', 'true');
+    await editor.getByRole('button', { name: '框选', exact: true }).click();
+    await dragPixels(15, 12, 71, 48);
+    const batchPrompt = '比较两种金属处理';
+    await editor.getByRole('textbox', { name: '编辑指令' }).fill(batchPrompt);
+    await editor.getByText('生成参数', { exact: true }).click();
+    await editor.getByRole('button', { name: '2 张', exact: true }).click();
+    await editor.getByRole('button', { name: '生成', exact: true }).click();
+    const film = comparison.locator('[aria-label="生成胶片条"]');
+    const first = film.getByRole('button', { name: '第 1 张', exact: true });
+    const second = film.getByRole('button', { name: '第 2 张', exact: true });
+    const aligned = comparison.getByLabel('已对照并确认像素位置对应');
+    const feather = comparison.getByLabel('羽化像素');
+    const preview = comparison.getByRole('img', { name: '保留未选区域预览' });
+    const apply = comparison.getByRole('button', { name: '采用局部保留' });
+    await expect(second).toBeEnabled();
+    await expect(aligned).toBeEnabled();
+    await aligned.check();
+    await feather.fill('4');
+    // Both clicks happen before the genuine preview IPC can resolve.
+    await comparison.evaluate(dialog => {
+      const buttons = [...dialog.querySelectorAll('button')];
+      buttons.find(b => b.textContent === '预览保留未选区域')!.click();
+      buttons.find(b => b.textContent === '第 2 张')!.click();
+    });
+    await expect(first).toHaveAttribute('aria-pressed', 'true');
+    await expect(preview).toBeVisible();
+    await expect(apply).toBeEnabled();
+    const tempId = new URL((await preview.getAttribute('src'))!).pathname.split('/').at(-1)!;
+    const tempPreview = join(result.value.project!.path, '.morpho', 'tmp', tempId + '.png');
+    expect((await stat(tempPreview)).isFile()).toBe(true);
+    await second.click();
+    await expect(second).toHaveAttribute('aria-pressed', 'true');
+    await expect(preview).toHaveCount(0);
+    await expect(aligned).not.toBeChecked();
+    await expect(feather).toHaveValue('0');
+    await expect(apply).toBeDisabled();
+    await expect.poll(async () => stat(tempPreview).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return false;
+    })).toBe(false);
+    const listed = await page.evaluate(id => window.morpho.image({ type: 'list', projectId: id }), projectId);
+    if (listed.kind !== 'images') throw new Error('Expected saved two-image task.');
+    const batch = listed.cards.find(card => card.plan.editor?.userPrompt === batchPrompt)!;
+    const [pickedResult, unplacedResult] = batch.slots.map(slot => slot.attempts.at(-1)!);
+    expect(pickedResult.objectId).not.toBe(unplacedResult.objectId);
+    expect((await state()).nodes.some(node => [pickedResult.objectId, unplacedResult.objectId].includes(node.objectId))).toBe(false);
+    await first.locator('..').getByRole('checkbox', { name: '选中' }).check();
+    await comparison.getByRole('button', { name: '放置所选' }).click();
+    await expect.poll(async () => (await state()).nodes.some(node => node.objectId === pickedResult.objectId)).toBe(true);
+    await comparison.getByRole('button', { name: '完成', exact: true }).click();
+    await page.getByText('生图结果', { exact: true }).click();
+    await page.getByRole('article', { name: '图像任务' }).filter({ hasText: batchPrompt })
+      .getByRole('button', { name: '查看编辑结果' }).click();
+    await second.click();
+    await expect(comparison.getByRole('img', { name: '编辑生成结果' }))
+      .toHaveAttribute('src', 'morpho-asset://original/' + projectId + '/' + unplacedResult.assetId);
+    expect((await state()).nodes.some(node => node.objectId === unplacedResult.objectId)).toBe(false);
+    expect(fixture.posts).toHaveLength(6);
+    await comparison.getByRole('button', { name: '完成', exact: true }).click();
+    await page.getByText('生图结果', { exact: true }).click();
+
     await sourceNode.click();
     await page.getByTestId('selection-bar').getByRole('button', { name: '编辑', exact: true }).click();
     await expect(editorStage).toHaveAttribute('data-image-ready', 'true');
+    await editor.getByRole('button', { name: '100%', exact: true }).click();
+    await expect(editorStage).toHaveAttribute('data-image-zoom', '1');
+    await editor.getByRole('button', { name: '批注', exact: true }).click();
+    await dragPixels(89, 55, 89, 55);
+    await editor.getByRole('textbox', { name: '批注 2', exact: true }).fill('只保留在裁剪外的原图批注');
     await editor.getByRole('button', { name: '裁剪', exact: true }).click();
     await editor.getByRole('button', { name: '100%', exact: true }).click();
     await expect(editorStage).toHaveAttribute('data-image-zoom', '1');
@@ -324,12 +394,22 @@ export async function imageDesktop(
     await editor.getByRole('button', { name: '保存本地编辑' }).click();
     await expect.poll(async () => (await state()).nodes.find(node => node.instanceId === original.instanceId)?.primaryAsset?.width).toBe(44);
     await editor.getByRole('button', { name: '批注列表', exact: false }).click();
-    await expect(editor.getByRole('textbox', { name: '批注 1' })).toHaveValue('保留窗台形状');
+    await expect(editor.getByRole('textbox', { name: '批注 1', exact: true })).toHaveValue('保留窗台形状');
+    await expect(editor.getByRole('textbox', { name: '批注 2', exact: true })).toHaveValue('只保留在裁剪外的原图批注');
+    await expect(editor.getByRole('checkbox', { name: '带入批注 2' })).toBeDisabled();
+    await expect(editor.getByText('在当前裁剪范围外，无法带入。')).toBeVisible();
+    const inFrame = editor.getByRole('checkbox', { name: '带入批注 1' });
+    await inFrame.uncheck();
+    await editor.getByRole('button', { name: '生成', exact: true }).click();
+    await expect(editor.getByRole('alert')).toContainText('裁剪范围内有文字');
+    expect(fixture.posts).toHaveLength(6);
+    await inFrame.check();
     await editor.getByRole('textbox', { name: '编辑指令' }).fill('讨论这个局部的修改方向');
     await editor.getByRole('button', { name: '问 AI', exact: true }).click();
     await expect(editor).toHaveCount(0);
     await expect(panel.getByLabel('问 AI 输入')).toHaveValue(/讨论这个局部的修改方向/);
-    expect(fixture.posts).toHaveLength(4);
+    await expect(panel.getByLabel('问 AI 输入')).not.toHaveValue(/只保留在裁剪外的原图批注/);
+    expect(fixture.posts).toHaveLength(6);
     expect(text.requests.filter(r => r.url === '/v1/responses')).toHaveLength(textBeforeEdit);
   } finally {
     await text.close();

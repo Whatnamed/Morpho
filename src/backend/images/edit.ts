@@ -1,7 +1,7 @@
 import sharp from 'sharp';
 import { z } from 'zod';
 import { createCanvas } from '@napi-rs/canvas';
-import { containsBox, drawMask, effectiveSize, MAX_EDIT_PIXELS, MAX_EDIT_SIDE, overlap, pixelBox, pixelFrame, toImage,
+import { containsBox, drawMask, effectiveSize, noteInFrame, MAX_EDIT_PIXELS, MAX_EDIT_SIDE, overlap, pixelBox, pixelFrame, toImage,
   type Expansion, type ImageNote, type MaskStroke, type PixelSize, type PixelTransform } from '../../shared/image-edit';
 
 const coordinate = z.number().int().nonnegative().max(16384);
@@ -144,13 +144,11 @@ async function compileEditorEdit(clean: Buffer, root: PixelSize, transform: Pixe
   selection: Selection, notes: ImageNote[], expansion: Expansion | undefined, includeClean: boolean) {
   const frame = pixelFrame(root, transform);
   const { width, height } = effectiveSize(root, transform);
-  const mapped = notes.flatMap(note => {
+  const mapped = notes.filter(note => noteInFrame(note, frame)).map(note => {
     const area = note.area && overlap(note.area, frame);
-    if (note.area && !area || !note.area &&
-      (note.at.x < frame.x || note.at.y < frame.y || note.at.x >= frame.x + frame.width || note.at.y >= frame.y + frame.height)) return [];
     const a = toImage(area ?? note.at, root, transform);
     const box = area ? pixelBox(a, toImage({ x: area.x + area.width, y: area.y + area.height }, root, transform)) : undefined;
-    return [{ ...note, at: box ?? a, area: box }];
+    return { ...note, at: box ?? a, area: box };
   });
   const constraints: string[] = [];
   let guide = clean;

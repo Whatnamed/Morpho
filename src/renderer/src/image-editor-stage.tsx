@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Stage, Layer, Group, Image, Rect, Circle, Line, Text } from 'react-konva';
 import type Konva from 'konva';
-import { clampPixel, drawMask, effectiveSize, overlap, pixelBox, pixelFrame, toImage, toRoot,
+import { clampPixel, drawMask, effectiveSize, noteInFrame, overlap, pixelBox, pixelFrame, toImage, toRoot,
   type Expansion, type ImageNote, type MaskStroke, type PixelBox, type PixelPoint, type PixelTransform } from '../../shared/image-edit';
 import type { EditorSource } from '../../shared/images';
 import type { CanvasNavigation } from '../../shared/preferences';
@@ -220,7 +220,7 @@ export function ImageEditorStage(props: Props) {
                   <Circle {...cursor} radius={props.brush / 2} stroke="#fff" strokeWidth={1 / zoom} listening={false} />}
               </Group>
             </Group>
-            {tool !== 'crop' && notes.map(note => {
+            {tool !== 'crop' && notes.filter(note => noteInFrame(note, frame)).map(note => {
               const area = note.area && overlap(note.area, frame);
               const rect = area && transformBox(area, root, t);
               const p = rect ?? toImage(note.at, root, t);
