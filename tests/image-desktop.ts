@@ -236,10 +236,21 @@ export async function imageDesktop(
     await expect(page.locator('.m-workbench-underlay[inert]')).toHaveCount(1);
     await editor.getByRole('button', { name: '100%', exact: true }).click();
     await expect(editorStage).toHaveAttribute('data-image-zoom', '1');
-    const stagePoint = (x: number, y: number) => editorStage.evaluate((el, pixel) => {
-      const host = el as HTMLElement, rect = host.getBoundingClientRect(), zoom = Number(host.dataset.imageZoom);
-      return { x: rect.x + Number(host.dataset.imageX) + pixel.x * zoom, y: rect.y + Number(host.dataset.imageY) + pixel.y * zoom };
-    }, { x, y });
+    const stagePoint = async (x: number, y: number) => {
+      let point!: { x: number; y: number };
+      await expect.poll(async () => {
+        const located = await editorStage.evaluate((el, pixel) => {
+          const host = el as HTMLElement, stage = host.querySelector<HTMLElement>('.konvajs-content');
+          if (!stage || stage.clientWidth !== host.clientWidth || stage.clientHeight !== host.clientHeight) return null;
+          const rect = stage.getBoundingClientRect(), zoom = Number(host.dataset.imageZoom);
+          return { x: rect.x + Number(host.dataset.imageX) + pixel.x * zoom, y: rect.y + Number(host.dataset.imageY) + pixel.y * zoom };
+        }, { x, y });
+        if (!located) return false;
+        point = located;
+        return true;
+      }).toBe(true);
+      return point;
+    };
     const dragPixels = async (x1: number, y1: number, x2: number, y2: number, button: 'left' | 'right' = 'left') => {
       const a = await stagePoint(x1, y1), b = await stagePoint(x2, y2);
       await page.mouse.move(a.x, a.y);
