@@ -1,6 +1,8 @@
 # PM-18 图像编辑器与快速生图验证
 
-2026-12-05。任务分支 `codex/pm-18-image-editor`，基线 `f3d2772251121fda487dab93e87bff968e15a26b`。项目 Schema 12 → 13。锁定 `konva@10.13.0` 与 `react-konva@19.2.7`，适配现用 React 19.2。
+2026-12-05 · **accepted**。网页端最终复审接受 [`4cd292e`](https://github.com/Whatnamed/Morpho/commit/4cd292e57997a4b34548ecdc96ba39a554eff3a5)，最终受测实现 [`bf898ec`](https://github.com/Whatnamed/Morpho/commit/bf898ece670bf8ea1b6e4a9bfa45d9cd5a1f56ba) 的 [Windows Quality 47529239549（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/47529239549/attempts/2) 完整通过。
+
+任务分支 `codex/pm-18-image-editor`，基线 `f3d2772251121fda487dab93e87bff968e15a26b`。项目 Schema 12 → 13。锁定 `konva@10.13.0` 与 `react-konva@19.2.7`，适配现用 React 19.2。
 
 真实付费 Provider 请求 **0**。所有提交、辅助推理、失败与恢复测试使用回环服务或脚本化模型及合成凭证。
 
@@ -36,7 +38,7 @@
 
 [Windows Quality 47529239549，尝试 2](https://github.com/Whatnamed/Morpho/actions/runs/47529239549/attempts/2) 全部通过：`npm ci`、lint、typecheck、Vitest **186/186**（18 个文件）、Electron dev **1/1**、built **30/30**、packaged **30/30**。[测试产物](https://github.com/Whatnamed/Morpho/actions/runs/47529239549/artifacts/15936983726)。[尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/47529239549/attempts/1) 的既有 PM-02 Schema 1 迁移测试触发 5 秒超时（185/186）；同一 SHA 重跑全绿，未改迁移代码或放宽超时。
 
-本轮真实付费 Provider 请求 **0**；正式视觉、真实出图体验和 macOS 仍未验收。候选等待网页最终复审，不合入 main。
+本轮真实付费 Provider 请求 **0**；正式视觉、真实出图体验和 macOS 仍未验收。网页端最终复审已通过；本节保留最终受测提交的 CI 证据。
 
 ## 实测边界
 
