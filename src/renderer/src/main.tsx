@@ -454,8 +454,8 @@ function App() {
         void window.morpho.settingsWindow({ type: 'open' }).catch(error => setMessage(String(error)));
       }
     };
-    window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
+    window.addEventListener('keydown', keydown, true);
+    return () => window.removeEventListener('keydown', keydown, true);
   }, [operations.shortcuts]);
 
   function showTabMenu(event: MouseEvent, item: ProjectInfo) {

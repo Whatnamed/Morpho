@@ -1242,7 +1242,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             : <pre>{sourcePreview.text}</pre>}
           <form method="dialog"><button>关闭来源</button></form>
         </dialog>}
-        {reader&&<DocumentReader key={reader.key} projectId={project.id} target={reader.target} active={active}
+        {reader&&<DocumentReader key={reader.key} projectId={project.id} target={reader.target} active={active} shortcuts={shortcuts}
           changed={reader.target.source.kind==='file'&&reader.fileStamp!==fileStamp(files.find(f=>f.id===reader.target.source.id))}
           changeToken={projection} onClose={closeReader} onBack={()=>viewportBridgeRef.current?.back()} captureLocation={read=>{readerLocation.current=read;}}
           onRefresh={unit=>openReader({...reader.target,version:reader.target.source.kind==='file'?undefined:reader.target.version,location:undefined,locator:{unit}},false)} onOpen={openReader} onAsk={handleAskAi}

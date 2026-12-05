@@ -351,7 +351,7 @@ test('normal startup, real host launch failure and pending-request interruption'
     process.kill(pid);
     await expect(page.getByRole('status')).toHaveAttribute('data-status', 'disconnected');
     await page.getByRole('button', { name: '重新连接' }).click();
-    await expect(page.getByRole('alert')).toContainText(/Backend exited/);
+    await expect(page.locator('.m-banner-alert')).toContainText(/Backend exited/);
     await expect(page.getByRole('status')).toHaveAttribute('data-status', /disconnected|error/);
     await app.evaluate(({ utilityProcess }) => {
       const fork = utilityProcess.fork;

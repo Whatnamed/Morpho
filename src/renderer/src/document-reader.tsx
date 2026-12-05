@@ -5,6 +5,7 @@ import { documentFormats, documentMime, documentUnit, locatorUnit, scopeLabel, t
   type DocumentInfo, type DocumentLocator, type DocumentPart, type DocumentScope, type DocumentSelection, type ExcerptEntry,
   type PdfRegion, type ReadingPosition } from '../../shared/documents';
 import { materialUrl } from './canvas/placement';
+import { matchesShortcut, type ShortcutOverrides } from '../../shared/shortcuts';
 
 export type DocumentTarget = {source:Exclude<Source,{kind:'frozen'}>; identity?:DocumentIdentity; name?:string;
   locator?:DocumentLocator; version?:string; fromSearch?:boolean;
@@ -15,6 +16,7 @@ export function originalDocument(excerpt:DocumentExcerpt):DocumentTarget {
 }
 type Props = {
   projectId:string; target:DocumentTarget; active:boolean; changed:boolean; changeToken:unknown;
+  shortcuts:ShortcutOverrides;
   onClose:()=>void; onBack:()=>void; onRefresh:(unit:number)=>void; onOpen:(target:DocumentTarget)=>void;
   onAsk:(refs:ExplicitAiRef[])=>boolean; onLocate:(objectId:string,placement:ExcerptEntry['placement'])=>void;
   anchor:()=>{x:number;y:number}; onFailure:(error:string)=>void; registerFlush:(flush:()=>Promise<void>)=>void;
@@ -429,7 +431,7 @@ export function DocumentReader(props:Props) {
     event.stopPropagation();
     if(event.nativeEvent.isComposing)return;
     const key=event.key.toLowerCase();
-    if(event.altKey&&event.key==='ArrowLeft'){event.preventDefault();props.onBack();return;}
+    if(matchesShortcut(event.nativeEvent,'back',props.shortcuts)){event.preventDefault();props.onBack();return;}
     if((event.ctrlKey||event.metaKey)&&key==='f'){event.preventDefault();showSearch();return;}
     if((event.ctrlKey||event.metaKey)&&key==='c'&&selection&&!(event.target as HTMLElement).closest('input')) {
       event.preventDefault();void perform('copyDocumentSelection');return;

@@ -71,7 +71,8 @@ export async function imageDesktop(
       defaults: { image: profileId, ratio: '1:1', resolution: '1K', chat, auxiliary: null }
     });
     config.change({ type: 'network', network: { mode: 'direct' } });
-    const settings = await openSettingsWindow(page, app);
+    const openModelSettings = () => page.evaluate(() => window.morpho.settingsWindow({ type: 'open', section: 'models' })).then(() => {});
+    const settings = await openSettingsWindow(page, app, openModelSettings);
     for (const provider of [grs, llm]) {
       const popup = app ? app.waitForEvent('window') : page.context().waitForEvent('page');
       const saved = settings.evaluate((id) => window.morpho.credential({ providerId: id, action: 'enter' }), provider.id);
@@ -127,7 +128,7 @@ export async function imageDesktop(
     await expect(imageTab).toContainText('运行中');
     await expect(imageTab).toContainText('待处理', { timeout: 15_000 });
     await navigation.getByRole('button', { name: 'Image Studio', exact: true }).click();
-    const connectionSettings = await openSettingsWindow(page, app);
+    const connectionSettings = await openSettingsWindow(page, app, openModelSettings);
     await connectionSettings.getByRole('button', { name: '编辑服务商', exact: true }).click();
     await connectionSettings.getByLabel('Base URL').fill(fixture.origin.replace('127.0.0.1', 'localhost'));
     await connectionSettings.getByRole('button', { name: '保存服务商', exact: true }).click();

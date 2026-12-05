@@ -2,9 +2,10 @@ import { expect, type ElectronApplication, type Page } from '@playwright/test';
 
 export async function openSettingsWindow(page: Page, app: ElectronApplication | undefined,
   open = () => page.getByRole('button', { name: '模型设置', exact: true }).click()) {
-  const pending = app ? app.waitForEvent('window') : page.context().waitForEvent('page');
+  const find = () => (app?.windows() ?? page.context().pages()).find(window => window.url().endsWith('#settings') && !window.isClosed());
   await open();
-  const settings = await pending;
+  await expect.poll(() => Boolean(find())).toBe(true);
+  const settings = find()!;
   await expect(settings.getByRole('main', { name: 'Morpho 设置' })).toBeVisible();
   return settings;
 }
