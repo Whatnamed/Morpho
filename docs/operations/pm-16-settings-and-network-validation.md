@@ -1,6 +1,6 @@
 # PM-16 设置与联网验证
 
-基线 `1161e32e2292fa4a2139f2d2d8f1d37f7ef13a2e`（PM-15 accepted）。PM-16 等待网页端复审。正式视觉与 PM-10 的 Windows 默认应用选择、资源管理器双击仍由负责人验收。
+基线 `1161e32e2292fa4a2139f2d2d8f1d37f7ef13a2e`（PM-15 accepted）。PM-16 主体网页端复审已完成，分区临时平移修复待最终复审。正式视觉与 PM-10 的 Windows 默认应用选择、资源管理器双击仍由负责人验收。
 
 ## 实施与验证范围
 
@@ -24,3 +24,13 @@
 - 测试产物已上传。[desktop-test-results](https://github.com/Whatnamed/Morpho/actions/runs/47475928894/artifacts/15913464304)
 
 [首轮 Windows Quality 47470373351](https://github.com/Whatnamed/Morpho/actions/runs/47470373351/attempts/1) 在 built 阶段发现阅读器焦点拦截全局快捷键，图像回归也在等待设置窗事件时超时。修复后，本地复跑相关 built 测试 3/3，并通过打包版定向测试 5/5。
+
+## 网页端复审修复：分区工具的 Space 临时平移
+
+本地 built Electron 复现了分区工具接管 Space + 左键拖动，并在鼠标释放后退出分区模式。修复让分区绘制在 React Flow 的临时平移键按下时让出指针。原回归场景通过，确认拖动只改变视口位置，分区工具保持启用且没有新增分区。释放 Space 后，同一拖动手势可创建分区，视口位置保持不变。沿用同一 Electron 场景验证滚轮、Ctrl+滚轮、右键平移和框选。
+
+最终受测实现 `2b2272d1de680c74172cef332f4a81b5f7661bb4` 完整通过 Windows Quality。依赖安装、lint、类型检查、Vitest 172/172、Electron dev 1/1、生产构建、built Electron 29/29、Windows 打包及 packaged Electron 29/29 均通过。[Windows Quality 47493950770，尝试 2](https://github.com/Whatnamed/Morpho/actions/runs/47493950770/attempts/2) · [测试产物](https://github.com/Whatnamed/Morpho/actions/runs/47493950770/artifacts/15922027697)
+
+首次运行中，分区回归在 built 和 packaged 阶段均通过。packaged 套件的 PM-10 场景等待「关闭右侧标签页」菜单项超时，随后对同一 SHA 重跑完整流水线。[Windows Quality 47493950770，尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/47493950770/attempts/1)
+
+本轮真实付费 Provider 请求为 **0**。
