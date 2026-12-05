@@ -123,6 +123,31 @@ test('PM-16 settings window, project location and live navigation/shortcut prefe
     await page.mouse.up({ button: 'right' });
     await expect.poll(async () => (await transform()).x).not.toBe(beforeDrag.x);
     await expect(page.getByRole('menu')).toHaveCount(0);
+
+    const sectionTool = button(page, '分区 (S)');
+    const sections = page.getByTestId('canvas-host').locator('.m-group.section');
+    await sectionTool.click();
+    const beforeSpacePan = await transform();
+    await page.mouse.move(anchor.x, anchor.y);
+    await page.keyboard.down('Space');
+    await page.mouse.down();
+    await page.mouse.move(anchor.x + 90, anchor.y + 60, { steps: 5 });
+    await page.mouse.up();
+    await page.keyboard.up('Space');
+    await expect(sectionTool).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(async () => (await transform()).x).toBeGreaterThan(beforeSpacePan.x);
+    const afterSpacePan = await transform();
+    expect(afterSpacePan.y).toBeGreaterThan(beforeSpacePan.y);
+    expect(afterSpacePan.zoom).toBe(beforeSpacePan.zoom);
+    await expect(sections).toHaveCount(0);
+
+    await page.mouse.move(anchor.x, anchor.y);
+    await page.mouse.down();
+    await page.mouse.move(anchor.x + 90, anchor.y + 60, { steps: 5 });
+    await page.mouse.up();
+    await expect(sections).toHaveCount(1);
+    expect(await transform()).toEqual(afterSpacePan);
+
     await page.keyboard.press('Control+k');
     await expect(page.getByRole('dialog', { name: '项目搜索' })).toBeVisible();
     expect(await realpath(join(parent, 'Settings Studio'))).toBe(join(parent, 'Settings Studio'));

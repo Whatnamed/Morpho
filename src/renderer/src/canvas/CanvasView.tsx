@@ -17,6 +17,7 @@ import {
   Background,ViewportPortal,
   ReactFlow,
   SelectionMode,
+  useKeyPress,
   useReactFlow,
   type NodeChangeset,
   type OnNodeDrag,
@@ -47,6 +48,7 @@ import {
 } from './placement';
 
 export type CanvasTool = 'select' | 'hand' | 'topic' | 'section';
+const panActivationKey = 'Space';
 
 export interface EditingTopic {
   instanceId: string;
@@ -151,6 +153,7 @@ export function CanvasView(props: CanvasViewProps) {
   const group=groups.find(g=>g.id===groupId);
   const [quick,setQuick]=useState<{instanceId?:string;revisionId?:string;x:number;y:number}|null>(null);
   const rf = useReactFlow<MorphoFlowNode>();
+  const panKeyPressed = useKeyPress(panActivationKey, { target: window, preventDefault: false });
   const containerRef = useRef<HTMLDivElement>(null);
   const rightStart = useRef<{x: number; y: number; dragged: boolean} | null>(null);
   const initialViewport = useMemo(() => projection.viewState?.viewport ?? DEFAULT_VIEWPORT, [projectId]);
@@ -629,7 +632,7 @@ export function CanvasView(props: CanvasViewProps) {
           ? { x: e.clientX, y: e.clientY, dragged: false } : null;
         if(target.closest('.react-flow__pane,.react-flow__node')&&!target.closest('input,textarea,button,[contenteditable]'))containerRef.current?.focus({preventScroll:true});
         if(!target.closest('.m-menu'))setMenu(null);
-        if(disabled||tool!=='section'||!target.closest('.react-flow')||e.button!==0)return;
+        if(disabled||tool!=='section'||panKeyPressed||!target.closest('.react-flow')||e.button!==0)return;
         e.preventDefault();e.stopPropagation();
         const host=e.currentTarget, start=rf.screenToFlowPosition({x:e.clientX,y:e.clientY});
         host.focus({preventScroll:true});
@@ -699,7 +702,7 @@ export function CanvasView(props: CanvasViewProps) {
           selectionOnDrag={tool === 'select'}
           selectionMode={props.navigation.selection === 'partial' ? SelectionMode.Partial : SelectionMode.Full}
           panOnDrag={tool === 'hand' ? (props.navigation.rightDrag ? [0, 1, 2] : [0, 1]) : (props.navigation.rightDrag ? [1, 2] : [1])}
-          panActivationKeyCode="Space"
+          panActivationKeyCode={panActivationKey}
           panOnScroll={props.navigation.wheel === 'pan'}
           zoomOnScroll={props.navigation.wheel === 'zoom'}
           zoomActivationKeyCode="Control"
