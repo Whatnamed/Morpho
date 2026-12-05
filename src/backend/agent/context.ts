@@ -327,6 +327,16 @@ export async function freezeInputs(
   }
   for (const ref of refs) {
     guard();
+    if ('editorMaterial' in ref) {
+      const material = p.db.prepare('SELECT 1 FROM image_draft_materials WHERE id=? AND objectId=? AND revisionId=? AND assetId=?')
+        .get(ref.editorMaterial, ref.objectId, ref.revisionId, ref.assetId);
+      if (!material) throw new ProjectError('invalid', '编辑器中的冻结图片已不可用。');
+      const input: FrozenInput = { kind: 'image', title: ref.title, text: '', fixed: true,
+        objectId: ref.objectId, revisionId: ref.revisionId, purpose: ref.purpose };
+      await freezeMaterial(input, { kind: 'asset', id: ref.assetId });
+      inputs.push(input);
+      continue;
+    }
     if ('documentScope' in ref) {
       const scope = ref.documentScope, visual = scopeUsesVision(scope);
       if (visual && !vision) throw new ModelError('vision-required','此 PDF 选区需要视觉模型。');

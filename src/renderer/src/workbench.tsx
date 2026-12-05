@@ -24,6 +24,9 @@ import type { CanvasNavigation, SendShortcut } from '../../shared/preferences';
 import { matchesShortcut, shortcuts as shortcutDefaults, type ShortcutOverrides } from '../../shared/shortcuts';
 import { useSkillCatalog } from './use-skill-catalog';
 import { ImageOperationCard,useImages } from './image-generation';
+import { ImageEditor, type EditorReferenceOption } from './image-editor';
+import { ImageEditResults } from './image-edit-results';
+import type { EditorTarget } from '../../shared/images';
 import type { ChatEntry } from './chat-history';
 import { AskAiPanel } from './ask-ai';
 import type { MemoryMatch, UnsavedMemoryDraft } from './memory-panel';
@@ -52,6 +55,7 @@ export interface ProjectUiState {
   unsavedChat: { sessionId: string; draft: ChatDraft } | null;
   unsavedMemory: UnsavedMemoryDraft | null;
   unsavedView: CanvasViewState | null;
+  imageDraftDirty?: boolean;
   aiOpen: boolean;
   chatWindow: ChatWindow;
   settingsOpen: boolean;
@@ -112,6 +116,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const { editing, aiOpen, chatWindow, settingsOpen, resourcesOpen, resourcesTouched, tool, imports, unsavedMemory } = uiState;
 
   const [projection, setProjection] = useState<CanvasProjection | null>(null);
+  const [imageSurface, setImageSurface] = useState<{ target: EditorTarget; resetCrop?: boolean } | { operationId: string }>();
   const [delivery,setDelivery]=useState<{entry:ProjectFile;anchor:{x:number;y:number}}|null>(null);
   const [attachments,setAttachments]=useState<string[]>([]);
   const [files, setFiles] = useState<ProjectFile[]>([]);
@@ -181,7 +186,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     searching.current=true;setSearchOpen(true);
   },[]);
   useEffect(()=>{
-    if(!active||!ready){closeSearch(false);return;}
+    if(!active||!ready||imageSurface){closeSearch(false);return;}
     const key=(event:KeyboardEvent)=>{
       if (!matchesShortcut(event, 'search', shortcuts)) return;
       if (document.querySelector('dialog[open]:not(.m-project-search)')) return;
@@ -191,7 +196,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     };
     window.addEventListener('keydown',key,true);
     return ()=>window.removeEventListener('keydown',key,true);
-  },[active,ready,closeSearch,openSearch,shortcuts]);
+  },[active,ready,imageSurface,closeSearch,openSearch,shortcuts]);
 
   const updateUi = useCallback((updater: (prev: ProjectUiState) => ProjectUiState) => {
     onUpdateUiState(project.id, updater);
@@ -208,7 +213,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     }
   }, [active, aiOpen, canFocusAi]);
   useEffect(() => {
-    if (!active || !ready) return;
+    if (!active || !ready || imageSurface) return;
     const onKey = (event: KeyboardEvent) => {
       if (!matchesShortcut(event, 'ask', shortcuts)
         || document.querySelector('dialog[open]')) return;
@@ -224,7 +229,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [active, ready, aiOpen, canFocusAi, memoryView, updateUi, shortcuts]);
+  }, [active, ready, imageSurface, aiOpen, canFocusAi, memoryView, updateUi, shortcuts]);
   const flushChat = chat.flush;
   const loadCanvas = useCallback(async () => {
     const seq = ++requestSeqRef.current;
@@ -646,7 +651,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     updateUi(prev => (prev.editing?.instanceId === instanceId && !prev.editing.saving ? { ...prev, editing: null } : prev));
   }, [updateUi]);
 
-  function handleAskAi(incoming: ExplicitAiRef[], sessionId = chat.currentSession()) {
+  function handleAskAi(incoming: ExplicitAiRef[], sessionId = chat.currentSession(), appendedText?: string) {
     if (!incoming.length || incoming.some(ref => ref.kind === 'deliverable')) {
       onMessage('请选择可读取的画布对象或项目资料。');
       return false;
@@ -667,12 +672,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         reason = '每条消息最多带入 24 项引用，其中最多 8 项图片或视觉范围。';
         return draft;
       }
-      if (refs.length === draft.refs.length) { reason = '所选内容已在草稿中。'; return draft; }
+      if (refs.length === draft.refs.length && !appendedText) { reason = '所选内容已在草稿中。'; return draft; }
+      const text = appendedText ? [draft.text, appendedText].filter(Boolean).join('\n\n') : draft.text;
+      if (text.length > 64_000) { reason = '草稿指令超出 64000 字符。'; return draft; }
       if (refs.length < draft.refs.length + incoming.length) onMessage('已带入新增内容，跳过了重复引用。');
-      return { ...draft, refs };
+      return { ...draft, refs, text };
     }, sessionId);
     if (!added) { onMessage(reason); return false; }
-    const focus = incoming.some(ref => 'documentScope' in ref);
+    const focus = incoming.some(ref => 'documentScope' in ref || 'editorMaterial' in ref);
     if (focus) focusAiWhenReady.current = true;
     updateUi(prev => ({ ...prev, aiOpen: true }));
     if (focus && aiOpen && canFocusAi) { focusAiWhenReady.current = false; requestAnimationFrame(() => aiInput.current?.focus()); }
@@ -841,6 +848,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   function previewAttachment(ref: ExplicitAiRef) {
     const source = refSource(ref);
+    if ('editorMaterial' in ref && source) { setSourcePreview({ title: ref.title, image: source }); return; }
     if (ref.kind === 'document' && source) {
       const scope = 'documentScope' in ref ? ref.documentScope : undefined;
       const item = refProjection(ref);
@@ -1030,11 +1038,43 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }
 
   const images=useImages(project.id,ready);
+  const imageDirty = useCallback((value: boolean) => {
+    updateUi(prev => prev.imageDraftDirty === value ? prev : { ...prev, imageDraftDirty: value });
+  }, [updateUi]);
+  const workPoint = () => viewportBridgeRef.current?.center();
+  const imageTarget = (id: string): EditorTarget | undefined => {
+    const content = projection?.contents.find(item => item.objectId === id && item.kind === 'image');
+    if (!content) return;
+    const node = projection?.nodes.find(item => item.objectId === id && !item.fixedRevisionId && !item.hidden);
+    return { objectId: id, revisionId: content.headRevisionId, instanceId: node?.instanceId };
+  };
+  const openImageEditor = (target: EditorTarget, resetCrop?: boolean) => setImageSurface({ target, resetCrop });
+  const closeImageSurface = () => {
+    setImageSurface(undefined);
+    requestAnimationFrame(() => {
+      if (focusAiWhenReady.current && aiInput.current) { focusAiWhenReady.current = false; aiInput.current.focus(); }
+      else root.current?.querySelector<HTMLElement>('.m-canvas-host')?.focus({ preventScroll: true });
+    });
+  };
+  const fileReference = (file: ProjectFile): EditorReferenceOption => ({ key: 'file:' + file.id, name: file.name,
+    reference: { fileId: file.id, purpose: '视觉参考' } });
+  const imageOptions: EditorReferenceOption[] = imageSurface ? [
+    ...projection?.nodes.filter(node => node.kind === 'image' && !node.hidden).map(node => ({
+      key: 'placement:' + node.instanceId, name: '画布 · ' + node.content.title,
+      reference: { objectId: node.objectId, revisionId: node.revisionId, instanceId: node.instanceId, purpose: '视觉参考' }
+    })) ?? [],
+    ...projection?.contents.filter(content => content.kind === 'image').map(content => ({
+      key: 'content:' + content.objectId, name: '内容 · ' + content.title,
+      reference: { objectId: content.objectId, revisionId: content.headRevisionId, purpose: '视觉参考' }
+    })) ?? [],
+    ...files.filter(file => materialKind(file) === 'image' && file.status !== 'missing').map(fileReference)
+  ] : [];
+  const resultCard = imageSurface && 'operationId' in imageSurface ? images.cards.find(card => card.id === imageSurface.operationId) : undefined;
   const alertMessage = images.warning || chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
 
   return (
     <section ref={root} className="m-workbench" onKeyDown={e=>{
-      if(!active||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
+      if(!active||imageSurface||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
       if(matchesShortcut(e.nativeEvent, 'back', shortcuts)){e.preventDefault();viewportBridgeRef.current?.back();return;}
       const el=e.target as HTMLElement;
       if(el.closest('[data-focus-panel],.m-menu,.m-quick-image')||(e.key!=='Escape'&&el.closest('textarea,input,select,[contenteditable="true"]')))return;
@@ -1045,6 +1085,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         e.preventDefault();e.currentTarget.querySelector<HTMLElement>('.m-canvas-host')?.focus();
       }
     }} aria-label={`项目工作台：${project.name}`} data-testid="project-workbench" data-project-id={project.id}>
+      <div className="m-workbench-underlay" inert={!!imageSurface}>
       <header className="m-workbench-bar">
         <div className="m-workbench-title">
           <button onClick={()=>updateUi(prev=>({...prev,settingsOpen:true}))}>{project.name}</button>
@@ -1073,7 +1114,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             <details className="m-image-results"><summary>生图结果</summary><div>
               {images.cards.filter(c=>!c.sessionId || c.sessionDeleted || chat.items.length && !chat.items.some(item=>item.id===c.sessionId))
                 .map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings}
-                  onSettings={props.onModelSettings} onLocate={locateResultObject} getWorkPoint={()=>viewportBridgeRef.current?.center()}/>)}
+                  onSettings={props.onModelSettings} onLocate={locateResultObject} getWorkPoint={workPoint}
+                  onEditResults={card.plan.editor ? () => setImageSurface({ operationId: card.id }) : undefined}/>)}
             </div></details>}
           <button type="button" disabled={busy} onClick={() => void onGoHome()}>主页</button>
           <button type="button" disabled={!ready || busy} onClick={() => void onCloseProject(project.id)}>关闭项目</button>
@@ -1128,6 +1170,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onAskAi={handleAskAi}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onReadDocument={openReader}
+          onEditImage={(item, resetCrop) => openImageEditor({ objectId: item.objectId, revisionId: item.headRevisionId }, resetCrop)}
           onClose={() => updateUi(prev => ({ ...prev, resourcesOpen: false, resourcesTouched: true }))}
         />
 
@@ -1136,12 +1179,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             <ReactFlowProvider key={project.id}>
               <CanvasView
                 capturePanels={capturePanels}
-                onMessage={onMessage} modalOpen={settingsOpen}
+                onMessage={onMessage} modalOpen={settingsOpen || !!imageSurface}
                 navigation={props.navigation} shortcuts={shortcuts}
                 imageSettings={props.modelSettings} imageCards={images.cards}
                 projectId={project.id}
                 projection={projection}
-                disabled={!active || !ready || busy}
+                disabled={!active || !ready || busy || !!imageSurface}
                 showEmptyHint={!aiOpen && !chat.draft.text && !chat.view?.entries.length}
                 mediaNonce={mediaNonce}
                 readingObjectIds={chat.view?.live?.readingObjectIds}
@@ -1166,6 +1209,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 }}
                 onPasteClipboard={handlePasteClipboard}
                 onAskAi={handleAskAi}
+                onEditImage={(node, resetCrop) => openImageEditor({ objectId: node.objectId, revisionId: node.revisionId, instanceId: node.instanceId }, resetCrop)}
+                onPreviewImage={node => {
+                  const source = projectedMaterial(node);
+                  if (source) setSourcePreview({ title: node.content.title, image: source });
+                }}
                 onOpenDocument={handleOpenDocument}
                 onReadDocument={openReader}
                 onViewOriginal={excerpt=>openReader(originalDocument(excerpt))}
@@ -1256,6 +1304,23 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           }} onFailure={message=>onSaveFailure(project.id,message)} registerFlush={registerReaderFlush}/>}
       </div>
       {active&&searchOpen&&<ProjectSearch projectId={project.id} close={closeSearch} onHit={openSearchHit} onCommand={runSearchCommand}/>}
+      </div>
+      {imageSurface && 'target' in imageSurface && <ImageEditor
+        key={imageSurface.target.revisionId + ':' + (imageSurface.target.instanceId ?? '') + ':' + !!imageSurface.resetCrop}
+        projectId={project.id} target={imageSurface.target} resetCrop={imageSurface.resetCrop} cards={images.cards} settings={props.modelSettings}
+        options={imageOptions} navigation={props.navigation} getWorkPoint={workPoint} openSettings={props.onModelSettings}
+        close={closeImageSurface} edit={openImageEditor} targetForObject={imageTarget} dirty={imageDirty}
+        importFiles={async () => {
+          const imported = await window.morpho.importFiles(project.id);
+          await scanFiles(false);
+          const failed = imported.find(result => !result.ok);
+          if (failed && !failed.ok) onMessage(failed.error);
+          return imported.flatMap(result => result.ok && result.value.file && materialKind(result.value.file) === 'image'
+            ? [fileReference(result.value.file)] : []);
+        }} currentSession={chat.currentSession}
+        ask={(session, refs, text) => activeRef.current && handleAskAi(refs, session, text)} />}
+      {resultCard?.plan.editor && <ImageEditResults projectId={project.id} card={resultCard} getWorkPoint={workPoint}
+        targetForObject={imageTarget} edit={openImageEditor} close={closeImageSurface} />}
     </section>
   );
 }

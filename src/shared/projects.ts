@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { DocumentExcerpt, DocumentMime, DocumentScope, DocumentVersion } from './documents';
+import { ImageRevisionEdit } from './image-edit';
 
 export const Id = z.uuid();
 const Version = z.number().int().positive();
-export const Content = z.strictObject({ version: z.literal(1), title: z.string().max(1000), text: z.string().max(1_000_000), url: z.url().optional() });
+export const Content = z.strictObject({ version: z.literal(1), title: z.string().max(1000), text: z.string().max(1_000_000), url: z.url().optional(), imageEdit: ImageRevisionEdit.optional() });
 export const ObjectKind = z.enum(['image', 'document', 'topic', 'link', 'deliverable']);
 const ObjectAiRef = z.strictObject({
   key: z.string().max(200),
@@ -26,7 +27,11 @@ export const ExplicitAiRef = z.union([ObjectAiRef, z.strictObject({
   key:ObjectAiRef.shape.key, title:ObjectAiRef.shape.title, purpose:ObjectAiRef.shape.purpose,
   kind:z.enum(['image','document']), fileId:Id, isFixedRevision:z.literal(false),
   objectId:z.never().optional(), revisionId:z.never().optional(), instanceId:z.never().optional(), assetId:z.never().optional()
-}), DocumentAiRef]);
+}), DocumentAiRef, z.strictObject({
+  key: ObjectAiRef.shape.key, kind: z.literal('image'), title: ObjectAiRef.shape.title, purpose: ObjectAiRef.shape.purpose,
+  editorMaterial: Id, objectId: Id, revisionId: Id, assetId: Id,
+  isFixedRevision: z.literal(true), instanceId: z.never().optional(), fileId: z.never().optional()
+})]);
 export const MemoryProvenance = z.strictObject({
   memoryRevisionId: Id.nullable(),
   memoryVersion: z.number().int().nonnegative(),
@@ -130,7 +135,8 @@ export const WorkspaceContentSummary = z.strictObject({
   modifiedAt: z.number().nullable().optional(),
   primaryAsset: CanvasAssetSummary.nullable(),
   primaryFile: CanvasFileSummary.nullable(),
-  excerpt: DocumentExcerpt.optional()
+  excerpt: DocumentExcerpt.optional(),
+  imageEdit: ImageRevisionEdit.optional()
 });
 export const CanvasProjection = z.strictObject({
   groups: z.array(CanvasGroup).optional(), nodes: z.array(CanvasNodeProjection),
@@ -151,6 +157,7 @@ export const WorkspaceAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, fixedSource:z.boolean().optional(), objectId: Id, revisionId: Id }),
   z.strictObject({ type: z.literal('asset'), asset: Asset }),
   z.strictObject({ type: z.literal('place'), instanceId: Id, objectId: Id, fixedRevisionId: Id.optional(), geometry: Geometry }),
+  z.strictObject({ type: z.literal('rebindImage'), instanceId: Id, expectedRowVersion: Version, objectId: Id }),
   z.strictObject({ type: z.literal('group'), groupId: Id, kind: CanvasGroup.shape.kind, title: CanvasGroup.shape.title, geometry: Geometry }),
   z.strictObject({ type: z.literal('updateGroup'), groupId: Id, locked:z.boolean().optional(),coverId:Id.nullable().optional(), expectedRowVersion: Version, title: CanvasGroup.shape.title.optional(), geometry: Geometry.optional(), removed: z.boolean().optional() }),
   z.strictObject({ type: z.literal('organize'), instanceId: Id, expectedRowVersion: Version, ...layoutFields, order: z.number().int().optional() }),

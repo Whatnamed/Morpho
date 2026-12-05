@@ -13,11 +13,13 @@ import { ModelService } from '../models/service';
 import { ImageService } from './service';
 import { MemoryService } from '../memory/service';
 import { imageFixture } from '../../../tests/image-fixture';
-import { canary, httpProxy } from '../../../tests/model-fixtures';
+import { canary, httpProxy, responseFixture } from '../../../tests/model-fixtures';
 import { ImageRequest, type ImageEvent, type ImageParameters } from '../../shared/images';
 import { PREVIOUS_REVISION_PURPOSE, type CanvasPoint } from '../../shared/projects';
 import { applicationId, initialSchema, projectMigrations } from '../storage/database';
 import { insertPlan } from './store';
+import { freezeInputs, imagePart } from '../agent/context';
+import { identityTransform, type MaskStroke } from '../../shared/image-edit';
 
 let root: string,
   projects: ProjectService,
@@ -102,7 +104,7 @@ it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
   old.close();
   expect(await projects.request({ type: 'open', path, expectedId: projectId })).toMatchObject({
     ok: true,
-    value: { project: { schemaVersion: 12 } }
+    value: { project: { schemaVersion: 13 } }
   });
   expect(rows('image_operations')).toEqual([]);
   expect(
@@ -110,6 +112,206 @@ it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
       .success
   ).toBe(false);
 });
+
+it('PM-18 migrates Schema 12 without rewriting ordinary generation plans', async () => {
+  const path = p().info.path;
+  await projects.request({ type: 'close', projectId });
+  const file = join(path, '.morpho', 'project.sqlite');
+  await unlink(file);
+  const old = new DatabaseSync(file);
+  old.exec(initialSchema + projectMigrations.filter(migration => migration.version <= 12).map(migration => migration.sql).join(''));
+  old.prepare('INSERT INTO project VALUES (?,?)').run(projectId, 'Studio');
+  const oldPlan = { prompt: '历史生成', refs: [], review: false, parameters: params };
+  // A v12 plan predates editing assets and uses the original six-column references.
+  old.prepare("INSERT INTO image_operations(id,projectId,status,plan) VALUES(?,?,'cancelled',?)")
+    .run(randomUUID(), projectId, JSON.stringify(oldPlan));
+  old.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=12');
+  old.close();
+  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 13 } } });
+  expect(await request({ type: 'list', projectId })).toMatchObject({ kind: 'images', cards: [{ plan: oldPlan }] });
+  expect(rows('image_edit_assets')).toEqual([]);
+  expect(rows('image_draft_materials')).toEqual([]);
+});
+
+it('PM-18 edits real fixed and current revisions, preserves bytes and undoes independent placement', async () => {
+  const sourcePath = join(root, 'source.png');
+  await writeFile(sourcePath, fixture.bytes);
+  const imported = await assets.publish(projectId, sourcePath, 'source.png', 'sources');
+  const objectId = randomUUID(), revisionId = randomUUID(), instanceId = randomUUID();
+  p().workspace.execute({ type: 'batch', actions: [
+    { type: 'create', kind: 'image', objectId, revisionId, content: { version: 1, title: '源图', text: '' },
+      assets: [{ assetId: imported.asset.id, role: 'original' }], inputs: [], files: [{ fileId: imported.file!.id, role: 'original' }] },
+    { type: 'place', objectId, instanceId, fixedRevisionId: revisionId, geometry: { x: 12, y: 32, width: 192, height: 128, order: 0 } }
+  ] });
+  const saved = await assets.request({ type: 'persist', projectId, source: { kind: 'asset', id: imported.asset.id }, reason: 'history' });
+  expect(saved.ok).toBe(true);
+  const open = async (target: { objectId: string; revisionId: string; instanceId?: string }) => {
+    const result = await request({ type: 'editOpen', projectId, target });
+    if (result.kind !== 'editor') throw new Error('expected editor');
+    return result.editor;
+  };
+  const fixed = await open({ objectId, revisionId, instanceId });
+  const live = await open({ objectId, revisionId });
+  const path = join(p().info.path, imported.asset.path);
+  const fresh = await sharp(fixture.bytes).negate().png().toBuffer();
+  await writeFile(path, fresh);
+  const edit = { type: 'editApply' as const, projectId, transform: { crop: { x: 8, y: 10, width: 43, height: 30 }, turn: 1, mirror: true },
+    strokes: [], selectedNotes: [], notes: [{ id: randomUUID(), at: { x: 12, y: 13 }, text: '旋钮', number: 1 }] };
+  expect(await images.request({ ...edit, editorId: live.id })).toMatchObject({ kind: 'imageError', message: expect.stringContaining('新版') });
+  const response = await request({ ...edit, editorId: fixed.id });
+  if (response.kind !== 'editApplied' || !response.target) throw new Error('missing new fixed placement target');
+  const edited = p().workspace.canvas().nodes.find(item => item.instanceId === instanceId)!;
+  expect(edited).toMatchObject({ objectId: response.target.objectId, fixedRevisionId: null, primaryFile: null,
+    primaryAsset: { width: 30, height: 43 }, content: { imageEdit: { notes: edit.notes } } });
+  expect(edited.objectId).not.toBe(objectId);
+  expect(p().workspace.object(objectId).headRevisionId).toBe(revisionId);
+  expect(await readFile(path)).toEqual(fresh);
+  const reopened = await open(response.target);
+  expect(reopened).toMatchObject({ root: { width: 96, height: 64 }, transform: edit.transform, notes: edit.notes });
+  const extract = await request({ ...edit, type: 'editExtract', editorId: reopened.id,
+    strokes: [{ kind: 'lasso', points: [{ x: 9, y: 11 }, { x: 21, y: 11 }, { x: 15, y: 20 }] }] });
+  if (extract.kind !== 'editApplied' || !extract.target) throw new Error('missing extracted image');
+  expect(p().workspace.revision(extract.target.revisionId)).toMatchObject({ content: { imageEdit: { extracted: { x: 9, y: 11 } } },
+    inputs: [{ revisionId: response.target.revisionId, intent: 'cropped_from' }] });
+  p().workspace.execute({ type: 'undo' });
+  expect(p().workspace.canvas().nodes).toHaveLength(1);
+  p().workspace.execute({ type: 'undo' });
+  expect(p().workspace.instance(instanceId)).toMatchObject({ objectId, fixedRevisionId: revisionId });
+  p().workspace.execute({ type: 'redo' });
+  expect(p().workspace.instance(instanceId).objectId).toBe(edited.objectId);
+  expect(fixture.posts).toHaveLength(0);
+});
+
+it('PM-18 sends only frozen guide/clean bytes, binds three outlets and locally preserves result pixels', async () => {
+  const text = await responseFixture();
+  try {
+    const provider = config.change({ type: 'provider', provider: { name: 'Fixture text', protocol: 'openai-responses', baseUrl: text.baseUrl } }).providers.at(-1)!;
+    const model = config.change({ type: 'model', model: { id: randomUUID(), name: 'Fixture vision', kind: 'reasoning',
+      providerId: provider.id, modelId: 'fixture-vision', contextWindow: 32_000, maxOutputTokens: 2048, supportsVision: true,
+      supportsToolResultImages: false, supportsReasoning: false, thinkingLevels: [], promptCacheMode: 'unknown' } }).models.at(-1)!;
+    config.change({ type: 'defaults', defaults: { ...config.read().defaults, auxiliary: model.id, chat: model.id } });
+    const note = { id: randomUUID(), number: 1, at: { x: 24, y: 21 }, text: '改成银色' };
+    const omitted = { ...note, id: randomUUID(), number: 2, text: '无需发送的内容' };
+    new MemoryService(projects).request({ type: 'save', projectId, expectedVersion: 0, content: '已确认：铝合金拉丝' });
+    await direct();
+    await results(1);
+    const source = p().workspace.canvas().nodes[0];
+    const target = { objectId: source.objectId, revisionId: source.revisionId, instanceId: source.instanceId };
+    const open = await request({ type: 'editOpen', projectId, target });
+    if (open.kind !== 'editor') throw new Error('expected editor');
+    const strokes: MaskStroke[] = [{ kind: 'rectangle', box: { x: 13, y: 13, width: 27, height: 22 } },
+      { kind: 'erase', radius: 3, points: [{ x: 26, y: 24 }] }];
+    const input = { projectId, editorId: open.editor.id, transform: identityTransform, notes: [note, omitted],
+      selectedNotes: [note.id], prompt: '保留造型', strokes, extra: [] };
+    const draft = await request({ type: 'editAsk', ...input });
+    if (draft.kind !== 'editDraft') throw new Error('expected draft');
+    expect(draft.text).toContain(note.text);
+    expect(draft.text).not.toContain(omitted.text);
+    expect(draft.refs).toHaveLength(2);
+    await expect(freezeInputs(p(), assets, draft.refs, false, () => {})).rejects.toThrow('视觉模型');
+    const payload = await freezeInputs(p(), assets, draft.refs, true, () => {});
+    const pixels = await imagePart(assets, projectId, payload.pixels[0]);
+    expect(pixels.type).toBe('image');
+    expect(fixture.posts).toHaveLength(1);
+    const resultBytes = await sharp(fixture.bytes).negate().png().toBuffer();
+    fixture.rotateDownload(resultBytes);
+    const operationId = randomUUID();
+    const edit = { type: 'editGenerate' as const, ...input, operationId, parameters: params, optimize: false as const };
+    await Promise.all([request(edit), request(edit)]);
+    await results(2);
+    expect(text.requests).toHaveLength(0);
+    expect(fixture.posts).toHaveLength(2);
+    expect(fixture.posts[1]).toMatchObject({ aspectRatio: '1024x1024', replyType: 'async', prompt: expect.stringContaining(note.text),
+      images: [expect.any(String), expect.any(String)] });
+    expect(fixture.posts[1].prompt).not.toContain(omitted.text);
+    const listed = await request({ type: 'list', projectId });
+    if (listed.kind !== 'images') throw new Error('expected task list');
+    const updated = listed.cards.find(card => card.id === operationId)!;
+    const attemptId = updated.slots[0].attempts[0].id;
+    expect(updated.plan.editor?.partial).toBe(true);
+    expect(rows('image_edit_assets').map(row => row.role)).toEqual(['root', 'clean', 'mask', 'root-mask']);
+    expect(p().workspace.canvas().nodes).toHaveLength(2);
+    const blend = { type: 'editBlend' as const, projectId, attemptId, feather: 0 };
+    expect(await images.request({ ...blend, action: 'apply', aligned: false })).toMatchObject({ kind: 'imageError' });
+    await request({ ...blend, action: 'apply', aligned: true });
+    const after = p().workspace.canvas().nodes.find(item => item.objectId === updated.slots[0].attempts[0].objectId)!;
+    const applied = await assets.source(projectId, { kind: 'asset', id: after.primaryAsset!.id });
+    const raw = await sharp(applied.path).removeAlpha().raw().toBuffer();
+    expect([...raw.subarray(0, 3)]).toEqual([89, 139, 170]);
+    const inside = (15 * 96 + 17) * 3;
+    expect([...raw.subarray(inside, inside + 3)]).toEqual([166, 116, 85]);
+    await request({ ...blend, action: 'restore', aligned: false });
+    expect(fixture.posts).toHaveLength(2);
+    const optimized = { ...edit, operationId: randomUUID(), optimize: 'auxiliary' as const, parameters: { ...params, count: 2 } };
+    await Promise.all([request(optimized), request(optimized)]);
+    await results(4);
+    expect(fixture.posts).toHaveLength(4);
+    expect(p().workspace.canvas().nodes).toHaveLength(2);
+    expect(text.requests).toHaveLength(1);
+    expect(JSON.stringify(text.requests[0].body?.input)).toContain('铝合金拉丝');
+    expect(text.requests[0].body?.input.flatMap(message => message.content ?? []).filter(part => part.type === 'input_image')).toHaveLength(2);
+    expect(text.requests[0].body?.tools ?? []).toEqual([]);
+    text.setMode('auth');
+    expect(await images.request({ ...optimized, operationId: randomUUID() })).toMatchObject({ kind: 'imageError' });
+    expect(fixture.posts).toHaveLength(4);
+    text.setMode('hang');
+    const cancelled = { ...optimized, operationId: randomUUID() };
+    const pending = images.request(cancelled);
+    await expect.poll(() => text.requests.length).toBe(3);
+    await request({ type: 'editCancel', projectId, operationId: cancelled.operationId });
+    expect(await pending).toMatchObject({ kind: 'imageError' });
+    expect(fixture.posts).toHaveLength(4);
+  } finally { await text.close(); }
+}, 20_000);
+
+it('PM-18 keeps one-image guidance and the original task when a mutable source changes during recovery', async () => {
+  const sourcePath = join(root, 'local.png');
+  await writeFile(sourcePath, fixture.bytes);
+  const exported = await assets.publish(projectId, sourcePath, 'local.png', 'sources');
+  const objectId = randomUUID(), revisionId = randomUUID(), instanceId = randomUUID();
+  p().workspace.execute({ type: 'batch', actions: [
+    { type: 'create', kind: 'image', objectId, revisionId, content: { version: 1, title: '活动文件', text: '' },
+      assets: [{ assetId: exported.asset.id, role: 'original' }], inputs: [], files: [{ fileId: exported.file!.id, role: 'original' }] },
+    { type: 'place', objectId, instanceId, geometry: { x: 200, y: 170, width: 120, height: 80, order: 0 } }
+  ] });
+  const profile = config.read().models.find(m => m.id === params.profileId);
+  if (profile?.kind !== 'image') throw new Error('missing fixture image model');
+  config.change({ type: 'model', model: { ...profile, maxReferences: 1 } });
+  const opened = await request({ type: 'editOpen', projectId, target: { objectId, revisionId, instanceId } });
+  if (opened.kind !== 'editor') throw new Error('expected editor');
+  const edit = { type: 'editGenerate' as const, projectId, editorId: opened.editor.id, operationId: randomUUID(),
+    transform: identityTransform, strokes: [{ kind: 'rectangle' as const, box: { x: 17, y: 19, width: 22, height: 15 } }],
+    notes: [], selectedNotes: [], extra: [], prompt: '在选区修改材质', parameters: params, optimize: false as const };
+  expect(await images.request({ ...edit, operationId: randomUUID(), extra: [{ fileId: exported.file!.id, purpose: '纹理' }] }))
+    .toMatchObject({ kind: 'imageError', message: expect.stringContaining('上限') });
+  expect(await images.request({ ...edit, operationId: randomUUID(), expand: { top: 0, bottom: 0, left: 1, right: 1 } }))
+    .toMatchObject({ kind: 'imageError', message: expect.stringContaining('比例') });
+  config.change({ type: 'model', model: { ...profile, edits: false, maxReferences: 0 } });
+  expect(await images.request({ ...edit, operationId: randomUUID() })).toMatchObject({ kind: 'imageError' });
+  expect(fixture.posts).toHaveLength(0);
+  config.change({ type: 'model', model: { ...profile, maxReferences: 1 } });
+  fixture.setNext('running');
+  await request(edit);
+  await expect.poll(() => fixture.queries.length).toBeGreaterThan(0);
+  const submitted = rows('image_attempts')[0];
+  const maskAsset = rows('image_edit_assets').find(item => item.role === 'mask')!.assetId;
+  const plannedGuide = await assets.source(projectId, { kind: 'asset', id: String(rows('image_operation_refs')[0].assetId) });
+  expect(fixture.posts[0].images).toEqual(['data:image/png;base64,' + (await readFile(plannedGuide.path)).toString('base64')]);
+  await request({ type: 'editRelease', projectId, editorId: opened.editor.id });
+  const path = p().info.path;
+  await writeFile(join(path, exported.asset.path), await sharp(fixture.bytes).negate().png().toBuffer());
+  await images.pause(p());
+  expect(await projects.request({ type: 'close', projectId })).toMatchObject({ ok: true });
+  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true });
+  fixture.outcomes.set(String(submitted.taskId), 'succeeded');
+  wire();
+  images.resume(p());
+  await results(1);
+  expect(fixture.posts).toHaveLength(1);
+  expect(fixture.queries.every(id => id === submitted.taskId)).toBe(true);
+  expect(rows('image_edit_assets').some(row => row.assetId === maskAsset)).toBe(true);
+  expect(p().workspace.canvas().nodes).toHaveLength(2);
+}, 15_000);
 it('PM-16 guards a connection change with the original closed project ledger', async () => {
   const [provider] = config.read().providers;
   fixture.setNext('running');

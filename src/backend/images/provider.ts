@@ -58,6 +58,9 @@ export function imagePreset(provider: Provider, modelId: string): ModelProfile |
     resolutions: ['1K']
   };
 }
+export function referenceCapacity(profile: Extract<ModelProfile, { kind: 'image' }>, provider: Provider) {
+  return profile.edits ? (profile.maxReferences ?? testedReferences(provider, profile.modelId)) : 0;
+}
 export function parameters(
   profile: Extract<ModelProfile, { kind: 'image' }>,
   p: ImageParameters,
@@ -66,10 +69,7 @@ export function parameters(
 ) {
   if (!profile.ratios.includes(p.ratio) || !profile.resolutions.includes(p.resolution))
     throw new Error('模型档案未启用所选比例或分辨率。');
-  if (
-    references &&
-    (profile.edits !== true || references > (profile.maxReferences ?? testedReferences(provider, profile.modelId)))
-  )
+  if (references > referenceCapacity(profile, provider))
     throw new Error('模型未确认支持这些参考图，请调整模型或档案。');
   if (
     ['gpt-image-2', 'gpt-image-2.6'].includes(profile.modelId) &&

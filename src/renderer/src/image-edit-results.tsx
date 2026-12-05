@@ -1,0 +1,117 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import type { Source } from '../../shared/assets';
+import type { EditorTarget, ImageCard, ImageRequest } from '../../shared/images';
+import type { CanvasPoint } from '../../shared/projects';
+import { materialUrl, isEditableTarget } from './canvas/placement';
+import { requestImage, SlotActions } from './image-generation';
+
+type Props = {
+  projectId: string; card: ImageCard; getWorkPoint: () => CanvasPoint | undefined;
+  targetForObject: (id: string) => EditorTarget | undefined; edit: (target: EditorTarget) => void;
+  close: () => void; back?: () => void;
+};
+
+export function ImageEditResults({ projectId, card, getWorkPoint, targetForObject, edit, close, back }: Props) {
+  const root = useRef<HTMLElement>(null);
+  const [active, setActive] = useState<string>(), [picked, setPicked] = useState<string[]>([]);
+  const [slider, setSlider] = useState(50), [original, setOriginal] = useState(false);
+  const [dimensions, setDimensions] = useState<Record<string, [number, number]>>({});
+  const [aligned, setAligned] = useState(false), [feather, setFeather] = useState(0);
+  const [preview, setPreview] = useState<Source>(), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  const currentSlot = card.slots.find(slot => slot.id === active) ?? card.slots[0];
+  const attempt = currentSlot?.attempts.at(-1);
+  const saved = card.slots.flatMap(slot => {
+    const item = slot.attempts.at(-1);
+    return item?.saved ? [item.id] : [];
+  });
+  const clean = card.plan.editor!.cleanAssetId;
+  const origUrl = materialUrl(projectId, { kind: 'asset', id: clean }, 'original')!;
+  const visibleAsset = attempt?.preservedAssetId ?? attempt?.assetId;
+  const resultUrl = materialUrl(projectId, preview ?? (visibleAsset ? { kind: 'asset', id: visibleAsset } : null), 'original');
+  const a = dimensions[clean], b = attempt?.assetId ? dimensions[attempt.assetId] : undefined;
+  const sameSize = !!a && !!b && a[0] === b[0] && a[1] === b[1];
+  const partial = card.plan.editor?.partial && !card.plan.editor.expand;
+  const setDims = (id: string, image: HTMLImageElement) => setDimensions(old =>
+    old[id]?.[0] === image.naturalWidth && old[id]?.[1] === image.naturalHeight
+      ? old : { ...old, [id]: [image.naturalWidth, image.naturalHeight] });
+  useEffect(() => { root.current?.focus(); }, []);
+  useEffect(() => {
+    if (!preview) return;
+    return () => { void window.morpho.asset({ type: 'release', projectId, source: preview }).catch(() => {}); };
+  }, [projectId, preview]);
+
+  async function act(r: ImageRequest) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true); setError('');
+    try {
+      const result = await requestImage(r);
+      if (result.kind === 'editApplied') setPreview(result.source);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { lock.current = false; setBusy(false); }
+  }
+  function key(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.nativeEvent.isComposing || isEditableTarget(e.target)) return;
+    if (e.code === 'Backslash') { e.preventDefault(); setOriginal(true); }
+    if (e.key === 'Escape') { e.preventDefault(); (back ?? close)(); }
+  }
+  return <section className="m-local-image-editor m-edit-results" role="dialog" aria-modal="true" aria-label="编辑结果"
+    ref={root} tabIndex={-1} onKeyDown={key} onKeyUp={e => { if (e.code === 'Backslash') setOriginal(false); }}
+    onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOriginal(false); }}>
+    <header><strong>编辑结果</strong>{back && <button onClick={back}>返回工具</button>}<button onClick={close}>完成</button></header>
+    <div className="m-edit-comparison" data-testid="image-edit-comparison">
+      <img src={origUrl} alt="冻结的原图" onLoad={e => setDims(clean, e.currentTarget)} />
+      {resultUrl && !original && <img src={resultUrl} alt={preview ? '保留未选区域预览' : attempt?.preservedAssetId ? '已采用局部保留结果' : '编辑生成结果'}
+        onLoad={e => attempt?.assetId && !preview && setDims(attempt.assetId, e.currentTarget)}
+        style={{ clipPath: 'inset(0 0 0 ' + slider + '%)' }} />}
+      {resultUrl && !original && <span className="m-edit-divider" style={{ left: slider + '%' }} />}
+    </div>
+    <div className="m-edit-result-controls">
+      {resultUrl && <><label>原图 / 结果 <input aria-label="原图与结果对比" type="range" value={slider}
+        onChange={e => setSlider(Number(e.target.value))} /></label>
+        <span>{a && b && !sameSize ? '尺寸不同，仅供视觉比较' : '按住反斜杠查看原图'}</span></>}
+      {attempt?.saved && attempt.objectId && <button disabled={busy} onClick={() => {
+        const target = targetForObject(attempt.objectId!);
+        if (target) edit(target); else setError('该结果已移出或尚未同步。');
+      }}>继续编辑结果</button>}
+      {partial && attempt?.saved && b && <>
+        <label><input type="checkbox" checked={aligned} disabled={!sameSize || busy} onChange={e => {
+          setAligned(e.target.checked); if (!e.target.checked) setPreview(undefined);
+        }} />已对照并确认像素位置对应</label>
+        {sameSize && <><label>羽化 <input aria-label="羽化像素" type="number" min={0} max={32} value={feather}
+          onChange={e => { setFeather(Math.min(32, Math.max(0, Number(e.target.value)))); setPreview(undefined); }} /></label>
+          <button disabled={!aligned || busy} onClick={() => void act({ type: 'editBlend', projectId, attemptId: attempt.id,
+            action: 'preview', aligned, feather })}>预览保留未选区域</button>
+          <button disabled={!aligned || !preview || busy} onClick={() => void act({ type: 'editBlend', projectId, attemptId: attempt.id,
+            action: 'apply', aligned, feather })}>采用局部保留</button>
+          <button disabled={busy || !attempt.preservedAssetId} onClick={() => void act({ type: 'editBlend', projectId, attemptId: attempt.id,
+            action: 'restore', aligned: false, feather: 0 })}>恢复生成原版</button></>}
+      </>}
+    </div>
+    <div className="m-edit-film" aria-label="生成胶片条">
+      {card.slots.map(slot => {
+        const item = slot.attempts.at(-1);
+        return <div key={slot.id} className={slot === currentSlot ? 'is-active' : ''}>
+          <button aria-pressed={slot === currentSlot} onClick={() => { setActive(slot.id); setAligned(false); setPreview(undefined); setError(''); }}>
+            {item?.assetId && <img src={materialUrl(projectId, { kind: 'asset', id: item.assetId }, 'thumb')!} alt="" />}
+            <span>第 {slot.position + 1} 张{item?.saved ? '' : slot.cancelled ? ' · 已取消' : ' · 待处理'}</span>
+          </button>
+          {item?.saved && <label><input type="checkbox" checked={picked.includes(item.id)} onChange={e =>
+            setPicked(prev => e.target.checked ? [...prev, item.id] : prev.filter(id => id !== item.id))} />选中</label>}
+        </div>;
+      })}
+    </div>
+    <footer>
+      {currentSlot && (!attempt?.saved || currentSlot.attempts.length > 1) && <SlotActions projectId={projectId} card={card} slot={currentSlot} getWorkPoint={getWorkPoint} />}
+      <button disabled={busy || !picked.some(id => saved.includes(id))} onClick={() => void act({ type: 'editPlace', projectId,
+        operationId: card.id, attemptIds: picked.filter(id => saved.includes(id)), stack: false })}>放置所选</button>
+      {card.plan.parameters.count > 1 && <button disabled={busy || saved.length < 2} onClick={() => void act({ type: 'editPlace', projectId,
+        operationId: card.id, attemptIds: saved, stack: true })}>已保存结果收成叠卡</button>}
+      {card.plan.parameters.count === 1 && card.plan.sourceInstanceId && <button disabled={busy || !saved.length} onClick={() =>
+        void act({ type: 'editPlace', projectId, operationId: card.id, attemptIds: saved, stack: true, includeSource: true })}>与原图收成叠卡</button>}
+      {error && <span role="alert">{error}</span>}
+    </footer>
+  </section>;
+}

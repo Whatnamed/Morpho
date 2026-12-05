@@ -6,7 +6,7 @@ import { bounds,copyPlacements,members } from './organization';
 import type { CanvasGroup, Geometry } from '../../../shared/projects';
 import { MAX_BATCH_ACTIONS } from '../../../shared/projects';
 import { layoutPlacementGeometries } from './placement';
-import { resultGeometry,type ImageCard } from '../../../shared/images';
+import { autoPlaceImage, resultGeometry, type ImageCard } from '../../../shared/images';
 import { canvasWorkPoint } from '../../../shared/canvas-placement';
 import { QuickImage,SlotActions } from '../image-generation';
 import type { ModelSettings } from '../../../shared/model-config';
@@ -89,6 +89,8 @@ interface CanvasViewProps {
   onDropResourceObject: (objectIds: string[], anchor: { x: number; y: number }) => Promise<void>;
   onPasteClipboard: (anchor: { x: number; y: number }) => Promise<void>;
   onAskAi: (refs: ExplicitAiRef[]) => void;
+  onEditImage: (projection: CanvasNodeProjection, resetCrop?: boolean) => void;
+  onPreviewImage: (projection: CanvasNodeProjection) => void;
   onOpenDocument: (projection: CanvasNodeProjection) => void;
   onReadDocument: (target: DocumentTarget) => void;
   onViewOriginal: (excerpt: DocumentExcerpt) => void;
@@ -689,6 +691,11 @@ export function CanvasView(props: CanvasViewProps) {
             snapDelta.current=delta;setGuides(guide);
           }}
           onNodeDragStop={onNodeDragStop}
+          onNodeDoubleClick={(_event, node) => {
+            if (!disabled && !props.modalOpen && node.data.projection.kind === 'image') {
+              setQuick(null); setMenu(null); props.onEditImage(node.data.projection);
+            }
+          }}
           onMove={(_event, vp) => setZoomPercent(Math.round(vp.zoom * 100))}
           onMoveEnd={(_event, vp) => scheduleViewportSave(vp)}
           onPaneClick={(event) => {
@@ -725,7 +732,7 @@ export function CanvasView(props: CanvasViewProps) {
             commit={a=>void commit(a)} dissolve={remove=>dissolve(g,remove)} ask={list=>onAskAi(list.map(toExplicitAiRef))}/>)}
             {dragRect&&<div className="m-group" style={{left:dragRect.x,top:dragRect.y,width:dragRect.width,height:dragRect.height}}/>}
           </ViewportPortal>
-          <ViewportPortal>{props.imageCards.filter(c=>c.status==='approved'&&c.plan.parameters.count<=2).flatMap(c=>c.slots.map(s=>{
+          <ViewportPortal>{props.imageCards.filter(c=>c.status==='approved'&&autoPlaceImage(c.plan)).flatMap(c=>c.slots.map(s=>{
             const latest=s.attempts.at(-1);
             if(s.cancelled||latest?.saved)return null;
             const geometry = resultGeometry(c.plan, s.position, projection, occupied);
@@ -751,13 +758,17 @@ export function CanvasView(props: CanvasViewProps) {
           <button disabled={editing.saving} onClick={()=>onCommitEdit(n)}>保存修改</button><button disabled={editing.saving} onClick={()=>onCancelEdit(n.instanceId)}>取消</button></dialog>;})()}
       {details&&selected.length>0&&<ObjectDetails key={selected.map(n=>n.instanceId).join(',')} projectId={projectId} selected={selected} nodes={projection.nodes}
         relations={relations} setRelations={setRelations} commit={commit} locate={locate} close={()=>{setDetails(false);containerRef.current?.focus();}}
-        message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal}/>}
+        message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal} onEditImage={props.onEditImage}/>}
       {menu&&<div className="m-menu" role="menu" style={{left:Math.min(menu.x,innerWidth-215),top:Math.max(4,Math.min(menu.y,innerHeight-425))}} onClick={()=>{setMenu(null);containerRef.current?.focus();}}>
         {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>粘贴</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>导入资料</button>
           <button onClick={()=>void createTopicAt(rf.screenToFlowPosition(menu))}>新建主题卡</button><button onClick={()=>onToolChange('section')}>绘制分区</button>
           <button onClick={()=>void fitAll()}>适应全画布</button><button onClick={selectAllVisible}>全选</button></>:<>
           {!selected.some(n=>n.kind==='deliverable')&&<button onClick={()=>onAskAi(selected.map(toExplicitAiRef))}>问 AI</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button onClick={()=>setQuick({...menu,instanceId:selected[0].instanceId,revisionId:selected[0].revisionId})}>快速生图</button>}
+          {selected.length===1&&selected[0].kind==='image'&&<>
+            <button onClick={()=>props.onEditImage(selected[0])}>编辑图像</button>
+            <button onClick={()=>props.onPreviewImage(selected[0])}>预览图片</button>
+          </>}
           {selected.length===1&&selected[0].kind==='topic'&&!selected[0].fixedRevisionId&&<button onClick={()=>onStartEdit(selected[0])}>编辑主题卡</button>}
           {selected.length===1&&selected[0].kind==='document'&&<button onClick={()=>onOpenDocument(selected[0])}>阅读文档</button>}
           {selected.length===1&&selected[0].excerpt&&<button onClick={()=>props.onViewOriginal(selected[0].excerpt!)}>查看原文</button>}
@@ -773,7 +784,9 @@ export function CanvasView(props: CanvasViewProps) {
         </>}
       </div>}
       {quick&&<div className="m-quick-image" style={{left:Math.max(8,Math.min(quick.x,window.innerWidth-310)),top:Math.max(8,Math.min(quick.y,window.innerHeight-270))}}>
-        <QuickImage key={quick.instanceId??'text'} projectId={projectId} instanceId={quick.instanceId} revisionId={quick.revisionId} settings={props.imageSettings} getWorkPoint={getViewportCenter} close={()=>setQuick(null)}/></div>}
+        <QuickImage key={quick.instanceId??'text'} projectId={projectId} instanceId={quick.instanceId} revisionId={quick.revisionId}
+          sourceTitle={projection.nodes.find(node => node.instanceId === quick.instanceId)?.content.title}
+          settings={props.imageSettings} getWorkPoint={getViewportCenter} close={()=>setQuick(null)}/></div>}
       {selected.length > 0 && (
         <div className="m-selection-bar" role="toolbar" aria-label="选中操作" data-testid="selection-bar">
           <button onClick={e=>setMenu({x:e.clientX,y:e.clientY,blank:false})}>更多</button><button onClick={()=>setDetails(v=>!v)}>详情</button>
@@ -794,6 +807,8 @@ export function CanvasView(props: CanvasViewProps) {
           </button>
           {selected.length===1&&selected[0].kind==='image'&&<button disabled={disabled} onClick={()=>{
             const n=selected[0],point=rf.flowToScreenPosition({x:n.geometry.x+n.geometry.width,y:n.geometry.y});setQuick({...point,instanceId:n.instanceId,revisionId:n.revisionId});}}>生图</button>}
+          {selected.length===1&&selected[0].kind==='image'&&<button disabled={disabled}
+            onClick={()=>{setQuick(null);props.onEditImage(selected[0]);}}>编辑</button>}
           {selected.length === 1 && selected[0].kind === 'topic' && selected[0].fixedRevisionId === null && (
             <button type="button" className="m-btn-sm" onClick={() => onStartEdit(selected[0])}>编辑</button>
           )}

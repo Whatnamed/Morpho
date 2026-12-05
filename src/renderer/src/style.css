@@ -137,6 +137,54 @@ textarea { display: block; width: 100%; resize: vertical; }
 
 /* Workbench */
 .m-workbench { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.m-workbench:has(.m-local-image-editor) { position: relative; }
+.m-workbench-underlay { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.m-workbench-underlay[inert] { filter: blur(4px); pointer-events: none; }
+.m-local-image-editor {
+  position: absolute; z-index: 40; inset: 8px; display: flex; flex-direction: column; overflow: hidden;
+  color: #f0f0f2; background: #242629; border: 1px solid #484c52; border-radius: 10px;
+  box-shadow: 0 8px 36px #14161960; animation: m-editor-focus 140ms ease-out; outline: none;
+}
+@keyframes m-editor-focus { from { opacity: 0; transform: scale(.985); } to { opacity: 1; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .m-local-image-editor { animation: none; } }
+.m-local-image-editor header, .m-edit-tools, .m-edit-options, .m-edit-commands, .m-edit-result-controls, .m-edit-results footer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 8px 12px; flex-shrink: 0;
+}
+.m-local-image-editor header { border-bottom: 1px solid #484c52; }
+.m-local-image-editor header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 38%; }
+.m-local-image-editor button, .m-local-image-editor select, .m-local-image-editor input:not([type=checkbox],[type=range]),
+.m-local-image-editor textarea { color: #f0f0f2; background: #33363b; border: 1px solid #62666d; border-radius: 5px; }
+.m-local-image-editor button:not(:disabled):hover, .m-local-image-editor button[aria-pressed=true] { background: #46566a; border-color: #87abd5; }
+.m-local-image-editor button:disabled { opacity: .48; }
+.m-local-image-editor button:focus-visible, .m-local-image-editor input:focus-visible, .m-local-image-editor select:focus-visible,
+.m-local-image-editor textarea:focus-visible { outline: 2px solid #a4caff; outline-offset: 1px; }
+.m-local-image-editor input[type=number] { width: 5rem; }
+.m-local-image-editor [role=alert] { color: #ffd5ab; }
+.m-local-image-editor small { color: #d0d2d5; }
+.m-edit-spacer { flex: 1; }
+.m-edit-image-area { flex: 1; min-height: 100px; display: flex; overflow: hidden; background: #1b1e22; }
+.m-edit-stage { flex: 1; min-width: 0; overflow: hidden; touch-action: none; }
+.m-edit-options:empty { display: none; }
+.m-edit-notes { width: min(26vw, 270px); overflow: auto; padding: 8px; border-left: 1px solid #484c52; }
+.m-edit-notes > div { padding: 8px; margin-bottom: 6px; border-radius: 5px; }
+.m-edit-notes .is-active { background: #313d4c; }
+.m-edit-notes textarea { width: 100%; min-height: 55px; margin-top: 5px; }
+.m-edit-footer { padding: 8px 12px; border-top: 1px solid #484c52; overflow-y: auto; max-height: 42%; }
+.m-edit-footer > textarea { width: 100%; min-height: 42px; height: 54px; resize: vertical; }
+.m-edit-commands { padding: 4px 0; }
+.m-edit-reference { display: flex; align-items: center; gap: 6px; padding-top: 5px; }
+.m-edit-confirm, .m-edit-load { padding: 8px 0; display: flex; gap: 8px; align-items: center; }
+.m-edit-load { justify-content: center; flex: 1; }
+.m-edit-comparison { position: relative; flex: 1; min-height: 100px; overflow: hidden; background: #1b1e22; }
+.m-edit-comparison img { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+.m-edit-divider { position: absolute; inset: 0 auto 0 50%; border-left: 1px solid #ebedf0; }
+.m-edit-film { display: flex; overflow-x: auto; padding: 6px 12px; gap: 8px; flex-shrink: 0; }
+.m-edit-film > div { min-width: 92px; padding: 4px; border: 1px solid transparent; border-radius: 5px; }
+.m-edit-film .is-active { border-color: #87abd5; }
+.m-edit-film img { display: block; width: 72px; height: 46px; object-fit: contain; }
+.m-edit-results footer { border-top: 1px solid #484c52; max-height: 30%; overflow: auto; }
+.m-edit-results footer img { max-width: 50px; max-height: 42px; }
+.m-quick-source { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-workbench-bar { position: relative; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 14px; background: #fff; border-bottom: 1px solid #d5d8d0; flex-shrink: 0; }
 .m-workbench-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .m-workbench-title small { color: #5f6660; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px; }

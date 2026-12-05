@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { Id, Geometry, MemoryProvenance, CanvasPoint, type CanvasProjection } from './projects';
+import { Id, Geometry, MemoryProvenance, CanvasPoint, ExplicitAiRef, type CanvasProjection } from './projects';
+import { Expansion, ImageNotes, MaskStrokes, PixelBox, PixelSize, PixelTransform } from './image-edit';
+import { Source } from './assets';
 import { collapsedCanvasCards, canvasWorkPoint, clearPlacement, nextOrder } from './canvas-placement';
 
 export const ImageParameters = z.strictObject({
@@ -28,6 +30,45 @@ export const FrozenReference = ImageReference.extend({
   title: z.string().max(1000)
 });
 export type FrozenReference = z.infer<typeof FrozenReference>;
+const EditorTarget = z.strictObject({ objectId: Id, revisionId: Id, instanceId: Id.optional() });
+export type EditorTarget = z.infer<typeof EditorTarget>;
+const EditorReference = z.union([
+  EditorTarget.extend({ purpose: ImageReference.shape.purpose }),
+  z.strictObject({ fileId: Id, purpose: ImageReference.shape.purpose })
+]);
+export type EditorReference = z.infer<typeof EditorReference>;
+const editorEdits = {
+  editorId: Id,
+  transform: PixelTransform,
+  notes: ImageNotes,
+  strokes: MaskStrokes,
+  selectedNotes: z.array(Id).max(32),
+  workPoint: CanvasPoint.optional()
+};
+const editorPrompt = {
+  ...editorEdits,
+  prompt: z.string().trim().max(8000),
+  extra: z.array(EditorReference).max(7),
+  expand: Expansion.optional()
+};
+const EditorSource = z.strictObject({
+  id: Id, target: EditorTarget, name: z.string(), root: PixelSize, transform: PixelTransform,
+  notes: ImageNotes, source: Source, fixed: z.boolean()
+});
+export type EditorSource = z.infer<typeof EditorSource>;
+const FrozenEdit = z.strictObject({
+  source: EditorTarget,
+  rootAssetId: Id,
+  cleanAssetId: Id,
+  maskAssetId: Id.optional(),
+  rootMaskAssetId: Id.optional(),
+  partial: z.boolean(),
+  transform: PixelTransform,
+  selectionBounds: PixelBox.optional(),
+  expand: Expansion.optional(),
+  userPrompt: z.string().max(8000),
+  optimizedPrompt: z.string().max(4000).optional()
+});
 export const ImagePlan = z.strictObject({
   prompt: ImagePrompt,
   refs: z.array(FrozenReference).max(16),
@@ -36,17 +77,20 @@ export const ImagePlan = z.strictObject({
   sourceInstanceId: Id.optional(),
   workPoint: CanvasPoint.optional(),
   memory: MemoryProvenance.optional(),
+  editor: FrozenEdit.optional(),
   review: z.boolean()
 });
 export type ImagePlan = z.infer<typeof ImagePlan>;
+export const autoPlaceImage = (plan: ImagePlan) => plan.parameters.count <= (plan.editor ? 1 : 2);
 export function resultGeometry(
   plan: ImagePlan,
   position: number,
   canvas: Pick<CanvasProjection, 'nodes' | 'viewState'|'groups'>,
   occupied = collapsedCanvasCards(canvas).map(n => n.geometry),
-  at?: CanvasPoint
+  at?: CanvasPoint,
+  actual?: { width: number; height: number }
 ): Geometry {
-  const [w, h] = plan.parameters.ratio.split(':').map(Number);
+  const [w, h] = actual ? [actual.width, actual.height] : plan.parameters.ratio.split(':').map(Number);
   const ratio = w > 0 && h > 0 ? w / h : 1;
   const width = Math.round(Math.min(240, 240 * ratio)), height = Math.round(Math.min(240, 240 / ratio));
   const source = at ? undefined : plan.sourceInstanceId
@@ -65,6 +109,18 @@ export function resultGeometry(
 export const ImageRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('list'), projectId: Id }),
   z.strictObject({ type: z.literal('retryApproval'), projectId: Id, operationId: Id }),
+  z.strictObject({ type: z.literal('editOpen'), projectId: Id, target: EditorTarget }),
+  z.strictObject({ type: z.literal('editRelease'), projectId: Id, editorId: Id }),
+  z.strictObject({ type: z.literal('editApply'), projectId: Id, ...editorEdits, independent: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('editExtract'), projectId: Id, ...editorEdits }),
+  z.strictObject({ type: z.literal('editGenerate'), projectId: Id, operationId: Id, ...editorPrompt,
+    parameters: ImageParameters, optimize: z.union([z.literal(false), z.literal('auxiliary'), Id]) }),
+  z.strictObject({ type: z.literal('editCancel'), projectId: Id, operationId: Id }),
+  z.strictObject({ type: z.literal('editAsk'), projectId: Id, ...editorPrompt }),
+  z.strictObject({ type: z.literal('editBlend'), projectId: Id, attemptId: Id, action: z.enum(['preview','apply','restore']),
+    aligned: z.boolean(), feather: z.number().min(0).max(32) }),
+  z.strictObject({ type: z.literal('editPlace'), projectId: Id, operationId: Id,
+    attemptIds: z.array(Id).min(1).max(16), stack: z.boolean(), includeSource: z.boolean().optional(), workPoint: CanvasPoint.optional() }),
   z.strictObject({
     type: z.literal('direct'),
     projectId: Id,
@@ -90,6 +146,7 @@ export const ImageAttempt = z.strictObject({
   saved: z.boolean(),
   error: z.string().nullable(),
   assetId: Id.nullable(),
+  preservedAssetId: Id.optional(),
   objectId: Id.nullable(),
   credits: z.number().optional()
 });
@@ -114,6 +171,9 @@ export const ImageCard = z.strictObject({
 });
 export type ImageCard = z.infer<typeof ImageCard>;
 export const ImageResult = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('editor'), editor: EditorSource }),
+  z.strictObject({ kind: z.literal('editApplied'), target: EditorTarget.optional(), source: Source.optional() }),
+  z.strictObject({ kind: z.literal('editDraft'), text: z.string(), refs: z.array(ExplicitAiRef) }),
   z.strictObject({
     kind: z.literal('images'),
     cards: z.array(ImageCard),

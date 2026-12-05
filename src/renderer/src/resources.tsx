@@ -32,6 +32,7 @@ interface Props {
   onAskAi:(refs:ExplicitAiRef[])=>void;
   onSaveFailure:(message:string)=>void;
   onReadDocument:(target:DocumentTarget)=>void;
+  onEditImage:(item:WorkspaceContentSummary,resetCrop?:boolean)=>void;
   onClose:()=>void;
 }
 
@@ -216,6 +217,7 @@ export function ResourcesPanel(props:Props) {
               <button disabled={disabled} onClick={()=>void onCopyContent(item)}>独立复制</button>
               {item.kind!=='deliverable'&&<button onClick={()=>onAskAi([toExplicitAiRef(item)])}>问 AI</button>}
               {(item.kind==='deliverable'||media)&&<button onClick={()=>preview(item,media)}>{item.kind==='document'?'阅读':'预览'}</button>}
+              {item.kind==='image' && media && <button onClick={()=>props.onEditImage(item)}>编辑图像</button>}
               {item.excerpt&&<button onClick={()=>onReadDocument(originalDocument(item.excerpt!))}>查看原文</button>}
               {item.kind==='link'&&item.url&&<button onClick={()=>void window.morpho.openExternal(item.url!).catch(err=>setFeedback(String(err)))}>打开链接</button>}
               <details><summary>内容操作</summary><div className="actions">
@@ -293,6 +295,14 @@ export function ResourcesPanel(props:Props) {
       <h3>{details.revision.content.title}</h3><p>{kinds[details.kind]} · 修订 {details.revision.id}</p>
       {details.revision.excerpt&&<button onClick={()=>{onReadDocument(originalDocument(details.revision.excerpt!));setDetails(null);}}>查看原文</button>}
       {details.revision.content.text&&<p>{details.revision.content.text}</p>}
+      {details.revision.content.imageEdit?.extracted && (() => {
+        const { x, y, width, height } = details.revision.content.imageEdit.extracted;
+        return <p>局部来源区域 · ({x}, {y}) · {width} × {height} px</p>;
+      })()}
+      {details.revision.content.imageEdit?.transform.crop && <button onClick={()=>{
+        const item=contents.find(content=>content.objectId===details.revision.objectId);
+        if(item) {setDetails(null); props.onEditImage(item,true);}
+      }}>重置裁剪</button>}
       {details.upstream.length>0&&<p>来源 {details.upstream.map(item=>item.title).join('、')}</p>}
       {details.bytes!==null&&<p>{details.bytes} bytes</p>}
       <button onClick={()=>setDetails(null)}>关闭详情</button>

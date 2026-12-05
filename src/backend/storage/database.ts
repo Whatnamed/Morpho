@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 12;
+export const schemaVersion = 13;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -266,6 +266,25 @@ export const projectMigrations: Migration[] = [
     CREATE TRIGGER immutable_checkpoint_delete BEFORE DELETE ON compaction_checkpoints
       WHEN (SELECT deleted FROM sessions WHERE id=OLD.sessionId)=0
       BEGIN SELECT RAISE(ABORT,'Immutable checkpoint'); END;
+  ` },
+  { version: 13, irreversible: false, sql: `
+    CREATE TABLE image_edit_assets (
+      operationId TEXT NOT NULL REFERENCES image_operations(id),
+      role TEXT NOT NULL CHECK(role IN ('root','clean','mask','root-mask')),
+      assetId TEXT NOT NULL REFERENCES assets(id),
+      PRIMARY KEY(operationId,role)
+    ) STRICT;
+    CREATE TABLE image_draft_materials (
+      id TEXT PRIMARY KEY, assetId TEXT NOT NULL REFERENCES assets(id),
+      objectId TEXT NOT NULL, revisionId TEXT NOT NULL,
+      FOREIGN KEY(objectId,revisionId) REFERENCES revisions(object_id,id)
+    ) STRICT;
+    CREATE TRIGGER immutable_edit_assets_update BEFORE UPDATE ON image_edit_assets
+      BEGIN SELECT RAISE(ABORT,'Immutable edit materials'); END;
+    CREATE TRIGGER immutable_edit_assets_delete BEFORE DELETE ON image_edit_assets
+      BEGIN SELECT RAISE(ABORT,'Immutable edit materials'); END;
+    CREATE TRIGGER immutable_draft_materials_update BEFORE UPDATE ON image_draft_materials
+      BEGIN SELECT RAISE(ABORT,'Immutable image attachment'); END;
   ` }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {

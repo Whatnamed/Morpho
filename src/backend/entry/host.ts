@@ -53,7 +53,7 @@ const models = new ModelService(new ModelConfigService(projects.dataDirectory), 
   });
 const imageFixtureOrigin = process.env.MORPHO_DATA_DIRECTORY ? process.env.MORPHO_TEST_IMAGE_ORIGIN : undefined;
 const images = new ImageService(projects, assets, models, value => send({ type: 'imageEvent', value }),
-  imageFixtureOrigin, imageFixtureOrigin ? 30 : undefined);
+  imageFixtureOrigin, imageFixtureOrigin ? 30 : undefined, memory);
 const agent = new AgentRuntime(projects, assets, models, value => send({ type: 'sessionEvent', value }), {
   images,preferences,
   memory,

@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   resultGeometry,
+  autoPlaceImage,
   ImagePlan,
   ImageRequest,
   type ImageEvent,
@@ -10,7 +11,7 @@ import {
   type ImageResult,
   type FrozenReference
 } from '../../shared/images';
-import { canvasWorkPoint } from '../../shared/canvas-placement';
+import { canvasWorkPoint, collapsedCanvasCards } from '../../shared/canvas-placement';
 import type { CanvasPoint, WorkspaceAction } from '../../shared/projects';
 import type { AssetService } from '../assets/service';
 import type { ProjectService } from '../projects/service';
@@ -18,6 +19,9 @@ import type { ModelService } from '../models/service';
 import { ProjectError, transaction } from '../storage/database';
 import { canApprovePlan, attempt, cards, imageRecoveryPending, insertPlan, operation, slot } from './store';
 import { GrsProvider, namespace, parameters, raster, type Receipt } from './provider';
+import { ImageEditor } from './editor';
+import { MemoryService } from '../memory/service';
+import { normalizeEditorImage, preserveOutside } from './edit';
 
 type Project = ReturnType<ProjectService['context']>;
 type Op = ReturnType<typeof operation>;
@@ -27,6 +31,7 @@ const maxQueries = 120;
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 export class ImageService {
   private provider: GrsProvider;
+  private editor: ImageEditor;
   private jobs = new Map<Project, Map<string, Promise<void>>>();
   private submissions = new WeakMap<Project, Promise<void>>();
   private controllers = new Map<Project, AbortController>();
@@ -40,9 +45,11 @@ export class ImageService {
     private models: ModelService,
     private emit: (e: ImageEvent) => void,
     fixtureOrigin?: string,
-    private pollMs = 2000
+    private pollMs = 2000,
+    memory = new MemoryService(projects)
   ) {
     this.provider = new GrsProvider(models, fixtureOrigin);
+    this.editor = new ImageEditor(assets, models, memory);
   }
   planReady(p: Project, runId: string) {
     const op = p.db.prepare('SELECT id FROM image_operations WHERE runId=?').get(runId);
@@ -123,7 +130,30 @@ export class ImageService {
       db = p.db;
     if (p.background) throw new Error('请先打开原项目。');
     if (this.closing.has(r.projectId)) throw new Error('项目正在关闭。');
-    if (r.type === 'retryApproval') {
+    if (r.type === 'editOpen') {
+      return { kind: 'editor', editor: await this.editor.open(p, r.target) };
+    } else if (r.type === 'editRelease') {
+      await this.editor.release(p, r.editorId);
+      return { kind: 'editApplied' };
+    } else if (r.type === 'editApply' || r.type === 'editExtract') {
+      this.guard(p);
+      return { kind: 'editApplied', target: await this.editor.apply(p, r) };
+    } else if (r.type === 'editAsk') {
+      return { kind: 'editDraft', ...await this.editor.ask(p, r, () => this.guard(p)) };
+    } else if (r.type === 'editCancel') {
+      this.editor.cancel(p, r.operationId);
+    } else if (r.type === 'editGenerate') {
+      this.guard(p);
+      if (!db.prepare('SELECT 1 FROM image_operations WHERE id=?').get(r.operationId) && !p.imageRescue.has(r.operationId))
+        await this.editor.generate(p, r, () => this.guard(p), (plan, beforeCommit) => this.authorize(p, r.operationId,
+          { ...plan, workPoint: plan.workPoint ?? canvasWorkPoint(p.workspace.viewState()?.viewport) }, true, beforeCommit));
+    } else if (r.type === 'editPlace') {
+      this.guard(p);
+      this.placeEditorResults(p, r);
+    } else if (r.type === 'editBlend') {
+      this.guard(p);
+      return this.blend(p, r);
+    } else if (r.type === 'retryApproval') {
       const fact = p.imageRescue.get(r.operationId)?.fact;
       if (!fact || typeof fact !== 'object' || !('plan' in fact)) throw new Error('没有待保存的授权计划。');
       this.retryWrite(p, r.operationId);
@@ -141,15 +171,7 @@ export class ImageService {
           if (r.instanceId) {
             if (node?.kind !== 'image' || (r.revisionId && node.revisionId !== r.revisionId))
               throw new Error('请选择画布上可用的图片。');
-            const asset = node.primaryAsset,
-              file = node.primaryFile;
-            const source =
-              asset && (asset.ownership !== 'user_file' || node.fixedRevisionId || !file)
-                ? { kind: 'asset' as const, id: asset.id }
-                : file
-                  ? { kind: 'file' as const, id: file.id }
-                  : null;
-            if (node.fixedRevisionId && !asset) throw new Error('固定修订缺少可验证的原图资产。');
+            const source = p.workspace.revisionMediaSource(p.workspace.revision(node.revisionId), !!node.fixedRevisionId);
             if (!source) throw new Error('图片没有可读取的来源。');
             const result = await this.assets.request({
               type: 'persist',
@@ -225,11 +247,87 @@ export class ImageService {
         .map(([id]) => id)
     };
   }
+  private placeEditorResults(p: Project, r: Extract<ImageRequest, { type: 'editPlace' }>) {
+    const op = operation(p.db, r.projectId, r.operationId);
+    if (!op.plan.editor) throw new Error('该批次没有编辑器结果。');
+    const canvas = p.workspace.canvas(), occupied = collapsedCanvasCards(canvas).map(node => node.geometry);
+    const actions: WorkspaceAction[] = [];
+    const nodes = [...new Set(r.attemptIds)].map(id => {
+      const a = attempt(p.db, id), s = slot(p.db, a.slotId);
+      if (s.operationId !== op.id || !a.saved || !p.workspace.object(a.objectId).active) throw new Error('结果尚未保存或已移出。');
+      const existing = canvas.nodes.find(n => n.objectId === a.objectId && !n.fixedRevisionId);
+      if (existing) return { id: existing.instanceId, version: existing.instanceRowVersion, geometry: existing.geometry,
+        section: existing.sectionId ?? null, stack: existing.stackId ?? null };
+      const asset = canvas.contents.find(content => content.objectId === a.objectId)?.primaryAsset;
+      const size = asset?.width && asset.height ? { width: asset.width, height: asset.height } : undefined;
+      const instanceId = randomUUID(), geometry = resultGeometry(op.plan, s.position, canvas, occupied, r.workPoint, size);
+      occupied.push(geometry);
+      actions.push({ type: 'place', objectId: a.objectId, instanceId, geometry });
+      return { id: instanceId, version: 1, geometry, section: null, stack: null };
+    });
+    if (r.stack && r.includeSource) {
+      const source = canvas.nodes.find(n => n.instanceId === op.plan.sourceInstanceId && n.revisionId === op.plan.editor?.source.revisionId);
+      if (!source) throw new Error('原始摆放已变化。');
+      nodes.unshift({ id: source.instanceId, version: source.instanceRowVersion, geometry: source.geometry,
+        section: source.sectionId ?? null, stack: source.stackId ?? null });
+    }
+    if (r.stack && nodes.length > 1) {
+      const first = nodes[0];
+      if (!first.stack || nodes.some(n => n.stack !== first.stack)) {
+        const groupId = randomUUID();
+        actions.push({ type: 'group', groupId, kind: 'stack', title: '图片叠卡', geometry: first.geometry });
+        for (const n of nodes) actions.push({ type: 'organize', instanceId: n.id, expectedRowVersion: n.version,
+          stackId: groupId, sectionId: first.section });
+      }
+    }
+    if (actions.length) p.workspace.execute({ type: 'batch', actions });
+  }
+  private async blend(p: Project, r: Extract<ImageRequest, { type: 'editBlend' }>): Promise<ImageResult> {
+    const a = attempt(p.db, r.attemptId), s = slot(p.db, a.slotId), op = operation(p.db, r.projectId, s.operationId);
+    const edit = op.plan.editor;
+    if (!edit?.partial || edit.expand || !edit.maskAssetId || !a.saved)
+      throw new Error('只有局部生成的已保存结果可以保留未选区域。');
+    const object = p.workspace.object(a.objectId);
+    if (!object.active) throw new Error('结果已移出。');
+    const current = p.workspace.revision(object.headRevisionId), natural = p.workspace.revision(a.revisionId);
+    const wasBlended = current.assets.some(ref => ref.role === 'edit-natural' && ref.assetId === a.assetId);
+    const source = { kind: 'asset' as const, id: a.assetId };
+    const replacement = (assetId: string, blended: boolean): WorkspaceAction => ({
+      type: 'edit', objectId: a.objectId, revisionId: randomUUID(), expectedRowVersion: object.rowVersion,
+      content: { ...natural.content, title: current.content.title, text: current.content.text },
+      assets: [{ assetId, role: 'entry' }, ...(blended ? [{ assetId: a.assetId, role: 'edit-natural' }] : [])],
+      inputs: [...natural.inputs, { revisionId: natural.id, purpose: '生成原版', intent: 'derived_from' }],
+      memoryRef: natural.memoryRef ?? undefined
+    });
+    if (r.action === 'restore') {
+      if (!wasBlended) throw new Error('当前修订没有应用局部保留。');
+      const action = replacement(a.assetId, false);
+      p.workspace.execute({ type: 'batch', actions: [action] });
+      this.notify(p, op.id);
+      return { kind: 'editApplied' };
+    }
+    if (!r.aligned) throw new Error('请先对照原图，并确认结果像素位置对应。');
+    const [original, result, mask] = await Promise.all([
+      this.editor.read(p, { kind: 'asset', id: edit.cleanAssetId }, true),
+      this.editor.read(p, source, true),
+      this.editor.read(p, { kind: 'asset', id: edit.maskAssetId }, true)
+    ]);
+    const normalized = await normalizeEditorImage(result);
+    const blended = await preserveOutside(original, normalized.data, mask, r.aligned, r.feather);
+    const staged = await this.assets.stageImage(p, blended, source);
+    if (r.action === 'preview') return { kind: 'editApplied', source: staged };
+    try {
+      if (current.content.imageEdit) throw new Error('结果已另行编辑，请撤销本地修改后再采用回贴。');
+      await this.assets.publishEditorImages(p, [{ source: staged, name: '局部保留.png' }], ([asset]) => [replacement(asset.id, true)]);
+      this.notify(p, op.id);
+      return { kind: 'editApplied' };
+    } finally { await this.assets.request({ type: 'release', projectId: p.info.id, source: staged }); }
+  }
   // Host-only compiled plan. The renderer authorizes through the validated direct/approve requests.
   generate(p: Project, operationId: string, plan: ImagePlan) {
     return this.authorize(p, operationId, plan, true);
   }
-  private async authorize(p: Project, operationId: string, raw: ImagePlan, direct: boolean) {
+  private async authorize(p: Project, operationId: string, raw: ImagePlan, direct: boolean, beforeCommit?: (identity: string) => void) {
     const plan = ImagePlan.parse(raw);
     this.guard(p);
     const db = p.db;
@@ -238,6 +336,7 @@ export class ImageService {
     await this.references(p, plan.refs);
     this.guard(p);
     const identity = namespace(c);
+    beforeCommit?.(identity);
     const saveApproval = () =>
       transaction(db, () => {
         if (direct) insertPlan(db, operationId, p.info.id, plan);
@@ -385,8 +484,9 @@ export class ImageService {
         .run(r.remote, r.taskId, r.locator, r.credits, r.error, id)
     );
   }
-  private placement(p: Project, op: Op, pos: number, objectId: string, instanceId: string, at?: CanvasPoint): WorkspaceAction {
-    return { type: 'place', instanceId, objectId, geometry: resultGeometry(op.plan, pos, p.workspace.canvas(), undefined, at) };
+  private placement(p: Project, op: Op, pos: number, objectId: string, instanceId: string, at?: CanvasPoint,
+    actual?: { width: number; height: number }): WorkspaceAction {
+    return { type: 'place', instanceId, objectId, geometry: resultGeometry(op.plan, pos, p.workspace.canvas(), undefined, at, actual) };
   }
   private async observe(p: Project, id: string, signal: AbortSignal, recoveredBytes?: Buffer) {
     let a = attempt(p.db, id);
@@ -471,7 +571,7 @@ export class ImageService {
         revisionId: a.revisionId,
         content: { version: 1, title: op.plan.prompt.slice(0, 80), text: op.plan.prompt },
         assets: [{ assetId: a.assetId, role: 'original' }],
-        inputs: op.plan.refs.map((ref) => ({
+        inputs: [...new Map(op.plan.refs.map(ref => [ref.revisionId + ':' + ref.purpose, ref])).values()].map((ref) => ({
           revisionId: ref.revisionId,
           purpose: ref.purpose,
           intent: 'directed_edit'
@@ -480,12 +580,12 @@ export class ImageService {
       }
     ];
     try {
-      return await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! }, bytes, () => {
+      return await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! }, bytes, size => {
         const current = p.db
           .prepare('SELECT id FROM image_attempts WHERE slotId=? ORDER BY rowid DESC LIMIT 1')
           .get(s.id)?.id;
-        return current === a.id && op.plan.parameters.count <= 2
-          ? [...actions, this.placement(p, op, s.position, a.objectId, a.instanceId)]
+        return current === a.id && autoPlaceImage(op.plan)
+          ? [...actions, this.placement(p, op, s.position, a.objectId, a.instanceId, undefined, op.plan.editor ? size : undefined)]
           : actions;
       }, () => {
         p.db.prepare('INSERT INTO image_results VALUES(?,0,?,?,?)').run(a.id, a.assetId, a.objectId, a.revisionId);
@@ -521,6 +621,7 @@ export class ImageService {
   }
   async pause(p: Project) {
     this.closing.add(p.info.id);
+    this.editor.cancel(p);
     this.controllers.get(p)?.abort();
     await Promise.allSettled([...(this.requests.get(p.info.id) ?? []), ...(this.jobs.get(p)?.values() ?? [])]);
     this.controllers.delete(p);

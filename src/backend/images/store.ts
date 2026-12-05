@@ -56,7 +56,7 @@ export function insertPlan(
       "INSERT OR IGNORE INTO image_operations(id,projectId,sessionId,runId,status,plan) VALUES(?,?,?,?,'pending',?)"
     )
     .run(id, projectId, sessionId, runId, JSON.stringify(plan));
-  if (row.changes)
+  if (row.changes) {
     for (const [position, ref] of plan.refs.entries())
       db.prepare('INSERT INTO image_operation_refs VALUES(?,?,?,?,?,?)').run(
         id,
@@ -66,6 +66,14 @@ export function insertPlan(
         ref.revisionId,
         ref.purpose
       );
+    if (plan.editor) {
+      const insert = db.prepare('INSERT INTO image_edit_assets VALUES(?,?,?)');
+      insert.run(id, 'root', plan.editor.rootAssetId);
+      insert.run(id, 'clean', plan.editor.cleanAssetId);
+      if (plan.editor.maskAssetId) insert.run(id, 'mask', plan.editor.maskAssetId);
+      if (plan.editor.rootMaskAssetId) insert.run(id, 'root-mask', plan.editor.rootMaskAssetId);
+    }
+  }
 }
 export function settledResults(db: DatabaseSync, operationId: string) {
   const results = db
@@ -169,6 +177,10 @@ export function cards(db: DatabaseSync, projectId: string): ImageCard[] {
             .all(s.id)
             .map((row) => {
               const a = attempt(db, String(row.id));
+              const preserved = a.saved && plan.editor?.partial && db.prepare(`SELECT entry.asset_id FROM objects o
+                JOIN revision_assets source ON source.revision_id=o.head_revision_id AND source.role='edit-natural'
+                JOIN revision_assets entry ON entry.revision_id=o.head_revision_id AND entry.role='entry'
+                WHERE o.id=? AND o.active=1 AND source.asset_id=?`).get(a.objectId, a.assetId);
               return {
                 id: a.id,
                 remote: a.remote,
@@ -176,6 +188,7 @@ export function cards(db: DatabaseSync, projectId: string): ImageCard[] {
                 error: a.error,
                 assetId: a.saved ? a.assetId : null,
                 objectId: a.saved ? a.objectId : null,
+                ...(preserved && { preservedAssetId: String(preserved.asset_id) }),
                 ...(a.credits !== null && { credits: a.credits })
               };
             });

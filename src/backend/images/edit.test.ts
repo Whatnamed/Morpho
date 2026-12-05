@@ -2,7 +2,8 @@ import { expect, it } from 'vitest';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { compileEdit, preserveOutside } from './edit';
+import { compileEdit, editorMask, extractSelection, normalizeEditorImage, preserveOutside, transformImage } from './edit';
+import { identityTransform, toImage, toRoot, type MaskStroke } from '../../shared/image-edit';
 
 it('V10 compiles numbered selections, clean reference and expanded canvas in original pixels; blends only when aligned', async () => {
   const input = await sharp(await readFile('tests/fixtures/pm08-kettle.svg'))
@@ -68,4 +69,56 @@ it('V10 compiles numbered selections, clean reference and expanded canvas in ori
     }))
       await writeFile(join(directory, name + '.png'), bytes);
   }
+});
+
+it('shares half-open pixel mapping across EXIF, crop, rotation, mirror, union, erasure and extraction', async () => {
+  const width = 13, height = 9;
+  const raw = Buffer.from(Array.from({ length: width * height * 3 }, (_, i) => (i * 19) % 256));
+  const original = await sharp(raw, { raw: { width, height, channels: 3 } }).png().toBuffer();
+  const encoded = await sharp(original).jpeg().withMetadata({ orientation: 6 }).toBuffer();
+  const oriented = await normalizeEditorImage(encoded);
+  expect(oriented.size).toEqual({ width: height, height: width });
+  expect(await sharp(oriented.data).metadata()).not.toHaveProperty('orientation');
+  const transform = { crop: { x: 2, y: 1, width: 9, height: 7 }, turn: 1, mirror: true };
+  const root = { width, height };
+  const strokes: MaskStroke[] = [
+    { kind: 'rectangle', box: { x: 2, y: 1, width: 6, height: 5 } },
+    { kind: 'lasso', points: [{ x: 7, y: 3 }, { x: 11, y: 4 }, { x: 10, y: 8 }, { x: 7, y: 8 }] },
+    { kind: 'brush', radius: 1.5, points: [{ x: 3, y: 6 }, { x: 5, y: 6 }] },
+    { kind: 'erase', radius: 1.1, points: [{ x: 4.5, y: 3.5 }] }
+  ];
+  const chosen = (await editorMask(root, transform, strokes))!;
+  const mask = await sharp(chosen.mask).toColourspace('b-w').raw().toBuffer({ resolveWithObject: true });
+  const rootMask = await sharp(chosen.rootMask).toColourspace('b-w').raw().toBuffer({ resolveWithObject: true });
+  expect(mask.info).toMatchObject({ width: 7, height: 9, channels: 1 });
+  expect(rootMask.info).toMatchObject({ width, height, channels: 1 });
+  const check = (x: number, y: number, value: number) => {
+    const p = toImage({ x: x + .5, y: y + .5 }, root, transform);
+    expect(toRoot(p, root, transform)).toEqual({ x: x + .5, y: y + .5 });
+    expect(mask.data[Math.floor(p.y) * mask.info.width + Math.floor(p.x)]).toBe(value);
+    expect(rootMask.data[y * width + x]).toBe(value);
+  };
+  check(2, 1, 255); check(4, 3, 0); check(5, 6, 255); check(8, 6, 255); check(10, 1, 0);
+  expect(rootMask.data[0]).toBe(0);
+  const inverted = (await editorMask(root, transform, [...strokes, { kind: 'invert' }]))!;
+  const inv = await sharp(inverted.mask).toColourspace('b-w').raw().toBuffer();
+  expect([...inv]).toEqual([...mask.data].map(n => 255 - n));
+  expect((await editorMask(root, identityTransform, [{ kind: 'invert' }]))?.full).toBe(true);
+  expect(await editorMask(root, identityTransform, [{ kind: 'invert' }, { kind: 'invert' }])).toBeUndefined();
+  const clean = await transformImage(original, transform);
+  const bytes = await sharp(clean).raw().toBuffer();
+  for (const [x, y] of [[2, 1], [10, 1], [2, 7], [10, 7]]) {
+    const q = toImage({ x: x + .5, y: y + .5 }, root, transform);
+    const dest = (Math.floor(q.y) * 7 + Math.floor(q.x)) * 3;
+    const source = (y * width + x) * 3;
+    expect(bytes.subarray(dest, dest + 3)).toEqual(raw.subarray(source, source + 3));
+  }
+  const extracted = await extractSelection(clean, chosen);
+  const region = await sharp(extracted).raw().toBuffer({ resolveWithObject: true });
+  expect(region.info.channels).toBe(4);
+  expect(region.data.filter((_value, i) => i % 4 === 3)).toContain(0);
+  const composed = await compileEdit(clean, { kind: 'editor', root, transform, selection: chosen, notes: [],
+    expansion: { top: 1, left: 3, bottom: 2, right: 4 } }, 2);
+  expect(await sharp(composed.images[0]).metadata()).toMatchObject({ width: 14, height: 12 });
+  expect(composed.images[1]).toEqual(clean);
 });

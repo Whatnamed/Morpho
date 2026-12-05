@@ -1,4 +1,5 @@
 import { materialSource, Metadata, type ProjectFile } from '../../shared/assets';
+import { containsBox, MAX_EDIT_PIXELS } from '../../shared/image-edit';
 import { randomUUID, createHash } from 'node:crypto';
 import { openSync, readSync, closeSync, statSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
@@ -326,6 +327,7 @@ export class WorkspaceService {
         origin: this.contentOrigin(obj.id),
         modifiedAt: modified.get(rev.id) ?? null,
         ...(rev.excerpt ? {excerpt:rev.excerpt} : {}),
+        ...(rev.content.imageEdit ? { imageEdit: rev.content.imageEdit } : {}),
         primaryAsset,
         primaryFile
       });
@@ -362,6 +364,17 @@ export class WorkspaceService {
     for (const ref of assets) if (!this.db.prepare('SELECT id FROM assets WHERE id=?').get(ref.assetId)) throw new ProjectError('invalid', 'Unknown asset');
     for (const ref of files) if (!this.fileSummary(ref.fileId)) throw new ProjectError('invalid', 'Unknown or recycled project file');
     for (const ref of inputs) this.revision(ref.revisionId);
+    if (content.imageEdit) {
+      const { root, transform, notes, extracted } = content.imageEdit;
+      if (files.length || root.width * root.height > MAX_EDIT_PIXELS ||
+        (transform.crop && !containsBox(root, transform.crop)) ||
+        notes.some(n => n.at.x > root.width || n.at.y > root.height || n.area && !containsBox(root, n.area)) ||
+        (extracted && !inputs.some(input => input.intent === 'cropped_from')) ||
+        ['entry', 'edit-root'].some(role => {
+          const id = assets.find(a => a.role === role)?.assetId;
+          return !id || !this.db.prepare("SELECT 1 FROM assets WHERE id=? AND ownership<>'user_file' AND mime LIKE 'image/%'").get(id);
+        })) throw new ProjectError('invalid', '图像修订缺少有效像素或来源。');
+    }
     if (memoryRef && memoryRef.memoryRevisionId) {
       const mem = this.db.prepare('SELECT project_id,version FROM memory_revisions WHERE id=?').get(memoryRef.memoryRevisionId);
       if (!mem || String(mem.project_id) !== this.projectId || Number(mem.version) !== memoryRef.memoryVersion) {
@@ -401,7 +414,7 @@ export class WorkspaceService {
     const inst = entity as CanvasInstance;
     const result = table === 'objects'
       ? this.db.prepare('UPDATE objects SET attributes=?,head_revision_id=?,active=?,row_version=row_version+1 WHERE id=? AND row_version=?').run(JSON.stringify((entity as WorkspaceObject).attributes ?? {}),(entity as WorkspaceObject).headRevisionId, Number((entity as WorkspaceObject).active), entity.id, expected)
-      : this.db.prepare('UPDATE instances SET hidden=?,locked=?,sectionId=?,stackId=?,geometry=?,removed=?,row_version=row_version+1 WHERE id=? AND row_version=?').run(Number(!!inst.hidden),Number(!!inst.locked),inst.sectionId ?? null,inst.stackId ?? null,JSON.stringify(inst.geometry), Number((entity as CanvasInstance).removed), entity.id, expected);
+      : this.db.prepare('UPDATE instances SET object_id=?,fixed_revision_id=?,hidden=?,locked=?,sectionId=?,stackId=?,geometry=?,removed=?,row_version=row_version+1 WHERE id=? AND row_version=?').run(inst.objectId,inst.fixedRevisionId,Number(!!inst.hidden),Number(!!inst.locked),inst.sectionId ?? null,inst.stackId ?? null,JSON.stringify(inst.geometry),Number(inst.removed),entity.id,expected);
     if (result.changes !== 1) this.expect(this.get(table, entity.id), expected);
   }
   private get(table: Saved['table'], id: string): Entity { return table === 'objects' ? this.object(id) : table === 'canvas_groups' ? this.group(id) : this.instance(id); }
@@ -447,7 +460,9 @@ export class WorkspaceService {
       if (this.db.prepare('SELECT id FROM objects WHERE id=?').get(action.objectId)) throw new ProjectError('invalid', 'Object ID already exists');
       const source = action.type === 'copy' ? this.revision(action.sourceRevisionId) : undefined;
       if (action.type==='copy' && source && !action.fixedSource && !this.object(source.objectId).active) throw new ProjectError('invalid','来源内容已移出资源。');
-      const draft = action.type === 'create' ? action : { ...action, kind: this.object(source!.objectId).kind, content: source!.content, assets: source!.assets, inputs: [{ revisionId: source!.id, purpose: 'source', intent: 'derived_from' as const }], files: source!.files };
+      const draft = action.type === 'create' ? action : { ...action, kind: this.object(source!.objectId).kind, content: source!.content, assets: source!.assets, inputs: [
+        { revisionId: source!.id, purpose: 'source', intent: 'derived_from' as const }, ...source!.inputs.filter(ref => ref.intent === 'cropped_from')
+      ], files: source!.files };
       if(action.type==='copy' && action.fixedSource && source){
         if(source.files.length && !source.assets.length)throw new ProjectError('invalid','固定修订没有可用的原始字节');
         draft.files=[];
@@ -479,7 +494,8 @@ export class WorkspaceService {
         const previous = this.revision(before.headRevisionId);
         const content = { ...previous.content, title: action.title, text: action.text ?? previous.content.text };
         this.addRevision(action.revisionId, before.id, content, previous.assets, [
-          { revisionId: previous.id, purpose: PREVIOUS_REVISION_PURPOSE, intent: 'derived_from' }
+          { revisionId: previous.id, purpose: PREVIOUS_REVISION_PURPOSE, intent: 'derived_from' },
+          ...previous.inputs.filter(ref => ref.intent === 'cropped_from')
         ], previous.files, undefined, previous.excerpt);
       } else {
         if (before.kind === 'link' && !action.content.url) throw new ProjectError('invalid', 'Link requires URL');
@@ -501,7 +517,14 @@ export class WorkspaceService {
     const before = this.instance(action.instanceId); this.expect(before, action.expectedRowVersion);
     if (before.removed) throw new ProjectError('invalid','摆放已移出');
     let updated = {...before};
-    if (action.type === 'layout') {
+    if (action.type === 'rebindImage') {
+      const target = this.object(action.objectId);
+      if (!before.fixedRevisionId || !target.active || target.kind !== 'image' ||
+          !this.revision(target.headRevisionId).inputs.some(input => input.revisionId === before.fixedRevisionId) ||
+          !changes.some(change => change.table === 'objects' && change.after.id === target.id && !(change.before as WorkspaceObject).active))
+        throw new ProjectError('invalid', '需要本次保存生成的独立图像内容。');
+      updated = { ...before, objectId: target.id, fixedRevisionId: null };
+    } else if (action.type === 'layout') {
       if (before.locked) throw new ProjectError('invalid','摆放已锁定');
       updated.geometry = action.geometry;
       const { x, y } = action.geometry;

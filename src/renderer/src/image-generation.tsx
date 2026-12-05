@@ -36,11 +36,12 @@ export function useImages(projectId: string, ready: boolean) {
   return { cards, warning, unsavedApprovals };
 }
 type Settings = ModelSettings | null;
-async function perform(request: ImageRequest) {
+export async function requestImage(request: ImageRequest) {
   const result = await window.morpho.image(request);
   if (result.kind === 'imageError') throw new Error(result.message);
+  return result;
 }
-function starting(settings: Settings) {
+export function imageDefaults(settings: Settings) {
   const config = settings?.config,
     m = config?.models.find((m) => m.id === config.defaults.image);
   return {
@@ -50,7 +51,7 @@ function starting(settings: Settings) {
     count: 1
   };
 }
-function Params({
+export function ImageParams({
   settings,
   value,
   change
@@ -119,6 +120,7 @@ export function QuickImage({
   projectId,
   instanceId,
   revisionId,
+  sourceTitle,
   getWorkPoint,
   settings,
   close
@@ -126,15 +128,20 @@ export function QuickImage({
   projectId: string;
   instanceId?: string;
   revisionId?: string;
+  sourceTitle?: string;
   getWorkPoint: () => CanvasPoint;
   settings: Settings;
   close: () => void;
 }) {
-  const [value, change] = useState(() => starting(settings)),
+  const [value, change] = useState(() => imageDefaults(settings)),
     [prompt, setPrompt] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   const [operationId] = useState(() => crypto.randomUUID());
+  const model = settings?.config.models.find(profile => profile.id === value.profileId && profile.kind === 'image');
+  const credential = model && settings?.credentials[model.providerId];
+  const compatible = model?.kind === 'image' && (credential === 'saved' || credential === 'temporary') &&
+    (!instanceId || model.edits) && model.ratios.includes(value.ratio) && model.resolutions.includes(value.resolution);
   return (
     <form
       className="m-image-form"
@@ -145,7 +152,7 @@ export function QuickImage({
         setBusy(true);
         setError('');
         try {
-          await perform({ type: 'direct', projectId, instanceId, revisionId, operationId, prompt, parameters: value, workPoint: getWorkPoint() });
+          await requestImage({ type: 'direct', projectId, instanceId, revisionId, operationId, prompt, parameters: value, workPoint: getWorkPoint() });
           close();
         } catch (e) {
           setError(String(e));
@@ -154,6 +161,7 @@ export function QuickImage({
         }
       }}
     >
+      {sourceTitle && <small className="m-quick-source" title={sourceTitle}>主体 · {sourceTitle}</small>}
       <textarea
         autoFocus
         aria-label="生成指令"
@@ -164,11 +172,12 @@ export function QuickImage({
       />
       <details>
         <summary>生成参数</summary>
-        <Params settings={settings} value={value} change={change} />
+        <ImageParams settings={settings} value={value} change={change} />
       </details>
-      {!value.profileId && <small>请在模型设置中选择图像模型。</small>}
+      {!compatible && <small>{model?.kind === 'image' && instanceId && !model.edits
+        ? '当前模型不接受参考图，请在生成参数中切换。' : '请选择已配置的图像模型及其支持的参数。'}</small>}
       {error && <small role="alert">{error}</small>}
-      <button disabled={busy || !prompt.trim() || !value.profileId}>生成</button>
+      <button disabled={busy || !prompt.trim() || !compatible || !Number.isInteger(value.count) || value.count < 1 || value.count > 16}>生成</button>
       <button type="button" onClick={close}>
         收起
       </button>
@@ -192,7 +201,7 @@ function useImageAction() {
     setBusy(true);
     setError('');
     try {
-      await perform(request);
+      await requestImage(request);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -268,7 +277,7 @@ export function ImageOperationCard({
   projectId,
   card,
   settings,
-  getWorkPoint, parameters, onParameters, onSettings, onLocate
+  getWorkPoint, parameters, onParameters, onSettings, onLocate, onEditResults
 }: {
   projectId: string;
   card: ImageCard;
@@ -276,6 +285,7 @@ export function ImageOperationCard({
   parameters?: ImageParameters;
   onParameters?: (value: ImageParameters) => void;
   onSettings?: () => void;
+  onEditResults?: () => void;
   onLocate?: (objectId: string, assetId?: string, preview?: boolean) => void;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
@@ -290,6 +300,7 @@ export function ImageOperationCard({
   return (
     <article className="m-image-card" aria-label="图像任务">
       <strong>{card.plan.prompt}</strong>
+      {onEditResults && <button onClick={onEditResults}>查看编辑结果</button>}
       {card.plan.refs.map((r, i) => (
         <div key={i} className="m-chat-image-ref">
           <img alt={r.title} src={`morpho-asset://thumb/${projectId}/${r.assetId}`} />
@@ -299,7 +310,7 @@ export function ImageOperationCard({
       {card.status === 'pending' && (
         <>
           {card.approvalUnavailable ? <small>确认所需的会话记录尚未完整保存。可以取消此方案。</small> :
-            <Params settings={settings} value={value} change={onParameters ?? change} />}
+            <ImageParams settings={settings} value={value} change={onParameters ?? change} />}
           {!card.approvalUnavailable && !compatible && <small>请选择可用且支持这些参数与参考图的图像模型。 {onSettings && <button onClick={onSettings}>配置模型</button>}</small>}
           <button
             disabled={busy || card.approvalUnavailable || !compatible || !Number.isInteger(value.count) || value.count < 1 || value.count > 16}

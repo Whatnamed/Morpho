@@ -1,0 +1,372 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { effectiveSize, identityTransform, ImageNotes, MaskStrokes, noExpansion, pixelBox,
+  type Expansion, type ImageNote, type MaskStroke, type PixelBox, type PixelPoint, type PixelTransform } from '../../shared/image-edit';
+import type { EditorReference, EditorSource, EditorTarget, ImageCard, ImageRequest } from '../../shared/images';
+import type { ModelSettings } from '../../shared/model-config';
+import type { CanvasNavigation } from '../../shared/preferences';
+import type { CanvasPoint, ExplicitAiRef } from '../../shared/projects';
+import { isEditableTarget } from './canvas/placement';
+import { imageDefaults, ImageParams, requestImage } from './image-generation';
+import { ImageEditorStage, type EditTool } from './image-editor-stage';
+import { ImageEditResults } from './image-edit-results';
+
+export type EditorReferenceOption = { key: string; name: string; reference: EditorReference };
+type Props = {
+  projectId: string; target: EditorTarget; resetCrop?: boolean; cards: ImageCard[]; options: EditorReferenceOption[];
+  settings: ModelSettings | null; navigation: CanvasNavigation; getWorkPoint: () => CanvasPoint | undefined;
+  close: () => void; edit: (target: EditorTarget) => void; openSettings: () => void;
+  targetForObject: (id: string) => EditorTarget | undefined;
+  importFiles: () => Promise<EditorReferenceOption[]>; currentSession: () => string | undefined;
+  ask: (sessionId: string, refs: ExplicitAiRef[], text: string) => boolean;
+  dirty: (value: boolean) => void;
+};
+type EditState = { transform: PixelTransform; notes: ImageNote[]; strokes: MaskStroke[] };
+const defaultState: EditState = { transform: identityTransform, notes: [], strokes: [] };
+const selectionTools = ['brush', 'erase', 'rectangle', 'lasso'] as const;
+const labels: Record<EditTool, string> = { select: '选择', hand: '抓手', brush: '画笔', erase: '橡皮',
+  rectangle: '框选', lasso: '套索', note: '批注', crop: '裁剪', expand: '扩图' };
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const initial = (source: EditorSource): EditState => ({ transform: source.transform, notes: source.notes, strokes: [] });
+
+export function ImageEditor(props: Props) {
+  const { projectId, resetCrop } = props;
+  const panel = useRef<HTMLElement>(null);
+  const opened = useRef<EditorSource>(null), busyRef = useRef(false);
+  const isMounted = useRef(false);
+  const [view, setView] = useState<EditorSource>();
+  const [history, setHistory] = useState({ index: 0, values: [defaultState] });
+  const state = history.values[history.index];
+  const [tool, setTool] = useState<EditTool>('select');
+  const [zoom, setZoom] = useState<number | null>(null), [resetView, setResetView] = useState(0);
+  const [space, setSpace] = useState(false), [brush, setBrush] = useState(32), [showMask, setShowMask] = useState(true);
+  const [showNotes, setShowNotes] = useState(false), [selectedNotes, setSelectedNotes] = useState<string[]>([]);
+  const [focusedNote, setFocusedNote] = useState<string>();
+  const [crop, setCrop] = useState<PixelBox | null>(null), [cropAspect, setCropAspect] = useState('自由');
+  const [expansion, setExpansion] = useState<Expansion>(noExpansion);
+  const [prompt, setPrompt] = useState(''), [params, setParams] = useState(() => imageDefaults(props.settings));
+  const [extra, setExtra] = useState<EditorReferenceOption[]>([]);
+  const [referenceKey, setReferenceKey] = useState('');
+  const [optimize, setOptimize] = useState<false | 'auxiliary' | string>(false);
+  const [error, setError] = useState(''), [busy, setBusy] = useState<string>();
+  const [closeConfirm, setCloseConfirm] = useState(false), [reload, setReload] = useState(0);
+  const [operationId, setOperationId] = useState<string>(), [results, setResults] = useState(false);
+  const dirty = !!view && (!same(state.transform, view.transform) || !same(state.notes, view.notes) || tool === 'crop' && !same(crop, state.transform.crop));
+  const card = props.cards.find(c => c.id === operationId);
+  const model = props.settings?.config.models.find(m => m.id === params.profileId && m.kind === 'image');
+  const visionModels = props.settings?.config.models.filter(m => m.kind === 'reasoning' && m.supportsVision) ?? [];
+  const credential = model && props.settings?.credentials[model.providerId];
+  const canGenerate = model?.kind === 'image' && model.edits && (credential === 'saved' || credential === 'temporary') &&
+    !!params.ratio && !!params.resolution && Number.isInteger(params.count) && params.count >= 1 && params.count <= 16;
+  const { objectId, revisionId, instanceId } = props.target;
+
+  useEffect(() => {
+    isMounted.current = true;
+    let live = true;
+    const load = async () => {
+      setError(''); setView(undefined);
+      try {
+        const result = await requestImage({ type: 'editOpen', projectId, target: { objectId, revisionId, instanceId } });
+        if (result.kind !== 'editor') return;
+        if (!live) {
+          await requestImage({ type: 'editRelease', projectId, editorId: result.editor.id });
+          return;
+        }
+        opened.current = result.editor;
+        setView(result.editor);
+        const original = initial(result.editor);
+        setHistory(resetCrop && original.transform.crop
+          ? { index: 1, values: [original, { ...original, transform: { ...original.transform, crop: null } }] }
+          : { index: 0, values: [original] });
+        setSelectedNotes(result.editor.notes.map(n => n.id));
+        setCrop(result.editor.transform.crop);
+        panel.current?.focus();
+      } catch (e) { if (live) setError(e instanceof Error ? e.message : String(e)); }
+    };
+    void load();
+    return () => {
+      live = false; isMounted.current = false;
+      const editorId = opened.current?.id;
+      opened.current = null;
+      if (editorId) void requestImage({ type: 'editRelease', projectId, editorId }).catch(() => {});
+    };
+  }, [projectId, objectId, revisionId, instanceId, resetCrop, reload]);
+  useEffect(() => { props.dirty(dirty); }, [props.dirty, dirty]);
+  useEffect(() => () => props.dirty(false), [props.dirty]);
+
+  function push(update: Partial<EditState>) {
+    setHistory(old => {
+      const next = { ...old.values[old.index], ...update };
+      if (same(next, old.values[old.index])) return old;
+      const values = [...old.values.slice(0, old.index + 1), next].slice(-100);
+      return { index: values.length - 1, values };
+    });
+  }
+  function historyMove(delta: number) {
+    setHistory(old => ({ ...old, index: Math.max(0, Math.min(old.values.length - 1, old.index + delta)) }));
+  }
+  function activate(t: EditTool) {
+    if (tool === 'crop' && t !== 'crop' && !same(crop, state.transform.crop)) {
+      setError('请先应用或取消裁剪。'); return;
+    }
+    if (t === 'crop') setCrop(state.transform.crop);
+    setTool(t);
+  }
+  function close() {
+    if (busyRef.current) return;
+    if (dirty) setCloseConfirm(true);
+    else props.close();
+  }
+  function key(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (closeConfirm) setCloseConfirm(false);
+      else if (tool !== 'select') { setTool('select'); setCrop(state.transform.crop); }
+      else close();
+      return;
+    }
+    if (isEditableTarget(e.target)) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); setSpace(true); }
+    if (mod && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) {
+      e.preventDefault(); historyMove(e.shiftKey || e.key.toLowerCase() === 'y' ? 1 : -1);
+    }
+    if ((e.key === '[' || e.key === ']') && (tool === 'brush' || tool === 'erase')) {
+      e.preventDefault();
+      setBrush(value => Math.max(1, Math.min(1024, value + (e.key === ']' ? 4 : -4))));
+    }
+  }
+  function changeNote(a: PixelPoint, b: PixelPoint, id?: string) {
+    if (!view) return;
+    if (id) {
+      setFocusedNote(id);
+      const note = state.notes.find(n => n.id === id);
+      if (!note) return;
+      const area = note.area;
+      const dx = Math.max(-note.at.x, Math.min(view.root.width - note.at.x - (area?.width ?? 0), b.x - a.x));
+      const dy = Math.max(-note.at.y, Math.min(view.root.height - note.at.y - (area?.height ?? 0), b.y - a.y));
+      const nextAt = { x: note.at.x + dx, y: note.at.y + dy };
+      push({ notes: state.notes.map(n => n.id !== id ? n : { ...n, at: nextAt,
+        ...(area ? { area: { ...area, x: Math.round(nextAt.x), y: Math.round(nextAt.y) } } : {}) }) });
+    } else if (state.notes.length < 32) {
+      const area = Math.hypot(a.x - b.x, a.y - b.y) > 2 ? pixelBox(a, b) : undefined;
+      const id = crypto.randomUUID(), number = 1 + state.notes.reduce((n, note) => Math.max(note.number, n), 0);
+      push({ notes: [...state.notes, { id, number, at: area ? { x: area.x, y: area.y } : a, area, text: '' }] });
+      setSelectedNotes(prev => [...prev, id]); setFocusedNote(id);
+    }
+  }
+  function stroke(stroke: MaskStroke) {
+    const strokes = [...state.strokes, stroke];
+    if (MaskStrokes.safeParse(strokes).success) push({ strokes });
+    else setError('选区笔划已达上限，请撤销部分笔划或清空。');
+  }
+  function editArguments(editor: EditorSource, transform = state.transform) {
+    return { projectId, editorId: editor.id, transform, strokes: state.strokes, notes: state.notes,
+      selectedNotes: selectedNotes.filter(id => state.notes.some(n => n.id === id)), workPoint: props.getWorkPoint() };
+  }
+  async function commit(editor: EditorSource, independent = false) {
+    const transform = tool === 'crop' ? { ...state.transform, crop } : state.transform;
+    const result = await requestImage({ type: 'editApply', ...editArguments(editor, transform), independent });
+    if (result.kind !== 'editApplied' || !result.target) throw new Error('无法保存编辑版本。');
+    if (!isMounted.current) return editor;
+    const next = await requestImage({ type: 'editOpen', projectId, target: result.target });
+    if (next.kind !== 'editor') throw new Error('已保存，重新打开编辑图失败。');
+    if (!isMounted.current) {
+      await requestImage({ type: 'editRelease', projectId, editorId: next.editor.id });
+      return editor;
+    }
+    opened.current = next.editor;
+    setView(next.editor);
+    setHistory({ index: 0, values: [{ ...initial(next.editor), strokes: state.strokes }] });
+    setTool('select');
+    await requestImage({ type: 'editRelease', projectId, editorId: editor.id });
+    return next.editor;
+  }
+  async function run(action: 'save' | 'extract' | 'generate' | 'ask', independent = false, thenClose = false) {
+    if (!opened.current || busyRef.current) return;
+    if (!ImageNotes.safeParse(state.notes).success) { setError('请检查批注。'); return; }
+    const sessionId = action === 'ask' ? props.currentSession() : undefined;
+    if (action === 'ask' && !sessionId) { setError('请先打开 AI 会话。'); return; }
+    busyRef.current = true; setBusy(action); setError('');
+    try {
+      let editor = opened.current;
+      if (action === 'save' || (action === 'generate' || action === 'ask') && dirty) editor = await commit(editor, independent);
+      const transform = action === 'save' || dirty && (action === 'generate' || action === 'ask') ? editor.transform : state.transform;
+      if (action === 'extract') {
+        await requestImage({ type: 'editExtract', ...editArguments(editor, transform) });
+      } else if (action === 'generate' || action === 'ask') {
+        const input = { ...editArguments(editor, transform), prompt, extra: extra.map(option => option.reference),
+          expand: (tool === 'expand' && Object.values(expansion).some(Boolean)) ? expansion : undefined };
+        if (action === 'ask') {
+          const draft = await requestImage({ type: 'editAsk', ...input });
+          if (draft.kind === 'editDraft') {
+            if (!props.ask(sessionId!, draft.refs, draft.text)) throw new Error('会话已切换或草稿超出限制，编辑输入尚未加入。');
+            props.close();
+          }
+        } else {
+          const id = crypto.randomUUID();
+          setOperationId(id);
+          const request: ImageRequest = { type: 'editGenerate', ...input, operationId: id, parameters: params, optimize };
+          await requestImage(request);
+          if (isMounted.current) setResults(true);
+        }
+      }
+      if (thenClose) props.close();
+    } catch (e) { if (isMounted.current) setError(e instanceof Error ? e.message : String(e)); }
+    finally { busyRef.current = false; if (isMounted.current) setBusy(undefined); }
+  }
+
+  function addRef(option: EditorReferenceOption) {
+    if (extra.some(item => item.key === option.key)) return;
+    if (extra.length >= 7) { setError('最多可选 7 张附加参考，请按模型能力减少。'); return; }
+    setExtra(prev => prev.length < 7 && !prev.some(item => item.key === option.key) ? [...prev, option] : prev);
+  }
+  const effective = view && effectiveSize(view.root, state.transform);
+  const cropOriginal = view && (state.transform.turn % 2 ? view.root.height / view.root.width : view.root.width / view.root.height);
+  const ratio = cropAspect === '原图' ? cropOriginal ?? null : cropAspect === '自由' ? null :
+    Number(cropAspect.split(':')[0]) / Number(cropAspect.split(':')[1]);
+  function setExpansionRatio(preset: string) {
+    if (!effective) return;
+    const { width, height } = effective;
+    const [a, b] = preset.split(':').map(Number);
+    const k = a && b ? a / b : width / height;
+    const w = Math.max(0, Math.round((preset === '1.5x' ? width * 1.5 : height * k) - width));
+    const h = Math.max(0, Math.round((preset === '1.5x' ? height * 1.5 : width / k) - height));
+    setExpansion({ left: Math.floor(w / 2), right: Math.ceil(w / 2), top: Math.floor(h / 2), bottom: Math.ceil(h / 2) });
+    if (a && b && model?.kind === 'image' && model.ratios.includes(preset)) setParams(prev => ({ ...prev, ratio: preset }));
+    if ((!a || !b) && model?.kind === 'image') {
+      const matching = model.ratios.find(r => { const [x, y] = r.split(':').map(Number); return x && y && Math.abs((width + w) - (height + h) * x / y) <= Math.max(0.5, x / y / 2); });
+      if (matching) setParams(prev => ({ ...prev, ratio: matching }));
+    }
+  }
+  const guided = !!view && state.strokes.length > 0;
+  if (results && card?.plan.editor) return <ImageEditResults projectId={projectId} card={card} getWorkPoint={props.getWorkPoint}
+    targetForObject={props.targetForObject} edit={props.edit} close={props.close} back={() => setResults(false)} />;
+
+  return <section className="m-local-image-editor" aria-label="图像编辑器" role="dialog" aria-modal="true"
+    tabIndex={-1} ref={panel} onKeyDown={key} onKeyUp={event => { if (event.code === 'Space') setSpace(false); }}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setSpace(false); }}>
+    <header>
+      <button onClick={close}>返回画布</button>
+      <strong title={view?.name}>{view?.name ?? '图像编辑器'}</strong>
+      {effective && <small>{effective.width} × {effective.height} px{view?.fixed ? ' · 固定版本' : ''}</small>}
+      <span className="m-edit-spacer" />
+      <button disabled={!!busy || !history.index} onClick={() => historyMove(-1)}>撤销编辑</button>
+      <button disabled={!!busy || history.index + 1 >= history.values.length} onClick={() => historyMove(1)}>重做编辑</button>
+      <button onClick={() => { setZoom(null); setResetView(n => n + 1); }}>适应</button>
+      <button onClick={() => { setZoom(1); setResetView(n => n + 1); }}>100%</button>
+      <label>缩放 <select aria-label="编辑器缩放" value={zoom === null ? '' : String(zoom)}
+        onChange={e => setZoom(e.target.value ? Number(e.target.value) : null)}>
+        <option value="">适应</option>
+        {[...new Set([0.25, 0.5, 1, 2, 4, ...(zoom === null ? [] : [zoom])])].sort((a, b) => a - b)
+          .map(value => <option key={value} value={value}>{Math.round(value * 100)}%</option>)}
+      </select></label>
+    </header>
+    {!view ? <div className="m-edit-load">{error ? <><p role="alert">{error}</p><button onClick={() => {
+      const item = props.targetForObject(objectId);
+      if (item && item.revisionId !== revisionId && !instanceId) props.edit(item); else setReload(n => n + 1);
+    }}>刷新原图</button></> : '正在读取原图…'}</div> : <>
+      <div className="m-edit-tools" aria-label="编辑工具">
+        {(['select', 'hand', ...selectionTools, 'note', 'crop', 'expand'] as const).map(t =>
+          <button key={t} disabled={!!busy} aria-pressed={tool === t} onClick={() => activate(t)}>{labels[t]}</button>)}
+        <button disabled={!!busy} onClick={() => push({ transform: { ...state.transform,
+          turn: (state.transform.turn + (state.transform.mirror ? 3 : 1)) % 4 } })}>旋转 90°</button>
+        <button disabled={!!busy} onClick={() => push({ transform: { ...state.transform, mirror: !state.transform.mirror } })}>水平镜像</button>
+        <button aria-expanded={showNotes || tool === 'note'} onClick={() => setShowNotes(value => !value)}>批注列表{state.notes.length ? ' (' + state.notes.length + ')' : ''}</button>
+      </div>
+      <div className="m-edit-options">
+        {(tool === 'brush' || tool === 'erase') && <label>大小 <input type="range" aria-label="画笔大小" min={1} max={1024}
+          value={brush} onChange={e => setBrush(Number(e.target.value))} />{brush} px</label>}
+        {(selectionTools.some(t => t === tool) || guided) && <>
+          <button onClick={() => stroke({ kind: 'invert' })}>反选</button><button disabled={!guided} onClick={() => push({ strokes: [] })}>清空选区</button>
+          <button disabled={!guided} onClick={() => setShowMask(value => !value)}>{showMask ? '隐藏选区' : '显示选区'}</button>
+          {guided && <><button onClick={() => setPrompt('消除选区内的内容，按周围结构和光照补全。')}>消除</button>
+            <button onClick={() => setPrompt('精修选区内的细节，保留主体设计和外部区域。')}>精修</button>
+            <button disabled={!!busy} onClick={() => void run('extract')}>提取局部</button></>}
+        </>}
+        {tool === 'crop' && <>
+          <label>裁剪比例 <select value={cropAspect} onChange={e => setCropAspect(e.target.value)}>
+            {['自由', '原图', '1:1', '4:3', '16:9'].map(r => <option key={r}>{r}</option>)}
+          </select></label>
+          <button onClick={() => { push({ transform: { ...state.transform, crop } }); setTool('select'); }}>应用裁剪</button>
+          <button onClick={() => { setCrop(state.transform.crop); setTool('select'); }}>取消裁剪</button>
+        </>}
+        {state.transform.crop && <button disabled={!!busy} onClick={() => { setCrop(null); push({ transform: { ...state.transform, crop: null } }); }}>重置裁剪</button>}
+        {tool === 'expand' && <>
+          {['16:9', '4:3', '1:1', '1.5x'].map(r => <button key={r} onClick={() => setExpansionRatio(r)}>{r}</button>)}
+          {(['left', 'right', 'top', 'bottom'] as const).map((side, i) =>
+            <label key={side}>{['左', '右', '上', '下'][i]} <input type="number" min={0} max={16_384} value={expansion[side]}
+              onChange={e => setExpansion(old => ({ ...old, [side]: Math.max(0, Math.min(16_384, Math.trunc(Number(e.target.value)))) }))} /></label>)}
+          {effective && <small>{effective.width + expansion.left + expansion.right} × {effective.height + expansion.top + expansion.bottom} px</small>}
+        </>}
+      </div>
+      <div className="m-edit-image-area">
+        <ImageEditorStage projectId={projectId} editor={view} transform={state.transform}
+          navigation={props.navigation} tool={tool} space={space} zoom={zoom} setZoom={setZoom} reset={resetView}
+          brush={brush} setBrush={setBrush} strokes={state.strokes} showMask={showMask} addStroke={stroke}
+          notes={state.notes} selectedNotes={selectedNotes} onNote={changeNote} crop={crop} cropRatio={ratio}
+          onCrop={setCrop} expansion={expansion} onExpansion={setExpansion} onError={setError} />
+        {(showNotes || tool === 'note') && <aside aria-label="图像批注" className="m-edit-notes">
+          {!state.notes.length && <small>点按添加编号，拖动标记一个区域。</small>}
+          {state.notes.map(note => <div key={note.id} className={focusedNote === note.id ? 'is-active' : ''}>
+            <label><input type="checkbox" checked={selectedNotes.includes(note.id)}
+              onChange={e => setSelectedNotes(prev => e.target.checked ? [...prev, note.id] : prev.filter(id => id !== note.id))} />带入批注 {note.number}</label>
+            <textarea aria-label={'批注 ' + note.number} maxLength={500} key={note.id + ':' + note.text}
+              defaultValue={note.text} onFocus={() => setFocusedNote(note.id)}
+              onBlur={e => push({ notes: state.notes.map(n => n.id === note.id ? { ...n, text: e.target.value } : n) })} />
+            <button onClick={() => push({ notes: state.notes.filter(n => n.id !== note.id) })}>删除批注 {note.number}</button>
+          </div>)}
+        </aside>}
+      </div>
+      <footer className="m-edit-footer">
+        <textarea aria-label="编辑指令" placeholder="描述要怎样修改图像" value={prompt} maxLength={8000}
+          onChange={e => setPrompt(e.target.value)} />
+        <div className="m-edit-commands">
+          <details><summary>参考图 {extra.length ? '(' + extra.length + ')' : ''}</summary>
+            <select aria-label="项目参考图" value={referenceKey} onChange={e => setReferenceKey(e.target.value)}>
+              <option value="">选择画布或资料中的图像</option>
+              {props.options.map(option => <option key={option.key} value={option.key}>{option.name}</option>)}
+            </select>
+            <button disabled={!!busy || !referenceKey} onClick={() => {
+              const option = props.options.find(option => option.key === referenceKey);
+              if (option) addRef(option);
+            }}>添加参考</button>
+            <button disabled={!!busy} onClick={() => {
+              void props.importFiles().then(options => options.forEach(addRef)).catch(e => setError(String(e)));
+            }}>添加本地文件</button>
+            {extra.map(item => <div key={item.key} className="m-edit-reference">
+              <span>{item.name}</span><input aria-label={item.name + '的参考用途'} value={item.reference.purpose} maxLength={80}
+                onChange={e => setExtra(old => old.map(option => option.key === item.key
+                  ? { ...option, reference: { ...option.reference, purpose: e.target.value } } : option))} />
+              <button onClick={() => setExtra(old => old.filter(option => option.key !== item.key))}>移除</button>
+            </div>)}
+          </details>
+          <details><summary>生成参数</summary>
+            <ImageParams settings={props.settings} value={params} change={setParams} />
+            {[1, 2, 4].map(count => <button key={count} onClick={() => setParams(old => ({ ...old, count }))}>{count} 张</button>)}
+          </details>
+          <label><input type="checkbox" checked={!!optimize} disabled={!!busy}
+            onChange={e => setOptimize(e.target.checked ? 'auxiliary' : false)} />优化指令</label>
+          {optimize && <select aria-label="优化视觉模型" value={optimize} onChange={e => setOptimize(e.target.value)}>
+            <option value="auxiliary">辅助默认模型</option>
+            {visionModels.map(model => <option key={model.id} value={model.id}>{model.name ?? model.modelId}</option>)}
+          </select>}
+          <span className="m-edit-spacer" />
+          {card && <button onClick={() => setResults(true)}>查看任务结果</button>}
+          {dirty && <button disabled={!!busy} onClick={() => void run('save')}>保存本地编辑</button>}
+          <button disabled={!!busy} onClick={() => void run('ask')}>问 AI</button>
+          <button disabled={!!busy || !canGenerate} onClick={() => void run('generate')}>生成</button>
+          {busy === 'generate' && operationId && <button onClick={() => void requestImage({ type: 'editCancel', projectId, operationId })}>取消准备</button>}
+        </div>
+        {!canGenerate && <small>生图需要已配置、支持传图的模型及有效的比例和分辨率。 <button onClick={props.openSettings}>模型设置</button></small>}
+        {error && <div role="alert">{error} {dirty && !busy && <button onClick={() => void run('save', true)}>另存独立图片</button>}</div>}
+        {closeConfirm && <div role="alert" className="m-edit-confirm">有未保存的本地调整。
+          <button disabled={!!busy} onClick={() => void run('save', false, true)}>应用并退出</button>
+          <button onClick={props.close}>取消调整并退出</button>
+          <button onClick={() => setCloseConfirm(false)}>继续编辑</button>
+        </div>}
+      </footer>
+    </>}
+  </section>;
+}

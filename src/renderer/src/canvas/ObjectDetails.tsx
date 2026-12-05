@@ -13,7 +13,7 @@ export function ObjectDetails({
   commit,
   locate,
   close,
-  message, onReadDocument, onViewOriginal
+  message, onReadDocument, onViewOriginal, onEditImage
 }: {
   projectId: string;
   selected: Node[];
@@ -26,6 +26,7 @@ export function ObjectDetails({
   message: (s: string) => void;
   onReadDocument: (target: DocumentTarget) => void;
   onViewOriginal: (excerpt: DocumentExcerpt) => void;
+  onEditImage: (node: Node, resetCrop?: boolean) => void;
 }) {
   const n = selected[0],
     single = selected.length === 1;
@@ -126,6 +127,15 @@ export function ObjectDetails({
         <button onClick={close}>关闭</button>
       </header>
       {error && <p role="alert">{error}</p>}
+      {single && n.kind === 'image' && !historical && <>
+        <button onClick={() => onEditImage(n)}>编辑图像与批注</button>
+        {n.content.imageEdit?.transform.crop && <button onClick={() => onEditImage(n, true)}>重置裁剪</button>}
+      </>}
+      {data?.revision.content.imageEdit?.extracted && (() => {
+        const { x, y, width, height } = data.revision.content.imageEdit.extracted;
+        return <p>局部来源区域 · ({x}, {y}) · {width} × {height} px</p>;
+      })()}
+      {historical && data?.revision.content.imageEdit?.notes.map(note => <p key={note.id}>批注 {note.number} · {note.text}</p>)}
       {data?.revision.excerpt&&<p>{data.revision.excerpt.name} · {scopeLabel(data.revision.excerpt.selection,data.revision.excerpt.mime)}
         {' '}<button onClick={()=>onViewOriginal(data.revision.excerpt!)}>查看原文</button></p>}
       {data?.kind==='document'&&data.mediaSource&&<button onClick={()=>onReadDocument({

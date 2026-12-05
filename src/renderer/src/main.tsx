@@ -180,6 +180,7 @@ function App() {
       if (ui?.unsavedChat) reasons.push('聊天草稿');
       if (ui?.unsavedMemory) reasons.push('项目记忆草稿');
       if (ui?.unsavedView) reasons.push('画布视口');
+      if (ui?.imageDraftDirty) reasons.push('图像编辑');
       if (commands.length) {
         reasons.push(`${commands.length} 条失败命令`);
         report.discard.push({ projectId: id, commands });

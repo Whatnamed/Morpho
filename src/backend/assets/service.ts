@@ -8,7 +8,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { ProjectService } from '../projects/service';
 import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath, pathKey, resourcePath, resourceName } from '../storage/project-paths';
-import { transaction } from '../storage/database';
+import { ProjectError, transaction } from '../storage/database';
 import { Asset, type WorkspaceAction } from '../../shared/projects';
 import { AssetRequest, AssetResult, ProjectFile, type Source, AssetValue, type FileVersion, Metadata } from '../../shared/assets';
 import { ResourceFiles, resourceFile } from './resource-files';
@@ -309,11 +309,11 @@ export class AssetService {
     if (ticket<state.committed) return this.scanResult(p,state.directories).files;
     throw new Error('文件列表在扫描期间仍在变化，请稍后刷新。');
   }
-  async source(projectId: string, source: Source): Promise<{path:string;name:string;asset?:Asset}> {
+  async source(projectId: string, source: Source): Promise<{path:string;name:string;asset?:Asset;version?:string}> {
     const p = this.projects.context(projectId), root = p.info.path;
     if (source.kind === 'frozen') {
       const f = this.frozen.get(source.id); if (!f || f.projectId !== projectId) throw new Error('Frozen input is unavailable');
-      return { path: temporaryPath(root, f.path), name: f.name };
+      return { path: temporaryPath(root, f.path), name: f.name, version: f.version };
     }
     if (source.kind === 'asset') {
       const row=p.db.prepare('SELECT * FROM located_assets WHERE id=?').get(source.id);
@@ -365,6 +365,60 @@ export class AssetService {
     const p=this.projects.context(projectId);
     return this.mutate(p,()=>this.publishFile(p,source,name,folder,expectedSha256));
   }
+  async stageImage(p: Project, bytes: Buffer, origin: Source): Promise<Source> {
+    const id = randomUUID(), root = p.info.path, path = '.morpho/tmp/' + id + '.png';
+    const disk = temporaryPath(root, path);
+    await mkdir(dirname(disk), { recursive: true });
+    try {
+      await writeFile(disk, bytes, { flag: 'wx' });
+      if (this.projects.context(p.info.id) !== p || this.state(p).closing) throw new Error('项目正在关闭。');
+      this.frozen.set(id, { projectId: p.info.id, root, path, name: 'image.png', version: createHash('sha256').update(bytes).digest('hex'), origin });
+      return { kind: 'frozen', id };
+    } catch (error) {
+      await unlink(disk).catch(() => {});
+      throw error;
+    }
+  }
+  async publishEditorImages(p: Project, entries: { source: Source; name: string; output?: boolean }[],
+    actions: (assets: Asset[]) => WorkspaceAction[], register?: (assets: Asset[]) => void) {
+    return this.mutate(p, async () => {
+      const prepared: PreparedAssets = new Map();
+      const registered: Asset[] = [];
+      try {
+        for (const { source, name, output } of entries) {
+          const current = await this.source(p.info.id, source);
+          const proof = current.asset?.sha256 ?? this.frozen.get(source.id)?.version;
+          if (!proof) throw new Error('编辑材料未冻结。');
+          const pending = [...prepared.values()].find(item => item.asset.sha256 === proof && !output && item.asset.ownership === 'snapshot');
+          const asset = pending?.asset ?? (!output && current.asset?.ownership !== 'user_file' && current.asset
+            ? current.asset : (await this.publishFile(p, current.path, name, output ? 'generated' : '.morpho/snapshots', proof, prepared)).asset);
+          registered.push(asset);
+        }
+        const batch: WorkspaceAction[] = [
+          ...[...prepared.values()].map(({ asset }): WorkspaceAction => ({ type: 'asset', asset })),
+          ...actions(registered)
+        ];
+        if (batch.length) p.workspace.execute({ type: 'batch', actions: batch }, prepared,
+          register ? { register: () => register(registered) } : undefined);
+        else if (register) transaction(p.db, () => register(registered));
+        return registered;
+      } catch (error) {
+        if (!prepared.size) throw error;
+        if (error instanceof ProjectError && error.code === 'conflict') {
+          for (const item of prepared.values()) {
+            const path = materialPath(p.info.path, item.asset.path, true);
+            const info = await statIfPresent(path);
+            if (info?.isFile() && info.mtimeMs === item.mtime && info.ctimeMs === item.ctime && info.size === item.asset.bytes)
+              await unlink(path).catch(() => {});
+          }
+          throw error;
+        }
+        const message = '保存图像编辑失败：' + (error instanceof Error ? error.message : String(error));
+        for (const { asset } of prepared.values()) this.projects.recordAssetFailure(p.info.id, asset.path, message);
+        throw new Error(message);
+      }
+    });
+  }
   private async publishFile(p: Project, source: string, name: string, folder: 'sources'|'generated'|'deliverables'|'.morpho/snapshots',
     expectedSha256?: string, prepared?: PreparedAssets) {
     const {id:projectId,path:root}=p.info;
@@ -410,12 +464,12 @@ export class AssetService {
     } finally { await unlink(temp).catch(() => {}); }
   }
   async publishResult(projectId:string, ids:{objectId:string;assetId:string;digest:string;format:string}, bytes:Buffer|undefined,
-    actions:()=>WorkspaceAction[], commit:()=>void) {
+    actions:(size?: { width: number; height: number })=>WorkspaceAction[], commit:()=>void) {
     const p=this.projects.context(projectId);
     return this.mutate(p,()=>this.publishImageResult(p,ids,bytes,actions,commit));
   }
   private async publishImageResult(p: Project, ids:{objectId:string;assetId:string;digest:string;format:string}, bytes:Buffer|undefined,
-    actions:()=>WorkspaceAction[], commit:()=>void) {
+    actions:(size?: { width: number; height: number })=>WorkspaceAction[], commit:()=>void) {
     const {id:projectId,path:root}=p.info;
     if (!['png','jpeg','webp'].includes(ids.format) || !/^[a-f0-9-]{36}$/.test(ids.assetId)) throw new Error('无效的图像文件身份。');
     const path='generated/'+ids.assetId+'.'+ids.format, actual=resourcePath(root,path,this.projects.nestedProjectRoots(root));
@@ -445,7 +499,8 @@ export class AssetService {
     if(this.projects.context(projectId)!==p) throw new Error('项目已关闭。');
     const file=ProjectFile.parse({id:p.db.prepare('SELECT id FROM project_files WHERE path=?').get(path)?.id??randomUUID(),
       path,name:basename(path),type:ids.format,bytes:published.size,mtime:published.mtimeMs,status:'available',assetId:ids.assetId});
-    p.workspace.execute({type:'batch',actions:[{type:'asset',asset},...actions()]},new Map([[asset.id,{asset,mtime:published.mtimeMs,ctime:published.ctimeMs,metadata:meta,file}]]),{objectId:ids.objectId,register:commit});
+    const size = 'width' in meta && meta.width && meta.height ? { width: meta.width, height: meta.height } : undefined;
+    p.workspace.execute({type:'batch',actions:[{type:'asset',asset},...actions(size)]},new Map([[asset.id,{asset,mtime:published.mtimeMs,ctime:published.ctimeMs,metadata:meta,file}]]),{objectId:ids.objectId,register:commit});
     await unlink(stage).catch(()=>{});
     return true;
   }

@@ -78,7 +78,7 @@ export function trashPath(root: string, path: string) {
   return current;
 }
 export function temporaryPath(root: string, path: string) {
-  if (!/^\.morpho\/tmp\/[a-f0-9-]+$/.test(path)) throw new ProjectError('invalid', 'Invalid frozen input path');
+  if (!/^\.morpho\/tmp\/[a-f0-9-]+(?:\.png)?$/.test(path)) throw new ProjectError('invalid', 'Invalid frozen input path');
   const actual = projectPath(root, path);
   if (!within(actual, projectPath(root, '.morpho/tmp')) || within(actual,projectPath(root,'.morpho/trash'))) throw new ProjectError('invalid', 'Frozen input escaped temporary directory');
   return actual;

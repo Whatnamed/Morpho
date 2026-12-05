@@ -46,14 +46,14 @@ flowchart LR
 | **`objects` / `object_revisions`** | 对象类型、`headRevisionId`、`rowVersion`、生命周期（活动/回收站）；不可变修订正文、非破坏裁剪参数、创建来源 | `head` 必属同一对象；编辑追加修订并推进 `head` 与 `rowVersion`。 |
 | **`assets` / `revision_assets`** | 相对路径、文件所有权（`user_file` / `morpho_output` / `snapshot` / `internal`）、MIME、字节数、尺寸/页数、按需校验和；修订中的原件/Mask/多文件交付依赖 | 资产文件不原地覆盖已有版本；多文件交付物分别登记全部依赖文件；同一不可变字节由多引用共享 `assetId`。 |
 | **`revision_inputs` / `object_links`** | 产物修订 ← 输入修订 + 用途标签 + 动作意图；轻量路线/主题关联 | 演进血缘只从 `revision_inputs` 推导，绝不由画布坐标或分区框反推。 |
-| **`image_annotations`** | 绑定具体 `revision/asset`、原图像素坐标选区/批注气泡、状态与独立 `rowVersion` | 与主画布几何完全解耦；AI 改图后旧批注留在原图，已提交 Mask 记为内部 `Asset`。 |
+| **图像修订 `content.imageEdit`** | 原图尺寸、半开裁剪边界、顺时针正交旋转后水平镜像、原图坐标批注、局部提取区域 | `revision_assets` 的 `entry` 为当前有效像素，`edit-root` 指向不可变原图。批注随内容修订与 Workspace OCC 保存，局部来源用 `revision_inputs` 引用；AI 结果保留来源关系。 |
 | **`canvas_instances` / `canvas_groups`** | 实例 ID、对象/固定修订绑定、位置、尺寸、顺序、锁定、隐藏与移出状态，普通分区/交付区/叠卡及成员关系 | 布局版本与内容版本独立；分区默认解组，叠卡主显不表示采纳；交付区保存选用的固定版本。 |
 | **视图与矩阵记录** | 各视图视口及筛选、当前视图与停留 Session、面板恢复偏好；矩阵路线、维度项、分类、行列顺序、格内主显、星标、基准路线及移出矩阵的归属状态 | 独立于主画布坐标和叠卡；维度切换保留各自设置；不预建通用视图引擎。 |
 | **演示顺序** | 每项目一套有序步骤（画布摆放或分区、可选提词） | 仅组织演示，不移动对象；缺失步骤可重新选择，不静默替换。 |
 | **`exploration_batches` / `exploration_items`** | 探索批次的来源修订集合、来源消息、展示锚点、清空态；条目直接指向真实 `Object / Revision`、`promotedAt` | **样品盘与主画布共享同一套 Workspace 对象体系**，绝不另建影子内容表。 |
 | **记忆文档与修订及引用** | 单份有序连续文档、当前版本、不可变历史修订、必要段落身份与真实来源/关联 | 整体编辑与 Agent 局部更新使用同一权威，OCC 防覆盖；历史关联指向实际带入的版本或段落。 |
 | **`sessions` / `session_entries` / `runs` / `compaction_checkpoints`** | 独立会话、有序消息/工具调用与实际返回的有界文本结果、冻结 `TurnInputSnapshot`、Run 状态、追加式压缩边界 | `(sessionId, seq)` 唯一；实际送达模型的有界文本原样保存，图片与需引用原件的内容存稳定资产引用（不存 Base64）；压缩不删原消息。 |
-| **`image_operations` / `image_slots` / `image_attempts`** | 冻结视觉计划与授权、槽位落点、单次提交 attempt、Provider 命名空间与任务 ID、远端状态 vs 本地保存状态 | 精确持久状态机仅用于外部付费边界；`(attemptId, resultIndex)` 唯一防重物化；不要求费用估算。 |
+| **`image_operations` / `image_slots` / `image_attempts`** | 冻结视觉计划与授权、槽位落点、单次提交 attempt、Provider 命名空间与任务 ID、远端状态 vs 本地保存状态 | 精确持久状态机仅用于外部付费边界；`(attemptId, resultIndex)` 唯一防重物化；编辑输入通过真实资产外键关联计划。 |
 
 ---
 
