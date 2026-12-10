@@ -13,7 +13,7 @@ export function ObjectDetails({
   commit,
   locate,
   close,
-  message, onReadDocument, onViewOriginal, onEditImage
+  message, onReadDocument, onViewOriginal, onEditImage, onToggleAttribute, pendingAttributes
 }: {
   projectId: string;
   selected: Node[];
@@ -27,6 +27,8 @@ export function ObjectDetails({
   onReadDocument: (target: DocumentTarget) => void;
   onViewOriginal: (excerpt: DocumentExcerpt) => void;
   onEditImage: (node: Node, resetCrop?: boolean) => void;
+  onToggleAttribute: (objectId: string, key: 'starred' | 'benchmark', value: boolean) => Promise<boolean>;
+  pendingAttributes: ReadonlySet<string>;
 }) {
   const n = selected[0],
     single = selected.length === 1;
@@ -204,17 +206,18 @@ export function ObjectDetails({
                       <label>
                         <input
                           type="checkbox"
+                          checked={!!n.attributes?.starred}
+                          disabled={pendingAttributes.has(n.objectId)}
+                          onChange={(e) => void onToggleAttribute(n.objectId, 'starred', e.target.checked)}
+                        />
+                        星标
+                      </label>
+                      <label>
+                        <input
+                          type="checkbox"
                           checked={!!n.attributes?.benchmark}
-                          onChange={(e) =>
-                            void commit([
-                              {
-                                type: 'attributes',
-                                objectId: n.objectId,
-                                expectedRowVersion: n.objectRowVersion,
-                                attributes: { benchmark: e.target.checked }
-                              }
-                            ])
-                          }
+                          disabled={pendingAttributes.has(n.objectId)}
+                          onChange={(e) => void onToggleAttribute(n.objectId, 'benchmark', e.target.checked)}
                         />
                         视觉基准
                       </label>

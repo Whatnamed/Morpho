@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type DragEvent } from 'react';
-import { ResourceTarget, type AssetRequest, type FileVersion, type ProjectFile, type Source } from '../../shared/assets';
+import { ResourceTarget, type AssetRequest, type FileVersion, type ProjectFile } from '../../shared/assets';
 import { documentMime } from '../../shared/documents';
 import { deliveryMime } from '../../shared/deliverables';
 import type { ExplicitAiRef, WorkspaceContentSummary } from '../../shared/projects';
 import type { DocumentTarget } from './document-reader';
+import type { ImageViewerItem } from './image-viewer';
+import { validateCompareSelection } from './image-viewer-coords';
 
 export function materialKind(file: ProjectFile) {
   if (['png','jpg','jpeg','webp','avif','tiff','gif','svg'].includes(file.type)) return 'image';
@@ -35,11 +37,13 @@ interface Props {
   onRefresh:()=>Promise<void>;
   onImport:()=>Promise<void>;
   onPlace:(files:ProjectFile[])=>Promise<void>;
-  onRead:(source:Source,document?:DocumentTarget)=>void;
+  onReadDocument:(document:DocumentTarget)=>void;
+  onPreviewImages:(items:ImageViewerItem[])=>void;
+  onNotice:(message:string)=>void;
   onAskAi:(refs:ExplicitAiRef[])=>void;
 }
 
-export function ResourceFilesPanel({projectId,files,directories,contents,busy,feedback,focus,onAction,onRefresh,onImport,onPlace,onRead,onAskAi}:Props) {
+export function ResourceFilesPanel({projectId,files,directories,contents,busy,feedback,focus,onAction,onRefresh,onImport,onPlace,onReadDocument,onPreviewImages,onNotice,onAskAi}:Props) {
   const [query,setQuery]=useState('');
   const [sort,setSort]=useState('name');
   const [closed,setClosed]=useState<Set<string>>(new Set());
@@ -65,8 +69,32 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
   const queryText=query.trim().toLowerCase();
   const fileKey=(file:ProjectFile)=>'file:'+file.id;
   const folderKey=(folder:string)=>'folder:'+folder;
-  const selectedTargets:ResourceTarget[]=[...directories.filter(d=>selected.has(folderKey(d))).map(path=>({kind:'folder' as const,path})),
-    ...files.filter(f=>selected.has(fileKey(f))).map(f=>({kind:'file' as const,id:f.id}))];
+  const directorySet=new Set(directories);
+  const fileById=new Map(files.map(file=>[file.id,file]));
+  const selectedTargets:ResourceTarget[]=[...selected].flatMap<ResourceTarget>(key=>{
+    if (key.startsWith('folder:')) {
+      const path=key.slice(7);
+      return directorySet.has(path)?[{kind:'folder',path}]:[];
+    }
+    if (key.startsWith('file:')) {
+      const id=key.slice(5);
+      return fileById.has(id)?[{kind:'file',id}]:[];
+    }
+    return [];
+  });
+  const selectedDirectImages=selectedTargets.flatMap(target=>{
+    if (target.kind!=='file') return [];
+    const file=fileById.get(target.id);
+    return file && materialKind(file)==='image' && file.status!=='missing' ? [file] : [];
+  });
+  const fileCompare=validateCompareSelection(selectedTargets.length,selectedDirectImages.length);
+  const showFileCompare=selectedTargets.length>=2 && selectedTargets.some(target=>target.kind==='file' && materialKind(fileById.get(target.id)!)==='image');
+  const fileCompareMessage=!fileCompare.ok && fileCompare.kind==='mixed'
+    ? '同步看图仅支持可用图片，请取消选择文件夹、非图片或缺失文件。'
+    : !fileCompare.ok ? fileCompare.message : undefined;
+  const fileViewerItem=(file:ProjectFile):ImageViewerItem=>({
+    key:'file:'+file.id,title:file.name,source:{kind:'file',id:file.id},readOnly:true
+  });
 
   const tree=useMemo(()=>{
     const focusedPath=files.find(file=>file.id===focus)?.path;
@@ -158,6 +186,8 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
     </div>
     {selectedTargets.length>0&&<div className="actions">
       <span>已选 {selectedTargets.length} 项</span>
+      {showFileCompare&&<button type="button" disabled={busy||(!fileCompare.ok&&fileCompare.kind==='mixed')} title={fileCompareMessage}
+        onClick={()=>{if(fileCompare.ok)onPreviewImages(selectedDirectImages.map(fileViewerItem));else onNotice(fileCompareMessage!);}}>对比</button>}
       <button disabled={busy||!selectedFiles.length} onClick={()=>void onPlace(selectedFiles)}>放置所选</button>
       <button disabled={busy} onClick={()=>begin({type:'move',targets:selectedTargets})}>移动所选</button>
       <button disabled={busy} onClick={()=>begin({type:'trashFiles',targets:selectedTargets})}>回收所选</button>
@@ -193,7 +223,8 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
             {folder&&<button disabled={busy} onClick={()=>void onPlace(targetsFiles([target]))}>放上画布</button>}
             {file&&read&&<button disabled={busy||missing} onClick={()=>{
               const source={kind:'file' as const,id:file.id};
-              onRead(source,materialKind(file)==='document'?{source,name:file.name,identity:{fileId:file.id}}:undefined);
+              if (read==='document') onReadDocument({source,name:file.name,identity:{fileId:file.id}});
+              else onPreviewImages([fileViewerItem(file)]);
             }}>读取</button>}
             {file&&read&&<button disabled={busy||missing} onClick={()=>onAskAi([{key:'file:'+file.id,fileId:file.id,kind:read,title:file.name,isFixedRevision:false}])}>问 AI</button>}
             {file&&(file.status==='changed'||boundFileIds.has(file.id))&&<button disabled={busy} onClick={()=>begin({type:'adopt',file})}>
@@ -230,7 +261,8 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
             {version.current?.mime&&materialKind(action.file)&&<button type="button" onClick={()=>{
               setAction(null);
               const source={kind:'file' as const,id:action.file.id};
-              onRead(source,materialKind(action.file)==='document'?{source,name:action.file.name,identity:{fileId:action.file.id}}:undefined);
+              if (materialKind(action.file)==='document') onReadDocument({source,name:action.file.name,identity:{fileId:action.file.id}});
+              else onPreviewImages([fileViewerItem(action.file)]);
             }}>查看当前文件</button>}
             {version.bindings.length?<ul className="m-compact-list" aria-label="绑定内容版本">{version.bindings.map(item=><li key={item.objectId}>
               <strong>{item.title}</strong>{' · '}
@@ -239,8 +271,10 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
               {item.historyAssetId?<button type="button" onClick={()=>{
                 setAction(null);
                 const source={kind:'asset' as const,id:item.historyAssetId!};
-                onRead(source,materialKind(action.file)==='document'?{source,name:action.file.name,
-                  identity:{fileId:action.file.id,revisionId:item.historyRevisionId}}:undefined);
+                if (materialKind(action.file)==='document') onReadDocument({source,name:action.file.name,
+                  identity:{fileId:action.file.id,revisionId:item.historyRevisionId}});
+                else onPreviewImages([{key:'history:'+item.historyAssetId,title:item.title,source,
+                  revisionId:item.historyRevisionId,fixed:true,readOnly:true}]);
               }}>查看保留版本</button>:
                 <small> · 无可读历史版本</small>}
             </li>)}</ul>:<p>没有待采用的图片或文档。</p>}

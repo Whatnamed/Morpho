@@ -5,6 +5,7 @@ import { GroupFrame } from './Groups';
 import { bounds,copyPlacements,members } from './organization';
 import type { CanvasGroup, Geometry } from '../../../shared/projects';
 import { MAX_BATCH_ACTIONS } from '../../../shared/projects';
+import { validateCompareSelection } from '../image-viewer-coords';
 import { layoutPlacementGeometries } from './placement';
 import { autoPlaceImage, resultGeometry, type ImageCard } from '../../../shared/images';
 import { canvasWorkPoint, explorationAnchorGeometry, explorationGeometry } from '../../../shared/canvas-placement';
@@ -94,7 +95,9 @@ interface CanvasViewProps {
   onPasteClipboard: (anchor: { x: number; y: number }) => Promise<void>;
   onAskAi: (refs: ExplicitAiRef[]) => void;
   onEditImage: (projection: CanvasNodeProjection, resetCrop?: boolean) => void;
-  onPreviewImage: (projection: CanvasNodeProjection) => void;
+  onPreviewImages: (projections: CanvasNodeProjection[]) => void;
+  onToggleAttribute: (objectId: string, key: 'starred' | 'benchmark', value: boolean) => Promise<boolean>;
+  pendingAttributes: ReadonlySet<string>;
   onOpenDocument: (projection: CanvasNodeProjection) => void;
   onReadDocument: (target: DocumentTarget) => void;
   onViewOriginal: (excerpt: DocumentExcerpt) => void;
@@ -165,6 +168,7 @@ export function CanvasView(props: CanvasViewProps) {
   const nodeVisit=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const tray = props.explorationTray;
   useEffect(()=>()=>clearTimeout(nodeVisit.current),[tray?.id,tray?.mode]);
+  useEffect(()=>{if(props.modalOpen)clearTimeout(nodeVisit.current);},[props.modalOpen]);
   const batch = projection.exploration?.find(b=>b.id===tray?.id);
   const trayGeometry = batch && explorationGeometry(projection,batch,traySize);
   const anchorKey = batch?.anchor && `${batch.anchor.kind}:${batch.anchor.id}`;
@@ -176,9 +180,11 @@ export function CanvasView(props: CanvasViewProps) {
     if (!anchors.has(key) && (b.items.length || b.images.length)) anchors.set(key,b);
   }
   const leave = () => {
+    if (props.modalOpen) return;
     if (tray?.mode==='inline' && trayGeometry)
       props.explorationActions.close({batchId:tray.id,at:{x:trayGeometry.x,y:trayGeometry.y}});
   };
+  const spaceTapRef = useRef<{ instanceId: string; panned: boolean } | null>(null);
   const rightStart = useRef<{x: number; y: number; dragged: boolean} | null>(null);
   const initialViewport = useMemo(() => projection.viewState?.viewport ?? DEFAULT_VIEWPORT, [projectId]);
   const [zoomPercent, setZoomPercent] = useState(() => Math.round(initialViewport.zoom * 100));
@@ -304,7 +310,11 @@ export function CanvasView(props: CanvasViewProps) {
   const onNodesChange = useCallback((changes: NodeChangeset<MorphoFlowNode>) => {
     setNodes(prev => {
       const next = changes.applyTo(prev);
-      selectedIdsRef.current = new Set(next.filter(n => n.selected).map(n => n.id));
+      const selectedNow = new Set(next.filter(n => n.selected).map(n => n.id));
+      const ordered = new Set<string>();
+      for (const id of selectedIdsRef.current) if (selectedNow.has(id)) ordered.add(id);
+      for (const n of next) if (n.selected) ordered.add(n.id);
+      selectedIdsRef.current = ordered;
       return next;
     });
   }, []);
@@ -384,9 +394,43 @@ export function CanvasView(props: CanvasViewProps) {
   }), [handleResizeStart, handleResizeEnd, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit, onOpenDocument, onOpenExternal]);
 
   const visibleNodes=nodes.filter(n=>!n.data.projection.stackId || expanded.has(n.data.projection.stackId));
-  const selected=visibleNodes.filter(n=>n.selected).map(n=>n.data.projection);
+  const visibleMap=new Map(visibleNodes.map(n=>[n.id,n]));
+  const selected=[...selectedIdsRef.current].flatMap(id=>{const n=visibleMap.get(id);return n?.selected?[n.data.projection]:[];});
+  const selectedImageCount=selected.filter(node=>node.kind==='image').length;
+  const compareState=validateCompareSelection(selected.length,selectedImageCount);
+  const showCompare=selected.length>=2&&selectedImageCount>0;
+  const triggerCompare=()=>{if(compareState.ok)props.onPreviewImages(selected);else props.onMessage(compareState.message);};
   const canStack = selected.length >= 2 && selected.every(node => node.kind === 'image');
   useEffect(()=>{if(!selected.length){setDetails(false);setRelations(false);}},[selected.length]);
+  const spaceContextRef = useRef({ disabled, modalOpen: props.modalOpen, menu, quick, group, selected, onPreviewImages: props.onPreviewImages });
+  spaceContextRef.current = { disabled, modalOpen: props.modalOpen, menu, quick, group, selected, onPreviewImages: props.onPreviewImages };
+  useEffect(() => {
+    if (disabled || props.modalOpen || menu || quick || group || selected.length !== 1 || selected[0].kind !== 'image') {
+      spaceTapRef.current = null;
+    }
+  }, [disabled, props.modalOpen, menu, quick, group, selected]);
+  useEffect(() => {
+    const clear = () => { spaceTapRef.current = null; };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || !spaceTapRef.current) return;
+      const tap = spaceTapRef.current;
+      spaceTapRef.current = null;
+      const ctx = spaceContextRef.current;
+      if (tap.panned || ctx.disabled || ctx.modalOpen || ctx.menu || ctx.quick || ctx.group || document.querySelector('dialog[open]')) return;
+      const focused = document.activeElement;
+      if (!(focused instanceof HTMLElement) || !containerRef.current?.contains(focused)) return;
+      if (isEditableTarget(focused) || focused.closest('[data-focus-panel],button,a,summary,[role="button"],[role="menuitem"]')) return;
+      if (ctx.selected.length === 1 && ctx.selected[0].kind === 'image' && ctx.selected[0].instanceId === tap.instanceId) {
+        ctx.onPreviewImages([ctx.selected[0]]);
+      }
+    };
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', clear);
+    };
+  }, []);
   const commit=(actions:WorkspaceAction[])=>actions.length?onCommand({type:'batch',actions}):Promise.resolve(false);
   function organize(list:CanvasNodeProjection[], flags:Partial<Pick<CanvasNodeProjection,'locked'|'hidden'|'sectionId'|'stackId'>>) {
     return commit(list.map(n=>({type:'organize',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,...flags})));
@@ -561,6 +605,17 @@ export function CanvasView(props: CanvasViewProps) {
       }
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
+      if (event.code === 'Space') {
+        if (!event.repeat && !mod && !event.altKey && !event.shiftKey
+          && !target.closest('button,a,summary,[role="button"],[role="menuitem"]')
+          && !group && selected.length === 1 && selected[0].kind === 'image') {
+          spaceTapRef.current = { instanceId: selected[0].instanceId, panned: false };
+        } else if (!event.repeat) {
+          spaceTapRef.current = null;
+        }
+        return;
+      }
+      spaceTapRef.current = null;
       if(mod && (key==='c'||key==='d')){event.preventDefault();duplicate(key==='c');return;}
       if(mod && key==='h'){event.preventDefault();void organize(selected,{hidden:true});return;}
       if (mod && event.shiftKey && key === 'g') {
@@ -651,6 +706,7 @@ export function CanvasView(props: CanvasViewProps) {
     <div
       tabIndex={-1} ref={containerRef} onKeyDown={onKeyDown}
       onPointerMoveCapture={event => {
+        if (spaceTapRef.current && event.buttons !== 0) spaceTapRef.current.panned = true;
         const start = rightStart.current;
         if (start && event.buttons & 2 && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 3) start.dragged = true;
       }}
@@ -661,6 +717,7 @@ export function CanvasView(props: CanvasViewProps) {
         event.stopPropagation();
       }}
       onPointerDownCapture={e=>{
+        if (spaceTapRef.current) spaceTapRef.current.panned = true;
         const target=e.target as HTMLElement;
         rightStart.current = e.button === 2 && props.navigation.rightDrag && !!target.closest('.react-flow')
           ? { x: e.clientX, y: e.clientY, dragged: false } : null;
@@ -736,8 +793,8 @@ export function CanvasView(props: CanvasViewProps) {
               setQuick(null); setMenu(null); props.onEditImage(node.data.projection);
             }
           }}
-          onMoveStart={event=>{if(event && !(event.target instanceof Element && event.target.closest('.m-exploration-tray')))leave();}}
-          onMove={(_event, vp) => setZoomPercent(Math.round(vp.zoom * 100))}
+          onMoveStart={event=>{if(spaceTapRef.current)spaceTapRef.current.panned=true;if(event && !(event.target instanceof Element && event.target.closest('.m-exploration-tray')))leave();}}
+          onMove={(_event, vp) => {if(spaceTapRef.current)spaceTapRef.current.panned=true;setZoomPercent(Math.round(vp.zoom * 100));}}
           onMoveEnd={(_event, vp) => scheduleViewportSave(vp)}
           onPaneClick={(event) => {
             leave();
@@ -748,6 +805,8 @@ export function CanvasView(props: CanvasViewProps) {
             }
           }}
           deleteKeyCode={null}
+          selectionKeyCode={null}
+          multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
           selectionOnDrag={tool === 'select'}
           selectionMode={props.navigation.selection === 'partial' ? SelectionMode.Partial : SelectionMode.Full}
           panOnDrag={tool === 'hand' ? (props.navigation.rightDrag ? [0, 1, 2] : [0, 1]) : (props.navigation.rightDrag ? [1, 2] : [1])}
@@ -813,16 +872,20 @@ export function CanvasView(props: CanvasViewProps) {
           <button disabled={editing.saving} onClick={()=>onCommitEdit(n)}>保存修改</button><button disabled={editing.saving} onClick={()=>onCancelEdit(n.instanceId)}>取消</button></dialog>;})()}
       {details&&selected.length>0&&<ObjectDetails key={selected.map(n=>n.instanceId).join(',')} projectId={projectId} selected={selected} nodes={projection.nodes}
         relations={relations} setRelations={setRelations} commit={commit} locate={locate} close={()=>{setDetails(false);containerRef.current?.focus();}}
-        message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal} onEditImage={props.onEditImage}/>}
+        message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal} onEditImage={props.onEditImage}
+        onToggleAttribute={props.onToggleAttribute} pendingAttributes={props.pendingAttributes}/>}
       {menu&&<div className="m-menu" role="menu" style={{left:Math.min(menu.x,innerWidth-215),top:Math.max(4,Math.min(menu.y,innerHeight-425))}} onClick={()=>{setMenu(null);containerRef.current?.focus();}}>
         {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>粘贴</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>导入资料</button>
           <button onClick={()=>void createTopicAt(rf.screenToFlowPosition(menu))}>新建主题卡</button><button onClick={()=>onToolChange('section')}>绘制分区</button>
           <button onClick={()=>void fitAll()}>适应全画布</button><button onClick={selectAllVisible}>全选</button></>:<>
           {!selected.some(n=>n.kind==='deliverable')&&<button onClick={()=>onAskAi(selected.map(toExplicitAiRef))}>问 AI</button>}
+          {showCompare&&<button disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message} onClick={triggerCompare}>对比</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button onClick={()=>setQuick({...menu,instanceId:selected[0].instanceId,revisionId:selected[0].revisionId})}>快速生图</button>}
           {selected.length===1&&selected[0].kind==='image'&&<>
             <button onClick={()=>props.onEditImage(selected[0])}>编辑图像</button>
-            <button onClick={()=>props.onPreviewImage(selected[0])}>预览图片</button>
+            <button onClick={()=>props.onPreviewImages([selected[0]])}>预览 (Space)</button>
+            <button disabled={props.pendingAttributes.has(selected[0].objectId)} onClick={()=>void props.onToggleAttribute(selected[0].objectId,'starred',!selected[0].attributes?.starred)}>{selected[0].attributes?.starred?'取消星标':'星标'}</button>
+            <button disabled={props.pendingAttributes.has(selected[0].objectId)} onClick={()=>void props.onToggleAttribute(selected[0].objectId,'benchmark',!selected[0].attributes?.benchmark)}>{selected[0].attributes?.benchmark?'取消视觉基准':'设为视觉基准'}</button>
           </>}
           {selected.length===1&&selected[0].kind==='topic'&&!selected[0].fixedRevisionId&&<button onClick={()=>onStartEdit(selected[0])}>编辑主题卡</button>}
           {selected.length===1&&selected[0].kind==='document'&&<button onClick={()=>onOpenDocument(selected[0])}>阅读文档</button>}
@@ -845,6 +908,7 @@ export function CanvasView(props: CanvasViewProps) {
       {selected.length > 0 && (
         <div className="m-selection-bar" role="toolbar" aria-label="选中操作" data-testid="selection-bar">
           <button onClick={e=>setMenu({x:e.clientX,y:e.clientY,blank:false})}>更多</button><button onClick={()=>setDetails(v=>!v)}>详情</button>
+          {showCompare&&<button type="button" className="m-btn-sm" disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message} onClick={triggerCompare}>对比</button>}
           {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>收成叠卡</button>}
           <span className="m-meta">已选 {selected.length} 项</span>
           <button
@@ -864,6 +928,9 @@ export function CanvasView(props: CanvasViewProps) {
             const n=selected[0],point=rf.flowToScreenPosition({x:n.geometry.x+n.geometry.width,y:n.geometry.y});setQuick({...point,instanceId:n.instanceId,revisionId:n.revisionId});}}>生图</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button disabled={disabled}
             onClick={()=>{setQuick(null);props.onEditImage(selected[0]);}}>编辑</button>}
+          {selected.length===1&&selected[0].kind==='image'&&<button type="button" className={`m-btn-sm${selected[0].attributes?.benchmark?' is-active':''}`}
+            aria-pressed={!!selected[0].attributes?.benchmark} disabled={disabled||props.pendingAttributes.has(selected[0].objectId)}
+            onClick={()=>void props.onToggleAttribute(selected[0].objectId,'benchmark',!selected[0].attributes?.benchmark)}>基准</button>}
           {selected.length === 1 && selected[0].kind === 'topic' && selected[0].fixedRevisionId === null && (
             <button type="button" className="m-btn-sm" onClick={() => onStartEdit(selected[0])}>编辑</button>
           )}

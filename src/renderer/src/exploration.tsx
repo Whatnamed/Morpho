@@ -5,6 +5,8 @@ import type { ImageCard } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
 import { imageDefaults, ImageParams, requestImage, SlotActions } from './image-generation';
 import { materialUrl, projectedMaterial, toExplicitAiRef, type ExplicitAiRef } from './canvas/placement';
+import type { ImageViewerItem } from './image-viewer';
+import { validateCompareSelection } from './image-viewer-coords';
 
 export const explorationDrag = 'application/x-morpho-exploration';
 export const traySize = {width:530,height:376};
@@ -15,7 +17,8 @@ export type ExplorationActions = {
   command(id:string,command:ExplorationCommand):Promise<boolean>;
   close(leave?:{batchId:string;at:CanvasPoint}):void;
   locate(instanceId:string):void;
-  preview(title:string,source:NonNullable<ReturnType<typeof projectedMaterial>>):void;
+  preview(items:ImageViewerItem[]):void;
+  notify(message:string):void;
   edit(content:WorkspaceContentSummary):void;
   ask(refs:ExplicitAiRef[]):void;
   clean(id:string,preview:boolean):Promise<AssetValue['outcomes']>;
@@ -144,12 +147,23 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
   const {selected} = state;
   const contents = new Map(projection.contents.map(c=>[c.objectId,c]));
   const active = batch.items.flatMap(i=>{const content=contents.get(i.objectId);return content?[{...i,content}]:[];});
-  const selectedContents = active.filter(i=>selected.includes(i.objectId)).map(i=>i.content);
+  const activeById = new Map(active.map(item=>[item.objectId,item.content]));
+  const selectedContents = selected.flatMap(id=>{const item=activeById.get(id);return item?[item]:[];});
+  const selectedImageCount = selectedContents.filter(c=>c.kind==='image').length;
+  const compareState = validateCompareSelection(selectedContents.length,selectedImageCount);
+  const showCompare = selectedContents.length>=2 && selectedImageCount>0;
   const cardsById = new Map(cards.map(c=>[c.id,c]));
+  const candidateItem = (content:WorkspaceContentSummary):ImageViewerItem => ({
+    key:`explore:${batch.id}:${content.objectId}`,
+    title:content.title||'图片',
+    source:projectedMaterial(content),
+    objectId:content.objectId,
+    revisionId:content.headRevisionId,
+    batchId:batch.items.some(i=>i.objectId===content.objectId)?batch.id:undefined
+  });
   const preview = (content:WorkspaceContentSummary) => {
     if (content.kind==='topic') {setDetails(details===content.objectId?undefined:content.objectId);return;}
-    const source = projectedMaterial(content);
-    if (source) actions.preview(content.title,source);
+    actions.preview([candidateItem(content)]);
   };
   const choose = (id:string, extend:boolean) => actions.change({...state,focus:id,touched:true,
     selected:extend ? (selected.includes(id) ? selected.filter(s=>s!==id) : [...selected,id]) : [id]});
@@ -196,8 +210,8 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
         } finally {setWorking(false);}
       }}>放上画布</button>
       <button disabled={!selectedContents.length} onClick={()=>actions.ask(selectedContents.map(toExplicitAiRef))}>问 AI</button>
-      {selectedContents.length>=2&&selectedContents.length<=4&&selectedContents.every(c=>c.kind==='image')&&
-        <button disabled title="PM-20 接入同步看图">对比 · 待接入</button>}
+      {showCompare&&<button type="button" disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message}
+        onClick={()=>{if(compareState.ok)actions.preview(selectedContents.map(candidateItem));else actions.notify(compareState.message);}}>对比</button>}
       <details className="m-exploration-more"><summary>更多</summary><CleanExploration id={batch.id} clean={actions.clean}/></details>
     </div>
     <div ref={grid} className="m-exploration-grid" data-testid="exploration-candidates">
@@ -224,6 +238,10 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
             onKeyDown={e=>{if(e.code==='Space'){e.preventDefault();e.stopPropagation();preview(content);}}}>
             {content.kind==='image' && source && <img draggable={false} alt="" src={materialUrl(projectId,source,'thumb',1,nonce) ?? undefined} />}
             <strong>{content.title}</strong>
+            {(content.attributes?.starred || content.attributes?.benchmark) && <div className="m-exploration-item-actions">
+              {content.attributes?.starred && <span className="m-badge">星标</span>}
+              {content.attributes?.benchmark && <span className="m-badge">视觉基准</span>}
+            </div>}
             {content.kind==='topic' && <span>{content.text.split('\n\n')[0]}</span>}
           </button>
           {item.attachments.length>0 && <div className="m-exploration-attachments">{item.attachments.map(attachment=>{
@@ -231,7 +249,15 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
             const fixed=projection.nodes.find(n=>n.objectId===attachment.objectId&&n.revisionId===attachment.revisionId&&n.fixedRevisionId);
             const readable=fixed ?? (ref?.headRevisionId===attachment.revisionId ? ref : undefined);
             return <div key={attachment.revisionId}><button title={attachment.purpose} aria-label={attachment.title}
-              onClick={()=>actions.preview(attachment.title,{kind:'asset',id:attachment.assetId})}>
+              onClick={()=>actions.preview([{
+                key:`explore-att:${attachment.revisionId}:${attachment.assetId}`,
+                title:attachment.title,
+                source:{kind:'asset',id:attachment.assetId},
+                objectId:ref?.objectId,
+                revisionId:attachment.revisionId,
+                fixed:true,
+                readOnly:!ref
+              }])}>
               <img draggable={false} alt="" src={materialUrl(projectId,{kind:'asset',id:attachment.assetId},'thumb') ?? undefined}/></button>
               {readable && details===item.objectId && <button onClick={()=>actions.ask([{...toExplicitAiRef(readable),purpose:attachment.purpose}])}>带入参考图</button>}
             </div>;

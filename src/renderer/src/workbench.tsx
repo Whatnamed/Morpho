@@ -40,12 +40,13 @@ import {
   cascadeAnchor,
   imageInitialSize,
   layoutPlacementGeometries,
-  materialUrl,
   nextOrder,
   projectedMaterial,
   toExplicitAiRef,
   type ExplicitAiRef
 } from './canvas/placement';
+import { ImageViewer, type ImageViewerItem } from './image-viewer';
+import { MAX_COMPARE_ITEMS } from './image-viewer-coords';
 import { materialKind, ResourcesPanel, type ResourceLocation } from './resources';
 import { DocumentReader, originalDocument, type DocumentTarget } from './document-reader';
 import { ProjectSearch, type SearchAction, type SearchCommand } from './project-search';
@@ -133,17 +134,22 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [fileError, setFileError] = useState('');
   const [fileNotice,setFileNotice]=useState('');
   const [reader, setReader] = useState<{target:DocumentTarget;key:number;fileStamp?:string}|null>(null);
-  const [sourcePreview, setSourcePreview] = useState<{ title: string; text?: string; image?: Source } | null>(null);
+  const [sourcePreview, setSourcePreview] = useState<{ title: string; text: string } | null>(null);
   const sourceDialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (sourcePreview && !sourceDialog.current?.open) sourceDialog.current?.showModal();
   }, [sourcePreview]);
-  useEffect(() => {
-    const source = sourcePreview?.image;
-    return () => {
-      if (source?.kind === 'frozen') void window.morpho.asset({ type:'release', projectId:project.id, source }).catch(() => undefined);
-    };
-  }, [project.id, sourcePreview?.image]);
+  const [viewer, setViewer] = useState<{
+    id: number;
+    items: ImageViewerItem[];
+    returnFocus: HTMLElement | null;
+    origin: 'canvas' | 'resources' | 'exploration' | 'other';
+  } | null>(null);
+  const viewerRef = useRef(viewer);
+  viewerRef.current = viewer;
+  const viewerSeqRef = useRef(0);
+  const [pendingAttributes, setPendingAttributes] = useState<Set<string>>(() => new Set());
+  const pendingAttrRef = useRef(new Set<string>());
   const [memoryView,setMemoryView]=useState<{hit?:MemoryMatch}|null>(null);
   const [resourceLocation,setResourceLocation]=useState<ResourceLocation>({tab:'contents'});
   const [searchOpen,setSearchOpen]=useState(false);
@@ -193,7 +199,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     searching.current=true;setSearchOpen(true);
   },[]);
   useEffect(()=>{
-    if(!active||!ready||imageSurface){closeSearch(false);return;}
+    if(!active||!ready||imageSurface||viewer){closeSearch(false);return;}
     const key=(event:KeyboardEvent)=>{
       if (!matchesShortcut(event, 'search', shortcuts)) return;
       if (document.querySelector('dialog[open]:not(.m-project-search)')) return;
@@ -220,7 +226,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     }
   }, [active, aiOpen, canFocusAi]);
   useEffect(() => {
-    if (!active || !ready || imageSurface) return;
+    if (!active || !ready || imageSurface || viewer) return;
     const onKey = (event: KeyboardEvent) => {
       if (!matchesShortcut(event, 'ask', shortcuts)
         || document.querySelector('dialog[open]')) return;
@@ -371,7 +377,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         const moved=!!center && !!batch.workPoint && Math.hypot(center.x-batch.workPoint.x,center.y-batch.workPoint.y)>180;
         const local=bridge?.inView({x:position.x+60,y:position.y+30}) &&
           (batch.anchor ? !!explorationAnchorGeometry(projection,batch.anchor) : !moved);
-        if (active && !trayRef.current && !imageSurface && !sourcePreview && !reader && !searching.current &&
+        if (active && !trayRef.current && !imageSurface && !sourcePreview && !viewer && !reader && !searching.current &&
           (!batch.sessionId || batch.sessionId===activeSessionId) && local) openTray(batch.id,'inline');
         else awaitingExploration.current.set(batch.id,0);
       } else if (firstSeen && (!batch.closed || (batch.images.length && !batch.items.length))) {
@@ -382,7 +388,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         setExplorationReady(batch.id);
       }
     }
-  },[active,activeSessionId,projection,openTray,imageSurface,sourcePreview,reader,changeTray]);
+  },[active,activeSessionId,projection,openTray,imageSurface,sourcePreview,viewer,reader,changeTray]);
 
   const saveViewState = useCallback(async (viewState: CanvasViewState) => {
     if (!ready || activeProjectIdRef.current !== project.id) return;
@@ -427,6 +433,78 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     }
     return onExecuteCommand(project.id,command);
   }, [project.id, onExecuteCommand, onMessage]);
+
+  const openImageViewer = useCallback((items: ImageViewerItem[], origin: 'canvas' | 'resources' | 'exploration' | 'other' = 'other') => {
+    if (!items.length) return;
+    if (items.length > MAX_COMPARE_ITEMS) {
+      onMessage(`同步看图最多支持 ${MAX_COMPARE_ITEMS} 张图片，当前已选 ${items.length} 张，请缩小选择。`);
+      return;
+    }
+    const existing = viewerRef.current;
+    const returnFocus = existing ? existing.returnFocus : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setViewer({ id: ++viewerSeqRef.current, items, returnFocus, origin });
+  }, [onMessage]);
+
+  const closeImageViewer = useCallback((restoreFocus = true) => {
+    const current = viewerRef.current;
+    if (!current) return;
+    viewerRef.current = null;
+    setViewer(null);
+    if (!restoreFocus) return;
+    requestAnimationFrame(() => {
+      if (!activeRef.current || viewerRef.current) return;
+      if (current.returnFocus?.isConnected) {
+        current.returnFocus.focus({ preventScroll: true });
+        return;
+      }
+      const fallbackSelector = current.origin === 'exploration'
+        ? '.m-exploration-tray'
+        : current.origin === 'resources'
+          ? '.m-resources-panel'
+          : '.m-canvas-host';
+      (root.current?.querySelector<HTMLElement>(fallbackSelector)
+        ?? root.current?.querySelector<HTMLElement>('.m-canvas-host'))?.focus({ preventScroll: true });
+    });
+  }, []);
+
+  const removeViewerItem = useCallback((key: string) => {
+    const current = viewerRef.current;
+    if (!current) return;
+    const next = current.items.filter(item => item.key !== key);
+    if (!next.length) closeImageViewer(true);
+    else setViewer({ ...current, items: next });
+  }, [closeImageViewer]);
+
+  useEffect(() => {
+    if (!active && viewerRef.current) closeImageViewer(false);
+  }, [active, closeImageViewer]);
+
+  const toggleObjectAttribute = useCallback(async (objectId: string, key: 'starred' | 'benchmark', value: boolean) => {
+    if (pendingAttrRef.current.has(objectId)) return false;
+    const content = projectionRef.current?.contents.find(item => item.objectId === objectId);
+    if (!content || content.kind !== 'image') {
+      onMessage('原图片对象不可用，无法更新标记。');
+      return false;
+    }
+    pendingAttrRef.current.add(objectId);
+    setPendingAttributes(new Set(pendingAttrRef.current));
+    try {
+      const ok = await runCommand({
+        type: 'batch',
+        actions: [{
+          type: 'attributes',
+          objectId: content.objectId,
+          expectedRowVersion: content.rowVersion,
+          attributes: { [key]: value }
+        }]
+      });
+      await loadCanvas();
+      return ok;
+    } finally {
+      pendingAttrRef.current.delete(objectId);
+      setPendingAttributes(new Set(pendingAttrRef.current));
+    }
+  }, [runCommand, loadCanvas, onMessage]);
 
   const placeImportedResults = useCallback(async (results: AssetResult[], anchor: { x: number; y: number }) => {
     const successes = results.filter((r): r is Extract<AssetResult, { ok: true }> => r.ok && Boolean(r.value.asset));
@@ -909,17 +987,28 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const node = projection?.nodes.find(item => item.objectId === objectId && !item.hidden)
       ?? projection?.nodes.find(item => item.objectId === objectId);
     const batch=projection?.exploration?.find(b=>b.items.some(item=>item.objectId===objectId));
-    if (node && !preview) locateResult(node.instanceId);
-    else if (batch) {
+    if (preview) {
       const item=projection?.contents.find(item=>item.objectId===objectId);
-      const source=item && projectedMaterial(item);
-      if (preview && source) setSourcePreview({title:item.title,image:source});
-      else openTray(batch.id,'float',objectId);
+      const source=(item && projectedMaterial(item)) ?? (assetId ? { kind: 'asset' as const, id: assetId } : null);
+      if (source) {
+        openImageViewer([{
+          key: `result:${objectId}:${assetId ?? ''}`,
+          title: item?.title ?? '图像结果',
+          source,
+          objectId: item?.objectId,
+          revisionId: item?.headRevisionId,
+          readOnly: !item,
+          batchId: batch?.id
+        }], batch ? 'exploration' : 'other');
+        return;
+      }
     }
+    if (node && !preview) locateResult(node.instanceId);
+    else if (batch) openTray(batch.id,'float',objectId);
     else {
       const available = projection?.contents.some(item => item.objectId === objectId);
       if (!available && !assetId) { onMessage('原对象已移出项目资料。'); return; }
-      showResource({ tab: available ? 'contents' : 'trash', focus: objectId, preview: assetId ? { kind: 'asset', id: assetId } : undefined });
+      showResource({ tab: available ? 'contents' : 'trash', focus: objectId });
       revealCanvas();
     }
   }
@@ -931,7 +1020,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   function previewAttachment(ref: ExplicitAiRef) {
     const source = refSource(ref);
-    if ('editorMaterial' in ref && source) { setSourcePreview({ title: ref.title, image: source }); return; }
+    if ('editorMaterial' in ref && source) {
+      const activeObj = projection?.contents.some(c => c.objectId === ref.objectId);
+      openImageViewer([{
+        key: 'editor-ref:' + ref.key, title: ref.title, source,
+        objectId: ref.objectId, revisionId: ref.revisionId, fixed: true, readOnly: !activeObj
+      }], 'other');
+      return;
+    }
     if (ref.kind === 'document' && source) {
       const scope = 'documentScope' in ref ? ref.documentScope : undefined;
       const item = refProjection(ref);
@@ -940,11 +1036,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         version: 'documentVersion' in ref ? ref.documentVersion : undefined,
         locator: scope?.kind === 'range' ? { unit: scope.start } : scope?.kind === 'text' || scope?.kind === 'region' ? scope : undefined });
     } else if (ref.kind === 'image' && source) {
-      if (projection?.contents.some(item=>item.objectId===ref.objectId && item.explorationOnly)) {
-        setSourcePreview({title:ref.title,image:source});return;
-      }
-      showResource({ tab: ref.fileId && !ref.objectId ? 'files' : 'contents', focus: ref.objectId ?? ref.fileId, preview: source });
-      revealCanvas();
+      const activeObj = ref.objectId ? projection?.contents.some(c => c.objectId === ref.objectId) : false;
+      openImageViewer([{
+        key: 'ref:' + ref.key, title: ref.title, source,
+        objectId: ref.objectId, revisionId: ref.revisionId, instanceId: ref.instanceId,
+        fixed: ref.isFixedRevision, readOnly: !activeObj
+      }], 'other');
     } else void openMessageSource({ ...ref, title: ref.title });
   }
 
@@ -966,7 +1063,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         if (source.image) {
           const frozen = await window.morpho.asset({ type:'freeze', projectId:project.id, source:material, version:source.version });
           if (!frozen.ok || !frozen.value.source) { fallback(frozen.ok ? '原图不可用。' : frozen.error); return; }
-          if (stillHere()) setSourcePreview({ title:source.title, image:frozen.value.source });
+          if (stillHere()) openImageViewer([{
+            key: 'msg:' + frozen.value.source.id, title: source.title, source: frozen.value.source,
+            ownsFrozen: frozen.value.source.kind === 'frozen', fixed: true, readOnly: true
+          }], 'other');
           else await window.morpho.asset({ type:'release', projectId:project.id, source:frozen.value.source });
           return;
         }
@@ -977,11 +1077,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         }
       }
       if (material && source.image) {
-        if (projectionRef.current?.contents.some(item=>item.objectId===source.objectId && item.explorationOnly)) {
-          setSourcePreview({title:source.title,image:material});return;
-        }
-        showResource({ tab: source.objectId ? 'contents' : 'files', focus: source.objectId ?? source.fileId, preview: material });
-        revealCanvas(); return;
+        const activeObj = source.objectId ? projectionRef.current?.contents.some(item => item.objectId === source.objectId) : false;
+        openImageViewer([{
+          key: `msg:${material.kind}:${material.id}`, title: source.title, source: material,
+          objectId: source.objectId, revisionId: source.revisionId, fixed: true, readOnly: !activeObj
+        }], 'other');
+        return;
       }
       if (material && source.version && source.scope) {
         const scope = source.scope;
@@ -1063,7 +1164,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if(hit.document) {openReader({...hit.document,name:file.name,identity:{fileId:file.id},fromSearch:true});return true;}
       const kind=materialKind(file);
       if(kind==='document')openReader({source,name:file.name,identity:{fileId:file.id}});
-      else showResource({tab:'files',focus:file.id,preview:kind==='image'?source:undefined});
+      else if(kind==='image'){
+        showResource({tab:'files',focus:file.id});
+        openImageViewer([{key:'file:'+file.id,title:file.name,source,readOnly:true}],'resources');
+      }
+      else showResource({tab:'files',focus:file.id});
       return true;
     }
     const reply=await canvas();
@@ -1116,7 +1221,19 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       bridge?.locate(node.instanceId);showCanvas();
     } else if(target.objectKind==='link' && (node?.content.url||content?.url)) {
       await window.morpho.openExternal((node?.content.url??content?.url)!);
-    } else showResource({tab:'contents',focus:target.objectId,preview:target.objectKind==='image'?projectedMaterial(node??content!)??undefined:undefined});
+    } else if(target.objectKind==='image') {
+      const item=node??content!;
+      showResource({tab:'contents',focus:target.objectId});
+      openImageViewer([{
+        key:`search:${target.objectId}:${target.revisionId}`,
+        title:('content' in item ? item.content.title : item.title) || '图片',
+        source:projectedMaterial(item),
+        objectId:item.objectId,
+        revisionId:'instanceId' in item ? item.revisionId : item.headRevisionId,
+        instanceId:'instanceId' in item ? item.instanceId : undefined,
+        fixed:'instanceId' in item && item.fixedRevisionId!==null
+      }],'resources');
+    } else showResource({tab:'contents',focus:target.objectId});
     return true;
   }
 
@@ -1147,18 +1264,30 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   };
   const openImageEditor = (target: EditorTarget, resetCrop?: boolean) => setImageSurface({ target, resetCrop });
   const explorationByOperation = new Map((projection?.exploration ?? []).flatMap(b=>b.images.map(link=>[link.operationId,b.id] as const)));
+  const runExplorationCommand = useCallback(async (id: string, command: ExplorationCommand) => {
+    const saved = await explore(id, command);
+    if (saved && command.action === 'place' && !command.drop && trayRef.current?.id === id) {
+      const batch = projectionRef.current?.exploration?.find(b => b.id === id);
+      if (batch?.images.length) awaitingExploration.current.set(id, batch.items.length);
+      changeTray(null);
+    }
+    return saved;
+  }, [explore, changeTray]);
+  const placeViewerCandidate = useCallback(async (batchId: string, objectId: string, rowVersion: number) => {
+    const current = projectionRef.current;
+    const batch = current?.exploration?.find(b => b.id === batchId);
+    const inline = trayRef.current?.id === batchId && trayRef.current.mode === 'inline' && batch && current;
+    const geom = inline ? explorationGeometry(current, batch, traySize) : undefined;
+    const at = geom ? { x: geom.x, y: geom.y } : (viewportBridgeRef.current?.center() ?? { x: 240, y: 180 });
+    const ok = await runExplorationCommand(batchId, { action: 'place', at, items: [{ objectId, rowVersion }] });
+    await loadCanvas();
+    return ok;
+  }, [runExplorationCommand, loadCanvas]);
   const explorationActions:ExplorationActions={
     open:openTray, change:changeTray, close:closeTray,locate:locateResult,
-    command:async(id,command)=>{
-      const saved=await explore(id,command);
-      if (saved && command.action==='place' && !command.drop && trayRef.current?.id===id) {
-        const batch=projectionRef.current?.exploration?.find(b=>b.id===id);
-        if (batch?.images.length) awaitingExploration.current.set(id,batch.items.length);
-        changeTray(null);
-      }
-      return saved;
-    },
-    preview:(title,image)=>setSourcePreview({title,image}),
+    command:runExplorationCommand,
+    preview:items=>openImageViewer(items,'exploration'),
+    notify:onMessage,
     edit:item=>openImageEditor({objectId:item.objectId,revisionId:item.headRevisionId}),
     ask:refs=>{handleAskAi(refs);},
     settings:props.onModelSettings,
@@ -1194,7 +1323,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   return (
     <section ref={root} className="m-workbench" onKeyDown={e=>{
-      if(!active||imageSurface||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
+      if(!active||imageSurface||viewer||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
       if(e.key==='Escape'&&tray){e.preventDefault();closeTray();return;}
       if(matchesShortcut(e.nativeEvent, 'back', shortcuts)){e.preventDefault();viewportBridgeRef.current?.back();return;}
       const el=e.target as HTMLElement;
@@ -1206,7 +1335,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         e.preventDefault();e.currentTarget.querySelector<HTMLElement>('.m-canvas-host')?.focus();
       }
     }} aria-label={`项目工作台：${project.name}`} data-testid="project-workbench" data-project-id={project.id}>
-      <div className="m-workbench-underlay" inert={!!imageSurface}>
+      <div className="m-workbench-underlay" inert={!!imageSurface || !!viewer}>
       <header className="m-workbench-bar">
         <div className="m-workbench-title">
           <button onClick={()=>updateUi(prev=>({...prev,settingsOpen:true}))}>{project.name}</button>
@@ -1293,6 +1422,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onAskAi={handleAskAi}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onReadDocument={openReader}
+          onPreviewImages={items => openImageViewer(items, 'resources')}
           onEditImage={(item, resetCrop) => openImageEditor({ objectId: item.objectId, revisionId: item.headRevisionId }, resetCrop)}
           onClose={() => updateUi(prev => ({ ...prev, resourcesOpen: false, resourcesTouched: true }))}
         />
@@ -1304,7 +1434,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             <ReactFlowProvider key={project.id}>
               <CanvasView
                 capturePanels={capturePanels}
-                onMessage={onMessage} modalOpen={settingsOpen || !!imageSurface}
+                onMessage={onMessage} modalOpen={settingsOpen || !!imageSurface || !!viewer}
                 navigation={props.navigation} shortcuts={shortcuts}
                 imageSettings={props.modelSettings} imageCards={images.cards}
                 explorationTray={tray} explorationActions={explorationActions}
@@ -1317,7 +1447,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 }}
                 projectId={project.id}
                 projection={projection}
-                disabled={!active || !ready || busy || !!imageSurface}
+                disabled={!active || !ready || busy || !!imageSurface || !!viewer}
                 showEmptyHint={!aiOpen && !chat.draft.text && !chat.view?.entries.length}
                 mediaNonce={mediaNonce}
                 readingObjectIds={chat.view?.live?.readingObjectIds}
@@ -1343,10 +1473,17 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 onPasteClipboard={handlePasteClipboard}
                 onAskAi={handleAskAi}
                 onEditImage={(node, resetCrop) => openImageEditor({ objectId: node.objectId, revisionId: node.revisionId, instanceId: node.instanceId }, resetCrop)}
-                onPreviewImage={node => {
-                  const source = projectedMaterial(node);
-                  if (source) setSourcePreview({ title: node.content.title, image: source });
-                }}
+                onPreviewImages={nodes => openImageViewer(nodes.map(node => ({
+                  key: 'instance:' + node.instanceId,
+                  title: node.content.title || '图片',
+                  source: projectedMaterial(node),
+                  objectId: node.objectId,
+                  revisionId: node.revisionId,
+                  instanceId: node.instanceId,
+                  fixed: node.fixedRevisionId !== null
+                })), 'canvas')}
+                onToggleAttribute={toggleObjectAttribute}
+                pendingAttributes={pendingAttributes}
                 onOpenDocument={handleOpenDocument}
                 onReadDocument={openReader}
                 onViewOriginal={excerpt=>openReader(originalDocument(excerpt))}
@@ -1413,9 +1550,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         />
         {sourcePreview && <dialog ref={sourceDialog} className="m-chat-source" onClose={() => setSourcePreview(null)}>
           <strong>{sourcePreview.title}</strong>
-          {sourcePreview.image
-            ? <img alt={sourcePreview.title} src={materialUrl(project.id, sourcePreview.image, 'original') ?? undefined} />
-            : <pre>{sourcePreview.text}</pre>}
+          <pre>{sourcePreview.text}</pre>
           <form method="dialog"><button>关闭来源</button></form>
         </dialog>}
         {reader&&<DocumentReader key={reader.key} projectId={project.id} target={reader.target} active={active} shortcuts={shortcuts}
@@ -1455,6 +1590,20 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         ask={(session, refs, text) => activeRef.current && handleAskAi(refs, session, text)} />}
       {resultCard?.plan.editor && <ImageEditResults projectId={project.id} card={resultCard} getWorkPoint={workPoint}
         targetForObject={imageTarget} edit={openImageEditor} close={closeImageSurface} />}
+      {viewer && <ImageViewer
+        key={viewer.id}
+        projectId={project.id}
+        items={viewer.items}
+        projection={projection}
+        navigation={props.navigation}
+        mediaNonce={mediaNonce}
+        pendingAttributes={pendingAttributes}
+        onRemoveItem={removeViewerItem}
+        onClose={() => closeImageViewer(true)}
+        onToggleAttribute={toggleObjectAttribute}
+        onPlaceCandidate={placeViewerCandidate}
+        onLocateInstance={instanceId => { closeImageViewer(false); locateResult(instanceId); }}
+      />}
     </section>
   );
 }

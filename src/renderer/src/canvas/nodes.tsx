@@ -85,6 +85,7 @@ const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFl
       </div>
       <div className="m-node-caption">
         <span className="m-node-title" title={projection.content.title}>{projection.content.title || '图片'}</span>
+        {projection.kind==='image'&&projection.attributes?.starred&&<span className="m-badge">星标</span>}
         {projection.kind==='image'&&projection.attributes?.benchmark&&<span className="m-badge">视觉基准</span>}
         {projection.fixedRevisionId && <span className="m-badge">{projection.headRevisionId!==projection.revisionId?'固定版本 · 有新版':'固定版本'}</span>}
         {source?.kind==='file' && projection.primaryFile?.status === 'changed' && <span className="m-badge is-warn">原文件已更新</span>}
