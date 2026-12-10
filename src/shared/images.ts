@@ -80,13 +80,15 @@ export const ImagePlan = z.strictObject({
   memory: MemoryProvenance.optional(),
   editor: FrozenEdit.optional(),
   destination: z.enum(['canvas','exploration']).optional(),
+  output: z.literal('deliverable').optional(),
   direction: z.strictObject({batchId:Id,objectId:Id,revisionId:Id}).optional(),
   review: z.boolean()
-});
+}).refine(plan => !plan.output || !plan.editor && !plan.direction && plan.destination !== 'exploration',
+  '成品生成须使用主画布落点。');
 export type ImagePlan = z.infer<typeof ImagePlan>;
 export const autoPlaceImage = (plan: ImagePlan) => !plan.direction && (plan.editor
   ? plan.parameters.count===1
-  : (plan.destination==='canvas' || (!plan.destination && plan.parameters.count<=2)));
+  : (plan.output==='deliverable' || plan.destination==='canvas' || (!plan.destination && plan.parameters.count<=2)));
 export function resultGeometry(
   plan: ImagePlan,
   position: number,
@@ -135,6 +137,7 @@ export const ImageRequest = z.discriminatedUnion('type', [
     revisionId: Id.optional(),
     workPoint: CanvasPoint.optional(),
     destination: ImagePlan.shape.destination,
+    output: ImagePlan.shape.output,
     direction: ImagePlan.shape.direction,
     parameters: ImageParameters
   }),
@@ -155,6 +158,7 @@ export const ImageAttempt = z.strictObject({
   assetId: Id.nullable(),
   preservedAssetId: Id.optional(),
   objectId: Id.nullable(),
+  revisionId: Id.optional(),
   credits: z.number().optional()
 });
 export const ImageCard = z.strictObject({

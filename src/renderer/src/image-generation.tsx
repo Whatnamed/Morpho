@@ -140,6 +140,7 @@ export function QuickImage({
     [busy, setBusy] = useState(false);
   const [operationId] = useState(() => crypto.randomUUID());
   const [destination,setDestination]=useState<'canvas'|'exploration'>();
+  const [deliverable, setDeliverable] = useState(false);
   const model = settings?.config.models.find(profile => profile.id === value.profileId && profile.kind === 'image');
   const credential = model && settings?.credentials[model.providerId];
   const compatible = model?.kind === 'image' && (credential === 'saved' || credential === 'temporary') &&
@@ -154,7 +155,8 @@ export function QuickImage({
         setBusy(true);
         setError('');
         try {
-          await requestImage({ type: 'direct', projectId, instanceId, revisionId, operationId, prompt, parameters: value, destination,workPoint: getWorkPoint() });
+          await requestImage({ type: 'direct', projectId, instanceId, revisionId, operationId, prompt, parameters: value,
+            output: deliverable ? 'deliverable' : undefined, destination: deliverable ? undefined : destination, workPoint: getWorkPoint() });
           close();
         } catch (e) {
           setError(String(e));
@@ -172,12 +174,13 @@ export function QuickImage({
         onChange={(e) => setPrompt(e.target.value)}
         required
       />
+      <label><input type="checkbox" checked={deliverable} onChange={e=>setDeliverable(e.target.checked)} /> 生成成品图并放到主画布</label>
       <details>
         <summary>生成参数</summary>
         <ImageParams settings={settings} value={value} change={change} />
-        <label>结果位置 <select value={destination??''} onChange={e=>setDestination(e.target.value==='canvas'?'canvas':e.target.value==='exploration'?'exploration':undefined)}>
+        {!deliverable && <label>结果位置 <select value={destination??''} onChange={e=>setDestination(e.target.value==='canvas'?'canvas':e.target.value==='exploration'?'exploration':undefined)}>
           <option value="">按张数自动选择</option><option value="canvas">主画布</option><option value="exploration">样品盘</option>
-        </select></label>
+        </select></label>}
       </details>
       {!compatible && <small>{model?.kind === 'image' && instanceId && !model.edits
         ? '当前模型不接受参考图，请在生成参数中切换。' : '请选择已配置的图像模型及其支持的参数。'}</small>}
@@ -307,6 +310,7 @@ export function ImageOperationCard({
   return (
     <article className="m-image-card" aria-label="图像任务">
       <strong>{card.plan.prompt}</strong>
+      {card.plan.output === 'deliverable' && <small>成品图 · 主画布 · 原格式保存</small>}
       {onEditResults && <button onClick={onEditResults}>查看编辑结果</button>}
       {onOpenExploration && <button onClick={onOpenExploration}>打开样品盘</button>}
       {card.plan.refs.map((r, i) => (

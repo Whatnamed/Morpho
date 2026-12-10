@@ -463,16 +463,16 @@ export class AssetService {
       return {asset,metadata:meta,...(file ? {file} : {})};
     } finally { await unlink(temp).catch(() => {}); }
   }
-  async publishResult(projectId:string, ids:{objectId:string;assetId:string;digest:string;format:string}, bytes:Buffer|undefined,
+  async publishResult(projectId:string, ids:{objectId:string;assetId:string;digest:string;format:string}, folder:'generated'|'deliverables', bytes:Buffer|undefined,
     actions:(size?: { width: number; height: number })=>WorkspaceAction[], commit:()=>void) {
     const p=this.projects.context(projectId);
-    return this.mutate(p,()=>this.publishImageResult(p,ids,bytes,actions,commit));
+    return this.mutate(p,()=>this.publishImageResult(p,ids,folder,bytes,actions,commit));
   }
-  private async publishImageResult(p: Project, ids:{objectId:string;assetId:string;digest:string;format:string}, bytes:Buffer|undefined,
+  private async publishImageResult(p: Project, ids:{objectId:string;assetId:string;digest:string;format:string}, folder:'generated'|'deliverables', bytes:Buffer|undefined,
     actions:(size?: { width: number; height: number })=>WorkspaceAction[], commit:()=>void) {
     const {id:projectId,path:root}=p.info;
     if (!['png','jpeg','webp'].includes(ids.format) || !/^[a-f0-9-]{36}$/.test(ids.assetId)) throw new Error('无效的图像文件身份。');
-    const path='generated/'+ids.assetId+'.'+ids.format, actual=resourcePath(root,path,this.projects.nestedProjectRoots(root));
+    const path=folder+'/'+ids.assetId+'.'+ids.format, actual=resourcePath(root,path,this.projects.nestedProjectRoots(root));
     const tmp=projectPath(root,'.morpho/tmp'), stage=join(tmp,ids.assetId);
     const info=await statIfPresent(actual), staged=await statIfPresent(stage);
     if (!info) {
@@ -487,7 +487,7 @@ export class AssetService {
           await rename(temp,stage);
         } finally { await unlink(temp).catch(()=>{}); }
       }
-      await mkdir(projectPath(root,'generated'),{recursive:true});
+      await mkdir(projectPath(root,folder),{recursive:true});
       await link(stage,actual);
     }
     const published=await lstat(actual), proof=await statIfPresent(stage);

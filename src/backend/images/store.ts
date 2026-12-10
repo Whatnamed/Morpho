@@ -188,6 +188,7 @@ export function cards(db: DatabaseSync, projectId: string): ImageCard[] {
                 error: a.error,
                 assetId: a.saved ? a.assetId : null,
                 objectId: a.saved ? a.objectId : null,
+                ...(a.saved && plan.output && { revisionId: a.revisionId }),
                 ...(preserved && { preservedAssetId: String(preserved.asset_id) }),
                 ...(a.credits !== null && { credits: a.credits })
               };

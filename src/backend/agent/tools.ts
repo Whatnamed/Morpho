@@ -269,7 +269,8 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
   return [
     ...(defaults && host.images ? [tool('propose_image','提出待用户确认的图像生成计划。仅当原任务要求生成后评阅或比较才设 review。引用须为本轮已读取的图片，保留用户指定用途。',
       z.strictObject({prompt:ImagePrompt,refs:z.array(ImageReference).max(8),count:z.number().int().min(1).max(16),review:z.boolean(),
-        destination:ImagePlan.shape.destination.describe('仅在用户明确指定主画布或样品盘时设置。')}),host,async args=>{
+        destination:ImagePlan.shape.destination.describe('仅在用户明确指定主画布或样品盘时设置。'),
+        output:ImagePlan.shape.output.describe('用户明确要求成品图、展板图或作品集视觉时设为 deliverable，落到主画布。')}),host,async args=>{
         const refs:import('../../shared/images').FrozenReference[]=[];
         for(const ref of args.refs) {
           const verified=host.verifiedSources.get(ref.revisionId), revision=ws.revision(ref.revisionId);
@@ -287,7 +288,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         const operationId=await host.images!.propose(p,{
           prompt:args.prompt,refs,parameters:{...defaults,count:args.count},review:args.review,memory:host.currentMemoryDelivery(),
           sourceInstanceId:source?.kind==='instance' ? source.id : undefined,
-          sourceSectionId:source?.kind==='section' ? source.id : undefined,workPoint:host.workPoint,destination:args.destination
+          sourceSectionId:source?.kind==='section' ? source.id : undefined,workPoint:host.workPoint,destination:args.destination,output:args.output
         },host.sessionId,host.runId,host.guard);
         return result('等待用户确认图像计划。',{operationId});
       },2)] : []),

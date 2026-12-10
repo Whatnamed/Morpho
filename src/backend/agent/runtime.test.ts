@@ -369,7 +369,8 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
     ]});
     explicit.push({key:objectId,objectId,revisionId,instanceId,kind:'image',title:'水壶',purpose:'主体',fileId:item.id,isFixedRevision:false});
   }
-  const imageArgs={prompt:'检查生成外壳',refs:explicit.map(({objectId,revisionId})=>({objectId,revisionId,purpose:'主体'})),count:1,review:mode!=='generate-only'};
+  const imageArgs={prompt:'检查生成外壳',refs:explicit.map(({objectId,revisionId})=>({objectId,revisionId,purpose:'主体'})),count:1,
+    review:mode!=='generate-only', ...(mode==='generate-only' && {output:'deliverable'})};
   wire({images,streamFn:scripted(ctx=>{
     steps++;
     if(steps===1)return [call('propose_image',imageArgs),call('create_topic',create)];
@@ -400,6 +401,7 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
     if(mode==='generate-only'){
       expect(grs.posts[0].images).toEqual(['data:image/png;base64,'+grs.bytes.toString('base64')]);
       const nodes=p().workspace.canvas().nodes;
+      expect(nodes.find(n=>n.objectId!==explicit[0].objectId)?.primaryAsset?.path).toMatch(/^deliverables\//);
       expect(nodes.find(n=>n.instanceId===explicit[0].instanceId)?.geometry).toEqual(sourceGeometry);
       expect(nodes.find(n=>n.objectId!==explicit[0].objectId)?.geometry).toMatchObject({
         x:sourceGeometry.x+sourceGeometry.width+32,y:sourceGeometry.y

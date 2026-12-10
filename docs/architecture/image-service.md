@@ -77,6 +77,10 @@ sequenceDiagram
 
 ImageService 按最终授权的目的地和张数关联探索批次，编辑器多变体保留胶片条。既有结果发布事务同时保存图像结果、Workspace 实体和探索条目。成功、失败和恢复仍以槽位与 attempt 为准。方向预览在同一批次内关联原方向，结果修订固定指向生成时的方向修订。原位自然全留决定与现有摆放一起提交，仍在处理的正常槽位用该工作点计算后续空位。
 
+### PM-21 成品图落盘
+
+成品由已授权 `ImagePlan.output = 'deliverable'` 决定。每槽以预分配资产 ID 和实际格式发布到 `deliverables/`，复用同一暂存字节、哈希、Workspace 发布事务及原 task 恢复；原生成修订作为回执导出身份。画布按实际像素比例放置各张成品。旧计划和普通生图缺省仍写入 `generated/`，原有探索及编辑分流继续按各自计划执行。
+
 ## PM-08 桌面运行边界
 
 `src/backend/images/service.ts` 与 ProjectService、ModelService、AssetService 共用 utilityProcess。Schema 6 在原项目中登记计划、冻结资产的外键引用、逐槽 attempts 和结果关联。提交使用授权时选定的端点、模型和凭证身份；已知服务商 ID、下载地址与本地发布状态分别保存。

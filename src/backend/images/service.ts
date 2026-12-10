@@ -194,7 +194,7 @@ export class ImageService {
             });
           }
           const prompt = directionText ? `${r.prompt}\n\n方向：${directionText.title}\n${directionText.text}`.slice(0, 8000) : r.prompt;
-          plan = { prompt, parameters: r.parameters, refs, sourceInstanceId: node?.instanceId, destination:r.destination,direction,
+          plan = { prompt, parameters: r.parameters, refs, sourceInstanceId: node?.instanceId, destination:r.destination,direction,output:r.output,
             workPoint: r.workPoint ?? canvasWorkPoint(p.workspace.viewState()?.viewport), review: false };
         } else {
           const op = operation(db, r.projectId, r.operationId);
@@ -612,14 +612,15 @@ export class ImageService {
       }
     ];
     try {
-      return await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! }, bytes, size => {
+      return await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! },
+        op.plan.output === 'deliverable' ? 'deliverables' : 'generated', bytes, size => {
         const current = p.db.prepare('SELECT id FROM image_attempts WHERE slotId=? ORDER BY rowid DESC LIMIT 1').get(s.id)?.id;
         const retained = p.db.prepare(`SELECT b.retained_at FROM exploration_batches b JOIN image_attempts a ON a.id=?
           WHERE b.id=? AND (a.rowid<=b.retained_attempt OR
             a.rowid=(SELECT min(rowid) FROM image_attempts WHERE slotId=a.slotId))`).get(a.id,op.id)?.retained_at;
         const at = retained ? JSON.parse(String(retained)) as CanvasPoint : undefined;
         return current === a.id && (autoPlaceImage(op.plan) || at)
-          ? [...actions, this.placement(p, op, s.position, a.objectId, a.instanceId, at, op.plan.editor || at ? size : undefined)]
+          ? [...actions, this.placement(p, op, s.position, a.objectId, a.instanceId, at, op.plan.editor || op.plan.output || at ? size : undefined)]
           : actions;
       }, () => {
         p.db.prepare('INSERT INTO image_results VALUES(?,0,?,?,?)').run(a.id, a.assetId, a.objectId, a.revisionId);
