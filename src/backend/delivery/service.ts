@@ -16,7 +16,7 @@ import { archivePath, exportName, externalDirectory, publishExport, uniqueName, 
 import { verifyHtmlDependencies } from './html-export';
 
 type File = { source: Exclude<Source, { kind: 'frozen' }>; path?: string; image?: boolean };
-type Group = { title: string; key: string; category?: string; folder?: boolean; files?: File[]; text?: string; session?: string; error?: string };
+type Group = { title: string; key: string; mediaRevisionId?: string; category?: string; folder?: boolean; files?: File[]; text?: string; session?: string; error?: string };
 type Manifest = { groups: Group[]; name: string };
 const issue = (error: unknown) => error instanceof Error ? error.message : String(error);
 const heading = (title: string) => title.replace(/[\r\n]+/g, ' ').trim() || '未命名';
@@ -81,7 +81,8 @@ function selected(p: ReadableProject, item: ExportSelection): Group {
   if (object.kind === 'deliverable') return { ...group, folder: true, files: htmlGroup(rev) };
   const source = p.workspace.revisionMediaSource(rev, instance ? !!instance.fixedRevisionId : !item.current);
   if (!source) throw new Error('所选修订没有可用的文件。');
-  return { ...group, files: [{ source, image: object.kind === 'image' }] };
+  return { ...group, key: `${group.key}:${source.kind}:${source.id}`, mediaRevisionId: rev.id,
+    files: [{ source, image: object.kind === 'image' }] };
 }
 
 function conversation(p: ReadableProject, id: string, name: string) {
@@ -254,13 +255,15 @@ export class ExportService {
 
   private async stage(p: ReadableProject, spec: Manifest, temporary: string, ready: string) {
     const paths: string[] = [], missing: string[] = [], warnings: string[] = [];
-    const names = new Map<string, Set<string>>(), seen = new Map<string, boolean>();
+    const names = new Map<string, Set<string>>();
+    const seenFiles = new Set<string>(), seenRevisionBytes = new Set<string>();
     const root = await realpath(p.info.path);
     for (const group of spec.groups.sort((a,b) => Number(a.key.startsWith('file:')) - Number(b.key.startsWith('file:')))) {
       if (group.error) { missing.push(`${group.title} · ${group.error}`); continue; }
       const holding = join(temporary, randomUUID());
       await mkdir(holding);
-      let mainName = exportName(group.title, group.text === undefined ? '' : '.md'), dedup: string | undefined;
+      let mainName = exportName(group.title, group.text === undefined ? '' : '.md');
+      let fileKey: string | undefined, revisionBytes: string | undefined;
       const staged: { disk: string; path: string }[] = [], dependencyWarnings: string[] = [];
       try {
         const text = group.session ? conversation(p, group.session, group.title) || undefined : group.text;
@@ -285,8 +288,11 @@ export class ExportService {
             current.ctimeMs !== before.ctimeMs || pathKey(await realpath(source.path)) !== pathKey(actual))
             throw new Error('文件在导出期间发生变化。');
           if (!group.folder) {
-            dedup = pathKey(actual) + '\0' + proof.sha256;
-            if (seen.has(dedup) && (group.key.startsWith('file:') || seen.get(dedup))) break;
+            fileKey = pathKey(actual) + '\0' + proof.sha256;
+            if (group.mediaRevisionId) {
+              revisionBytes = group.mediaRevisionId + ':' + proof.sha256;
+              if (seenRevisionBytes.has(revisionBytes)) break;
+            } else if (seenFiles.has(fileKey)) break;
             mainName = await this.fileName(group, file, source.name, disk);
           }
           staged.push({ disk, path: file.path ?? mainName });
@@ -301,8 +307,9 @@ export class ExportService {
         await rm(holding, { recursive: true, force: true });
         continue;
       }
+      if (fileKey) seenFiles.add(fileKey);
+      if (revisionBytes) seenRevisionBytes.add(revisionBytes);
       if (!staged.length) { await rm(holding, { recursive: true, force: true }); continue; }
-      if (dedup) seen.set(dedup, group.key.startsWith('file:'));
       const category = group.category ?? '';
       const taken = names.get(category.toLowerCase()) ?? new Set<string>();
       names.set(category.toLowerCase(), taken);

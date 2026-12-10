@@ -16,6 +16,7 @@ import { MemoryService } from '../memory/service';
 import { imageFixture } from '../../../tests/image-fixture';
 import { canary, httpProxy, responseFixture } from '../../../tests/model-fixtures';
 import { ImageRequest, type ImageEvent, type ImageParameters } from '../../shared/images';
+import type { ExportSelection } from '../../shared/exports';
 import { PREVIOUS_REVISION_PURPOSE, type CanvasPoint } from '../../shared/projects';
 import { applicationId, initialSchema, projectMigrations } from '../storage/database';
 import { insertPlan } from './store';
@@ -359,7 +360,7 @@ it('PM-18 keeps the original JPEG bytes readable by the old fixed revision after
   expect(original).toEqual(jpeg);
   expect((await sharp(original).metadata()).orientation).toBe(6);
   const exports = new ExportService(projects, assets);
-  const exportFile = (item: import('../../shared/exports').ExportSelection, name: string) =>
+  const exportFile = (item: ExportSelection, name: string) =>
     exports.request({ type: 'write', projectId, format: 'file', destination: join(root, name), selection: { kind: 'selection', items: [item] } });
   const assetsBeforeExport = rows('assets');
   expect(await exportFile({ kind: 'object', objectId, revisionId }, 'historical.jpg')).toMatchObject({ status: 'complete' });
@@ -370,10 +371,42 @@ it('PM-18 keeps the original JPEG bytes readable by the old fixed revision after
   const effective = await readFile(join(root, 'edited.png'));
   expect(effective).toEqual(await readAsset(saved.assets.find(ref => ref.role === 'entry')!.assetId));
   expect(await sharp(effective).metadata()).toMatchObject({ format: 'png', width: 22, height: 13 });
-  expect(rows('assets')).toEqual(assetsBeforeExport);
   expect(await request({ type: 'editOpen', projectId, target: edit.target })).toMatchObject({ kind: 'editor', editor: {
     root: { width: 21, height: 33 }, transform: { crop: { x: 2, y: 6, width: 13, height: 22 }, turn: 1, mirror: false }
   } });
+
+  const sharedRevisionId = randomUUID(), liveId = randomUUID(), fixedId = randomUUID();
+  const geometry = { x: 0, y: 0, width: 100, height: 100, order: 0 };
+  p().workspace.execute({ type: 'batch', actions: [
+    { type: 'edit', objectId, revisionId: sharedRevisionId, expectedRowVersion: p().workspace.object(objectId).rowVersion,
+      content: history.content, assets: history.assets, files: history.files, inputs: history.inputs },
+    { type: 'place', objectId, instanceId: liveId, geometry },
+    { type: 'place', objectId, instanceId: fixedId, fixedRevisionId: sharedRevisionId, geometry: { ...geometry, x: 120, order: 1 } }
+  ] });
+  const livePlacement = { kind: 'object', objectId, revisionId: sharedRevisionId, instanceId: liveId } as const;
+  const fixedPlacement = { ...livePlacement, instanceId: fixedId };
+  const exportBatch = (...items: ExportSelection[]) => exports.request({ type: 'write', projectId, format: 'directory',
+    destination: root, selection: { kind: 'selection', items } });
+  const mixed = await exportBatch(livePlacement, fixedPlacement);
+  if (mixed.status !== 'complete') throw new Error(JSON.stringify(mixed));
+  expect((await readdir(mixed.path)).sort()).toEqual(['源 JPEG (2).jpg', '源 JPEG.jpg']);
+  expect(await readFile(join(mixed.path, '源 JPEG.jpg'))).toEqual(modified);
+  expect(await readFile(join(mixed.path, '源 JPEG (2).jpg'))).toEqual(jpeg);
+
+  await unlink((await assets.source(projectId, fixed)).path);
+  const partial = await exportBatch(fixedPlacement, livePlacement);
+  expect(partial).toMatchObject({ status: 'partial', missing: [expect.stringContaining('fixed version')] });
+  if (partial.status !== 'partial') throw new Error(JSON.stringify(partial));
+  expect((await readdir(partial.path)).sort()).toEqual(['导出说明.md', '源 JPEG.jpg']);
+  expect(await readFile(join(partial.path, '源 JPEG.jpg'))).toEqual(modified);
+
+  await writeFile(join(directory, imported.asset.path), jpeg);
+  const same = await exportBatch(livePlacement, fixedPlacement, { kind: 'object', objectId, revisionId },
+    { kind: 'file', fileId: imported.file!.id });
+  if (same.status !== 'complete') throw new Error(JSON.stringify(same));
+  expect((await readdir(same.path)).sort()).toEqual(['源 JPEG (2).jpg', '源 JPEG.jpg']);
+  for (const name of await readdir(same.path)) expect(await readFile(join(same.path, name))).toEqual(jpeg);
+  expect(rows('assets')).toEqual(assetsBeforeExport);
   expect(await request({ type: 'list', projectId })).toMatchObject({ kind: 'images', cards: [] });
   expect(fixture.posts).toHaveLength(0);
 }, 12_000);
