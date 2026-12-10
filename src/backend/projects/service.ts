@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { z } from 'zod';
 import { CatalogRecord, PREVIOUS_REVISION_PURPOSE, ProjectRequest, ProjectResult, WorkspaceCommand, type ProjectInfo, type CatalogItem, type Change, type ProjectValue, type FailedCommand } from '../../shared/projects';
 import { applicationId, check, consistentBackup, initialSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
+import { explore } from '../workspace/exploration';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath, within } from '../storage/project-paths';
 import { writeAtomicJson } from '../config/atomic-json';
@@ -583,6 +584,11 @@ export class ProjectService {
           bytes:asset?Number(asset.bytes):null,generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};
       }
       case 'canvas': { const p = this.get(request.projectId); return { project: { ...p.info }, canvas: p.workspace.canvas(), failedCommands: this.failedCommands(p) }; }
+      case 'explore': {
+        const p = this.get(request.projectId);
+        if (p.info.saveError) throw new ProjectError('storage',p.info.saveError);
+        return explore(p.db,p.workspace,request.batchId,request.command);
+      }
       case 'saveViewState': { const p = this.get(request.projectId); return { project: { ...p.info }, viewState: p.workspace.saveViewState(request.viewState) }; }
       case 'revision': return { revision: this.get(request.projectId).workspace.revision(request.revisionId) };
       case 'command': {

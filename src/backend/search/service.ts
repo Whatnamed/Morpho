@@ -130,6 +130,7 @@ export class SearchService {
     const discoverable = new Set(p.db.prepare('SELECT id FROM discoverable_objects').all().map(row=>row.id));
     const generated = new Map(p.db.prepare(`SELECT r.objectId,r.revisionId,s.operationId FROM image_results r
       JOIN image_attempts a ON a.id=r.attemptId JOIN image_slots s ON s.id=a.slotId`).all().map(row=>[row.objectId,row]));
+    const exploration = new Map((canvas.exploration ?? []).flatMap(batch=>batch.items.map(item=>[item.objectId,batch] as const)));
 
     function objectEntry(objectId: string, revisionId: string, kind: Extract<SearchTarget,{kind:'object'}>['objectKind'],
       title: string, text: string, previouslyPlaced: boolean, main: boolean, source: SearchSource | null) {
@@ -139,16 +140,17 @@ export class SearchService {
       const node = ordinary && !ordinary.hidden ? ordinary : preferred(placements);
       const generatedResult = generated.get(objectId);
       const operationId = generatedResult && (main || generatedResult.revisionId===revisionId) ? String(generatedResult.operationId) : undefined;
+      const batchId = exploration.get(objectId)?.id;
       const entryFor = (placement: typeof node, canvasOnly = false): Entry => {
         const state = placement ? placement.hidden ? 'hidden' : 'visible' : previouslyPlaced ? 'removed' : 'unplaced';
-        const categories: SearchCategory[] = [kind==='deliverable'?'delivery':operationId?'exploration':placement?'canvas':'resources'];
+        const categories: SearchCategory[] = [kind==='deliverable'?'delivery':batchId?'exploration':placement?'canvas':'resources'];
         if (placement && !categories.includes('canvas')) categories.push('canvas');
-        if (main && state!=='hidden' && !canvasOnly && !categories.includes('resources')) categories.push('resources');
+        if (main && state!=='hidden' && (state!=='unplaced' || !batchId) && !canvasOnly && !categories.includes('resources')) categories.push('resources');
         const target: SearchTarget = { kind:'object', objectId, revisionId, objectKind:kind, instanceId:placement?.instanceId,
-          fixed:!!placement?.fixedRevisionId, operationId, state };
+          fixed:!!placement?.fixedRevisionId, operationId,batchId,state };
         const section = placement?.sectionId && sectionNames.get(placement.sectionId);
         return {target,categories,title,detail:[section,placement?.fixedRevisionId && `固定版本 ${revisionId.slice(0, 8)}`].filter(Boolean).join(' · ') || undefined,
-          agent:discoverable.has(objectId) && state!=='hidden'};
+          agent:state!=='hidden' && (!!batchId || discoverable.has(objectId))};
       };
       const entry = entryFor(node);
       add(`object:${key}`, revisionId, entry, [title,text]);
@@ -176,6 +178,10 @@ export class SearchService {
     }
     for (const [sectionId,title] of sectionNames) add(`section:${sectionId}`, title,
       { target:{kind:'section',sectionId}, categories:['canvas'],title,agent:true },[title]);
+    for (const batch of canvas.exploration ?? []) if (batch.items.length || batch.images.length) {
+      add(`exploration:${batch.id}`,batch.title,{target:{kind:'exploration',batchId:batch.id},
+        categories:['exploration'],title:batch.title,agent:true},[batch.title]);
+    }
     const memory = this.memory.get(p.info.id);
     if (memory.revisionId) add('memory',memory.revisionId,{ target:{kind:'memory', revisionId:memory.revisionId,
       version:memory.version,start:0,end:0}, categories:['memory'],title:'项目记忆',agent:true },[memory.content]);
@@ -302,7 +308,7 @@ export class SearchService {
           (state.documents.has(`file:${target.fileId}`)?'pending':undefined)};
         if (category==='resources' && !document && target.kind==='object' && target.state==='visible') target = {...target,instanceId:undefined};
         const key = target.kind==='object' ? `${target.objectId}:${target.revisionId}` : target.kind==='file' ? target.fileId :
-          target.kind==='section' ? target.sectionId : target.revisionId;
+          target.kind==='section' ? target.sectionId : target.kind==='exploration' ? target.batchId : target.revisionId;
         const rank = (new RegExp(literal(query),'iu').test(entry.title) ? -10 : 0) +
           (found[0].length === query.length ? -2 : 0) + (match.unit===-1 && target.kind!=='memory' ? -1 : 0) + Math.max(-1,match.score/100);
         const detail = [entry.detail,doc && (doc.mime==='text/html'?'HTML 交付物':`第 ${match.unit} ${documentUnit(doc.mime)}`)].filter(Boolean).join(' · ') || undefined;

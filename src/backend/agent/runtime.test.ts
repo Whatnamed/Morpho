@@ -152,6 +152,81 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+it('P19-02/P19-06 saves real directions, validates references and protects consumers during cleanup',async()=>{
+  const [source,original,instance]=Array.from({length:3},()=>randomUUID());
+  const local=join(root,'reference.png');
+  await writeFile(local,await sharp({create:{width:24,height:18,channels:3,background:'#35554a'}}).png().toBuffer());
+  const imported=await assets.publish(projectId,local,'reference.png','sources');
+  p().workspace.execute({type:'batch',actions:[
+    {type:'create',kind:'image',objectId:source,revisionId:original,content:{version:1,title:'真实参考',text:''},
+      assets:[{assetId:imported.asset.id,role:'original'}],inputs:[]},
+    {type:'place',objectId:source,instanceId:instance,geometry}
+  ]});
+  const names=['可清理方向','曾摆放方向','被内容引用方向','会话材料方向','隐藏方向','待图详情'];
+  const directions=names.map((title,i)=>({title,summary:'方案 '+i,text:'可检索依据 token-routes-'+i,
+    ...(i===5 ? {attachments:[{revisionId:original,purpose:'参考材质'}]} : {})}));
+  const draftRef:ExplicitAiRef={key:source,kind:'image',objectId:source,revisionId:original,instanceId:instance,
+    title:'真实参考',isFixedRevision:false,assetId:imported.asset.id};
+  let step=0;
+  wire({streamFn:scripted(()=>{
+    step++;
+    if (step===1) return [
+      call('create_topic',{...create,title:'定向研究简报'}),
+      call('create_exploration',{title:'本轮真实样品盘',sources:[original],directions}),
+      call('create_exploration',{title:'虚假引用',sources:[randomUUID()],directions})
+    ];
+    return reply;
+  })});
+  const runId=await send('讨论并制作简报，再给出多方向', [draftRef]);
+  expect((await settled()).status).toBe('completed');
+  const batch=p().workspace.canvas().exploration?.[0];
+  expect(batch).toMatchObject({title:'本轮真实样品盘',sessionId,runId,sourceAvailable:true,
+    sources:[original],anchor:{kind:'instance',id:instance}});
+  expect((await view()).entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({tool:'create_exploration',explorationId:batch?.id,isError:false}),
+    expect.objectContaining({tool:'create_exploration',isError:true})]));
+  const items=batch!.items;
+  expect(items).toHaveLength(6);
+  expect(items[5].attachments).toEqual([expect.objectContaining({objectId:source,revisionId:original,purpose:'参考材质'})]);
+  expect(p().workspace.canvas().nodes).toHaveLength(2);
+  expect(p().workspace.canvas().contents.filter(c=>c.explorationOnly)).toHaveLength(6);
+  expect(p().db.prepare('SELECT id FROM discoverable_objects').all()).toHaveLength(2);
+  const hit=await runtime.search.request({projectId,category:'exploration',query:'token-routes-2'},true);
+  expect(hit.hits).toContainEqual(expect.objectContaining({target:expect.objectContaining({
+    batchId:batch!.id,objectId:items[2].objectId,revisionId:items[2].originalRevisionId
+  })}));
+  const place=async (i:number)=>{
+    expect(await projects.request({type:'explore',projectId,batchId:batch!.id,command:{action:'place',at:{x:500,y:20},
+      items:[{objectId:items[i].objectId,rowVersion:1}]}})).toMatchObject({ok:true});
+    return p().workspace.canvas().nodes.find(n=>n.objectId===items[i].objectId)!;
+  };
+  await place(1);
+  p().workspace.execute({type:'undo'});
+  const hidden=await place(4);
+  p().workspace.execute({type:'batch',actions:[
+    {type:'organize',instanceId:hidden.instanceId,expectedRowVersion:1,hidden:true},
+    {type:'create',kind:'topic',objectId:randomUUID(),revisionId:randomUUID(),content:{version:1,title:'消费者',text:''},
+      assets:[],inputs:[{revisionId:items[2].originalRevisionId,purpose:'派生',intent:'derived_from'}]}
+  ]});
+  const referenced:ExplicitAiRef={key:items[3].objectId,kind:'topic',objectId:items[3].objectId,revisionId:items[3].originalRevisionId,
+    title:names[3],isFixedRevision:false};
+  await req({type:'draft',projectId,sessionId,draft:{text:'继续评估',refs:[referenced]}});
+  const clean=(preview:boolean)=>assets.request({type:'cleanExploration',projectId,batchId:batch!.id,preview});
+  const expected=[{name:names[0]},{name:names[1],error:'曾放上画布'},{name:names[2],error:'其他内容或历史修订正在引用'},
+    {name:names[3],error:'会话或草稿已引用'},{name:names[4],error:'曾放上画布'},{name:names[5]}];
+  expect(await clean(true)).toMatchObject({ok:true,value:{outcomes:expected}});
+  expect(p().workspace.canvas().exploration![0].items).toHaveLength(6);
+  expect(await clean(false)).toMatchObject({ok:true,value:{outcomes:expected}});
+  expect((await runtime.search.request({projectId,category:'exploration',query:'可清理方向'})).hits).toEqual([]);
+  expect(await assets.request({type:'restoreTrash',projectId,id:items[0].objectId})).toMatchObject({ok:true});
+  expect(p().workspace.canvas().exploration![0].items[0]).toMatchObject({objectId:items[0].objectId,originalRevisionId:items[0].originalRevisionId});
+  await req({type:'delete',projectId,sessionId});
+  expect(p().workspace.canvas().exploration![0]).toMatchObject({id:batch!.id,sessionId,runId,sourceAvailable:false});
+  expect(entries(p().db,sessionId)).toEqual([]);
+  expect(p().db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(fixture.requests).toHaveLength(0);
+});
+
 it('PM-15 migrates a populated Schema 11 database and retains only referenced session facts on delete', async () => {
   const path = join(root, 'migration.sqlite');
   const db = new DatabaseSync(path);
@@ -191,7 +266,7 @@ it('PM-15 migrates a populated Schema 11 database and retains only referenced se
       .map(table => db.prepare('SELECT * FROM ' + table).all());
     const before = snapshot(), history = entries(db,old);
     await migrate(db,projectMigrations,path + '.backup');
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
     expect(snapshot()).toEqual(before);
     expect(entries(db,old)).toEqual(history);
     expect(db.prepare('SELECT named FROM sessions WHERE id=?').get(old)?.named).toBe(1);
@@ -837,7 +912,7 @@ it('appends checkpoints only after a complete auxiliary summary; preserves raw t
   await settled();
   await send('long-two' + 'y'.repeat(6000));
   await settled();
-  config.change({ type: 'model', model: { ...profile, contextWindow: 9700 } });
+  config.change({ type: 'model', model: { ...profile, contextWindow: 10_300 } });
   const before = fixture.requests.length;
   await send('auto');
   await settled();
@@ -884,7 +959,7 @@ it('migrates a populated schema 3 fixture and recovers a real unpaired call with
   db.exec('COMMIT');
   db.close();
   const opened = await projects.request({ type: 'open', path: old });
-  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 13 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 14 } } });
   const migrated = projects.context(id);
   expect(migrated.workspace.revision(rev)).toMatchObject({
     assets: [{ assetId: asset }],

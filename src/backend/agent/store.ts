@@ -193,11 +193,12 @@ export function deleteSession(db: DatabaseSync, projectId: string, id: string) {
     db.prepare('DELETE FROM session_entries WHERE sessionId=?').run(id);
     // Memory revisions already store the source seq and its excerpt.
     const retained = `SELECT runId FROM image_operations WHERE sessionId=?
+      UNION SELECT run_id FROM exploration_batches WHERE session_id=? AND run_id IS NOT NULL
       UNION SELECT source_run_id FROM memory_revisions WHERE source_session_id=? AND source_run_id IS NOT NULL
       UNION SELECT run_id FROM revision_memory_refs WHERE session_id=? AND run_id IS NOT NULL`;
     db.prepare(`DELETE FROM run_deliveries WHERE run_id IN (
-      SELECT id FROM runs WHERE sessionId=? AND id NOT IN (${retained}))`).run(id, id, id, id);
-    db.prepare(`DELETE FROM runs WHERE sessionId=? AND id NOT IN (${retained})`).run(id, id, id, id);
+      SELECT id FROM runs WHERE sessionId=? AND id NOT IN (${retained}))`).run(id, id, id, id, id);
+    db.prepare(`DELETE FROM runs WHERE sessionId=? AND id NOT IN (${retained})`).run(id, id, id, id, id);
     db.prepare(`DELETE FROM sessions WHERE id=? AND NOT EXISTS(SELECT 1 FROM runs WHERE sessionId=?)
       AND NOT EXISTS(SELECT 1 FROM memory_revisions WHERE source_session_id=?)
       AND NOT EXISTS(SELECT 1 FROM revision_memory_refs WHERE session_id=?)`).run(id, id, id, id);
@@ -321,6 +322,7 @@ export function entryView(
     ...(selectedSkills?.length && { selectedSkills }),
     ...(imageObservation && { observationId: imageObservation }),
     ...(typeof details?.operationId === 'string' && { operationId: details.operationId }),
+    ...(typeof details?.explorationId === 'string' && { explorationId: details.explorationId }),
     ...(details?.topicConflict ? { conflict: TopicConflict.safeParse(details.topicConflict).data } : {}),
     reasoning:
       message.role === 'assistant'

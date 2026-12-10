@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, expect, it } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, readdir, unlink, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
@@ -104,7 +104,7 @@ it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
   old.close();
   expect(await projects.request({ type: 'open', path, expectedId: projectId })).toMatchObject({
     ok: true,
-    value: { project: { schemaVersion: 13 } }
+    value: { project: { schemaVersion: 14 } }
   });
   expect(rows('image_operations')).toEqual([]);
   expect(
@@ -127,10 +127,142 @@ it('PM-18 migrates Schema 12 without rewriting ordinary generation plans', async
     .run(randomUUID(), projectId, JSON.stringify(oldPlan));
   old.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=12');
   old.close();
-  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 13 } } });
+  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 14 } } });
   expect(await request({ type: 'list', projectId })).toMatchObject({ kind: 'images', cards: [{ plan: oldPlan }] });
   expect(rows('image_edit_assets')).toEqual([]);
   expect(rows('image_draft_materials')).toEqual([]);
+});
+
+it('P19-01 migrates Schema 13 result, source, pending slot and placement identities without submitting',async()=>{
+  const path=p().info.path, file=join(path,'.morpho','project.sqlite');
+  await projects.request({type:'close',projectId});
+  await unlink(file);
+  const old=new DatabaseSync(file);
+  old.exec(initialSchema+projectMigrations.filter(m=>m.version<=13).map(m=>m.sql).join(''));
+  old.prepare('INSERT INTO project VALUES(?,?)').run(projectId,'Studio');
+  const [sessionId,runId,one,many,edit]=Array.from({length:5},()=>randomUUID());
+  old.prepare("INSERT INTO sessions(id,projectId,name,selected,updated) VALUES(?,?,'原会话',1,12)").run(sessionId,projectId);
+  old.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,12,'completed')").run(runId,sessionId);
+  const sha=createHash('sha256').update(fixture.bytes).digest('hex');
+  const geometry={x:72,y:80,width:96,height:64,order:1};
+  const seed=async (op:string,position:number,state:'pending'|'placed'|'removed'|'unplaced')=>{
+    const [slot,attempt,assetId,objectId,revisionId,instanceId]=Array.from({length:6},()=>randomUUID());
+    old.prepare('INSERT INTO image_slots(id,operationId,position) VALUES(?,?,?)').run(slot,op,position);
+    old.prepare('INSERT INTO image_attempts(id,slotId,identity,taskId,remote,assetId,objectId,revisionId,instanceId) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(attempt,slot,'legacy','original-task-'+attempt,state==='pending'?'submitted':'succeeded',assetId,objectId,revisionId,instanceId);
+    if(state==='pending')return {objectId,revisionId,assetId,instanceId,attempt};
+    const name=assetId+'.png';
+    await writeFile(join(path,'generated',name),fixture.bytes);
+    old.exec('BEGIN');
+    old.prepare("INSERT INTO assets VALUES (?,?,'morpho_output','image/png',?,?)").run(assetId,'generated/'+name,fixture.bytes.length,sha);
+    old.prepare('INSERT INTO revisions VALUES (?,?,?)').run(revisionId,objectId,JSON.stringify({version:1,title:name,text:''}));
+    old.prepare("INSERT INTO revision_assets VALUES (?,?,'original')").run(revisionId,assetId);
+    old.prepare("INSERT INTO objects(id,kind,head_revision_id,row_version,active) VALUES (?,'image',?,1,1)").run(objectId,revisionId);
+    old.prepare('INSERT INTO image_results VALUES (?,0,?,?,?)').run(attempt,assetId,objectId,revisionId);
+    if(state==='placed'||state==='removed')old.prepare('INSERT INTO instances(id,object_id,geometry,row_version,removed) VALUES(?,?,?,1,?)')
+      .run(instanceId,objectId,JSON.stringify(geometry),Number(state==='removed'));
+    old.exec('COMMIT');
+    return {objectId,revisionId,assetId,instanceId,attempt};
+  };
+  const save=(id:string,plan:Parameters<typeof insertPlan>[3],fromSession=false)=>{
+    insertPlan(old,id,projectId,plan,fromSession?sessionId:null,fromSession?runId:null);
+    old.prepare("UPDATE image_operations SET status='approved',approved=plan,authorizedAt=20 WHERE id=?").run(id);
+  };
+  const small={prompt:'主画布旧图',refs:[],review:false,parameters:params};
+  save(one,small);
+  const source=await seed(one,0,'placed');
+  const refs=[{...source,purpose:'主体',title:'旧参考'}].map(({objectId,revisionId,assetId,purpose,title})=>({objectId,revisionId,assetId,purpose,title}));
+  const large={...small,prompt:'三张历史候选',refs,sourceInstanceId:source.instanceId,parameters:{...params,count:3}};
+  save(many,large,true);
+  const removed=await seed(many,0,'removed'), untouched=await seed(many,1,'unplaced'), pending=await seed(many,2,'pending');
+  const editPlan={...large,prompt:'旧编辑器',parameters:{...params,count:2},editor:{
+    source:{objectId:source.objectId,revisionId:source.revisionId,instanceId:source.instanceId},
+    rootAssetId:source.assetId,cleanAssetId:source.assetId,partial:false,transform:identityTransform,userPrompt:'改图'
+  }};
+  save(edit,editPlan);
+  const editPlaced=await seed(edit,0,'placed');
+  const editUnplaced=await seed(edit,1,'unplaced');
+  const previous=old.prepare('SELECT * FROM image_operations ORDER BY rowid').all();
+  old.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=13`);
+  old.close();
+  expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:14}}});
+  expect(rows('image_operations')).toEqual(previous);
+  expect(p().db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(rows('exploration_batches').map(b=>b.id)).toEqual([many,edit]);
+  const canvas=()=>p().workspace.canvas();
+  expect(canvas().exploration).toEqual(expect.arrayContaining([
+    expect.objectContaining({id:many,sessionId,runId,sources:[source.revisionId],anchor:{kind:'instance',id:source.instanceId},
+      sourceAvailable:false,items:[
+        expect.objectContaining({objectId:removed.objectId,attemptId:removed.attempt,originalRevisionId:removed.revisionId,promotedAt:expect.any(Number)}),
+        expect.objectContaining({objectId:untouched.objectId,promotedAt:null})]}),
+    expect.objectContaining({id:edit,items:[
+      expect.objectContaining({objectId:editPlaced.objectId,promotedAt:expect.any(Number)}),
+      expect.objectContaining({objectId:editUnplaced.objectId,promotedAt:null})]})]));
+  expect(rows('image_attempts').find(a=>a.id===pending.attempt)).toMatchObject({remote:'submitted',taskId:'original-task-'+pending.attempt});
+  const place=()=>projects.request({type:'explore',projectId,batchId:many,command:{action:'place',items:[{objectId:untouched.objectId,rowVersion:1}],at:{x:480,y:280}}});
+  expect((await place()).ok).toBe(true);
+  expect((await place()).ok).toBe(true);
+  const promoted=()=>canvas().exploration!.find(b=>b.id===many)!.items[1].promotedAt;
+  const first=promoted();
+  expect(first).toBeGreaterThan(0);
+  expect(canvas().nodes.filter(n=>n.objectId===untouched.objectId)).toHaveLength(1);
+  await projects.request({type:'command',projectId,command:{type:'undo'}});
+  expect(canvas().nodes.some(n=>n.objectId===untouched.objectId)).toBe(false);
+  expect(promoted()).toBe(first);
+  await projects.request({type:'command',projectId,command:{type:'redo'}});
+  expect(canvas().nodes.some(n=>n.objectId===untouched.objectId)).toBe(true);
+  const copy=randomUUID();
+  p().workspace.execute({type:'batch',actions:[
+    {type:'copy',sourceRevisionId:untouched.revisionId,objectId:copy,revisionId:randomUUID()},
+    {type:'place',objectId:copy,instanceId:randomUUID(),geometry:{...geometry,x:950}}
+  ]});
+  expect(canvas().nodes.some(n=>n.objectId===copy)).toBe(true);
+  await projects.request({type:'close',projectId});
+  await projects.request({type:'open',path});
+  expect(promoted()).toBe(first);
+  expect(p().db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(fixture.posts).toHaveLength(0);
+});
+
+it('P19-03 approves the final count, retains running slots and saves each result once',async()=>{
+  const [sessionId,runId,proposal]=Array.from({length:3},()=>randomUUID());
+  const db=p().db;
+  db.prepare("INSERT INTO sessions(id,projectId,name,selected,updated) VALUES(?,?,'会话',0,10)").run(sessionId,projectId);
+  db.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,10,'awaiting_approval')").run(runId,sessionId);
+  const plan={prompt:'待确认',review:false,refs:[],parameters:params};
+  insertPlan(db,proposal,projectId,plan,sessionId,runId);
+  db.prepare('INSERT INTO session_entries VALUES (?,1,?,?)').run(sessionId,runId,JSON.stringify({
+    message:{role:'toolResult',toolName:'propose_image',isError:false,details:{operationId:proposal}}
+  }));
+  fixture.setNext('running');
+  await request({type:'approve',projectId,operationId:proposal,parameters:{...params,count:3}});
+  await expect.poll(()=>fixture.outcomes.size).toBe(3);
+  const [ready,...pending]=[...fixture.outcomes.keys()];
+  fixture.outcomes.set(ready,'succeeded');
+  await results(1);
+  const batch=()=>p().workspace.canvas().exploration!.find(b=>b.id===proposal)!;
+  expect(batch()).toMatchObject({sourceAvailable:true,items:[{promotedAt:null}]});
+  expect(p().workspace.canvas().nodes).toHaveLength(0);
+  expect(await projects.request({type:'explore',projectId,batchId:proposal,command:{action:'retain',at:{x:550,y:120}}})).toMatchObject({ok:true});
+  const path=p().info.path;
+  await images.pause(p());
+  await projects.request({type:'close',projectId});
+  await projects.request({type:'open',path});
+  images.resume(p());
+  for (const task of pending) fixture.outcomes.set(task,'succeeded');
+  await results(3);
+  await Promise.all(rows('image_attempts').map(a=>recover(String(a.id))));
+  expect(batch().items.every(i=>i.promotedAt!==null)).toBe(true);
+  expect(p().workspace.canvas().nodes).toHaveLength(3);
+  expect(rows('exploration_items')).toHaveLength(3);
+  expect(fixture.posts).toHaveLength(3);
+  fixture.setNext('succeeded');
+  const id=randomUUID();
+  await request({type:'direct',projectId,operationId:id,prompt:'明确主画布',destination:'canvas',parameters:{...params,count:3}});
+  await results(6);
+  expect(rows('exploration_batches')).toHaveLength(1);
+  expect(p().workspace.canvas().nodes).toHaveLength(6);
+  expect(fixture.posts).toHaveLength(6);
 });
 
 it('PM-18 edits real fixed and current revisions, preserves bytes and undoes independent placement', async () => {

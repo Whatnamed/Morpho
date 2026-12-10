@@ -75,13 +75,18 @@ export const ImagePlan = z.strictObject({
   parameters: ImageParameters,
   anchor: Geometry.optional(),
   sourceInstanceId: Id.optional(),
+  sourceSectionId: Id.optional(),
   workPoint: CanvasPoint.optional(),
   memory: MemoryProvenance.optional(),
   editor: FrozenEdit.optional(),
+  destination: z.enum(['canvas','exploration']).optional(),
+  direction: z.strictObject({batchId:Id,objectId:Id,revisionId:Id}).optional(),
   review: z.boolean()
 });
 export type ImagePlan = z.infer<typeof ImagePlan>;
-export const autoPlaceImage = (plan: ImagePlan) => plan.parameters.count <= (plan.editor ? 1 : 2);
+export const autoPlaceImage = (plan: ImagePlan) => !plan.direction && (plan.editor
+  ? plan.parameters.count===1
+  : (plan.destination==='canvas' || (!plan.destination && plan.parameters.count<=2)));
 export function resultGeometry(
   plan: ImagePlan,
   position: number,
@@ -95,7 +100,7 @@ export function resultGeometry(
   const width = Math.round(Math.min(240, 240 * ratio)), height = Math.round(Math.min(240, 240 / ratio));
   const source = at ? undefined : plan.sourceInstanceId
     ? canvas.nodes.find(n => n.instanceId === plan.sourceInstanceId)?.geometry
-    : plan.anchor;
+    : plan.sourceSectionId ? canvas.groups?.find(g=>g.id===plan.sourceSectionId)?.geometry : plan.anchor;
   const point = at ?? plan.workPoint ?? canvasWorkPoint(canvas.viewState?.viewport);
   const gap = 32, offset = at ? 0 : position * (width + gap);
   const right = { x: (source ? source.x + source.width + gap : Math.round(point.x - width / 2)) + offset,
@@ -129,6 +134,8 @@ export const ImageRequest = z.discriminatedUnion('type', [
     instanceId: Id.optional(),
     revisionId: Id.optional(),
     workPoint: CanvasPoint.optional(),
+    destination: ImagePlan.shape.destination,
+    direction: ImagePlan.shape.direction,
     parameters: ImageParameters
   }),
   z.strictObject({ type: z.literal('approve'), projectId: Id, operationId: Id, parameters: ImageParameters }),

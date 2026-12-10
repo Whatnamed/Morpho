@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 13;
+export const schemaVersion = 14;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -174,6 +174,101 @@ CREATE TABLE search_fragments (id INTEGER PRIMARY KEY, source TEXT NOT NULL, uni
 CREATE VIRTUAL TABLE search_terms USING fts5(words, short, tokenize='unicode61');
 CREATE VIRTUAL TABLE search_substrings USING fts5(body, tokenize='trigram', content='search_fragments', content_rowid='id');
 `;
+const explorationSchema = `
+CREATE TABLE exploration_batches (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  session_id TEXT, run_id TEXT, anchor_instance_id TEXT REFERENCES instances(id),
+  anchor_section_id TEXT REFERENCES canvas_groups(id), work_point TEXT CHECK(json_valid(work_point)),
+  retained_at TEXT CHECK(json_valid(retained_at)), retained_attempt INTEGER,
+  closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0,1)),
+  FOREIGN KEY(session_id,run_id) REFERENCES runs(sessionId,id)
+) STRICT;
+CREATE INDEX exploration_session ON exploration_batches(session_id,run_id);
+CREATE TABLE exploration_sources (
+  batch_id TEXT NOT NULL REFERENCES exploration_batches(id),
+  revision_id TEXT NOT NULL REFERENCES revisions(id), PRIMARY KEY(batch_id,revision_id)
+) STRICT;
+CREATE TABLE exploration_items (
+  object_id TEXT PRIMARY KEY REFERENCES objects(id), batch_id TEXT NOT NULL REFERENCES exploration_batches(id),
+  revision_id TEXT NOT NULL, position INTEGER NOT NULL, promoted_at INTEGER,
+  attempt_id TEXT UNIQUE REFERENCES image_attempts(id),
+  FOREIGN KEY(object_id,revision_id) REFERENCES revisions(object_id,id)
+) STRICT;
+CREATE INDEX exploration_order ON exploration_items(batch_id,position);
+CREATE TABLE exploration_images (
+  operation_id TEXT PRIMARY KEY REFERENCES image_operations(id),
+  batch_id TEXT NOT NULL REFERENCES exploration_batches(id),
+  direction_id TEXT REFERENCES exploration_items(object_id)
+) STRICT;
+CREATE INDEX exploration_images_batch ON exploration_images(batch_id);
+
+INSERT INTO exploration_batches(id,title,created_at,updated_at,session_id,run_id,anchor_instance_id,work_point,closed)
+SELECT o.id, coalesce(nullif(substr(trim(json_extract(coalesce(o.approved,o.plan),'$.prompt')),1,80),''),'图像探索'),
+  coalesce(o.authorizedAt, runs.started,0),
+  max(coalesce(o.authorizedAt,runs.started,0),coalesce((SELECT max(t.created_at) FROM image_slots s JOIN image_attempts a ON a.slotId=s.id
+    JOIN image_results r ON r.attemptId=a.id JOIN revision_activity t ON t.revision_id=r.revisionId WHERE s.operationId=o.id),0)),
+  o.sessionId,o.runId,
+  (SELECT i.id FROM instances i JOIN image_operation_refs f ON f.operationId=o.id AND f.objectId=i.object_id
+    WHERE i.id=json_extract(coalesce(o.approved,o.plan),'$.sourceInstanceId') AND
+    (json_type(coalesce(o.approved,o.plan),'$.editor')='object' OR (SELECT count(DISTINCT objectId) FROM image_operation_refs WHERE operationId=o.id)=1)),
+  json_extract(coalesce(o.approved,o.plan),'$.workPoint'),1
+FROM image_operations o LEFT JOIN runs ON runs.id=o.runId
+WHERE o.status='approved' AND
+  (json_extract(coalesce(o.approved,o.plan),'$.parameters.count')>CASE WHEN json_type(coalesce(o.approved,o.plan),'$.editor')='object' THEN 1 ELSE 2 END);
+INSERT INTO exploration_images SELECT id,id,NULL FROM exploration_batches;
+INSERT INTO exploration_sources
+  SELECT DISTINCT b.id,r.revisionId FROM exploration_batches b JOIN image_operation_refs r ON r.operationId=b.id;
+INSERT OR IGNORE INTO exploration_sources
+  SELECT b.id,r.id FROM exploration_batches b JOIN image_operations o ON o.id=b.id
+  JOIN revisions r ON r.id=json_extract(coalesce(o.approved,o.plan),'$.editor.source.revisionId')
+    AND r.object_id=json_extract(coalesce(o.approved,o.plan),'$.editor.source.objectId');
+INSERT INTO exploration_items
+  SELECT r.objectId,b.id,r.revisionId,s.position,
+    CASE WHEN EXISTS(SELECT 1 FROM instances i WHERE i.object_id=r.objectId) THEN 0 END, a.id
+  FROM exploration_batches b JOIN image_slots s ON s.operationId=b.id JOIN image_attempts a ON a.slotId=s.id
+  JOIN image_results r ON r.attemptId=a.id;
+
+CREATE TRIGGER exploration_place AFTER INSERT ON instances WHEN NEW.removed=0 BEGIN
+  UPDATE exploration_items SET promoted_at=${activityTime} WHERE object_id=NEW.object_id AND promoted_at IS NULL;
+END;
+CREATE TRIGGER exploration_first_restore AFTER UPDATE OF removed,object_id ON instances WHEN NEW.removed=0 BEGIN
+  UPDATE exploration_items SET promoted_at=${activityTime} WHERE object_id=NEW.object_id AND promoted_at IS NULL;
+END;
+CREATE TRIGGER exploration_result AFTER INSERT ON image_results BEGIN
+  INSERT INTO exploration_items
+    SELECT NEW.objectId,l.batch_id,NEW.revisionId,
+      CASE WHEN l.direction_id IS NOT NULL THEN coalesce((SELECT max(position)+1 FROM exploration_items WHERE batch_id=l.batch_id),0)
+        ELSE s.position END,
+      CASE WHEN EXISTS(SELECT 1 FROM instances WHERE object_id=NEW.objectId) THEN ${activityTime} END,NEW.attemptId
+    FROM image_attempts a JOIN image_slots s ON s.id=a.slotId JOIN exploration_images l ON l.operation_id=s.operationId
+    WHERE a.id=NEW.attemptId;
+END;
+CREATE TRIGGER exploration_item_activity AFTER UPDATE OF promoted_at ON exploration_items BEGIN
+  UPDATE exploration_batches SET updated_at=max(updated_at,${activityTime}) WHERE id=NEW.batch_id;
+END;
+CREATE TRIGGER exploration_item_added AFTER INSERT ON exploration_items BEGIN
+  UPDATE exploration_batches SET updated_at=max(updated_at,${activityTime}) WHERE id=NEW.batch_id;
+END;
+CREATE TRIGGER exploration_content_activity AFTER UPDATE OF head_revision_id,active ON objects
+  WHEN OLD.head_revision_id!=NEW.head_revision_id OR OLD.active!=NEW.active BEGIN
+  UPDATE exploration_batches SET updated_at=max(updated_at,${activityTime})
+    WHERE id=(SELECT batch_id FROM exploration_items WHERE object_id=NEW.id);
+END;
+CREATE TRIGGER exploration_project_activity AFTER UPDATE OF updated_at ON exploration_batches BEGIN
+  UPDATE project_presentation SET updatedAt=max(coalesce(updatedAt,0),NEW.updated_at) WHERE id=1;
+END;
+CREATE TRIGGER exploration_project_created AFTER INSERT ON exploration_batches BEGIN
+  UPDATE project_presentation SET updatedAt=max(coalesce(updatedAt,0),NEW.updated_at) WHERE id=1;
+END;
+DROP VIEW discoverable_objects;
+CREATE VIEW discoverable_objects AS SELECT o.rowid AS sort_id,o.* FROM objects o WHERE o.active=1
+  AND NOT EXISTS(SELECT 1 FROM exploration_items e WHERE e.object_id=o.id AND e.promoted_at IS NULL)
+  AND (NOT EXISTS(SELECT 1 FROM instances i WHERE i.object_id=o.id AND i.removed=0)
+    OR EXISTS(SELECT 1 FROM instances i WHERE i.object_id=o.id AND i.removed=0 AND i.hidden=0));
+CREATE VIEW discoverable_files AS SELECT f.* FROM active_project_files f WHERE NOT EXISTS(
+  SELECT 1 FROM image_results r JOIN exploration_items i ON i.object_id=r.objectId JOIN objects o ON o.id=i.object_id
+  WHERE f.assetId=r.assetId AND (i.promoted_at IS NULL OR o.active=0));
+`;
 export const projectMigrations: Migration[] = [
   { version: 2, irreversible: false, sql: fileSchema },
   { version: 3, irreversible: false, sql: workbenchSchema },
@@ -285,7 +380,8 @@ export const projectMigrations: Migration[] = [
       BEGIN SELECT RAISE(ABORT,'Immutable edit materials'); END;
     CREATE TRIGGER immutable_draft_materials_update BEFORE UPDATE ON image_draft_materials
       BEGIN SELECT RAISE(ABORT,'Immutable image attachment'); END;
-  ` }
+  ` },
+  { version: 14, irreversible: false, sql: explorationSchema }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

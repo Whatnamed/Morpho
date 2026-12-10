@@ -422,7 +422,7 @@ it('V01: migrates populated Schema 4 to Schema 5 preserving all records, model c
   const modelBefore = config.read();
   prefs.setGlobalInstructions('Keep metric units');
   const opened = await projects.request({ type: 'open', path: legacyDir });
-  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 13 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 14 } } });
 
   const ctx = projects.context(projId);
   expect(ctx.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -844,7 +844,7 @@ it('V06: folds stale large tool results and past pixels under tight budget witho
 
   // Tighten contextWindow so folding kicks in without compacting or losing current turn
   memory.saveManual(projectId, 0, '约束记录：' + 'M'.repeat(4000));
-  config.change({ type: 'model', model: { ...profile, contextWindow: 7050 } });
+  config.change({ type: 'model', model: { ...profile, contextWindow: 7650 } });
   await send('short follow up');
   expect(await settled()).toMatchObject({ status: 'completed', reason: null });
 
@@ -893,7 +893,7 @@ it.each(['约', 'a', '约😀"\\\n'])(
 it('F02: keeps explicit material and the complete user input when memory text must be omitted', async () => {
   const content = '😀\u0001"\\中文'.repeat(6_000);
   const state = memory.saveManual(projectId, 0, content).state;
-  config.change({ type: 'model', model: { ...profile, contextWindow: 12_000 } });
+  config.change({ type: 'model', model: { ...profile, contextWindow: 12_535 } });
   const objectId = randomUUID(), revisionId = randomUUID();
   const title = '冻结参考';
   const sourceText = '必须完整送达的显式材料';
@@ -901,7 +901,7 @@ it('F02: keeps explicit material and the complete user input when memory text mu
     { type: 'create', kind: 'topic', objectId, revisionId, content: { version: 1, title, text: sourceText },
       assets: [], inputs: [] }
   ] });
-  // Keep the same 12k window at the point where the declared tools leave no room for memory.
+  // The declared tools and complete input leave only the memory omission notice.
   const text = '请核对显式材料 ' + 'a'.repeat(10_838);
   const runId = await send(text, [{ key: objectId, objectId, revisionId, kind: 'topic', title, isFixedRevision: false }]);
   const run = await settled();

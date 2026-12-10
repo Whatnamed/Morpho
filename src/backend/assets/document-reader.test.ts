@@ -206,7 +206,7 @@ it.each([9,10])('P13-04 / P14-01 migrate populated Schema %i without changing pr
     db.exec('COMMIT');
     before=all(db);
   } finally {db.close();}
-  expect(await projects.request({type:'open',path:legacy})).toMatchObject({ok:true,value:{project:{id,schemaVersion:13}}});
+  expect(await projects.request({type:'open',path:legacy})).toMatchObject({ok:true,value:{project:{id,schemaVersion:14}}});
   const migrated=projects.context(id).db;
   const migratedFacts = all(migrated);
   const sessionRows = migratedFacts[tables.indexOf('sessions')];

@@ -75,19 +75,71 @@ export class ResourceFiles {
     if (!(target.kind === 'file' ? info?.isFile() : info?.isDirectory())) throw new Error(path+'：文件或文件夹已缺失。');
     return {path,disk,info:info!};
   }
-  assertTask(p: Project, object?: string, assetIds: string[] = []) {
+  assertTask(p: Project, object?: string, assetIds: string[] = [], scoped = false) {
     if (this.activeRun(p)) throw new Error('当前项目有运行中的 AI 会话，请完成或停止会话后重试。');
-    if (p.imageRescue.size || imageRecoveryPending(p.db,p.info.id))
+    if (p.imageRescue.size || (!scoped && imageRecoveryPending(p.db,p.info.id)))
       throw new Error('当前项目有待恢复或保存的图像结果，请在图像任务中处理后重试。');
     const refs = p.db.prepare(`SELECT DISTINCT r.objectId,r.assetId,r.operationId FROM image_operation_refs r
       JOIN image_operations o ON o.id=r.operationId WHERE o.status='pending' OR
         (o.status='approved' AND EXISTS (
-          SELECT 1 FROM image_slots s WHERE s.operationId=o.id AND s.cancelled=0 AND NOT EXISTS (
-            SELECT 1 FROM image_attempts a JOIN image_results done ON done.attemptId=a.id WHERE a.slotId=s.id
-          )
+          SELECT 1 FROM image_slots s WHERE s.operationId=o.id AND s.cancelled=0 AND
+            (NOT EXISTS(SELECT 1 FROM image_attempts a WHERE a.slotId=s.id) OR EXISTS(
+              SELECT 1 FROM image_attempts a LEFT JOIN image_results done ON done.attemptId=a.id
+              WHERE a.slotId=s.id AND a.remote!='failed' AND done.attemptId IS NULL
+            ))
         ))`).all();
     const protectedRef = refs.find(row => row.objectId===object || assetIds.includes(String(row.assetId)));
     if (protectedRef) throw new Error('图像计划 '+protectedRef.operationId+' 正在使用此资料，请先处理该计划。');
+  }
+  cleanExploration(p: Project, batchId: string, preview: boolean) {
+    const db = p.db;
+    if (!db.prepare('SELECT 1 FROM exploration_batches WHERE id=?').get(batchId)) throw new Error('找不到探索批次。');
+    const candidates = db.prepare(`SELECT e.object_id AS id,e.promoted_at,o.row_version AS version,
+      json_extract(r.content,'$.title') AS title FROM exploration_items e JOIN objects o ON o.id=e.object_id
+      JOIN revisions r ON r.id=o.head_revision_id WHERE e.batch_id=? AND o.active=1 ORDER BY e.position,e.rowid`).all(batchId);
+    const history = new Set(p.workspace.historyRevisions());
+    const promotion=db.prepare('SELECT promoted_at FROM exploration_items WHERE batch_id=? AND object_id=?');
+    const revisions = db.prepare('SELECT id FROM revisions WHERE object_id=?');
+    const downstream = db.prepare(`SELECT 1 FROM revision_inputs i JOIN revisions source ON source.id=i.input_id
+      JOIN revisions consumer ON consumer.id=i.revision_id WHERE source.object_id=? AND consumer.object_id!=source.object_id LIMIT 1`);
+    const activePreview = db.prepare(`SELECT 1 FROM exploration_images e JOIN image_slots s ON s.operationId=e.operation_id
+      WHERE e.direction_id=? AND s.cancelled=0 AND NOT EXISTS(SELECT 1 FROM image_attempts a WHERE a.slotId=s.id
+        AND (a.remote='failed' OR EXISTS(SELECT 1 FROM image_results r WHERE r.attemptId=a.id))
+        AND a.id=(SELECT id FROM image_attempts WHERE slotId=s.id ORDER BY rowid DESC LIMIT 1)) LIMIT 1`);
+    const material = db.prepare(`WITH candidate(id) AS (VALUES (?)), candidate_assets(id) AS (
+      SELECT a.asset_id FROM revisions r JOIN revision_assets a ON a.revision_id=r.id
+      WHERE r.object_id=(SELECT id FROM candidate) AND a.role IN ('entry','original')
+    ), refs(value) AS (
+      SELECT ref.value FROM sessions s,json_each(s.draft,'$.refs') ref WHERE s.deleted=0
+      UNION ALL SELECT ref.value FROM session_entries e,json_each(e.payload,'$.inputs') ref
+      UNION ALL SELECT json_extract(payload,'$.message.details') FROM session_entries WHERE
+        json_extract(payload,'$.message.toolName') IN ('read_object','read_image','read_material') AND
+        coalesce(json_extract(payload,'$.message.isError'),0)=0
+    ) SELECT 1 FROM refs WHERE json_extract(value,'$.objectId')=(SELECT id FROM candidate) OR
+      json_extract(value,'$.chatSource.objectId')=(SELECT id FROM candidate) OR
+      json_extract(value,'$.assetId') IN candidate_assets OR json_extract(value,'$.chatSource.assetId') IN candidate_assets OR
+      json_extract(value,'$.fileId') IN (SELECT id FROM project_files WHERE assetId IN candidate_assets) LIMIT 1`);
+    const shared = db.prepare(`SELECT 1 FROM revision_assets a JOIN revisions own ON own.id=a.revision_id
+      JOIN revision_assets b ON b.asset_id=a.asset_id JOIN revisions consumer ON consumer.id=b.revision_id
+      WHERE own.object_id=? AND consumer.object_id!=own.object_id AND a.role IN ('entry','original') LIMIT 1`);
+    return candidates.map(row=>{
+      const id = String(row.id), name=String(row.title);
+      const verify = () => {
+        if (promotion.get(batchId,id)?.promoted_at!==null) throw new Error('曾放上画布');
+        this.assertTask(p,id,[],true);
+        if (activePreview.get(id)) throw new Error('方向预览仍在生成或等待恢复');
+        if (downstream.get(id) || shared.get(id)) throw new Error('其他内容或历史修订正在引用');
+        if (material.get(id)) throw new Error('会话或草稿已引用');
+        if (revisions.all(id).some(rev=>history.has(String(rev.id)))) throw new Error('画布撤销或重做正在使用');
+      };
+      try {
+        if (preview) verify();
+        else p.workspace.trashObject(id,Number(row.version),verify);
+        return {name};
+      } catch (error) {
+        return {name,error:error instanceof Error ? error.message : String(error)};
+      }
+    });
   }
   private protectFiles(p: Project, fileIds: string[], assetIds: string[]) {
     this.assertTask(p,undefined,assetIds);

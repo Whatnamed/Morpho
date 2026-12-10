@@ -131,6 +131,7 @@ export const WorkspaceContentSummary = z.strictObject({
   placedCount: z.number().int().nonnegative(),
   visibleCount: z.number().int().nonnegative().optional(),
   previouslyPlaced: z.boolean().optional(),
+  explorationOnly: z.boolean().optional(),
   origin: z.enum(['import','ai','manual','unknown']).optional(),
   modifiedAt: z.number().nullable().optional(),
   primaryAsset: CanvasAssetSummary.nullable(),
@@ -138,10 +139,39 @@ export const WorkspaceContentSummary = z.strictObject({
   excerpt: DocumentExcerpt.optional(),
   imageEdit: ImageRevisionEdit.optional()
 });
+export const ExplorationTitle = z.string().trim().min(1).max(80);
+export const ExplorationAnchor = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('instance'), id: Id }),
+  z.strictObject({ kind: z.literal('section'), id: Id })
+]);
+export type ExplorationAnchor = z.infer<typeof ExplorationAnchor>;
+const ExplorationItem = z.strictObject({
+  objectId: Id, originalRevisionId: Id, promotedAt: z.number().nullable(),
+  attemptId: Id.nullable(),
+  attachments: z.array(z.strictObject({assetId: Id, objectId: Id, revisionId: Id, title: z.string(), purpose: z.string()}))
+});
+const ExplorationBatch = z.strictObject({
+  id: Id, title: z.string(), createdAt: z.number(), updatedAt: z.number(), closed: z.boolean(),
+  sessionId: Id.nullable(), runId: Id.nullable(), sourceAvailable: z.boolean(),
+  sources: z.array(Id), anchor: ExplorationAnchor.optional(), workPoint: CanvasPoint.optional(),
+  images: z.array(z.strictObject({operationId: Id, directionId: Id.nullable()})),
+  items: z.array(ExplorationItem)
+});
+export type ExplorationBatch = z.infer<typeof ExplorationBatch>;
+const ExplorationSelection = z.array(z.strictObject({objectId: Id, rowVersion: Version})).min(1).max(256);
+const ExplorationCommand = z.discriminatedUnion('action', [
+  z.strictObject({action: z.literal('rename'), title: ExplorationTitle}),
+  z.strictObject({action: z.literal('close')}),
+  z.strictObject({action: z.literal('reorder'), objectId: Id, before: Id}),
+  z.strictObject({action: z.literal('place'), items: ExplorationSelection, at: CanvasPoint, drop: z.boolean().optional()}),
+  z.strictObject({action: z.literal('retain'), at: CanvasPoint})
+]);
+export type ExplorationCommand = z.infer<typeof ExplorationCommand>;
 export const CanvasProjection = z.strictObject({
   groups: z.array(CanvasGroup).optional(), nodes: z.array(CanvasNodeProjection),
   contents: z.array(WorkspaceContentSummary),
-  viewState: CanvasViewState.nullable()
+  viewState: CanvasViewState.nullable(),
+  exploration: z.array(ExplorationBatch).optional()
 });
 const Refs = {
   assets: z.array(AssetRef).max(100).refine(refs => new Set(refs.map(ref => `${ref.assetId}:${ref.role}`)).size === refs.length, 'Duplicate asset reference').default([]),
@@ -199,7 +229,7 @@ export const CatalogRecord = z.strictObject({
 export const CatalogItem = CatalogRecord.extend({ availability: z.enum(['available', 'missing', 'unavailable']) });
 export const ProjectActivity = z.enum(['running', 'attention', 'idle']);
 export type ProjectActivity = z.infer<typeof ProjectActivity>;
-export const Change = z.strictObject({ groups: z.array(z.strictObject({ id: Id, rowVersion: Version })).optional(), projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id), resources: z.boolean().optional(), media: z.boolean().optional(), resourceError: z.string().optional(), resourceAdded:z.number().int().positive().optional() });
+export const Change = z.strictObject({ groups: z.array(z.strictObject({ id: Id, rowVersion: Version })).optional(), projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id), exploration:z.boolean().optional(), resources: z.boolean().optional(), media: z.boolean().optional(), resourceError: z.string().optional(), resourceAdded:z.number().int().positive().optional() });
 export const SelectionIdentity = z.strictObject({projectId:Id,objectId:Id,revisionId:Id,instanceId:Id.optional()});
 export type SelectionIdentity = z.infer<typeof SelectionIdentity>;
 export const ObjectDetails = z.strictObject({
@@ -229,6 +259,7 @@ export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('workspace'), projectId: Id }),
   SelectionIdentity.extend({type:z.literal('details'),includeMemoryContent:z.boolean().optional()}),
   z.strictObject({ type: z.literal('canvas'), projectId: Id }),
+  z.strictObject({ type: z.literal('explore'), projectId: Id, batchId: Id, command: ExplorationCommand }),
   z.strictObject({ type: z.literal('saveViewState'), projectId: Id, viewState: CanvasViewState }),
   z.strictObject({ type: z.literal('revision'), projectId: Id, revisionId: Id }),
   z.strictObject({ type: z.literal('command'), projectId: Id, command: WorkspaceCommand, retry: z.boolean().optional() }),

@@ -516,7 +516,7 @@ export class AssetService {
       ? this.resources.directory(p,'') : this.resources.target(p,r.target).disk};
     if (r.type==='adopt' || r.type==='relink' || r.type==='relinkExternal' || r.type==='mkdir' ||
         r.type==='rename' || r.type==='move' || r.type==='trashFiles' || r.type==='trashObject' ||
-        r.type==='restoreTrash' || r.type==='purgeTrash') return this.mutate(p,async()=>{
+        r.type==='restoreTrash' || r.type==='purgeTrash' || r.type==='cleanExploration') return this.mutate(p,async()=>{
       const issues=this.resources.recoverMoves(p);
       if (issues.length) throw new Error(issues.join('；'));
       let value: AssetValue={};
@@ -534,6 +534,7 @@ export class AssetService {
         value={notice:await this.resources.restore(p,r.id,r.parent,r.name)};
         if(object)return {...value,trash:this.resources.list(p)};
       }
+      else if (r.type==='cleanExploration') return {outcomes:this.resources.cleanExploration(p,r.batchId,r.preview)};
       else if (r.type==='purgeTrash') value={outcomes:this.resources.purge(p,r.ids)};
       else if (r.type==='adopt') value=await this.adopt(p,r);
       else {

@@ -23,6 +23,7 @@ import {
   type Workspace as WorkspaceState
 } from '../../shared/projects';
 import { ProjectError, transaction } from '../storage/database';
+import { explorationBatches } from './exploration';
 import { pathKey, projectDatabaseFiles, projectPath, materialPath } from '../storage/project-paths';
 
 function hashPublished(path: string) {
@@ -51,6 +52,9 @@ export class WorkspaceService {
   resourcesChanged(media = false, resourceError?: string, resourceAdded?:number) {
     if (media) this.db.exec('UPDATE project_presentation SET canvasRevision=canvasRevision+1 WHERE id=1');
     this.notify({ projectId: this.projectId, objects: [], instances: [], assets: [], resources: true, media, resourceError, resourceAdded });
+  }
+  explorationChanged() {
+    this.notify({projectId:this.projectId,objects:[],instances:[],assets:[],exploration:true});
   }
   close() { this.closed = true; this.listeners.clear(); this.undo = []; this.redo = []; }
   private assertOpen() { if (this.closed) throw new ProjectError('closed', 'Project is closed'); }
@@ -100,7 +104,7 @@ export class WorkspaceService {
       changed.add(id);
     }
   }
-  trashObject(id: string, expected: number) {
+  trashObject(id: string, expected: number, verify?:()=>void) {
     const object = this.object(id);
     this.expect(object, expected);
     if (!object.active) throw new ProjectError('invalid','内容已移出资源。');
@@ -109,6 +113,7 @@ export class WorkspaceService {
     const changed = new Set([id, ...placements.map(p => p.id)]);
     const stacks:SavedStack[]=[];
     transaction(this.db, () => {
+      verify?.();
       for (const placement of placements) this.write({...placement, removed:true}, 'instances', placement.rowVersion);
       this.updateSectionMembership(new Set(placements.flatMap(p=>p.sectionId?[p.sectionId]:[])),changed);
       for (const stack of new Map(saved.flatMap(p => p.stack ? [[p.stack.id,p.stack] as const] : [])).values()) {
@@ -277,6 +282,8 @@ export class WorkspaceService {
       .sort((a, b) => a.geometry.order - b.geometry.order || a.id.localeCompare(b.id));
     const placements = new Map(this.db.prepare('SELECT object_id, sum(removed=0) AS placed, sum(removed=0 AND hidden=0) AS visible FROM instances GROUP BY object_id').all().map(row => [row.object_id, row]));
     const modified = new Map(this.db.prepare('SELECT revision_id,created_at FROM revision_activity').all().map(row => [row.revision_id, row.created_at]));
+    const exploration = explorationBatches(this.db);
+    const explorationOnly = new Set(exploration.flatMap(b=>b.items.filter(i=>i.promotedAt===null).map(i=>i.objectId)));
     const resolveMedia = (rev: Revision, isFixed: boolean) => {
       const primary=rev.assets.find(a=>a.role==='entry')??rev.assets[0];
       const primaryAsset = primary ? this.assetSummary(primary.assetId) : null;
@@ -324,6 +331,7 @@ export class WorkspaceService {
         placedCount: Number(placements.get(obj.id)?.placed ?? 0),
         visibleCount: Number(placements.get(obj.id)?.visible ?? 0),
         previouslyPlaced: placements.has(obj.id),
+        ...(explorationOnly.has(obj.id) ? {explorationOnly:true} : {}),
         origin: this.contentOrigin(obj.id),
         modifiedAt: modified.get(rev.id) ?? null,
         ...(rev.excerpt ? {excerpt:rev.excerpt} : {}),
@@ -332,7 +340,7 @@ export class WorkspaceService {
         primaryFile
       });
     });
-    return CanvasProjection.parse({ groups: this.groups(true), nodes, contents, viewState: this.viewState() });
+    return CanvasProjection.parse({ groups: this.groups(true), nodes, contents, viewState: this.viewState(), exploration });
   }
   private contentOrigin(objectId: string): NonNullable<WorkspaceContentSummary['origin']> {
     const recorded=this.db.prepare('SELECT origin FROM resource_origins WHERE object_id=?').get(objectId);

@@ -1,4 +1,4 @@
-import type { CanvasProjection, CanvasNodeProjection, CanvasPoint, Geometry, Viewport } from './projects';
+import type { CanvasProjection, CanvasNodeProjection, CanvasPoint, ExplorationBatch, Geometry, Viewport } from './projects';
 
 export const DEFAULT_VIEWPORT = { x: 40, y: 40, zoom: 1 } as const;
 
@@ -23,6 +23,33 @@ export function collapsedCanvasCards(canvas:Pick<CanvasProjection,'nodes'|'group
 
 export function nextOrder(nodes: readonly Pick<CanvasNodeProjection, 'geometry'>[]): number {
   return nodes.reduce((max, node) => Math.max(max, node.geometry.order), -1) + 1;
+}
+
+export function explorationAnchorGeometry(canvas: CanvasProjection, anchor: ExplorationBatch['anchor']) {
+  if (anchor?.kind==='section') return canvas.groups?.find(g=>g.id===anchor.id && !g.removed)?.geometry;
+  if (anchor?.kind!=='instance') return;
+  const node = canvas.nodes.find(n=>n.instanceId===anchor.id && !n.hidden);
+  return node?.stackId ? collapsedCanvasCards(canvas).find(n=>n.stackId===node.stackId)?.geometry : node?.geometry;
+}
+
+export function explorationGeometry(canvas: CanvasProjection, batch: ExplorationBatch, size: Pick<Geometry,'width'|'height'>) {
+  const source = explorationAnchorGeometry(canvas,batch.anchor);
+  const point = batch.workPoint ?? canvasWorkPoint(canvas.viewState?.viewport);
+  const occupied = [...collapsedCanvasCards(canvas),...canvas.nodes.filter(n=>!n.hidden)].map(n=>n.geometry);
+  const base = {...size,x:source ? source.x+source.width+32 : point.x,
+    y:source?.y ?? point.y,order:nextOrder(canvas.nodes)};
+  const right = clearPlacement(base,'x',occupied,32);
+  if (right.x===base.x) return right;
+  const below = source ? {...base,x:source.x,y:source.y+source.height+32} : base;
+  const down = clearPlacement(below,'y',occupied,32);
+  if (!source) {
+    const mirror = (g:Geometry)=>({...g,x:-g.x-g.width,y:-g.y-g.height});
+    const reversed=occupied.map(mirror);
+    const left=mirror(clearPlacement(mirror(base),'x',reversed,32));
+    const up=mirror(clearPlacement(mirror(base),'y',reversed,32));
+    return [right,down,left,up].sort((a,b)=>Math.hypot(a.x-base.x,a.y-base.y)-Math.hypot(b.x-base.x,b.y-base.y))[0];
+  }
+  return right.x-base.x<=down.y-below.y ? right : down;
 }
 
 export function clearPlacement(start: Geometry, axis: 'x' | 'y', occupied: readonly Geometry[], gap: number): Geometry {

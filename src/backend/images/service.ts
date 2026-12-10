@@ -12,7 +12,7 @@ import {
   type FrozenReference
 } from '../../shared/images';
 import { canvasWorkPoint, collapsedCanvasCards } from '../../shared/canvas-placement';
-import type { CanvasPoint, WorkspaceAction } from '../../shared/projects';
+import type { CanvasPoint, Revision, WorkspaceAction } from '../../shared/projects';
 import type { AssetService } from '../assets/service';
 import type { ProjectService } from '../projects/service';
 import type { ModelService } from '../models/service';
@@ -22,6 +22,7 @@ import { GrsProvider, namespace, parameters, raster, type Receipt } from './prov
 import { ImageEditor } from './editor';
 import { MemoryService } from '../memory/service';
 import { normalizeEditorImage, preserveOutside } from './edit';
+import { addExplorationSources, explorationAnchor, insertExploration } from '../workspace/exploration';
 
 type Project = ReturnType<ProjectService['context']>;
 type Op = ReturnType<typeof operation>;
@@ -167,6 +168,10 @@ export class ImageService {
         let plan: ImagePlan;
         if (r.type === 'direct') {
           const refs: FrozenReference[] = [];
+          const direction = r.direction;
+          if (direction && (r.instanceId || r.revisionId || r.destination || r.parameters.count!==1))
+            throw new Error('方向预览只生成一张图。');
+          const directionText = direction ? this.direction(p,direction).content : undefined;
           const node = r.instanceId ? p.workspace.canvas().nodes.find((n) => n.instanceId === r.instanceId) : undefined;
           if (r.instanceId) {
             if (node?.kind !== 'image' || (r.revisionId && node.revisionId !== r.revisionId))
@@ -188,7 +193,8 @@ export class ImageService {
               title: node.content.title
             });
           }
-          plan = { prompt: r.prompt, parameters: r.parameters, refs, sourceInstanceId: node?.instanceId,
+          const prompt = directionText ? `${r.prompt}\n\n方向：${directionText.title}\n${directionText.text}`.slice(0, 8000) : r.prompt;
+          plan = { prompt, parameters: r.parameters, refs, sourceInstanceId: node?.instanceId, destination:r.destination,direction,
             workPoint: r.workPoint ?? canvasWorkPoint(p.workspace.viewState()?.viewport), review: false };
         } else {
           const op = operation(db, r.projectId, r.operationId);
@@ -255,7 +261,7 @@ export class ImageService {
     const nodes = [...new Set(r.attemptIds)].map(id => {
       const a = attempt(p.db, id), s = slot(p.db, a.slotId);
       if (s.operationId !== op.id || !a.saved || !p.workspace.object(a.objectId).active) throw new Error('结果尚未保存或已移出。');
-      const existing = canvas.nodes.find(n => n.objectId === a.objectId && !n.fixedRevisionId);
+      const existing = canvas.nodes.find(n => n.objectId === a.objectId);
       if (existing) return { id: existing.instanceId, version: existing.instanceRowVersion, geometry: existing.geometry,
         section: existing.sectionId ?? null, stack: existing.stackId ?? null };
       const asset = canvas.contents.find(content => content.objectId === a.objectId)?.primaryAsset;
@@ -327,6 +333,13 @@ export class ImageService {
   generate(p: Project, operationId: string, plan: ImagePlan) {
     return this.authorize(p, operationId, plan, true);
   }
+  private direction(p: Project, target: NonNullable<ImagePlan['direction']>) {
+    const object = p.workspace.object(target.objectId);
+    if (!object.active || object.kind!=='topic' || object.headRevisionId!==target.revisionId ||
+        !p.db.prepare('SELECT 1 FROM exploration_items WHERE object_id=? AND batch_id=?').get(target.objectId,target.batchId))
+      throw new ProjectError('invalid','探索方向或修订已变化。');
+    return p.workspace.revision(target.revisionId);
+  }
   private async authorize(p: Project, operationId: string, raw: ImagePlan, direct: boolean, beforeCommit?: (identity: string) => void) {
     const plan = ImagePlan.parse(raw);
     this.guard(p);
@@ -337,8 +350,9 @@ export class ImageService {
     this.guard(p);
     const identity = namespace(c);
     beforeCommit?.(identity);
-    const saveApproval = () =>
-      transaction(db, () => {
+    if (plan.direction) this.direction(p,plan.direction);
+    const saveApproval = () => {
+      const ids=transaction(db, () => {
         if (direct) insertPlan(db, operationId, p.info.id, plan);
         const update = db
           .prepare(
@@ -346,12 +360,31 @@ export class ImageService {
           )
           .run(JSON.stringify(plan), identity, Date.now(), operationId, p.info.id, Number(direct));
         if (!update.changes) return [];
+        if (!autoPlaceImage(plan)) {
+          const revisions = [...new Set(plan.refs.map(ref=>ref.revisionId).concat(plan.editor?.source.revisionId ?? []))];
+          const op = operation(db,p.info.id,operationId);
+          const batchId = plan.direction?.batchId ?? operationId;
+          if (plan.direction) {
+            this.direction(p,plan.direction);
+            addExplorationSources(db,batchId,[plan.direction.revisionId]);
+          } else {
+            const anchor = plan.sourceInstanceId ? {kind:'instance' as const,id:plan.sourceInstanceId}
+                : plan.sourceSectionId ? {kind:'section' as const,id:plan.sourceSectionId}
+                  : explorationAnchor(p.workspace.canvas(),revisions,[]);
+            insertExploration(db,{id:batchId,title:plan.prompt.trim().slice(0,80),revisions,anchor,workPoint:plan.workPoint,
+              sessionId:op.sessionId,runId:op.runId,closed:!!plan.editor});
+          }
+          db.prepare('INSERT INTO exploration_images VALUES(?,?,?)').run(operationId,batchId,plan.direction?.objectId ?? null);
+        }
         return Array.from({ length: plan.parameters.count }, (_, i) => {
           const id = randomUUID();
           db.prepare('INSERT INTO image_slots(id,operationId,position) VALUES(?,?,?)').run(id, operationId, i);
           return id;
         });
       });
+      if (ids.length && !autoPlaceImage(plan)) p.workspace.explorationChanged();
+      return ids;
+    };
     let ids: string[];
     try {
       ids = saveApproval();
@@ -562,6 +595,9 @@ export class ImageService {
     a: ReturnType<typeof attempt>,
     bytes?: Buffer
   ) {
+    const inputs: Revision['inputs'] = [...new Map(op.plan.refs.map(ref => [ref.revisionId + ':' + ref.purpose, ref])).values()]
+      .map(ref=>({revisionId:ref.revisionId,purpose:ref.purpose,intent:'directed_edit'}));
+    if (op.plan.direction) inputs.push({revisionId:op.plan.direction.revisionId,purpose:'方向预览',intent:'sourced_from'});
     const actions: WorkspaceAction[] = [
       {
         type: 'create',
@@ -571,21 +607,19 @@ export class ImageService {
         revisionId: a.revisionId,
         content: { version: 1, title: op.plan.prompt.slice(0, 80), text: op.plan.prompt },
         assets: [{ assetId: a.assetId, role: 'original' }],
-        inputs: [...new Map(op.plan.refs.map(ref => [ref.revisionId + ':' + ref.purpose, ref])).values()].map((ref) => ({
-          revisionId: ref.revisionId,
-          purpose: ref.purpose,
-          intent: 'directed_edit'
-        })),
+        inputs,
         memoryRef: op.plan.memory
       }
     ];
     try {
       return await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! }, bytes, size => {
-        const current = p.db
-          .prepare('SELECT id FROM image_attempts WHERE slotId=? ORDER BY rowid DESC LIMIT 1')
-          .get(s.id)?.id;
-        return current === a.id && autoPlaceImage(op.plan)
-          ? [...actions, this.placement(p, op, s.position, a.objectId, a.instanceId, undefined, op.plan.editor ? size : undefined)]
+        const current = p.db.prepare('SELECT id FROM image_attempts WHERE slotId=? ORDER BY rowid DESC LIMIT 1').get(s.id)?.id;
+        const retained = p.db.prepare(`SELECT b.retained_at FROM exploration_batches b JOIN image_attempts a ON a.id=?
+          WHERE b.id=? AND (a.rowid<=b.retained_attempt OR
+            a.rowid=(SELECT min(rowid) FROM image_attempts WHERE slotId=a.slotId))`).get(a.id,op.id)?.retained_at;
+        const at = retained ? JSON.parse(String(retained)) as CanvasPoint : undefined;
+        return current === a.id && (autoPlaceImage(op.plan) || at)
+          ? [...actions, this.placement(p, op, s.position, a.objectId, a.instanceId, at, op.plan.editor || at ? size : undefined)]
           : actions;
       }, () => {
         p.db.prepare('INSERT INTO image_results VALUES(?,0,?,?,?)').run(a.id, a.assetId, a.objectId, a.revisionId);

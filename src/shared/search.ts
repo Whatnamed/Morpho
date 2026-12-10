@@ -12,10 +12,11 @@ export const SearchRequest = z.strictObject({ projectId: Id, ...SearchQuery.shap
 export type SearchRequest = z.infer<typeof SearchRequest>;
 const SearchTarget = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('object'), objectId: Id, revisionId: Id, objectKind: ObjectKind, instanceId: Id.optional(),
-    fixed: z.boolean(), operationId: Id.optional(), state: z.enum(['hidden','unplaced','removed','visible']) }),
+    fixed: z.boolean(), operationId: Id.optional(), batchId: Id.optional(), state: z.enum(['hidden','unplaced','removed','visible']) }),
   z.strictObject({ kind: z.literal('file'), fileId: Id, state: z.enum(['available','changed','missing']),
     body: z.enum(['pending','complete','empty','budget','failed']).optional() }),
   z.strictObject({ kind: z.literal('section'), sectionId: Id }),
+  z.strictObject({ kind: z.literal('exploration'), batchId: Id }),
   z.strictObject({ kind: z.literal('memory'), revisionId: Id, version: z.number().int().positive(), start: z.number().int().nonnegative(), end: z.number().int().nonnegative() })
 ]);
 export type SearchTarget = z.infer<typeof SearchTarget>;

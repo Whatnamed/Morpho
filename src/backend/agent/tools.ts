@@ -1,9 +1,10 @@
 import type { ImageService } from '../images/service';
-import { ImagePrompt, ImageReference } from '../../shared/images';
+import { ImagePlan, ImagePrompt, ImageReference } from '../../shared/images';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
-import { Geometry, Id, ObjectKind, type CanvasPoint, type MemoryProvenance, type WorkspaceAction } from '../../shared/projects';
+import { ExplorationTitle, Geometry, Id, ObjectKind, type CanvasPoint, type MemoryProvenance, type WorkspaceAction } from '../../shared/projects';
+import { canvasWorkPoint } from '../../shared/canvas-placement';
 import type { Source } from '../../shared/assets';
 import { DocumentVersion, documentUnit, scopeLabel } from '../../shared/documents';
 import { SearchQuery } from '../../shared/search';
@@ -16,6 +17,7 @@ import type { AppPreferencesService } from '../config/app-preferences';
 import type { MemoryService } from '../memory/service';
 import type { SkillService } from '../skills/service';
 import { ProjectError } from '../storage/database';
+import { explorationAnchor, insertExploration } from '../workspace/exploration';
 import { assetRequest, memoryCharBoundary, projectFacts, renderImageObservation, type Project } from './context';
 import type { FrozenInput, Pixel } from './store';
 
@@ -266,7 +268,8 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
   const defaults=host.images?.defaults();
   return [
     ...(defaults && host.images ? [tool('propose_image','提出待用户确认的图像生成计划。仅当原任务要求生成后评阅或比较才设 review。引用须为本轮已读取的图片，保留用户指定用途。',
-      z.strictObject({prompt:ImagePrompt,refs:z.array(ImageReference).max(8),count:z.number().int().min(1).max(16),review:z.boolean()}),host,async args=>{
+      z.strictObject({prompt:ImagePrompt,refs:z.array(ImageReference).max(8),count:z.number().int().min(1).max(16),review:z.boolean(),
+        destination:ImagePlan.shape.destination.describe('仅在用户明确指定主画布或样品盘时设置。')}),host,async args=>{
         const refs:import('../../shared/images').FrozenReference[]=[];
         for(const ref of args.refs) {
           const verified=host.verifiedSources.get(ref.revisionId), revision=ws.revision(ref.revisionId);
@@ -280,14 +283,11 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           refs.push({...ref,region:verified.region,title:revision.content.title,assetId:frozen.value.asset.id});
         }
         const canvas = ws.canvas();
-        const source = refs.map(ref => {
-          const matches = canvas.nodes.filter(node => node.objectId === ref.objectId && node.revisionId === ref.revisionId);
-          const explicit = host.inputs.find(input => input.revisionId === ref.revisionId && input.instanceId);
-          return matches.find(node => node.instanceId === explicit?.instanceId) ?? (matches.length === 1 ? matches[0] : undefined);
-        }).find(node => node);
+        const source = explorationAnchor(canvas,refs.map(ref=>ref.revisionId),host.inputs.flatMap(input=>input.instanceId ?? []));
         const operationId=await host.images!.propose(p,{
           prompt:args.prompt,refs,parameters:{...defaults,count:args.count},review:args.review,memory:host.currentMemoryDelivery(),
-          sourceInstanceId:source?.instanceId,workPoint:host.workPoint
+          sourceInstanceId:source?.kind==='instance' ? source.id : undefined,
+          sourceSectionId:source?.kind==='section' ? source.id : undefined,workPoint:host.workPoint,destination:args.destination
         },host.sessionId,host.runId,host.guard);
         return result('等待用户确认图像计划。',{operationId});
       },2)] : []),
@@ -312,7 +312,8 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
               `SELECT o.id,o.kind,o.head_revision_id AS revisionId,o.row_version AS rowVersion,
                       json_extract(r.content,'$.title') AS title
                FROM ${args.includeHidden ? 'objects' : 'discoverable_objects'} o JOIN revisions r ON r.id=o.head_revision_id
-               WHERE o.active=1 ORDER BY o.${args.includeHidden ? 'rowid' : 'sort_id'} DESC`
+               WHERE o.active=1 AND NOT EXISTS(SELECT 1 FROM exploration_items e WHERE e.object_id=o.id AND e.promoted_at IS NULL)
+               ORDER BY o.${args.includeHidden ? 'rowid' : 'sort_id'} DESC`
             )
             .all()
             .filter((row) => {
@@ -337,7 +338,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         }
         if (args.scope === 'all' || args.scope === 'files') {
           const all = p.db
-            .prepare('SELECT id,path,name,type,bytes,status,assetId FROM active_project_files ORDER BY path COLLATE NOCASE,path')
+            .prepare('SELECT id,path,name,type,bytes,status,assetId FROM discoverable_files ORDER BY path COLLATE NOCASE,path')
             .all()
             .filter((row) => {
               if (!needle) return true;
@@ -796,6 +797,63 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         );
       }
     ),
+    tool('create_exploration',
+      '把文字或图文多方向发散保存为独立样品盘。每个方向有短标题、2–3 句摘要和完整正文。引用仅限本轮实际读取或用户带入的修订。附图是最多两张已核实的现有图，不产生付费请求。',
+      z.strictObject({
+        title:ExplorationTitle,sources:z.array(Id).max(24).optional(),
+        directions:z.array(z.strictObject({
+          title:ExplorationTitle,summary:z.string().trim().min(1).max(480),text:z.string().trim().min(1).max(16000),
+          attachments:z.array(z.strictObject({revisionId:Id,purpose:z.string().trim().min(1).max(80)})).max(2).optional()
+        })).min(2).max(16)
+      }),host,async args=>{
+        const batchRevisions = sourceRefs(args.sources).inputs;
+        const allRevisions = new Set(batchRevisions.map(ref=>ref.revisionId));
+        const actions:Extract<WorkspaceAction,{type:'create'}>[] = [];
+        const memoryRef = host.currentMemoryDelivery();
+        for (const direction of args.directions) {
+          const assets:typeof actions[number]['assets'] = [];
+          const inputs = [...batchRevisions];
+          for (const ref of direction.attachments ?? []) {
+            if (assets.some(a=>a.role==='preview:'+ref.revisionId)) throw new ProjectError('invalid','方向附图重复。');
+            const verified = host.verifiedSources.get(ref.revisionId);
+            const rev = ws.revision(ref.revisionId);
+            if ((!verified?.assetId && !verified?.fileId) || ws.object(rev.objectId).kind!=='image')
+              throw new ProjectError('invalid','方向附图必须使用本轮已核实的图片。');
+            const source:Source = verified.assetId ? {kind:'asset',id:verified.assetId} : {kind:'file',id:verified.fileId!};
+            const frozen = await host.assets.request({type:'persist',reason:'attachment',projectId:p.info.id,source});
+            const asset = frozen.ok && frozen.value.asset;
+            if (!asset || !asset.mime.startsWith('image/') || (verified.fileSha256 && asset.sha256!==verified.fileSha256))
+              throw new ProjectError('invalid','方向附图已改变或无法保存。');
+            assets.push({assetId:asset.id,role:'preview:'+ref.revisionId});
+            const duplicate = inputs.findIndex(input=>input.revisionId===ref.revisionId);
+            if (duplicate>=0) inputs.splice(duplicate,1);
+            inputs.push({revisionId:ref.revisionId,purpose:ref.purpose,intent:'sourced_from'});
+            allRevisions.add(ref.revisionId);
+          }
+          const body=direction.summary+(direction.text===direction.summary?'':'\n\n'+direction.text);
+          if (body.length>16000) throw new ProjectError('invalid','方向摘要与正文共最多 16000 字符。');
+          actions.push({type:'create',origin:'ai',kind:'topic',objectId:randomUUID(),revisionId:randomUUID(),
+            content:{version:1,title:direction.title,text:body},
+            assets,inputs,memoryRef});
+        }
+        host.guard();
+        const id = randomUUID(), revisions = [...allRevisions], canvas=ws.canvas();
+        const anchor = explorationAnchor(canvas,revisions,host.inputs.flatMap(input=>input.instanceId ?? []));
+        try {
+          ws.execute({type:'batch',actions},undefined,{outsideUndo:true,register:()=>{
+            insertExploration(p.db,{id,title:args.title,revisions,anchor,sessionId:host.sessionId,runId:host.runId,
+              workPoint:host.workPoint ?? canvasWorkPoint(canvas.viewState?.viewport)});
+            const add = p.db.prepare('INSERT INTO exploration_items(object_id,batch_id,revision_id,position) VALUES(?,?,?,?)');
+            actions.forEach((action,position)=>add.run(action.objectId,id,action.revisionId,position));
+          }});
+        } catch (error) {
+          if (error instanceof ProjectError && error.code!=='storage') throw error;
+          host.storage(error,{status:'exploration-failed',actions});
+          throw new Error('探索批次未确认，请核对工作台。');
+        }
+        return result(`已保存探索「${args.title}」，共 ${actions.length} 个方向。`,
+          {explorationId:id,items:actions.map(a=>({objectId:a.objectId,revisionId:a.revisionId,title:a.content.title}))});
+      }),
     tool(
       'edit_topic',
       '修改刚读取的活动主题卡，保留引用。使用观察到的修订和版本。',

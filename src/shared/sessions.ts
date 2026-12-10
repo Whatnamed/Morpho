@@ -81,6 +81,7 @@ const EntryView = z.object({
   isError: z.boolean().optional(),
   instanceId: Id.optional(),
   resultObjectId: Id.optional(),
+  explorationId: Id.optional(),
   usage: UsageReport.nullish(),
   deliveryStatus: z.enum(['sent', 'read_not_sent']).optional(),
   readingRange: z.string().optional(),
