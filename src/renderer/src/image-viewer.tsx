@@ -505,7 +505,10 @@ export function ImageViewer(props: ImageViewerProps) {
     }
   }, [onPlaceCandidate]);
 
-  const hasAnyOffset = Object.values(offsets).some(off => Math.abs(off.u) > 1e-4 || Math.abs(off.v) > 1e-4);
+  const hasAnyOffset = items.some(item => {
+    const off = offsets[item.key];
+    return Boolean(off && (Math.abs(off.u) > 1e-4 || Math.abs(off.v) > 1e-4));
+  });
   const comparing = items.length > 1;
 
   return (
@@ -547,7 +550,7 @@ export function ImageViewer(props: ImageViewerProps) {
           >
             适应画面
           </button>
-          {comparing && (
+          {(comparing || hasAnyOffset) && (
             <button
               type="button"
               disabled={!hasAnyOffset}

@@ -450,7 +450,9 @@ function App() {
   const openCreate = () => { setMessage(''); setNewOpen(true); };
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (!event.defaultPrevented && matchesShortcut(event, 'settings', operations.shortcuts) && !document.querySelector('dialog[open]')) {
+      const hasModal = Array.from(document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]'))
+        .some(el => !el.closest('[inert]'));
+      if (!event.defaultPrevented && matchesShortcut(event, 'settings', operations.shortcuts) && !hasModal) {
         event.preventDefault();
         void window.morpho.settingsWindow({ type: 'open' }).catch(error => setMessage(String(error)));
       }

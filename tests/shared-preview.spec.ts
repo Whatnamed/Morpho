@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { activeWorkbench, createProject } from './project-ui';
+import { activeWorkbench, createProject, openSettingsWindow } from './project-ui';
 
 async function makePng(path: string, width: number, height: number, color: string) {
   await sharp({ create: { width, height, channels: 3, background: color } }).png().toFile(path);
@@ -228,15 +228,37 @@ test('PM-20 shared preview, synchronized multi-image coordinates, selection, att
     await page.keyboard.press('Space');
     await expect(viewer).toHaveAttribute('data-mode', 'single');
     await expect.poll(() => viewer.locator('img').evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(620);
-    // Background Delete / Ctrl+Z must NOT fire while viewer is open.
+    // Background Delete / Ctrl+Z and workbench/app shortcuts (Ctrl+K, Ctrl+L, Ctrl+,) must NOT fire while viewer is open.
     const nodeCountWhileViewing = (await state()).nodes.length;
     await page.keyboard.press('Delete');
     await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+k');
+    await expect(bench.getByRole('dialog', { name: '项目搜索' })).toHaveCount(0);
+    await page.keyboard.press('Control+l');
+    await expect(bench.getByTestId('ask-ai-panel')).toBeHidden();
+    await page.keyboard.press('Control+,');
+    await page.waitForTimeout(250);
+    expect(app.windows()).toHaveLength(1);
     expect((await state()).nodes.length).toBe(nodeCountWhileViewing);
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
     expect(await readCanvasTransform()).toBe(vpAfterSpacePan);
     await expect(bench.getByTestId('selection-bar')).toContainText('已选 1 项');
+    // After Esc closes viewer, Ctrl+K, Ctrl+L, Ctrl+, and focus recovery work immediately.
+    await page.keyboard.press('Control+k');
+    const searchDialog = bench.getByRole('dialog', { name: '项目搜索' });
+    await expect(searchDialog).toBeVisible();
+    await expect(searchDialog.getByLabel('搜索项目')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(searchDialog).toHaveCount(0);
+    await page.keyboard.press('Control+l');
+    await expect(bench.getByTestId('ask-ai-panel')).toBeVisible();
+    await expect(bench.getByLabel('问 AI 输入')).toBeFocused();
+    await bench.getByTestId('ask-ai-panel').getByRole('button', { name: '收起', exact: true }).click();
+    await expect(bench.getByTestId('ask-ai-panel')).toBeHidden();
+    const settingsWin = await openSettingsWindow(page, app, () => page.keyboard.press('Control+,'));
+    await settingsWin.getByRole('button', { name: '关闭设置' }).click();
+    await expect.poll(() => app.windows().length).toBe(1);
 
     // P20-02 + P20-03: Compare 4 images of different resolutions & aspect ratios from Canvas!
     const tallNode = afterEdit.nodes.find(n => n.content.title === 'tall.png')!;
@@ -328,7 +350,17 @@ test('PM-20 shared preview, synchronized multi-image coordinates, selection, att
     await viewer.getByRole('button', { name: '重置对齐', exact: true }).click();
     expect(Number(await stages.nth(0).getAttribute('data-offset-u'))).toBe(0);
 
-    // P20-03: Reflow 4 -> 3 -> 2 -> 1 via pane remove without any workspace writes.
+    // P20-03: Reflow 4 -> 3 -> 2 -> 1 via pane remove without any workspace writes;
+    // when an Alt-offsetted pane remains as the sole image, reset alignment must remain available and independent of Fit.
+    await viewer.getByRole('button', { name: '放大', exact: true }).click();
+    await page.keyboard.down('Alt');
+    await page.mouse.move(stage0Box.x + stage0Box.width * 0.5, stage0Box.y + stage0Box.height * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(stage0Box.x + stage0Box.width * 0.5 + 75, stage0Box.y + stage0Box.height * 0.5, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up('Alt');
+    expect(Math.abs(Number(await stages.nth(0).getAttribute('data-offset-u')))).toBeGreaterThan(0.05);
+
     const rowVersionsBeforeReflow = (await state()).nodes.map(n => [n.instanceId, n.objectRowVersion, n.instanceRowVersion]);
     await panes.nth(3).locator('.m-viewer-remove').click();
     await expect(panes).toHaveCount(3);
@@ -337,6 +369,18 @@ test('PM-20 shared preview, synchronized multi-image coordinates, selection, att
     await panes.nth(1).locator('.m-viewer-remove').click();
     await expect(panes).toHaveCount(1);
     await expect(viewer).toHaveAttribute('data-mode', 'single');
+    expect(Math.abs(Number(await stages.nth(0).getAttribute('data-offset-u')))).toBeGreaterThan(0.05);
+    await expect(panes.nth(0)).toContainText('已微调');
+    const resetAlignSingle = viewer.getByRole('button', { name: '重置对齐', exact: true });
+    await expect(resetAlignSingle).toBeVisible();
+    await expect(resetAlignSingle).toBeEnabled();
+    await viewer.getByRole('button', { name: '适应画面', exact: true }).click();
+    await expect(viewer.getByTestId('viewer-zoom-readout')).toHaveText('100%');
+    expect(Math.abs(Number(await stages.nth(0).getAttribute('data-offset-u')))).toBeGreaterThan(0.05);
+    await resetAlignSingle.click();
+    expect(Number(await stages.nth(0).getAttribute('data-offset-u'))).toBe(0);
+    await expect(panes.nth(0)).not.toContainText('已微调');
+    await expect(resetAlignSingle).toHaveCount(0);
     expect((await state()).nodes.map(n => [n.instanceId, n.objectRowVersion, n.instanceRowVersion])).toEqual(rowVersionsBeforeReflow);
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);

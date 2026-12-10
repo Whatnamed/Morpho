@@ -656,6 +656,42 @@ export async function imageDesktop(
     const afterPlace=await state();
     expect(afterPlace.nodes.filter(n=>candidateIds.includes(n.objectId)).map(n=>n.objectId)).toEqual([candidateIds[1]]);
     expect(afterPlace.exploration!.find(b=>b.id===compareOpId)!.items.find(i=>i.objectId===candidateIds[1])!.promotedAt).not.toBeNull();
+
+    // Image task result preview must honor explicit attempt assetId instead of silently switching to a later-edited head,
+    // while object locate and current content preview keep following the live edited object.
+    const taskList=await page.evaluate(id=>window.morpho.image({type:'list',projectId:id}),projectId);
+    if (taskList.kind!=='images') throw new Error('Expected image cards.');
+    const firstGenAttempt=taskList.cards.find(c=>c.plan.prompt==='生成一把蓝色水壶')!.slots[0].attempts.at(-1)!;
+    const editedOriginalNode=afterPlace.nodes.find(n=>n.instanceId===original.instanceId)!;
+    expect(firstGenAttempt.assetId).toBeTruthy();
+    expect(editedOriginalNode.primaryAsset?.id).not.toBe(firstGenAttempt.assetId);
+    expect(editedOriginalNode.primaryAsset?.width).toBe(44);
+    expect(editedOriginalNode.primaryAsset?.height).toBe(72);
+
+    const resultsSummary=page.getByText('生图结果',{exact:true});
+    await resultsSummary.click();
+    const firstGenCard=page.locator('.m-image-results').getByRole('article',{name:'图像任务'}).filter({has:page.getByText('生成一把蓝色水壶',{exact:true})});
+    await firstGenCard.getByRole('button',{name:'预览结果',exact:true}).click();
+    await expect(viewer).toHaveAttribute('data-mode','single');
+    await expect(viewer.getByTestId('image-viewer-pane')).toHaveAttribute('data-fixed','true');
+    await expect(viewer.getByTestId('image-viewer-stage')).toHaveAttribute('data-natural-width','96');
+    await expect(viewer.getByTestId('image-viewer-stage')).toHaveAttribute('data-natural-height','64');
+    await expect(viewer.locator('img')).toHaveAttribute('src',new RegExp('/'+firstGenAttempt.assetId+'\\b'));
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
+
+    await firstGenCard.getByRole('button',{name:'定位结果',exact:true}).click();
+    await expect(viewer).toHaveCount(0);
+    await resultsSummary.click();
+    await sourceNode.click();
+    await page.keyboard.press('Space');
+    await expect(viewer).toHaveAttribute('data-mode','single');
+    await expect(viewer.getByTestId('image-viewer-pane')).not.toHaveAttribute('data-fixed','true');
+    await expect(viewer.getByTestId('image-viewer-stage')).toHaveAttribute('data-natural-width','44');
+    await expect(viewer.getByTestId('image-viewer-stage')).toHaveAttribute('data-natural-height','72');
+    await expect(viewer.locator('img')).toHaveAttribute('src',new RegExp('/'+editedOriginalNode.primaryAsset!.id+'\\b'));
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
     expect(fixture.posts).toHaveLength(13);
   } finally {
     await text.close();

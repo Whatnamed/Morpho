@@ -195,7 +195,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if(restore)requestAnimationFrame(()=>{if(activeRef.current&&!searching.current)origin?.focus({preventScroll:true});});
   },[]);
   const openSearch=useCallback(()=>{
-    if(searching.current || !activeRef.current || document.querySelector('dialog[open]'))return;
+    if(searching.current || !activeRef.current || viewerRef.current || document.querySelector('dialog[open]'))return;
     searchOrigin.current=document.activeElement instanceof HTMLElement?document.activeElement:null;
     searching.current=true;setSearchOpen(true);
   },[]);
@@ -210,7 +210,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     };
     window.addEventListener('keydown',key,true);
     return ()=>window.removeEventListener('keydown',key,true);
-  },[active,ready,imageSurface,closeSearch,openSearch,shortcuts]);
+  },[active,ready,imageSurface,viewer,closeSearch,openSearch,shortcuts]);
 
   const updateUi = useCallback((updater: (prev: ProjectUiState) => ProjectUiState) => {
     onUpdateUiState(project.id, updater);
@@ -243,7 +243,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [active, ready, imageSurface, aiOpen, canFocusAi, memoryView, updateUi, shortcuts]);
+  }, [active, ready, imageSurface, viewer, aiOpen, canFocusAi, memoryView, updateUi, shortcuts]);
   const flushChat = chat.flush;
   const loadCanvas = useCallback(async () => {
     const seq = ++requestSeqRef.current;
@@ -994,14 +994,17 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const batch=projection?.exploration?.find(b=>b.items.some(item=>item.objectId===objectId));
     if (preview) {
       const item=projection?.contents.find(item=>item.objectId===objectId);
-      const source=(item && projectedMaterial(item)) ?? (assetId ? { kind: 'asset' as const, id: assetId } : null);
+      const currentSource=item && projectedMaterial(item);
+      const source=assetId ? { kind: 'asset' as const, id: assetId } : currentSource;
       if (source) {
+        const matchesHead=!assetId || Boolean(currentSource?.kind==='asset' && currentSource.id===assetId);
         openImageViewer([{
           key: `result:${objectId}:${assetId ?? ''}`,
           title: item?.title ?? '图像结果',
           source,
           objectId: item?.objectId,
-          revisionId: item?.headRevisionId,
+          revisionId: matchesHead ? item?.headRevisionId : undefined,
+          fixed: Boolean(assetId && !matchesHead),
           readOnly: !item,
           batchId: batch?.id
         }], batch ? 'exploration' : 'other');
