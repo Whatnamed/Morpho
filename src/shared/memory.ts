@@ -62,11 +62,6 @@ export const MemoryRequest = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('discardFailure'),
     projectId: Id
-  }),
-  z.strictObject({
-    type: z.literal('exportMarkdown'),
-    projectId: Id,
-    destination: z.string().min(1).max(2000)
   })
 ]);
 export type MemoryRequest = z.infer<typeof MemoryRequest>;

@@ -118,6 +118,8 @@ textarea { display: block; width: 100%; resize: vertical; }
 .m-project-dialog::backdrop { background: #16241e66; }
 .m-project-dialog h2 { margin: 0 0 14px; font-size: 18px; }
 .m-project-dialog .actions:last-child { margin-top: 12px; }
+.m-export-option, .m-export-choices label { display: block; margin-block: 6px; }
+.m-export-choices { max-height: 180px; overflow: auto; padding-inline-start: 12px; }
 .m-project-search { box-sizing:border-box; width:min(670px,calc(100vw - 24px)); max-height:82vh; padding:16px; border:1px solid #c5c9c0; border-radius:8px; color:inherit; background:#fbfbf9; }
 .m-project-search::backdrop { background:#16241e66; }
 .m-project-search [role=combobox] { width:100%; margin:8px 0; }

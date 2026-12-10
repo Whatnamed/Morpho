@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { ExportItems } from './delivery-export';
 import type { AssetRequest, AssetResult, ProjectFile, Source, TrashEntry } from '../../shared/assets';
 import type { CanvasNodeProjection, ExplicitAiRef, ProjectValue, WorkspaceContentSummary } from '../../shared/projects';
 import { materialUrl, projectedMaterial, toExplicitAiRef } from './canvas/placement';
@@ -36,6 +37,7 @@ interface Props {
   onSaveFailure:(message:string)=>void;
   onReadDocument:(target:DocumentTarget)=>void;
   onPreviewImages:(items:ImageViewerItem[])=>void;
+  onExport:ExportItems;
   onEditImage:(item:WorkspaceContentSummary,resetCrop?:boolean)=>void;
   onClose:()=>void;
 }
@@ -70,6 +72,9 @@ export function ResourcesPanel(props:Props) {
   const [dialog,setDialog]=useState<ContentDialog|null>(null);
   const [name,setName]=useState('');
   const [destination,setDestination]=useState<string>();
+  const exportContent = (items: WorkspaceContentSummary[]) => props.onExport(items.map(item => ({
+    kind: 'object', objectId: item.objectId, revisionId: item.headRevisionId, current: true
+  })), items.some(item => item.kind === 'deliverable'));
 
   async function action(request:ResourceRequest) {
     setActionBusy(true);
@@ -161,7 +166,7 @@ export function ResourcesPanel(props:Props) {
         {imports.length>0&&<ul className="m-compact-list" aria-label="导入结果">{imports.map((r,i)=><li key={i}>{r.ok?'导入成功：'+(r.value.file?.path??r.value.asset?.path):'导入失败：'+r.error}</li>)}</ul>}
         <ResourceFilesPanel projectId={projectId} files={files} directories={props.directories} contents={contents} busy={disabled} feedback={feedback} focus={tab==='files'?focus:undefined}
           onAction={action} onRefresh={onRefreshFiles} onImport={onImportFiles} onPlace={onPlaceFiles} onAskAi={onAskAi}
-          onReadDocument={onReadDocument} onPreviewImages={onPreviewImages} onNotice={setFeedback}/>
+          onReadDocument={onReadDocument} onPreviewImages={onPreviewImages} onNotice={setFeedback} onExport={props.onExport}/>
       </div>}
       {tab==='contents'&&<>
         <div className="actions">
@@ -177,6 +182,7 @@ export function ResourcesPanel(props:Props) {
           {showContentCompare&&<button type="button" disabled={disabled||(!contentCompare.ok&&contentCompare.kind==='mixed')} title={contentCompare.ok?undefined:contentCompare.message}
             onClick={()=>{if(contentCompare.ok)onPreviewImages(picked.map(item=>contentViewerItem(item)));else setFeedback(contentCompare.message);}}>对比</button>}
           <button disabled={disabled} onClick={()=>void onPlaceContents(picked)}>放置所选 ({picked.length})</button>
+          <button disabled={disabled} onClick={()=>exportContent(picked)}>导出所选</button>
           <button onClick={()=>setSelected(new Set())}>取消选择</button>
         </div>}
         <ul className={'m-resource-list'+(grid?' m-resource-grid':'')} aria-label="项目内容列表" data-testid="workspace-contents-list">
@@ -207,6 +213,7 @@ export function ResourcesPanel(props:Props) {
               <details><summary>内容操作</summary><div className="actions">
                 <button disabled={disabled} onClick={()=>begin({type:'rename',item})}>重命名</button>
                 <button onClick={()=>void showDetails(item)}>详情</button>
+                <button disabled={disabled} onClick={()=>exportContent([item])}>导出内容</button>
                 <button disabled={disabled} onClick={()=>begin({type:'trash',item})}>移入回收站</button>
               </div></details>
             </div>

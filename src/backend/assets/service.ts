@@ -6,7 +6,7 @@ import { open, stat, lstat, mkdir, readdir, unlink, link, rename, writeFile, rea
 import { basename, dirname, extname, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
-import { ProjectService } from '../projects/service';
+import { ProjectService, type ReadableProject } from '../projects/service';
 import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath, pathKey, resourcePath, resourceName } from '../storage/project-paths';
 import { ProjectError, transaction } from '../storage/database';
 import { Asset, type WorkspaceAction } from '../../shared/projects';
@@ -68,7 +68,7 @@ export async function metadata(path: string, name: string) {
   return { mime: `image/${image.format}`, width: rotated ? image.height! : image.width!, height: rotated ? image.width! : image.height! };
 }
 // Copies from one handle and rejects a source changed during the copy.
-async function stableCopy(source: string, destination: string, expectedSha256?: string) {
+export async function stableCopy(source: string, destination: string, expectedSha256?: string) {
   const input = await open(source, 'r');
   let output: Awaited<ReturnType<typeof open>> | undefined;
   try {
@@ -98,6 +98,7 @@ export class AssetService {
   private verified = new Map<string,{mtime:number;ctime:number}>();
   private frozen = new Map<string, { projectId: string; root: string; path: string; name: string; version: string; mime?: DocumentMime; origin: Source }>();
   private states = new WeakMap<Project, FileState>();
+  private exportReads = new Map<string, number>();
   private resources: ResourceFiles;
   constructor(private projects: ProjectService, activeRun: (p:Project)=>boolean = () => false) {
     this.resources = new ResourceFiles(projects,hashFile,activeRun);
@@ -115,13 +116,28 @@ export class AssetService {
     if (state.closing) return Promise.reject(new Error('项目正在关闭。'));
     const task = state.tail.then(async ()=>{
       if (this.projects.context(p.info.id)!==p) throw new Error('项目已关闭。');
-      if (exclusiveRead && state.reads.size) throw new Error('正在打开或读取资料，请稍后重试。');
+      if (exclusiveRead && (state.reads.size || this.exportReads.has(p.info.id))) throw new Error('正在打开或读取资料，请稍后重试。');
       state.generation++;
       try { return await work(); }
       finally { state.generation++; }
     });
     state.tail = task.catch(()=>{});
     return task;
+  }
+  async readForExport<T>(projectId: string, allowClosed: boolean, work: (p: ReadableProject) => Promise<T>) {
+    return this.projects.readProject(projectId, allowClosed, async (p, connected) => {
+      const state = connected && this.state(connected);
+      if (state?.closing) throw new Error('项目正在关闭。');
+      this.exportReads.set(projectId, (this.exportReads.get(projectId) ?? 0) + 1);
+      const read = Promise.resolve(state?.tail).then(() => work(p));
+      state?.reads.add(read);
+      try { return await read; }
+      finally {
+        state?.reads.delete(read);
+        const remaining = this.exportReads.get(projectId)! - 1;
+        if (remaining) this.exportReads.set(projectId, remaining); else this.exportReads.delete(projectId);
+      }
+    });
   }
   trackProject(p: Project) {
     const state = this.state(p);
@@ -310,7 +326,10 @@ export class AssetService {
     throw new Error('文件列表在扫描期间仍在变化，请稍后刷新。');
   }
   async source(projectId: string, source: Source): Promise<{path:string;name:string;asset?:Asset;version?:string}> {
-    const p = this.projects.context(projectId), root = p.info.path;
+    return this.projectSource(this.projects.context(projectId), source);
+  }
+  async projectSource(p: ReadableProject, source: Source): Promise<{path:string;name:string;asset?:Asset;version?:string}> {
+    const { id:projectId, path:root } = p.info;
     if (source.kind === 'frozen') {
       const f = this.frozen.get(source.id); if (!f || f.projectId !== projectId) throw new Error('Frozen input is unavailable');
       return { path: temporaryPath(root, f.path), name: f.name, version: f.version };
@@ -322,7 +341,7 @@ export class AssetService {
       const fallback=async () => {
         if (original.ownership!=='snapshot') for (const candidate of p.db.prepare("SELECT id FROM assets WHERE ownership='snapshot' AND sha256=?").all(original.sha256)) {
           try {
-            const resolved=await this.source(projectId,{kind:'asset',id:String(candidate.id)});
+            const resolved=await this.projectSource(p,{kind:'asset',id:String(candidate.id)});
             return {...resolved,name:basename(original.path),asset:{...original,path:resolved.asset!.path}};
           } catch { /* Keep searching for matching readable snapshot bytes. */ }
         }
@@ -351,7 +370,7 @@ export class AssetService {
       const row = p.db.prepare('SELECT path FROM located_assets WHERE id=?').get(file.assetId);
       if (row?.path && pathKey(String(row.path))===pathKey(file.path)) {
         try {
-          const fixed=await this.source(projectId,{kind:'asset',id:file.assetId});
+          const fixed=await this.projectSource(p,{kind:'asset',id:file.assetId});
           if (fixed.path===path) return fixed;
         }
         catch { /* Ordinary files keep current-byte semantics after an external edit. */ }

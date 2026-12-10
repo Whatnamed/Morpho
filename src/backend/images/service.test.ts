@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import { ProjectService } from '../projects/service';
 import { AssetService } from '../assets/service';
+import { ExportService } from '../delivery/service';
 import { ModelConfigService } from '../config/model-config';
 import { ModelService } from '../models/service';
 import { ImageService } from './service';
@@ -357,12 +358,58 @@ it('PM-18 keeps the original JPEG bytes readable by the old fixed revision after
   const original = await readFile((await assets.source(projectId, fixed)).path);
   expect(original).toEqual(jpeg);
   expect((await sharp(original).metadata()).orientation).toBe(6);
+  const exports = new ExportService(projects, assets);
+  const exportFile = (item: import('../../shared/exports').ExportSelection, name: string) =>
+    exports.request({ type: 'write', projectId, format: 'file', destination: join(root, name), selection: { kind: 'selection', items: [item] } });
+  const assetsBeforeExport = rows('assets');
+  expect(await exportFile({ kind: 'object', objectId, revisionId }, 'historical.jpg')).toMatchObject({ status: 'complete' });
+  expect(await exportFile({ kind: 'file', fileId: imported.file!.id }, 'ordinary.jpg')).toMatchObject({ status: 'complete' });
+  expect(await exportFile({ kind: 'object', ...edit.target }, 'edited.png')).toMatchObject({ status: 'complete' });
+  expect(await readFile(join(root, 'historical.jpg'))).toEqual(jpeg);
+  expect(await readFile(join(root, 'ordinary.jpg'))).toEqual(modified);
+  const effective = await readFile(join(root, 'edited.png'));
+  expect(effective).toEqual(await readAsset(saved.assets.find(ref => ref.role === 'entry')!.assetId));
+  expect(await sharp(effective).metadata()).toMatchObject({ format: 'png', width: 22, height: 13 });
+  expect(rows('assets')).toEqual(assetsBeforeExport);
   expect(await request({ type: 'editOpen', projectId, target: edit.target })).toMatchObject({ kind: 'editor', editor: {
     root: { width: 21, height: 33 }, transform: { crop: { x: 2, y: 6, width: 13, height: 22 }, turn: 1, mirror: false }
   } });
   expect(await request({ type: 'list', projectId })).toMatchObject({ kind: 'images', cards: [] });
   expect(fixture.posts).toHaveLength(0);
 }, 12_000);
+
+it('P21-01 publishes three approved delivery images directly on canvas and keeps ordinary generation separate', async () => {
+  const operationId = randomUUID();
+  await request({ type: 'direct', projectId, operationId, output: 'deliverable', prompt: '产品展板',
+    parameters: { ...params, count: 3 } });
+  await results(3);
+  expect(p().workspace.canvas().nodes).toHaveLength(3);
+  expect(p().workspace.canvas().exploration).toEqual([]);
+  expect(rows('assets').map(asset => asset.path)).toEqual(rows('image_results').map(result => 'deliverables/' + result.assetId + '.png'));
+  for (const row of rows('assets')) {
+    expect(row.ownership).toBe('morpho_output');
+    expect(await readFile(join(p().info.path, String(row.path)))).toEqual(fixture.bytes);
+    expect(rows('project_files').some(file => file.assetId === row.id)).toBe(true);
+  }
+  await direct();
+  await results(4);
+  expect(rows('assets').at(-1)?.path).toMatch(/^generated\//);
+  await direct(3);
+  await results(7);
+  const exports = new ExportService(projects, assets);
+  const choices = await exports.request({ type: 'choices', projectId });
+  expect(choices).toMatchObject({ status: 'choices', choices: { sources: [] } });
+  if (choices.status !== 'choices') throw Error(JSON.stringify(choices));
+  expect(choices.choices.images.filter(image => image.candidate)).toHaveLength(3);
+  for (const range of ['visible', 'all'] as const) {
+    const share = await exports.request({ type: 'write', projectId, format: 'directory', destination: root,
+      selection: { kind: 'share', scope: { outputs: true, topics: false, images: range, sources: 'none', memory: false, conversations: false } } });
+    if (share.status !== 'complete') throw Error(JSON.stringify(share));
+    expect(await readdir(join(share.path, '成品'))).toHaveLength(3);
+    expect(await readdir(join(share.path, '高清图'))).toHaveLength(range === 'all' ? 4 : 1);
+  }
+  expect(fixture.posts).toHaveLength(7);
+});
 
 it('PM-18 refuses blank generation from cropped-out notes and asks with only visible notes', async () => {
   await direct();
@@ -775,9 +822,10 @@ it('V06 retains published bytes, rescue and result IDs across a failed Workspace
   expect(fixture.downloads).toHaveLength(1);
   expect(fixture.posts).toHaveLength(1);
 });
-it('V06 reopens a published file after process loss before result commit without another download', async () => {
+it.each(['generated', 'deliverables'] as const)('V06 reopens a published %s file after process loss without another download', async folder => {
   p().db.exec("CREATE TRIGGER crash_window BEFORE INSERT ON image_results BEGIN SELECT RAISE(FAIL,'fixture'); END");
-  await direct();
+  await request({ type: 'direct', projectId, operationId: randomUUID(), prompt: '恢复结果', parameters: params,
+    output: folder === 'deliverables' ? 'deliverable' : undefined });
   await expect.poll(() => p().imageRescue.size).toBe(1);
   const a = rows('image_attempts')[0];
   p().db.exec('DROP TRIGGER crash_window');
@@ -790,6 +838,8 @@ it('V06 reopens a published file after process loss before result commit without
   images.resume(p());
   await results(1);
   expect(rows('image_results')[0]).toMatchObject({ attemptId: a.id, objectId: a.objectId, assetId: a.assetId });
+  expect(rows('assets')[0].path).toBe(folder + '/' + a.assetId + '.png');
+  expect(await readFile(join(p().info.path, folder, a.assetId + '.png'))).toEqual(fixture.bytes);
   expect(fixture.downloads).toHaveLength(1);
   expect(fixture.queries).toHaveLength(1);
   expect(fixture.posts).toHaveLength(1);

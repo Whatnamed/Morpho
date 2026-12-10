@@ -1,4 +1,5 @@
 import { scopeLabel, scopeUsesVision } from '../../shared/documents';
+import type { ExportItems } from './delivery-export';
 import type { Source } from '../../shared/assets';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type Ref } from 'react';
 import { autoCompactRatio, inputBudget, type ModelSettings } from '../../shared/model-config';
@@ -53,7 +54,7 @@ export function AskAiPanel({
   onSaveFailure,
   onClose,
   onSettings,
-  onLocate,
+  onLocate, onExport,
   getWorkPoint, activeProject, layout, onLayout, onBeforeLeave, getWorkLocation, onWorkLocation,
   attachments, attachmentSource, mediaNonce, onAttach, onImport, onDrop, onPreviewRef, onSource, onPlaceReply, onSaveConflict, onLocateObject
 }: {
@@ -91,6 +92,7 @@ export function AskAiPanel({
   onClose: () => void;
   onSettings: () => void;
   onLocate: (instanceId: string) => void;
+  onExport: ExportItems;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const { view, items, draft, action, change, projectId, busy, error, memoryReceipt, setMemoryReceipt } = chat;
@@ -451,7 +453,7 @@ export function AskAiPanel({
             </details>}
             {cards.map(card => <ImageOperationCard key={card.id} projectId={projectId} card={card} settings={settings}
               onOpenExploration={explorationByOperation.has(card.id) ? ()=>onOpenExploration(explorationByOperation.get(card.id)!) : undefined}
-              getWorkPoint={getWorkPoint} onSettings={onSettings} onLocate={onLocateObject} parameters={reviewParams[card.id]}
+              getWorkPoint={getWorkPoint} onSettings={onSettings} onLocate={onLocateObject} onExport={onExport} parameters={reviewParams[card.id]}
               onParameters={value => setReviewParams(prev => ({ ...prev, [card.id]: value }))} />)}
             {item.status === 'awaiting_approval' && cards.some(c => c.plan.review && c.reviewState === 'available') &&
               <button onClick={() => void action({ ...id, type: 'stop', runId: item.id })}>停止后续评阅</button>}

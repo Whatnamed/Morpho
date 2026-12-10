@@ -1,4 +1,5 @@
 import { useEffect, useState, type MouseEvent } from 'react';
+import { DeliveryExportDialog } from './delivery-export';
 import type { CatalogItem, ProjectRequest } from '../../shared/projects';
 import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
 import { SkillsPanel } from './skills-panel';
@@ -38,6 +39,7 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
   const [rawPath, setRawPath] = useState<string>();
   const [menu, setMenu] = useState<{ x: number; y: number; actions: MenuAction[] }>();
   const [handling, setHandling] = useState(false);
+  const [shareProject, setShareProject] = useState<string>();
   const disabled = busy || handling || !ready;
   const searched = query.trim().toLocaleLowerCase();
   const records = catalog?.filter(item => item.archived === (section === 'archived')) ?? [];
@@ -101,6 +103,7 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
       ...(item.manualCover ? [{ label: '恢复自动预览', disabled: !available,
         run: () => { void onRun({ type: 'setCover', projectId: item.id, source: null }); } }] : []),
       { label: '打开所在文件夹', run: () => hostAction('folder', item), disabled: !available },
+      { label: '打包导出', run: () => setShareProject(item.id) },
       { label: item.archived ? '取消归档' : '归档', run: () => flags(item, { archived: !item.archived }) },
       { label: '从列表移除', run: () => showDialog({ type: 'remove', item, trash: false }) },
       { label: '删除项目', run: () => showDialog({ type: 'remove', item, trash: true }), disabled: !available }
@@ -184,6 +187,7 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
       </>}
     </div>
     {menu && <ProjectMenu menu={menu} onClose={() => setMenu(undefined)} />}
+    {shareProject && <DeliveryExportDialog projectId={shareProject} selection="share" close={() => setShareProject(undefined)} />}
     {dialog?.type === 'initialize' && <ProjectNameDialog title="初始化本地文件夹" initial={dialog.path.split(/[\\/]+/).at(-1) || '新项目'}
       initializePath={dialog.path} onCancel={cancel} busy={disabled} error={problem || dialogError}
       onSave={name => runDialog(() => onRun({ type: 'initialize', path: dialog.path, name }))} />}

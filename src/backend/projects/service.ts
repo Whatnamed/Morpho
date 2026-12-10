@@ -18,6 +18,7 @@ import { manualCover, presentation, refreshPreview } from './presentation';
 import { createCanvas } from '@napi-rs/canvas';
 
 type OpenProject = { background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: Map<string, string> };
+export type ReadableProject = Pick<OpenProject, 'info' | 'db' | 'workspace'>;
 const Catalog = z.array(CatalogRecord);
 type Record = z.infer<typeof CatalogRecord>;
 const Entry = z.strictObject({ format: z.literal('morpho-project'), version: z.literal(1) });
@@ -27,6 +28,7 @@ function safeName(name: string) {
 }
 export class ProjectService {
   private opened = new Map<string, OpenProject>();
+  private closedReads = new Map<string, number>();
   private listeners = new Set<(change: Change) => void>();
   private tail: Promise<unknown> = Promise.resolve();
   private stopped = false;
@@ -300,6 +302,36 @@ export class ProjectService {
     p.info.saveError = message;
   }
   context(id: string) { return this.get(id); }
+  async readProject<T>(id: string, allowClosed: boolean, read: (p: ReadableProject, open?: OpenProject) => Promise<T>) {
+    await this.tail;
+    if (this.stopped) throw new ProjectError('closed', '项目服务已停止。');
+    if (this.opened.has(id) || !allowClosed) {
+      const p = this.get(id);
+      return read(p, p);
+    }
+    const item = this.record(id), root = this.resolveEntry(item.path), file = projectDatabase(root);
+    if (key(root) !== key(item.path)) throw new ProjectError('identity', '登记的项目路径已变化。');
+    const { name, version } = this.inspect(file, id);
+    if (version !== schemaVersion) throw new ProjectError('invalid', '请打开项目以完成数据升级，再导出。');
+    const db = new DatabaseSync(file, { readOnly: true });
+    const workspace = new WorkspaceService(db, id, root);
+    this.closedReads.set(id, (this.closedReads.get(id) ?? 0) + 1);
+    try {
+      db.exec('BEGIN');
+      if (db.prepare('SELECT id FROM project').get()?.id !== id) throw new ProjectError('identity', '项目身份已变化。');
+      return await read({ db, workspace, info: { id, name, path: root, schemaVersion, saveError: null } });
+    } finally {
+      const remaining = this.closedReads.get(id)! - 1;
+      if (remaining) this.closedReads.set(id, remaining); else this.closedReads.delete(id);
+      workspace.close();
+      db.close();
+    }
+  }
+  exportRoots() {
+    let registered: string[] = [];
+    try { registered = this.catalog().map(item => item.path); } catch { /* Open projects remain usable with a degraded catalog. */ }
+    return [this.dataDirectory, ...registered, ...this.connections().map(p => p.info.path)];
+  }
   private record(id: string) {
     const item = this.catalog().find(record => record.id === id);
     if (!item) throw new ProjectError('identity', '项目尚未登记。');
@@ -345,6 +377,7 @@ export class ProjectService {
     } finally { workspace.close(); db.close(); }
   }
   private async remove(id: string, expectedPath: string, trash: boolean, checkOnly?: boolean) {
+    if (trash && this.closedReads.has(id)) throw new ProjectError('invalid', '项目正在导出，请稍后再移动到回收站。');
     const records = this.catalog(), item = records.find(record => record.id === id);
     if (!item || key(item.path) !== key(expectedPath)) throw new ProjectError('identity', '列表路径已变化，请重新确认。');
     const recovery = () => { throw new ProjectError('invalid', '项目仍有未决付费图像。请打开原项目继续查询、恢复保存或抢救，再处理列表或目录。'); };

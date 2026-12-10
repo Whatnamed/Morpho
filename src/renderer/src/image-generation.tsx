@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ExportItems } from './delivery-export';
 import type { ImageCard, ImageParameters, ImageRequest } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
 import type { CanvasPoint } from '../../shared/projects';
@@ -224,13 +225,14 @@ export function SlotActions({
   projectId,
   card,
   slot: s,
-  getWorkPoint, onLocate, compact
+  getWorkPoint, onLocate, compact, onExport
 }: {
   projectId: string;
   card: ImageCard;
   slot: ImageCard['slots'][number];
   onLocate?: (objectId: string, assetId?: string, preview?: boolean) => void;
   compact?:boolean;
+  onExport?: ExportItems;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const { act, busy, error } = useImageAction();
@@ -271,6 +273,9 @@ export function SlotActions({
               <button onClick={() => onLocate(a.objectId!, a.assetId ?? undefined, true)}>预览结果</button>
               <button onClick={() => onLocate(a.objectId!, a.assetId ?? undefined)}>定位结果</button>
             </>}
+            {a.objectId && a.revisionId && onExport && <button onClick={() => onExport([
+              { kind: 'object', objectId: a.objectId!, revisionId: a.revisionId! }
+            ])}>导出成品原图</button>}
             {a.saved && (
               <button onClick={() => void act({ type: 'place', projectId, attemptId: a.id, workPoint: getWorkPoint() })}>放上画布</button>
             )}
@@ -286,7 +291,7 @@ export function ImageOperationCard({
   projectId,
   card,
   settings,
-  getWorkPoint, parameters, onParameters, onSettings, onLocate, onEditResults, onOpenExploration
+  getWorkPoint, parameters, onParameters, onSettings, onLocate, onEditResults, onOpenExploration, onExport
 }: {
   projectId: string;
   card: ImageCard;
@@ -296,6 +301,7 @@ export function ImageOperationCard({
   onSettings?: () => void;
   onEditResults?: () => void;
   onOpenExploration?: () => void;
+  onExport?: ExportItems;
   onLocate?: (objectId: string, assetId?: string, preview?: boolean) => void;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
@@ -337,7 +343,7 @@ export function ImageOperationCard({
       )}
       {card.status === 'cancelled' && <small>已取消</small>}
       {card.slots.map((slot) => (
-        <SlotActions key={slot.id} projectId={projectId} card={card} slot={slot} getWorkPoint={getWorkPoint} onLocate={onLocate} />
+        <SlotActions key={slot.id} projectId={projectId} card={card} slot={slot} getWorkPoint={getWorkPoint} onLocate={onLocate} onExport={onExport} />
       ))}
       {error && <p role="alert">{error}</p>}
     </article>

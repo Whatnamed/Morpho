@@ -8,6 +8,7 @@ export function ProjectSettingsPanel({
   project,
   onRename,
   ready,
+  onShare,
   onSaveFailure,
   onClose
 }: {
@@ -15,6 +16,7 @@ export function ProjectSettingsPanel({
   project: ProjectInfo;
   onRename: (name: string) => Promise<boolean>;
   ready: boolean;
+  onShare: () => void;
   onSaveFailure: (message: string) => void;
   onClose: () => void;
 }) {
@@ -153,6 +155,13 @@ export function ProjectSettingsPanel({
           )}
         </div>
       </div>
+      <section className="m-panel-section" aria-label="管理 · 导出与备份">
+        <strong>导出与备份</strong>
+        <div className="actions">
+          <button type="button" disabled={!ready} onClick={onShare}>打包导出</button>
+          <button type="button" disabled>项目备份（待实现）</button>
+        </div>
+      </section>
       </>}
       <div className="m-panel-section">
         <SkillsPanel key={projectId} projectId={projectId} ready={ready && open} />

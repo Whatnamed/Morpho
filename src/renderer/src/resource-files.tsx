@@ -6,6 +6,7 @@ import type { ExplicitAiRef, WorkspaceContentSummary } from '../../shared/projec
 import type { DocumentTarget } from './document-reader';
 import type { ImageViewerItem } from './image-viewer';
 import { validateCompareSelection } from './image-viewer-coords';
+import type { ExportItems } from './delivery-export';
 
 export function materialKind(file: ProjectFile) {
   if (['png','jpg','jpeg','webp','avif','tiff','gif','svg'].includes(file.type)) return 'image';
@@ -41,9 +42,10 @@ interface Props {
   onPreviewImages:(items:ImageViewerItem[])=>void;
   onNotice:(message:string)=>void;
   onAskAi:(refs:ExplicitAiRef[])=>void;
+  onExport:ExportItems;
 }
 
-export function ResourceFilesPanel({projectId,files,directories,contents,busy,feedback,focus,onAction,onRefresh,onImport,onPlace,onReadDocument,onPreviewImages,onNotice,onAskAi}:Props) {
+export function ResourceFilesPanel({projectId,files,directories,contents,busy,feedback,focus,onAction,onRefresh,onImport,onPlace,onReadDocument,onPreviewImages,onNotice,onAskAi,onExport}:Props) {
   const [query,setQuery]=useState('');
   const [sort,setSort]=useState('name');
   const [closed,setClosed]=useState<Set<string>>(new Set());
@@ -189,6 +191,7 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
       {showFileCompare&&<button type="button" disabled={busy||(!fileCompare.ok&&fileCompare.kind==='mixed')} title={fileCompareMessage}
         onClick={()=>{if(fileCompare.ok)onPreviewImages(selectedDirectImages.map(fileViewerItem));else onNotice(fileCompareMessage!);}}>对比</button>}
       <button disabled={busy||!selectedFiles.length} onClick={()=>void onPlace(selectedFiles)}>放置所选</button>
+      {selectedTargets.every(target=>target.kind==='file')&&<button disabled={busy} onClick={()=>onExport(selectedFiles.map(file=>({kind:'file',fileId:file.id})))}>导出所选</button>}
       <button disabled={busy} onClick={()=>begin({type:'move',targets:selectedTargets})}>移动所选</button>
       <button disabled={busy} onClick={()=>begin({type:'trashFiles',targets:selectedTargets})}>回收所选</button>
       <button onClick={()=>setSelected(new Set())}>取消选择</button>
@@ -233,6 +236,7 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
             {missing&&<button disabled={busy} onClick={()=>begin({type:'relink',file})}>重新关联</button>}
             {!missing&&<details><summary>文件操作</summary><div className="actions">
               {file&&<button onClick={()=>void onAction({type:'resourceShell',target,action:'open'})}>打开原文件</button>}
+              {file&&<button disabled={busy} onClick={()=>onExport([{kind:'file',fileId:file.id}])}>导出文件</button>}
               <button onClick={()=>void onAction({type:'resourceShell',target,action:'directory'})}>打开所在目录</button>
               <button onClick={()=>void onAction({type:'resourceShell',target,action:'copy'})}>复制路径</button>
               <button disabled={busy} onClick={()=>begin({type:'rename',target,name:label.split('/').at(-1)!})}>重命名</button>

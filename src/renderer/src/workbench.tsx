@@ -32,6 +32,7 @@ import type { ChatEntry } from './chat-history';
 import { AskAiPanel } from './ask-ai';
 import type { MemoryMatch, UnsavedMemoryDraft } from './memory-panel';
 import { ProjectSettingsPanel } from './project-settings-panel';
+import { DeliveryExportDialog, type ExportDialogSelection, type ExportItems } from './delivery-export';
 import { CanvasView, type CanvasTool, type EditingTopic, type ViewportBridge } from './canvas/CanvasView';
 import {
   DEFAULT_DOC_SIZE,
@@ -126,6 +127,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const awaitingExploration = useRef(new Map<string,number>());
   const [imageSurface, setImageSurface] = useState<{ target: EditorTarget; resetCrop?: boolean } | { operationId: string }>();
   const [delivery,setDelivery]=useState<{entry:ProjectFile;anchor:{x:number;y:number}}|null>(null);
+  const [exportSelection, setExportSelection] = useState<ExportDialogSelection>();
+  const exportItems: ExportItems = (items, multiple) => setExportSelection({ items, multiple });
   const [attachments,setAttachments]=useState<string[]>([]);
   const [files, setFiles] = useState<ProjectFile[]>([]);
   const [directories, setDirectories] = useState<string[]>([]);
@@ -1372,7 +1375,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             <details className="m-image-results"><summary>生图结果</summary><div>
               {images.cards.filter(c=>!c.sessionId || c.sessionDeleted || chat.items.length && !chat.items.some(item=>item.id===c.sessionId))
                 .map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings}
-                  onSettings={props.onModelSettings} onLocate={locateResultObject} getWorkPoint={workPoint}
+                  onSettings={props.onModelSettings} onLocate={locateResultObject} onExport={exportItems} getWorkPoint={workPoint}
                   onOpenExploration={explorationByOperation.has(card.id) ? ()=>openTray(explorationByOperation.get(card.id)!) : undefined}
                   onEditResults={card.plan.editor ? () => setImageSurface({ operationId: card.id }) : undefined}/>)}
             </div></details>}
@@ -1431,6 +1434,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onReadDocument={openReader}
           onPreviewImages={items => openImageViewer(items, 'resources')}
+          onExport={exportItems}
           onEditImage={(item, resetCrop) => openImageEditor({ objectId: item.objectId, revisionId: item.headRevisionId }, resetCrop)}
           onClose={() => updateUi(prev => ({ ...prev, resourcesOpen: false, resourcesTouched: true }))}
         />
@@ -1442,7 +1446,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             <ReactFlowProvider key={project.id}>
               <CanvasView
                 capturePanels={capturePanels}
-                onMessage={onMessage} modalOpen={settingsOpen || !!imageSurface || !!viewer}
+                onMessage={onMessage} modalOpen={settingsOpen || !!imageSurface || !!viewer || !!exportSelection}
+                onExport={exportItems}
                 navigation={props.navigation} shortcuts={shortcuts}
                 imageSettings={props.modelSettings} imageCards={images.cards}
                 explorationTray={tray} explorationActions={explorationActions}
@@ -1509,6 +1514,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           open={settingsOpen}
           project={project}
           onRename={props.onRename}
+          onShare={() => setExportSelection('share')}
           ready={ready}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onClose={() => updateUi(prev => ({ ...prev, settingsOpen: false }))}
@@ -1536,6 +1542,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onPlaceReply={placeReply}
           onSaveConflict={saveConflict}
           onLocateObject={locateResultObject}
+          onExport={exportItems}
           imageCards={images.cards}
           explorationByOperation={explorationByOperation} onOpenExploration={openTray}
           open={aiOpen}
@@ -1612,6 +1619,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         onPlaceCandidate={placeViewerCandidate}
         onLocateInstance={instanceId => { closeImageViewer(false); locateResult(instanceId); }}
       />}
+      {exportSelection && <DeliveryExportDialog projectId={project.id} selection={exportSelection} close={() => setExportSelection(undefined)} />}
     </section>
   );
 }

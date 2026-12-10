@@ -1,4 +1,5 @@
 import { ObjectDetails } from './ObjectDetails';
+import type { ExportItems } from '../delivery-export';
 import type { DocumentTarget } from '../document-reader';
 import type { DocumentExcerpt } from '../../../shared/documents';
 import { GroupFrame } from './Groups';
@@ -96,6 +97,7 @@ interface CanvasViewProps {
   onAskAi: (refs: ExplicitAiRef[]) => void;
   onEditImage: (projection: CanvasNodeProjection, resetCrop?: boolean) => void;
   onPreviewImages: (projections: CanvasNodeProjection[]) => void;
+  onExport: ExportItems;
   onToggleAttribute: (objectId: string, key: 'starred' | 'benchmark', value: boolean) => Promise<boolean>;
   pendingAttributes: ReadonlySet<string>;
   onOpenDocument: (projection: CanvasNodeProjection) => void;
@@ -873,12 +875,14 @@ export function CanvasView(props: CanvasViewProps) {
       {details&&selected.length>0&&<ObjectDetails key={selected.map(n=>n.instanceId).join(',')} projectId={projectId} selected={selected} nodes={projection.nodes}
         relations={relations} setRelations={setRelations} commit={commit} locate={locate} close={()=>{setDetails(false);containerRef.current?.focus();}}
         message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal} onEditImage={props.onEditImage}
-        onToggleAttribute={props.onToggleAttribute} pendingAttributes={props.pendingAttributes}/>}
+        onToggleAttribute={props.onToggleAttribute} pendingAttributes={props.pendingAttributes} onExport={props.onExport}/>}
       {menu&&<div className="m-menu" role="menu" style={{left:Math.min(menu.x,innerWidth-215),top:Math.max(4,Math.min(menu.y,innerHeight-425))}} onClick={()=>{setMenu(null);containerRef.current?.focus();}}>
         {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>粘贴</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>导入资料</button>
           <button onClick={()=>void createTopicAt(rf.screenToFlowPosition(menu))}>新建主题卡</button><button onClick={()=>onToolChange('section')}>绘制分区</button>
           <button onClick={()=>void fitAll()}>适应全画布</button><button onClick={selectAllVisible}>全选</button></>:<>
           {!selected.some(n=>n.kind==='deliverable')&&<button onClick={()=>onAskAi(selected.map(toExplicitAiRef))}>问 AI</button>}
+          {selected.length>0&&<button onClick={()=>props.onExport(selected.map(({instanceId,objectId,revisionId})=>
+            ({kind:'object',instanceId,objectId,revisionId})),selected.some(n=>n.kind==='deliverable'))}>导出所选</button>}
           {showCompare&&<button disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message} onClick={triggerCompare}>对比</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button onClick={()=>setQuick({...menu,instanceId:selected[0].instanceId,revisionId:selected[0].revisionId})}>快速生图</button>}
           {selected.length===1&&selected[0].kind==='image'&&<>

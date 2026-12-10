@@ -3,6 +3,7 @@ import { AgentRuntime } from '../agent/runtime';
 import { AssetService } from '../assets/service';
 import { AppPreferencesService } from '../config/app-preferences';
 import { MemoryService } from '../memory/service';
+import { ExportService } from '../delivery/service';
 import { SkillService } from '../skills/service';
 import { HostMessage, HostRequest } from '../../shared/contracts';
 import { getRuntime } from '../runtime';
@@ -25,6 +26,8 @@ const projects = new ProjectService(process.env.MORPHO_DATA_DIRECTORY, async pat
   if (result.kind !== 'trash' || result.error) throw new ProjectError('storage', result.kind === 'trash' ? result.error! : '无法调用系统回收站。');
 });
 const assets: AssetService = new AssetService(projects, p => agent.hasRunningProject(p));
+const delivery = new ExportService(projects, assets);
+const activeExports = new Set<Promise<unknown>>();
 const preferences = new AppPreferencesService(projects.dataDirectory, projects);
 const memory = new MemoryService(projects, (value) => send({ type: 'memoryEvent', value }));
 const skills = new SkillService(projects.dataDirectory, projects, preferences, { emit: value => send({ type: 'skillEvent', value }) });
@@ -160,6 +163,7 @@ async function start() {
       let paused: Project[] = [];
       try {
         await lifecycle;
+        await Promise.allSettled(activeExports);
         await projects.settleRequests();
         const connections = projects.connections();
         for (const p of connections) agent.checkClose(p, discard.find(item => item.projectId === p.info.id)?.commands);
@@ -177,6 +181,7 @@ async function start() {
       closing = true;
       try {
         await lifecycle;
+        await Promise.allSettled(activeExports);
         const connections = projects.connections();
         if (!shutdownDiscards) await pauseImages(connections);
         skills.shutdown();
@@ -192,6 +197,13 @@ async function start() {
       send({ type: 'closed', id: request.id });
       port!.removeAllListeners();
       process.exit(0);
+    }
+    if (request.method === 'export') {
+      const exporting = delivery.request(request.input);
+      activeExports.add(exporting);
+      try { send({ type: 'result', id: request.id, value: await exporting }); }
+      finally { activeExports.delete(exporting); }
+      return;
     }
     const value =
       request.method==='image'?await images.request(request.input):

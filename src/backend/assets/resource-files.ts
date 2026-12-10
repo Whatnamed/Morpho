@@ -14,7 +14,7 @@ const childOf = (path: string, parent: string) => pathKey(path) === pathKey(pare
 const at = (parent: string, name: string) => parent ? parent+'/'+name : name;
 const fileColumns = 'id,path,name,type,bytes,mtime,status,assetId';
 
-export function resourceFile(p: Project, id: string) {
+export function resourceFile(p: Pick<Project, 'db'>, id: string) {
   const row = p.db.prepare('SELECT '+fileColumns+' FROM active_project_files WHERE id=coalesce((SELECT target_id FROM file_aliases WHERE file_id=?),?)').get(id,id);
   if (!row) throw new Error('文件已移出资源或不存在。');
   if(p.db.prepare('SELECT source,destination FROM resource_move').all().some(move=>[move.source,move.destination].some(path=>childOf(String(row.path),String(path)))))

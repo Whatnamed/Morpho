@@ -2,7 +2,7 @@ import { expect, type ElectronApplication, type Locator, type Page } from '@play
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import sharp from 'sharp';
 import { ProjectService } from '../src/backend/projects/service';
 import { ModelConfigService } from '../src/backend/config/model-config';
@@ -159,11 +159,12 @@ export async function imageDesktop(
     expect((await workLocation()).transform).toBe(transform);
     expect(fixture.posts[1].images).toHaveLength(1);
     await page.getByRole('button', { name: /^问 AI \(/ }).click();
-    text.tool('propose_image', { prompt: '绿色外壳', refs: [], count: 1, review: false });
-    await page.getByLabel('问 AI 输入').fill('生成绿色外壳');
+    text.tool('propose_image', { prompt: '绿色外壳', refs: [], count: 1, review: false, output: 'deliverable' });
+    await page.getByLabel('问 AI 输入').fill('生成绿色外壳成品图');
     await page.getByRole('button', { name: '发送', exact: true }).click();
     const card = page.getByTestId('ask-ai-panel').getByRole('article', { name: '图像任务' });
     await expect(card).toContainText('绿色外壳');
+    await expect(card).toContainText('成品图 · 主画布');
     expect(fixture.posts).toHaveLength(2);
     const sessionId = await page.getByLabel('当前会话').inputValue();
     const remove = () => page.evaluate(({projectId,sessionId}) =>
@@ -182,6 +183,8 @@ export async function imageDesktop(
       expect(await remove()).toMatchObject({kind:'sessionError',code:'busy',message:expect.stringContaining('未决')});
       await expect(card).not.toContainText(stopped);
       expect(store.prepare('SELECT count(*) n FROM image_results').get()?.n).toBe(2);
+      const pendingAsset = String(store.prepare('SELECT assetId FROM image_attempts WHERE taskId=?').get(agentTask)?.assetId);
+      expect(await readFile(join(result.value.project!.path, 'deliverables', pendingAsset + '.png'))).toEqual(fixture.bytes);
       expect(fixture.queries.filter(id => id === agentTask)).toHaveLength(121);
       store.exec('DROP TRIGGER pm08_fixture');
       await card.getByRole('button', { name: '查询 / 恢复保存' }).click();
@@ -190,6 +193,18 @@ export async function imageDesktop(
     }
     await expect(card).toContainText('已保存');
     await expect(card.getByRole('img')).toBeVisible();
+    expect(fixture.posts).toHaveLength(3);
+    if (app) {
+      const output = join(profile, 'receipt-original.png');
+      await app.evaluate(({ dialog }, filePath) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+      }, output);
+      await card.getByRole('button', { name: '导出成品原图' }).click();
+      const exported = page.getByRole('dialog', { name: '导出所选成果' });
+      await expect(exported.getByRole('status')).toContainText('已导出');
+      expect(await readFile(output)).toEqual(fixture.bytes);
+      await exported.getByRole('button', { name: '关闭', exact: true }).click();
+    }
     expect(text.requests.filter((r) => r.url === '/v1/responses')).toHaveLength(1);
     const panel = page.getByTestId('ask-ai-panel');
     await panel.getByRole('button',{name:'管理会话'}).click();

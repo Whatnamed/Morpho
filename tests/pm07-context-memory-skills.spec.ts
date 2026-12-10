@@ -111,7 +111,8 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
     const unauthorizedExport = await page.evaluate(
       async ({ pid, dest }) => {
         try {
-          await window.morpho.memory({ type: 'exportMarkdown', projectId: pid, destination: dest });
+          const injected = { projectId: pid, format: 'file' as const, selection: { kind: 'memory' as const }, destination: dest };
+          await window.morpho.exportFiles(injected);
           return 'allowed';
         } catch (e) {
           return String(e);
@@ -119,7 +120,7 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
       },
       { pid: projectId, dest: exportMdPath }
     );
-    expect(unauthorizedExport).toContain('Host-only file export capability');
+    expect(unauthorizedExport).toContain('destination');
 
     // 3. Configure project instructions + mount external skill via native dialog + enable it for this project
     await button('项目设置').click();

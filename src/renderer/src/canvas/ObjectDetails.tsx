@@ -4,6 +4,7 @@ import type { SelectionAction } from '../../../shared/contracts';
 import type { z } from 'zod';
 import { scopeLabel, type DocumentExcerpt } from '../../../shared/documents';
 import type { DocumentTarget } from '../document-reader';
+import type { ExportItems } from '../delivery-export';
 export function ObjectDetails({
   projectId,
   selected,
@@ -13,7 +14,7 @@ export function ObjectDetails({
   commit,
   locate,
   close,
-  message, onReadDocument, onViewOriginal, onEditImage, onToggleAttribute, pendingAttributes
+  message, onReadDocument, onViewOriginal, onEditImage, onToggleAttribute, pendingAttributes, onExport
 }: {
   projectId: string;
   selected: Node[];
@@ -29,6 +30,7 @@ export function ObjectDetails({
   onEditImage: (node: Node, resetCrop?: boolean) => void;
   onToggleAttribute: (objectId: string, key: 'starred' | 'benchmark', value: boolean) => Promise<boolean>;
   pendingAttributes: ReadonlySet<string>;
+  onExport: ExportItems;
 }) {
   const n = selected[0],
     single = selected.length === 1;
@@ -148,6 +150,8 @@ export function ObjectDetails({
           <button onClick={() => setHistorical(null)}>返回所选对象</button>
           <h3>{data?.revision.content.title}</h3>
           <p>历史修订 {historical}</p>
+          {data && <button onClick={() => onExport([{ kind: 'object', objectId: data.revision.objectId,
+            revisionId: data.revision.id }], data.kind === 'deliverable')}>导出此版本</button>}
           <p>{data?.revision.content.text}</p>
         </>
       ) : (

@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   MemoryChangeEvent,
@@ -62,7 +60,7 @@ function parseRevisionRow(row: Record<string, unknown>): MemoryRevisionInfo {
   });
 }
 
-function readState(db: DatabaseSync, projectId: string, hasUnsavedFailure = false): MemoryState {
+export function readState(db: DatabaseSync, projectId: string, hasUnsavedFailure = false): MemoryState {
   const pointer = db
     .prepare('SELECT current_revision_id,row_version,updated_at FROM memory_state WHERE project_id=?')
     .get(projectId);
@@ -440,27 +438,6 @@ export class MemoryService {
     return committed;
   }
 
-  exportMarkdown(projectId: string, destination: string): string {
-    const state = this.get(projectId);
-    const temporary = `${destination}.${randomUUID()}.tmp`;
-    try {
-      mkdirSync(dirname(destination), { recursive: true });
-      const fd = openSync(temporary, 'wx');
-      try {
-        writeFileSync(fd, state.content, 'utf8');
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      renameSync(temporary, destination);
-      return destination;
-    } catch (error) {
-      throw new ProjectError('storage', `导出项目记忆失败：${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      rmSync(temporary, { force: true });
-    }
-  }
-
   request(raw: MemoryRequest): MemoryResult {
     try {
       const r = MemoryRequest.parse(raw);
@@ -477,11 +454,7 @@ export class MemoryService {
         const res = this.undo(r.projectId, r.token);
         return { ok: true, value: res };
       }
-      if (r.type === 'discardFailure') {
-        return { ok: true, value: { state: this.discardFailure(r.projectId) } };
-      }
-      const exportPath = this.exportMarkdown(r.projectId, r.destination);
-      return { ok: true, value: { exportPath } };
+      return { ok: true, value: { state: this.discardFailure(r.projectId) } };
     } catch (error) {
       if (error instanceof ProjectError) {
         const code =

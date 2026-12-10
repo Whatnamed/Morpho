@@ -1,4 +1,6 @@
 import { closePreviews, selectionAction } from './delivery-preview';
+import { desktopExport, showExport } from './delivery-export';
+import { DesktopExport } from '../shared/exports';
 import { createHash, randomUUID } from 'node:crypto';
 import { ImageRequest, type ImageEvent } from '../shared/images';
 import { SessionRequest, type SessionEvent } from '../shared/sessions';
@@ -605,19 +607,29 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle(channels.memory, (event, input: unknown) => {
       trusted(event);
-      const request = MemoryRequest.parse(input);
-      if (request.type === 'exportMarkdown') throw new Error('Host-only file export capability');
-      return backend.memory(request);
+      return backend.memory(MemoryRequest.parse(input));
+    });
+    ipcMain.handle(channels.exportFiles, async (event, input: unknown) => {
+      trusted(event);
+      const result = await desktopExport(backend, window!, DesktopExport.parse(input));
+      if (!('path' in result)) return result;
+      return { status: result.status, locationId: result.locationId, name: result.name, missing: result.missing, warnings: result.warnings };
+    });
+    ipcMain.handle(channels.exportChoices, (event, input: unknown) => {
+      trusted(event);
+      return backend.exportFiles({ type: 'choices', projectId: z.uuid().parse(input) });
+    });
+    ipcMain.handle(channels.showExport, (event, input: unknown) => {
+      trusted(event);
+      showExport(z.uuid().parse(input));
     });
     ipcMain.handle(channels.exportMemoryMarkdown, async (event, input: unknown) => {
       trusted(event);
       const projectId = z.uuid().parse(input);
-      const selected = await dialog.showSaveDialog(window!, {
-        defaultPath: 'project-memory.md',
-        filters: [{ name: 'Markdown', extensions: ['md'] }]
-      });
-      if (selected.canceled || !selected.filePath) return null;
-      return backend.memory({ type: 'exportMarkdown', projectId, destination: selected.filePath });
+      const result = await desktopExport(backend, window!, { projectId, format: 'file', selection: { kind: 'memory' } });
+      if (result.status === 'cancelled') return null;
+      if ('path' in result) return { ok: true, value: { exportPath: result.path } };
+      return { ok: false, error: { code: 'storage', message: result.status === 'failed' ? result.message : '项目记忆未导出。' } };
     });
     ipcMain.handle(channels.skills, (event, input: unknown) => {
       trusted(event);

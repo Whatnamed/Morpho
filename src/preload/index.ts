@@ -2,6 +2,7 @@ import { ImageRequest,ImageResult,ImageEvent } from '../shared/images';
 import { SessionRequest, SessionResult, SessionEvent } from '../shared/sessions';
 import { AssetRequest, AssetResult } from '../shared/assets';
 import { SearchRequest, SearchResponse } from '../shared/search';
+import { DesktopExport, DesktopExportResult, ExportHostResult } from '../shared/exports';
 import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
 import { SkillChangeEvent, SkillManagementRequest, SkillManagementResult, SkillOpenRequest, SkillOpenResult, SkillRequest, SkillResult } from '../shared/skills';
@@ -64,6 +65,13 @@ const api: DesktopApi = {
   },
   asset: async input => AssetResult.parse(await ipcRenderer.invoke(channels.asset, AssetRequest.parse(input))),
   search: async input => SearchResponse.parse(await ipcRenderer.invoke(channels.search, SearchRequest.parse(input))),
+  exportFiles: async input => DesktopExportResult.parse(await ipcRenderer.invoke(channels.exportFiles, DesktopExport.parse(input))),
+  exportChoices: async projectId => {
+    const result = ExportHostResult.parse(await ipcRenderer.invoke(channels.exportChoices, z.uuid().parse(projectId)));
+    if (result.status !== 'choices') throw new Error(result.status === 'failed' ? result.message : '无法读取导出范围。');
+    return result.choices;
+  },
+  showExport: async locationId => { await ipcRenderer.invoke(channels.showExport, z.uuid().parse(locationId)); },
   importFiles: async projectId => z.array(AssetResult).parse(await ipcRenderer.invoke(channels.importFiles, z.uuid().parse(projectId))),
   importDroppedFiles: async (projectId, files) => {
     const id = z.uuid().parse(projectId);
