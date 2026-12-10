@@ -937,6 +937,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         version: 'documentVersion' in ref ? ref.documentVersion : undefined,
         locator: scope?.kind === 'range' ? { unit: scope.start } : scope?.kind === 'text' || scope?.kind === 'region' ? scope : undefined });
     } else if (ref.kind === 'image' && source) {
+      if (projection?.contents.some(item=>item.objectId===ref.objectId && item.explorationOnly)) {
+        setSourcePreview({title:ref.title,image:source});return;
+      }
       showResource({ tab: ref.fileId && !ref.objectId ? 'files' : 'contents', focus: ref.objectId ?? ref.fileId, preview: source });
       revealCanvas();
     } else void openMessageSource({ ...ref, title: ref.title });
@@ -971,6 +974,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         }
       }
       if (material && source.image) {
+        if (projectionRef.current?.contents.some(item=>item.objectId===source.objectId && item.explorationOnly)) {
+          setSourcePreview({title:source.title,image:material});return;
+        }
         showResource({ tab: source.objectId ? 'contents' : 'files', focus: source.objectId ?? source.fileId, preview: material });
         revealCanvas(); return;
       }
@@ -1139,7 +1145,16 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const openImageEditor = (target: EditorTarget, resetCrop?: boolean) => setImageSurface({ target, resetCrop });
   const explorationByOperation = new Map((projection?.exploration ?? []).flatMap(b=>b.images.map(link=>[link.operationId,b.id] as const)));
   const explorationActions:ExplorationActions={
-    open:openTray, change:changeTray, command:explore, close:closeTray,locate:locateResult,
+    open:openTray, change:changeTray, close:closeTray,locate:locateResult,
+    command:async(id,command)=>{
+      const saved=await explore(id,command);
+      if (saved && command.action==='place' && !command.drop && trayRef.current?.id===id) {
+        const batch=projectionRef.current?.exploration?.find(b=>b.id===id);
+        if (batch?.images.length) awaitingExploration.current.set(id,batch.items.length);
+        changeTray(null);
+      }
+      return saved;
+    },
     preview:(title,image)=>setSourcePreview({title,image}),
     edit:item=>openImageEditor({objectId:item.objectId,revisionId:item.headRevisionId}),
     ask:refs=>{handleAskAi(refs);},

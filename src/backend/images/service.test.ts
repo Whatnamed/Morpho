@@ -961,9 +961,10 @@ it('V07 restores a known ID in its registered background project, checks credent
   expect(fixture.posts).toHaveLength(1);
   expect(rows('objects')[0].id).toBe(a.objectId);
 });
-it('V05/V06 recovers failed downloads and preserves a late prior attempt as a separate result', async () => {
+it.each(['canvas','exploration'] as const)('V05/V06/P19-03 preserves a late prior attempt in %s', async destination => {
   fixture.setNext('running');
-  await direct();
+  const operationId=randomUUID();
+  await request({type:'direct',projectId,operationId,prompt:'保留两个 attempt',parameters:params,destination});
   await expect.poll(() => fixture.queries.length).toBeGreaterThan(0);
   const old = rows('image_attempts')[0];
   fixture.outcomes.set(String(old.taskId), 'missing');
@@ -976,10 +977,36 @@ it('V05/V06 recovers failed downloads and preserves a late prior attempt as a se
   fixture.setDownloadable(true);
   await recover(String(rows('image_attempts')[1].id));
   await results(1);
+  if (destination==='exploration') {
+    const item=p().workspace.canvas().exploration![0].items[0];
+    expect(await projects.request({type:'explore',projectId,batchId:operationId,command:{
+      action:'place',items:[{objectId:item.objectId,rowVersion:1}],at:{x:400,y:300}
+    }})).toMatchObject({ok:true});
+  }
   fixture.outcomes.set(String(old.taskId), 'succeeded');
   await recover(String(old.id));
   await results(2);
   expect(rows('instances')).toHaveLength(1);
   expect(rows('instances')[0].object_id).not.toBe(old.objectId);
+  if (destination==='exploration') expect(p().workspace.canvas().exploration![0].items).toEqual(expect.arrayContaining([
+    expect.objectContaining({objectId:old.objectId,attemptId:old.id,promotedAt:null}),
+    expect.objectContaining({objectId:rows('instances')[0].object_id,promotedAt:expect.any(Number)})
+  ]));
   expect(fixture.posts).toHaveLength(2);
+});
+
+it('P19-03 uses the original image rescue when exploration registration rolls back',async()=>{
+  const operationId=randomUUID();
+  p().db.exec("CREATE TRIGGER failed_item BEFORE INSERT ON exploration_items BEGIN SELECT RAISE(FAIL,'fixture storage'); END");
+  await request({type:'direct',projectId,operationId,prompt:'原子候选',parameters:params,destination:'exploration'});
+  await expect.poll(()=>p().imageRescue.size).toBe(1);
+  expect(rows('image_results')).toEqual([]);
+  expect(rows('exploration_items')).toEqual([]);
+  expect(rows('objects')).toEqual([]);
+  p().db.exec('DROP TRIGGER failed_item');
+  const id=String(rows('image_attempts')[0].id);
+  await Promise.all([recover(id),recover(id)]);
+  await results(1);
+  expect(rows('exploration_items')).toMatchObject([{attempt_id:id,object_id:rows('image_results')[0].objectId}]);
+  expect(fixture.posts).toHaveLength(1);
 });

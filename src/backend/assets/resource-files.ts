@@ -79,7 +79,10 @@ export class ResourceFiles {
     if (this.activeRun(p)) throw new Error('当前项目有运行中的 AI 会话，请完成或停止会话后重试。');
     if (p.imageRescue.size || (!scoped && imageRecoveryPending(p.db,p.info.id)))
       throw new Error('当前项目有待恢复或保存的图像结果，请在图像任务中处理后重试。');
-    const refs = p.db.prepare(`SELECT DISTINCT r.objectId,r.assetId,r.operationId FROM image_operation_refs r
+    const refs = p.db.prepare(`SELECT DISTINCT r.objectId,r.assetId,r.operationId FROM (
+      SELECT objectId,assetId,operationId FROM image_operation_refs UNION ALL
+      SELECT direction_id,NULL,operation_id FROM exploration_images WHERE direction_id IS NOT NULL
+    ) r
       JOIN image_operations o ON o.id=r.operationId WHERE o.status='pending' OR
         (o.status='approved' AND EXISTS (
           SELECT 1 FROM image_slots s WHERE s.operationId=o.id AND s.cancelled=0 AND
@@ -102,10 +105,6 @@ export class ResourceFiles {
     const revisions = db.prepare('SELECT id FROM revisions WHERE object_id=?');
     const downstream = db.prepare(`SELECT 1 FROM revision_inputs i JOIN revisions source ON source.id=i.input_id
       JOIN revisions consumer ON consumer.id=i.revision_id WHERE source.object_id=? AND consumer.object_id!=source.object_id LIMIT 1`);
-    const activePreview = db.prepare(`SELECT 1 FROM exploration_images e JOIN image_slots s ON s.operationId=e.operation_id
-      WHERE e.direction_id=? AND s.cancelled=0 AND NOT EXISTS(SELECT 1 FROM image_attempts a WHERE a.slotId=s.id
-        AND (a.remote='failed' OR EXISTS(SELECT 1 FROM image_results r WHERE r.attemptId=a.id))
-        AND a.id=(SELECT id FROM image_attempts WHERE slotId=s.id ORDER BY rowid DESC LIMIT 1)) LIMIT 1`);
     const material = db.prepare(`WITH candidate(id) AS (VALUES (?)), candidate_assets(id) AS (
       SELECT a.asset_id FROM revisions r JOIN revision_assets a ON a.revision_id=r.id
       WHERE r.object_id=(SELECT id FROM candidate) AND a.role IN ('entry','original')
@@ -127,7 +126,6 @@ export class ResourceFiles {
       const verify = () => {
         if (promotion.get(batchId,id)?.promoted_at!==null) throw new Error('曾放上画布');
         this.assertTask(p,id,[],true);
-        if (activePreview.get(id)) throw new Error('方向预览仍在生成或等待恢复');
         if (downstream.get(id) || shared.get(id)) throw new Error('其他内容或历史修订正在引用');
         if (material.get(id)) throw new Error('会话或草稿已引用');
         if (revisions.all(id).some(rev=>history.has(String(rev.id)))) throw new Error('画布撤销或重做正在使用');

@@ -466,9 +466,23 @@ export async function imageDesktop(
     await panel.getByRole('button',{name:'发送',exact:true}).click();
     const receipt=panel.getByRole('button',{name:/打开样品盘 · 已保存探索「真实方向样品盘」/});
     await expect(receipt).toBeVisible();
+    await expect(tray).toHaveAttribute('data-mode','inline');
+    await panel.getByRole('button',{name:'收起',exact:true}).click();
+    const beforePick=(await state()).nodes.map(n=>n.instanceId);
+    await tray.getByRole('button',{name:/金属方向/}).click();
+    await page.mouse.click(canvasBox.x+16,canvasBox.y+16);
+    await expect(tray).toHaveCount(0);
+    expect((await state()).nodes.map(n=>n.instanceId)).toEqual(beforePick);
+    await page.getByRole('button',{name:/^问 AI \(/}).click();
     await receipt.click();
     await expect(tray).toHaveAttribute('data-mode','float');
     await panel.getByRole('button',{name:'收起',exact:true}).click();
+    const floatBox=(await tray.boundingBox())!;
+    await page.mouse.move(floatBox.x+80,floatBox.y+19);
+    await page.mouse.down();
+    await page.mouse.move(floatBox.x+132,floatBox.y+56,{steps:6});
+    await page.mouse.up();
+    await expect.poll(async()=> (await tray.boundingBox())!.x).toBeGreaterThan(floatBox.x+30);
     const direction=tray.getByRole('button',{name:/木纹方向/});
     await direction.click();
     await expect(direction).toHaveAttribute('aria-pressed','true');
@@ -508,6 +522,8 @@ export async function imageDesktop(
     await search.getByRole('button',{name:/金属方向/}).click();
     const candidate=tray.locator(`[data-object-id="${other}"]`);
     await expect(candidate).toHaveAttribute('data-focused','true');
+    await candidate.dragTo(tray.locator(`[data-object-id="${picked}"]`));
+    await expect.poll(async()=> (await state()).exploration!.find(b=>b.id===directions.id)!.items[0].objectId).toBe(other);
     await candidate.getByRole('button',{name:/金属方向/}).click();
     await tray.getByRole('button',{name:'问 AI',exact:true}).click();
     await expect(panel.getByText('金属方向',{exact:true}).first()).toBeVisible();
@@ -516,6 +532,18 @@ export async function imageDesktop(
     await page.keyboard.press('Escape');
     await expect(tray).toHaveCount(0);
     expect((await state()).nodes.some(n=>n.objectId===other)).toBe(false);
+    const target={x:(await canvas.boundingBox())!.width-56,y:110};
+    const dropTransform=(await workLocation()).transform;
+    const world=await canvas.evaluate((_el,{target,transform})=>{
+      const matrix=new DOMMatrixReadOnly(transform);
+      return {x:Math.round((target.x-matrix.e)/matrix.a),y:Math.round((target.y-matrix.f)/matrix.a)};
+    },{target,transform:dropTransform});
+    await history.dragTo(canvas,{targetPosition:target});
+    await expect.poll(async()=>{
+      const placed=(await state()).nodes.find(n=>n.objectId===other)?.geometry;
+      return placed ? Math.hypot(placed.x-world.x,placed.y-world.y) : Infinity;
+    }).toBeLessThanOrEqual(2);
+    expect((await state()).nodes.filter(n=>directions.items.some(i=>i.objectId===n.objectId))).toHaveLength(3);
     expect(fixture.posts).toHaveLength(10);
   } finally {
     await text.close();

@@ -191,8 +191,8 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
       <button disabled={working||!selectedContents.length} onClick={async()=>{
         setWorking(true);
         try {
-          if (await actions.command(batch.id,{action:'place',at:float?dropPoint:{x:geometry.x,y:geometry.y},
-            items:selectedContents.map(c=>({objectId:c.objectId,rowVersion:c.rowVersion}))})) actions.close();
+          await actions.command(batch.id,{action:'place',at:float?dropPoint:{x:geometry.x,y:geometry.y},
+            items:selectedContents.map(c=>({objectId:c.objectId,rowVersion:c.rowVersion}))});
         } finally {setWorking(false);}
       }}>放上画布</button>
       <button disabled={!selectedContents.length} onClick={()=>actions.ask(selectedContents.map(toExplicitAiRef))}>问 AI</button>
