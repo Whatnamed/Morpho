@@ -170,7 +170,7 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **目标/范围**：主画布/资源/探索共用单图预览、2–4 图全屏同步缩放平移、Alt 单图偏移、重置/移出比较、星标/视觉基准与候选放置；向 V2 提供相同入口。
 - **主要依赖**：PM-03/04；PM-11/19 作为调用方增量接入。
 - **完成标准**：不同分辨率按相对区域同步，超过四张明确收窄选择；移出比较不删素材/不改分类；Esc 恢复进入前视图、视口和选区，预览不进入编辑或建立持久对比组。
-- **实施与验证**：[PM-20 共享预览与同步看图验证](pm-20-shared-preview-validation.md)（分支 `gemini/pm-20-shared-preview`，等待网页端复审；真实付费调用为 0）。
+- **实施与验证**：[PM-20 共享预览与同步看图验证](pm-20-shared-preview-validation.md)（分支 `gemini/pm-20-shared-preview`，受测实现 [`1aee7c2`](https://github.com/Whatnamed/Morpho/commit/1aee7c290327e9cdd968bc1cdb7273607786624a) 的 [Windows Quality 48567543665（尝试 3）](https://github.com/Whatnamed/Morpho/actions/runs/48567543665/attempts/3) 完整通过：Vitest 197/197、Electron dev 1/1、built 31/31、packaged 31/31；等待网页端复审；真实付费调用为 0）。
 
 ### PM-21｜V1 基本成果输出
 - **目标/范围**：主题卡文案、基本成品图/展板生图、原分辨率图片与文本导出，对象/多选/项目范围的普通目录或 ZIP 打包；成品图归 `deliverables/`，复用 ImageService，完整交付区由 PM-26 添加。
