@@ -18,7 +18,11 @@ test('PM-21 exports real canvas and resource selections and shares an open or cl
     env: { ...process.env, MORPHO_DATA_DIRECTORY: join(root, 'catalog'), ELECTRON_RENDERER_URL: '' }
   });
   const pickFile = (path: string | null) => app.evaluate(({ dialog }, target) => {
-    dialog.showSaveDialog = async () => ({ canceled: target === null, filePath: target ?? '' });
+    const show = async () => {
+      Reflect.set(show, 'called', true);
+      return { canceled: target === null, filePath: target ?? '' };
+    };
+    dialog.showSaveDialog = show;
   }, path);
   try {
     const page = await app.firstWindow(), bench = activeWorkbench(page);
@@ -50,7 +54,8 @@ test('PM-21 exports real canvas and resource selections and shares an open or cl
     const selected = bench.getByRole('dialog', { name: '导出所选成果' });
     await pickFile(null);
     await bench.getByRole('menu').getByRole('button', { name: '导出所选' }).click();
-    await expect.poll(async () => await selected.count() ? selected.textContent() : 'closed').toBe('closed');
+    await expect.poll(() => app.evaluate(({ dialog }) => Reflect.get(dialog.showSaveDialog, 'called'))).toBe(true);
+    await expect(selected).toHaveCount(0);
     expect((await readdir(root)).some(name => name.startsWith('.morpho-export-'))).toBe(false);
     const exportedTopic = join(root, 'Actual topic.md');
     await pickFile(exportedTopic);

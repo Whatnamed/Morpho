@@ -13,6 +13,8 @@
 
 首轮 [Windows Quality 48594049849](https://github.com/Whatnamed/Morpho/actions/runs/48594049849) 在 Vitest 暴露 Windows 路径别名造成的误拒。导出现在统一解析项目根目录和源文件后核验归属，复制前后继续检查源文件身份和字节。修复后本地通过 lint、typecheck 和两个相关测试文件共 32 项。
 
+[Windows Quality 48595422742](https://github.com/Whatnamed/Morpho/actions/runs/48595422742) 验证路径修正后 Vitest 和 Electron dev 通过。built E2E 的取消用例轮询读取正在卸载的弹窗时超时，其余 31 项通过。取消用例改为先证实实际宿主调用了系统对话框，再断言弹窗关闭和磁盘无临时输出。
+
 ## 测试开销与人工验收
 
 - 真实付费 Provider 请求 **0**，产生用量与费用 **0**。成品沿用已验收的提交、查询、下载和参考图接口，本轮新增的是本地计划用途、放置、发布与导出，使用回环 Provider 可直接验证。
