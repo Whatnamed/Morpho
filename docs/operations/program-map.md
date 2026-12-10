@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-05 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-18 已通过网页端最终复审（accepted）。
+> 2026-12-10 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-19 已通过网页端最终复审（accepted）。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -160,11 +160,11 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：原分辨率 Mask/引导图与方向变换一致；本地调整零生图调用，AI 新图不覆原图；编辑器独立撤销，退出不停止后台；单图自动落地、多图未选项可找回；所用接口实测未满足时明确限制，不丢弃选区。
 - **实施与验证**：[PM-18 图像编辑器与快速生图](pm-18-image-editor-validation.md)。网页端最终复审接受 [`4cd292e`](https://github.com/Whatnamed/Morpho/commit/4cd292e57997a4b34548ecdc96ba39a554eff3a5)，最终受测实现 [`bf898ec`](https://github.com/Whatnamed/Morpho/commit/bf898ece670bf8ea1b6e4a9bfa45d9cd5a1f56ba) 的 [Windows Quality 47529239549（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/47529239549/attempts/2) 完整通过（Vitest 186/186、Electron dev 1/1、built 30/30、packaged 30/30）。真实付费调用为 0；正式视觉、真实出图体验与 macOS 仍未验收。
 
-### PM-19｜探索候选完整生命周期（validating，等待网页复审）
+### PM-19｜探索候选完整生命周期 — accepted
 - **目标/范围**：文字/图文/图像批次、暂定张数分流、原位/浮窗、同源锚点、调序/选择/放置、方向预览、后台结果与历史搜索重命名；直接编辑/问 AI/对比及清理未放置项。
 - **主要依赖**：PM-07/08/11/12；编辑接 PM-18，预览与对比接 PM-20，索引接 PM-14。
 - **完成标准**：未选择自然离开全留、明确放置才筛选、收起不删；首次放置保持候选身份，重开/切会话/删源仍能找回；逐项失败独立重试，清理不影响已放置或被引用内容；真实使用后评估数量分流，不擅自改已定行为。
-- **实施与验证**：[PM-19 探索验证](pm-19-exploration-validation.md)。
+- **实施与验证**：[PM-19 探索验证](pm-19-exploration-validation.md)。网页端最终复审接受 [`51c1834`](https://github.com/Whatnamed/Morpho/commit/51c183408f4ed9f809e0d3688e16601fcd514218)，最终受测实现 [`695d494`](https://github.com/Whatnamed/Morpho/commit/695d4949bb1ec6ace6ec46dc87a71e6950a7a018) 的 [Windows Quality 48546987513（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/48546987513/attempts/2) 完整通过（Vitest 191/191、Electron dev 1/1、built 30/30、packaged 30/30）。真实付费调用为 0；正式视觉、真实任务质量、默认张数体验和 macOS 仍未验收。
 
 ### PM-20｜共享预览与同步看图
 - **目标/范围**：主画布/资源/探索共用单图预览、2–4 图全屏同步缩放平移、Alt 单图偏移、重置/移出比较、星标/视觉基准与候选放置；向 V2 提供相同入口。
@@ -266,6 +266,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-18 已 accepted。
+**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-19 已 accepted。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。

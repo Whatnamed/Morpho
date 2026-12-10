@@ -1,6 +1,6 @@
 # PM-19 探索候选验证
 
-2026-12-10 · validating，等待网页复审。基线为 PM-18 accepted 的 `78450133914981373189117c10a9f58733937b5a`。真实付费 Provider 请求为 **0**。模型和出图验证使用脚本化 Runtime、合成凭证及回环服务。
+2026-12-10 · **accepted**。网页端最终复审接受 [`51c1834`](https://github.com/Whatnamed/Morpho/commit/51c183408f4ed9f809e0d3688e16601fcd514218)。最终有效 CI 为受测实现 [`695d494`](https://github.com/Whatnamed/Morpho/commit/695d4949bb1ec6ace6ec46dc87a71e6950a7a018) 的 [Windows Quality 48546987513（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/48546987513/attempts/2)。基线为 PM-18 accepted 的 `78450133914981373189117c10a9f58733937b5a`。真实付费 Provider 请求为 **0**。模型和出图验证使用脚本化 Runtime、合成凭证及回环服务。
 
 | 验收组 | 实现与验证入口 |
 | --- | --- |
@@ -24,7 +24,7 @@
 - 自然离开只作用于产生该动作的原位批次。切盘或切到浮窗时取消旧定时器，迟到的离开回调也不得收起或放置后来打开的批次。已有的后台结果提示与明确全留后的晚到槽位放置逻辑保持不变。
 - 补充实际 Electron 回归：重开含未收起批次的项目，验证空白点击不放置、就绪提示打开浮窗、新批次继续原位展开，以及旧节点点击的延迟离开不改变切换后的样品盘。
 
-最终受测实现为 [`695d4949bb1ec6ace6ec46dc87a71e6950a7a018`](https://github.com/Whatnamed/Morpho/commit/695d4949bb1ec6ace6ec46dc87a71e6950a7a018)。[Windows Quality 48546987513（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/48546987513/attempts/2) 完整通过：`npm ci`、lint、typecheck、Vitest **191/191**（18 个文件）、Electron dev **1/1**、build 和 package 成功、built E2E **30/30**、packaged E2E **30/30**。[最终测试产物](https://github.com/Whatnamed/Morpho/actions/runs/48546987513/artifacts/16408049042)。
+网页端最终复审采用的有效 Windows CI 对应实现为 [`695d4949bb1ec6ace6ec46dc87a71e6950a7a018`](https://github.com/Whatnamed/Morpho/commit/695d4949bb1ec6ace6ec46dc87a71e6950a7a018)。[Windows Quality 48546987513（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/48546987513/attempts/2) 完整通过：`npm ci`、lint、typecheck、Vitest **191/191**（18 个文件）、Electron dev **1/1**、build 和 package 成功、built E2E **30/30**、packaged E2E **30/30**。[最终测试产物](https://github.com/Whatnamed/Morpho/actions/runs/48546987513/artifacts/16408049042)。
 
 [尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/48546987513/attempts/1) 在未修改的 PM-03 Schema 2 和 P19-01 Schema 13 迁移测试触发 5 秒超时（189/191）；本地定向复验 2/2，远端同 SHA 完整复验通过，未调整超时。修复轮真实付费 Provider 请求 **0**。
 
