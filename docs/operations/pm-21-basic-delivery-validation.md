@@ -9,11 +9,21 @@
 | P21-03 文件和 ZIP | 后端测试用 yauzl 解包核对 Markdown、重名消歧、实际 HTML 与嵌套样式表。覆盖未登记本地引用、越界、Windows 保留名、大小写冲突、不覆盖、项目内目标拒绝、保护进行中读取、固定 Asset 哈希不匹配与失败临时目录清理。Electron 通过系统对话框替身覆盖取消、实际写入及资源选区保留。 |
 | P21-04 项目分享 | 项目设置和主页共用范围面板，关闭的项目按登记身份以只读 SQLite 获取事实。验证可见/全部生成图范围、可选资料、默认与勾选的对话/记忆范围、缺失报告，以及导出后项目连接和 Workspace 事实。聊天只输出用户与助手可见内容及有用的来源、结果说明。 |
 | P21-05 Electron 使用链 | `tests/basic-delivery.spec.ts` 验证画布主题卡、资源真实 JPEG 与 Markdown、目录/ZIP 及打开/关闭项目的分享。 `tests/image-desktop.ts` 验证 Agent 成品及原任务恢复。Windows Quality 覆盖现有 HTML 隔离预览、资源删除保护、图像编辑、探索与共享预览回归。 |
-| P21-06 Windows 质量 | 本地 lint、typecheck、Vitest 全量和恢复用例、定向 built Electron 3/3、构建与 diff 检查通过。完整 Windows Quality 结果将在实现提交推送后记录。 |
+| P21-06 Windows 质量 | 本地 lint、typecheck、Vitest 全量和恢复用例、定向 built Electron 3/3、构建与 diff 检查通过。最终 Windows Quality 完整通过。 |
+
+## Windows Quality
+
+最终受测 SHA 为 [`db3fa05f22cb665c0c3b2160822d5d256e069f82`](https://github.com/Whatnamed/Morpho/commit/db3fa05f22cb665c0c3b2160822d5d256e069f82)。Windows Quality 第 4 次尝试完整通过 `npm ci`、lint、typecheck、Vitest **202/202**（20 个文件）、Electron dev **1/1**、build、built E2E **32/32**、package 及 packaged E2E **32/32**。[Windows Quality 48597913823](https://github.com/Whatnamed/Morpho/actions/runs/48597913823/attempts/4) · [测试产物](https://github.com/Whatnamed/Morpho/actions/runs/48597913823/artifacts/16433598426)
+
+ZIP 写入固定为 `yazl@3.3.1`，由原有 yauzl 读回并核对条目和字节。生产态和打包态用例均从实际 Electron 宿主完成 ZIP 输出。[yazl 3.3.1](https://app.unpkg.com/yazl%403.3.1/files/README.md)
+
+### 前序复验
 
 首轮 [Windows Quality 48594049849](https://github.com/Whatnamed/Morpho/actions/runs/48594049849) 在 Vitest 暴露 Windows 路径别名造成的误拒。导出现在统一解析项目根目录和源文件后核验归属，复制前后继续检查源文件身份和字节。修复后本地通过 lint、typecheck 和两个相关测试文件共 32 项。
 
 [Windows Quality 48595422742](https://github.com/Whatnamed/Morpho/actions/runs/48595422742) 验证路径修正后 Vitest 和 Electron dev 通过。built E2E 的取消用例轮询读取正在卸载的弹窗时超时，其余 31 项通过。取消用例改为先证实实际宿主调用了系统对话框，再断言弹窗关闭和磁盘无临时输出。
+
+最终 SHA 的前 3 次尝试分别遇到既有 PM-15 打包态项目创建、PM-15 生产态工作台打开、PM-20 生产态问 AI 焦点恢复的间歇性超时。保持原门禁及超时设置，以同一 SHA 复验。[尝试 1](https://github.com/Whatnamed/Morpho/actions/runs/48597913823/attempts/1) · [尝试 2](https://github.com/Whatnamed/Morpho/actions/runs/48597913823/attempts/2) · [尝试 3](https://github.com/Whatnamed/Morpho/actions/runs/48597913823/attempts/3)
 
 ## 测试开销与人工验收
 
