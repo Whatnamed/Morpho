@@ -13,7 +13,7 @@ export type ExplorationActions = {
   open(id:string,mode?:Tray['mode'],focus?:string):void;
   change(tray:Tray):void;
   command(id:string,command:ExplorationCommand):Promise<boolean>;
-  close(natural?:boolean,at?:CanvasPoint):void;
+  close(leave?:{batchId:string;at:CanvasPoint}):void;
   locate(instanceId:string):void;
   preview(title:string,source:NonNullable<ReturnType<typeof projectedMaterial>>):void;
   edit(content:WorkspaceContentSummary):void;

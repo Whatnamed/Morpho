@@ -545,6 +545,55 @@ export async function imageDesktop(
     }).toBeLessThanOrEqual(2);
     expect((await state()).nodes.filter(n=>directions.items.some(i=>i.objectId===n.objectId))).toHaveLength(3);
     expect(fixture.posts).toHaveLength(10);
+
+    const createDirections = async (title:string) => {
+      await panel.getByLabel('问 AI 输入').fill('给出两个文字方向');
+      text.tool('create_exploration',{title,directions:[
+        {title:'折线方向',summary:'折面组织。',text:'保留几何折线。'},
+        {title:'曲线方向',summary:'曲面组织。',text:'保留连续曲面。'}
+      ]});
+      await panel.getByRole('button',{name:'发送',exact:true}).click();
+      await expect(panel.getByRole('button',{name:`打开样品盘 · 已保存探索「${title}」`})).toBeVisible();
+      await expect(tray).toHaveAttribute('data-mode','inline');
+      await expect(tray).toContainText(title);
+    };
+    await page.getByRole('button',{name:/^问 AI \(/}).click();
+    const historicalTitle='未收起的历史探索';
+    await createDirections(historicalTitle);
+    const historical=(await state()).exploration!.find(b=>b.title===historicalTitle)!;
+    expect(historical.closed).toBe(false);
+    await closeProject.click();
+    await expect(canvas).toHaveCount(0);
+    await page.getByRole('button',{name:'Image Studio',exact:true}).click();
+    const readyHint=page.getByRole('button',{name:'探索结果已就绪 · 打开样品盘'});
+    await expect(readyHint).toBeVisible();
+    await expect(tray).toHaveCount(0);
+    const reopenedBox=(await canvas.boundingBox())!;
+    await page.mouse.click(reopenedBox.x+16,reopenedBox.y+16);
+    const reopened=await state();
+    expect(reopened.exploration!.find(b=>b.id===historical.id)?.closed).toBe(false);
+    expect(reopened.nodes.some(n=>historical.items.some(i=>i.objectId===n.objectId))).toBe(false);
+    await readyHint.click();
+    await expect(tray).toHaveAttribute('data-mode','float');
+    await expect(tray).toContainText(historicalTitle);
+    await tray.getByRole('button',{name:'收起样品盘'}).click();
+
+    if (!await panel.isVisible()) await page.getByRole('button',{name:/^问 AI \(/}).click();
+    const currentTitle='重开后的现场探索';
+    await createDirections(currentTitle);
+    const historicalReceipt=panel.getByRole('button',{name:`打开样品盘 · 已保存探索「${historicalTitle}」`});
+    await canvas.evaluate((el,receipt)=>{
+      el.querySelector<HTMLElement>('.react-flow__node')!.click();
+      (receipt as HTMLElement).click();
+    },await historicalReceipt.elementHandle());
+    // Wait past the old inline tray's intentionally delayed node-click callback.
+    await page.waitForTimeout(400);
+    await expect(tray).toHaveAttribute('data-mode','float');
+    await expect(tray).toContainText(historicalTitle);
+    const current=(await state()).exploration!.find(b=>b.title===currentTitle)!;
+    expect(current.closed).toBe(false);
+    expect((await state()).nodes.some(n=>current.items.some(i=>i.objectId===n.objectId))).toBe(false);
+    expect(fixture.posts).toHaveLength(10);
   } finally {
     await text.close();
   }

@@ -121,7 +121,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [tray,setTray] = useState<Tray|null>(null);
   const trayRef=useRef<Tray|null>(null);
   const [explorationReady,setExplorationReady] = useState<string>();
-  const seenExploration = useRef(new Set<string>());
+  const seenExploration = useRef<Set<string> | null>(null);
   const awaitingExploration = useRef(new Map<string,number>());
   const [imageSurface, setImageSurface] = useState<{ target: EditorTarget; resetCrop?: boolean } | { operationId: string }>();
   const [delivery,setDelivery]=useState<{entry:ProjectFile;anchor:{x:number;y:number}}|null>(null);
@@ -333,15 +333,15 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     awaitingExploration.current.delete(id);
     setExplorationReady(old=>old===id?undefined:old);
   },[changeTray]);
-  const closeTray = useCallback((natural?:boolean,at?:{x:number;y:number})=>{
+  const closeTray = useCallback<ExplorationActions['close']>((leave)=>{
     const current=trayRef.current;
-    if (!current) return;
+    if (!current || (leave && (current.id!==leave.batchId || current.mode!=='inline'))) return;
     changeTray(null);
-    const retain=natural&&at&&current.mode==='inline'&&!current.touched;
+    const at=leave && !current.touched ? leave.at : undefined;
     const batch=projectionRef.current?.exploration?.find(b=>b.id===current.id);
-    if (!retain && batch?.images.length) awaitingExploration.current.set(batch.id,batch.items.length);
-    void explore(current.id,retain?{action:'retain',at}:{action:'close'}).then(ok=>{
-      if (!ok && retain && activeRef.current && !trayRef.current) openTray(current.id,'float');
+    if (!at && batch?.images.length) awaitingExploration.current.set(batch.id,batch.items.length);
+    void explore(current.id,at?{action:'retain',at}:{action:'close'}).then(ok=>{
+      if (!ok && at && activeRef.current && !trayRef.current) openTray(current.id,'float');
     });
   },[changeTray,explore,openTray]);
   const activeSessionId = chat.view?.session.id;
@@ -356,13 +356,16 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   useEffect(()=>{if (receivedExploration && ready) void loadCanvas();},[receivedExploration,ready,loadCanvas]);
   useEffect(()=>{
     if (!projection) return;
+    // The first snapshot belongs to history, not to a gesture in this workbench.
+    const initial=seenExploration.current===null;
+    const seen=seenExploration.current ??= new Set<string>();
     const shown=projection.exploration?.find(b=>b.id===trayRef.current?.id);
     if (shown?.anchor && trayRef.current?.mode==='inline' && !explorationAnchorGeometry(projection,shown.anchor))
       changeTray({...trayRef.current,mode:'float'});
     for (const batch of (projection.exploration ?? []).slice().reverse()) {
-      const newBatch=!seenExploration.current.has(batch.id);
-      seenExploration.current.add(batch.id);
-      if (newBatch && !batch.closed) {
+      const firstSeen=!seen.has(batch.id);
+      seen.add(batch.id);
+      if (firstSeen && !batch.closed && !initial) {
         const bridge=viewportBridgeRef.current, center=bridge?.center();
         const position=explorationGeometry(projection,batch,traySize);
         const moved=!!center && !!batch.workPoint && Math.hypot(center.x-batch.workPoint.x,center.y-batch.workPoint.y)>180;
@@ -371,7 +374,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         if (active && !trayRef.current && !imageSurface && !sourcePreview && !reader && !searching.current &&
           (!batch.sessionId || batch.sessionId===activeSessionId) && local) openTray(batch.id,'inline');
         else awaitingExploration.current.set(batch.id,0);
-      } else if (newBatch && batch.images.length && !batch.items.length) {
+      } else if (firstSeen && (!batch.closed || (batch.images.length && !batch.items.length))) {
         awaitingExploration.current.set(batch.id,0);
       }
       if (batch.items.length>(awaitingExploration.current.get(batch.id) ?? Infinity)) {

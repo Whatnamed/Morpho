@@ -163,8 +163,8 @@ export function CanvasView(props: CanvasViewProps) {
   const panKeyPressed = useKeyPress(panActivationKey, { target: window, preventDefault: false });
   const containerRef = useRef<HTMLDivElement>(null);
   const nodeVisit=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
-  useEffect(()=>()=>clearTimeout(nodeVisit.current),[]);
   const tray = props.explorationTray;
+  useEffect(()=>()=>clearTimeout(nodeVisit.current),[tray?.id,tray?.mode]);
   const batch = projection.exploration?.find(b=>b.id===tray?.id);
   const trayGeometry = batch && explorationGeometry(projection,batch,traySize);
   const anchorKey = batch?.anchor && `${batch.anchor.kind}:${batch.anchor.id}`;
@@ -176,7 +176,8 @@ export function CanvasView(props: CanvasViewProps) {
     if (!anchors.has(key) && (b.items.length || b.images.length)) anchors.set(key,b);
   }
   const leave = () => {
-    if (tray?.mode==='inline' && trayGeometry) props.explorationActions.close(true,{x:trayGeometry.x,y:trayGeometry.y});
+    if (tray?.mode==='inline' && trayGeometry)
+      props.explorationActions.close({batchId:tray.id,at:{x:trayGeometry.x,y:trayGeometry.y}});
   };
   const rightStart = useRef<{x: number; y: number; dragged: boolean} | null>(null);
   const initialViewport = useMemo(() => projection.viewState?.viewport ?? DEFAULT_VIEWPORT, [projectId]);
