@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-10 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-19 已通过网页端最终复审（accepted）。
+> 2026-12-10 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-20 已通过网页端最终复审（accepted）。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -166,11 +166,11 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：未选择自然离开全留、明确放置才筛选、收起不删；首次放置保持候选身份，重开/切会话/删源仍能找回；逐项失败独立重试，清理不影响已放置或被引用内容；真实使用后评估数量分流，不擅自改已定行为。
 - **实施与验证**：[PM-19 探索验证](pm-19-exploration-validation.md)。网页端最终复审接受 [`51c1834`](https://github.com/Whatnamed/Morpho/commit/51c183408f4ed9f809e0d3688e16601fcd514218)，最终受测实现 [`695d494`](https://github.com/Whatnamed/Morpho/commit/695d4949bb1ec6ace6ec46dc87a71e6950a7a018) 的 [Windows Quality 48546987513（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/48546987513/attempts/2) 完整通过（Vitest 191/191、Electron dev 1/1、built 30/30、packaged 30/30）。真实付费调用为 0；正式视觉、真实任务质量、默认张数体验和 macOS 仍未验收。
 
-### PM-20｜共享预览与同步看图 — validating
+### PM-20｜共享预览与同步看图 — accepted
 - **目标/范围**：主画布/资源/探索共用单图预览、2–4 图全屏同步缩放平移、Alt 单图偏移、重置/移出比较、星标/视觉基准与候选放置；向 V2 提供相同入口。
 - **主要依赖**：PM-03/04；PM-11/19 作为调用方增量接入。
 - **完成标准**：不同分辨率按相对区域同步，超过四张明确收窄选择；移出比较不删素材/不改分类；Esc 恢复进入前视图、视口和选区，预览不进入编辑或建立持久对比组。
-- **实施与验证**：[PM-20 共享预览与同步看图验证](pm-20-shared-preview-validation.md)（分支 `gemini/pm-20-shared-preview`，定点修复受测实现 [`65353a9`](https://github.com/Whatnamed/Morpho/commit/65353a967403cc174df90225d0a1f293ac6172a5) 的 [Windows Quality 48582107913](https://github.com/Whatnamed/Morpho/actions/runs/48582107913) 一次完整通过：Vitest 197/197、Electron dev 1/1、built 31/31、packaged 31/31；等待网页端最终复审；真实付费调用为 0）。
+- **实施与验证**：[PM-20 共享预览与同步看图验证](pm-20-shared-preview-validation.md)。网页端最终复审接受 [`9ad9349`](https://github.com/Whatnamed/Morpho/commit/9ad93499728eccfbdf26ae24211b6560e6a60829)，最终受测实现 [`65353a9`](https://github.com/Whatnamed/Morpho/commit/65353a967403cc174df90225d0a1f293ac6172a5) 的 [Windows Quality 48582107913](https://github.com/Whatnamed/Morpho/actions/runs/48582107913) 一次完整通过（Vitest 197/197、Electron dev 1/1、built 31/31、packaged 31/31）。真实付费调用为 0；正式视觉、大规模素材库下的看图手感与多代比对体验以及 macOS 仍留待人工验收。
 
 ### PM-21｜V1 基本成果输出
 - **目标/范围**：主题卡文案、基本成品图/展板生图、原分辨率图片与文本导出，对象/多选/项目范围的普通目录或 ZIP 打包；成品图归 `deliverables/`，复用 ImageService，完整交付区由 PM-26 添加。
@@ -267,6 +267,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-19 已 accepted；PM-20 在 `gemini/pm-20-shared-preview` 进入 validating，待网页端复审。
+**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-20 已 accepted。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立；首次 live 调试时提供实际模型/图像服务组合、真实设计资料和付费授权。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定，不作为工程骨架的前置技术研究。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选，不混入 V2 已确认任务。

@@ -1,6 +1,6 @@
 # PM-20 共享预览与同步看图验证
 
-2026-12-10 · **validating**（分支 `gemini/pm-20-shared-preview`，等待网页端最终复审）。最终有效 CI 为受测实现 [`65353a9`](https://github.com/Whatnamed/Morpho/commit/65353a967403cc174df90225d0a1f293ac6172a5) 的 [Windows Quality 48582107913](https://github.com/Whatnamed/Morpho/actions/runs/48582107913)。基线为 PM-19 accepted 的 `c0ca8796fd852cf602c35d5da764f7aa99047d67`。真实付费 Provider 请求为 **0**。探索集成与模型路径全部使用隔离回环 fixture。
+2026-12-10 · **accepted**。网页端最终复审接受 [`9ad9349`](https://github.com/Whatnamed/Morpho/commit/9ad93499728eccfbdf26ae24211b6560e6a60829)。最终有效 CI 为受测实现 [`65353a9`](https://github.com/Whatnamed/Morpho/commit/65353a967403cc174df90225d0a1f293ac6172a5) 的 [Windows Quality 48582107913](https://github.com/Whatnamed/Morpho/actions/runs/48582107913)。基线为 PM-19 accepted 的 `c0ca8796fd852cf602c35d5da764f7aa99047d67`。真实付费 Provider 请求为 **0**。探索集成与模型路径全部使用隔离回环 fixture。
 
 | 验收组 | 实现与验证入口 |
 | --- | --- |
@@ -17,7 +17,7 @@
 - 修复提交 [`1aee7c290327e9cdd968bc1cdb7273607786624a`](https://github.com/Whatnamed/Morpho/commit/1aee7c290327e9cdd968bc1cdb7273607786624a) 将关闭焦点恢复改为在 `underlay` 解除 `inert` 后的 `useLayoutEffect` 中同步执行，彻底消除该竞态。
 - 主体复审前候选 [`1aee7c290327e9cdd968bc1cdb7273607786624a`](https://github.com/Whatnamed/Morpho/commit/1aee7c290327e9cdd968bc1cdb7273607786624a) 的 [Windows Quality 48567543665（尝试 3）](https://github.com/Whatnamed/Morpho/actions/runs/48567543665/attempts/3) 已通过全量验证。
 - 主体复审通过后的三处定点修复提交 [`65353a967403cc174df90225d0a1f293ac6172a5`](https://github.com/Whatnamed/Morpho/commit/65353a967403cc174df90225d0a1f293ac6172a5) 完成：① `workbench.tsx` 搜索/问 AI 快捷键 Effect 补齐 `viewer` 依赖、`main.tsx` 全局设置快捷键检查活动模态（隔离 `Ctrl+K`、`Ctrl+L`、`Ctrl+,` 并在 `Esc` 后立即恢复）；② `image-viewer.tsx` 比较退至单图后若仍含 Alt 偏移保留「重置对齐」入口并与「适应画面」独立；③ `workbench.tsx` `locateResultObject` 预览优先尊重明确传入的生成 attempt `assetId` 不静默切到后期编辑 head；并补充 `tests/shared-preview.spec.ts` 与 `tests/image-desktop.ts` 定向回归。
-- 最终有效 [Windows Quality 48582107913](https://github.com/Whatnamed/Morpho/actions/runs/48582107913) 一次完整通过：`npm ci`、lint、typecheck、Vitest **197/197**（19 个文件）、Electron dev **1/1**、build 和 package 成功、built E2E **31/31**、packaged E2E **31/31**。[测试产物](https://github.com/Whatnamed/Morpho/actions/runs/48582107913/artifacts/16421574347)。本地亦完成定向验证（lint、typecheck、Vitest **197/197**、built 定向 E2E **10/10**、dev **1/1**），真实付费 Provider 请求 **0**。
+- 网页端最终复审采用的有效 Windows CI 对应受测实现 [`65353a967403cc174df90225d0a1f293ac6172a5`](https://github.com/Whatnamed/Morpho/commit/65353a967403cc174df90225d0a1f293ac6172a5)，[Windows Quality 48582107913](https://github.com/Whatnamed/Morpho/actions/runs/48582107913) 一次完整通过：`npm ci`、lint、typecheck、Vitest **197/197**（19 个文件）、Electron dev **1/1**、build 和 package 成功、built E2E **31/31**、packaged E2E **31/31**。[测试产物](https://github.com/Whatnamed/Morpho/actions/runs/48582107913/artifacts/16421574347)。本地亦完成定向验证（lint、typecheck、Vitest **197/197**、built 定向 E2E **10/10**、dev **1/1**），真实付费 Provider 请求 **0**。
 
 ## 真实限制与人工验收保留项
 
