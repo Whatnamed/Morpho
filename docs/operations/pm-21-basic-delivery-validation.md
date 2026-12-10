@@ -11,6 +11,8 @@
 | P21-05 Electron 使用链 | `tests/basic-delivery.spec.ts` 验证画布主题卡、资源真实 JPEG 与 Markdown、目录/ZIP 及打开/关闭项目的分享。 `tests/image-desktop.ts` 验证 Agent 成品及原任务恢复。Windows Quality 覆盖现有 HTML 隔离预览、资源删除保护、图像编辑、探索与共享预览回归。 |
 | P21-06 Windows 质量 | 本地 lint、typecheck、Vitest 全量和恢复用例、定向 built Electron 3/3、构建与 diff 检查通过。完整 Windows Quality 结果将在实现提交推送后记录。 |
 
+首轮 [Windows Quality 48594049849](https://github.com/Whatnamed/Morpho/actions/runs/48594049849) 在 Vitest 暴露 Windows 路径别名造成的误拒。导出现在统一解析项目根目录和源文件后核验归属，复制前后继续检查源文件身份和字节。修复后本地通过 lint、typecheck 和两个相关测试文件共 32 项。
+
 ## 测试开销与人工验收
 
 - 真实付费 Provider 请求 **0**，产生用量与费用 **0**。成品沿用已验收的提交、查询、下载和参考图接口，本轮新增的是本地计划用途、放置、发布与导出，使用回环 Provider 可直接验证。

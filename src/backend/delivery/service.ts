@@ -11,7 +11,7 @@ import { resourceFile } from '../assets/resource-files';
 import { AssetService, stableCopy } from '../assets/service';
 import { readState } from '../memory/service';
 import { ProjectService, type ReadableProject } from '../projects/service';
-import { pathKey } from '../storage/project-paths';
+import { pathKey, within } from '../storage/project-paths';
 import { archivePath, exportName, externalDirectory, publishExport, uniqueName, writeText, writeZip } from './export-files';
 import { verifyHtmlDependencies } from './html-export';
 
@@ -255,6 +255,7 @@ export class ExportService {
   private async stage(p: ReadableProject, spec: Manifest, temporary: string, ready: string) {
     const paths: string[] = [], missing: string[] = [], warnings: string[] = [];
     const names = new Map<string, Set<string>>(), seen = new Map<string, boolean>();
+    const root = await realpath(p.info.path);
     for (const group of spec.groups.sort((a,b) => Number(a.key.startsWith('file:')) - Number(b.key.startsWith('file:')))) {
       if (group.error) { missing.push(`${group.title} · ${group.error}`); continue; }
       const holding = join(temporary, randomUUID());
@@ -275,15 +276,16 @@ export class ExportService {
           if (file.path && (!source.asset || source.asset.mime !== deliveryMime(file.path) || source.asset.mime !== deliveryMime(source.name)))
             throw new Error('实际登记资产类型与附件类型不一致：' + file.path);
           const before = await lstat(source.path);
-          if (!before.isFile() || pathKey(await realpath(source.path)) !== pathKey(source.path))
+          const actual = await realpath(source.path);
+          if (!before.isFile() || !within(actual, root))
             throw new Error('文件路径已变化。');
-          const proof = await stableCopy(source.path, disk, file.source.kind === 'asset' ? source.asset?.sha256 : undefined);
+          const proof = await stableCopy(actual, disk, file.source.kind === 'asset' ? source.asset?.sha256 : undefined);
           const current = await lstat(source.path);
           if (current.ino !== before.ino || current.dev !== before.dev || current.mtimeMs !== before.mtimeMs ||
-            current.ctimeMs !== before.ctimeMs || pathKey(await realpath(source.path)) !== pathKey(source.path))
+            current.ctimeMs !== before.ctimeMs || pathKey(await realpath(source.path)) !== pathKey(actual))
             throw new Error('文件在导出期间发生变化。');
           if (!group.folder) {
-            dedup = source.path + '\0' + proof.sha256;
+            dedup = pathKey(actual) + '\0' + proof.sha256;
             if (seen.has(dedup) && (group.key.startsWith('file:') || seen.get(dedup))) break;
             mainName = await this.fileName(group, file, source.name, disk);
           }
