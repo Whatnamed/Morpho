@@ -185,7 +185,7 @@ test('P12-03 adopted media stays on its revision after a second external edit an
     await png(19);
     await writeFile(markdown,'# notes one');
     const panel=bench.getByTestId('resources-panel');
-    const reader=panel.getByTestId('basic-reader');
+    const viewer=bench.getByTestId('image-viewer');
     const documentReader=bench.getByTestId('document-reader');
     const files=panel.getByRole('tab',{name:/^文件/}), contents=panel.getByRole('tab',{name:/^内容/});
     const file=(name:string)=>panel.getByTestId('project-files-list').getByRole('listitem').filter({has:page.getByText(name,{exact:true})});
@@ -250,11 +250,11 @@ test('P12-03 adopted media stays on its revision after a second external edit an
     await expect(file('version.png').getByRole('button',{name:'采用新版'})).toBeVisible();
     await file('version.png').getByRole('button',{name:'采用新版'}).click();
     await versions.getByRole('listitem').filter({hasText:'采用图'}).getByRole('button',{name:'查看保留版本'}).click();
-    await width(reader.getByAltText('资料原图'),31);
-    await reader.getByRole('button',{name:'关闭查看'}).click();
+    await width(viewer.locator('img'),31);
+    await viewer.getByRole('button',{name:'关闭查看'}).click();
     await file('version.png').getByRole('button',{name:'读取'}).click();
-    await width(reader.getByAltText('资料原图'),57);
-    await reader.getByRole('button',{name:'关闭查看'}).click();
+    await width(viewer.locator('img'),57);
+    await viewer.getByRole('button',{name:'关闭查看'}).click();
     await file('version.png').getByRole('button',{name:'放上画布'}).click();
     await contents.click();
     await expect(item('version.png').locator('img')).toHaveAttribute('src',/^morpho-asset:\/\/file-thumb\/.*\?v=\d+$/);
@@ -281,8 +281,8 @@ test('P12-03 adopted media stays on its revision after a second external edit an
     await contents.click();
     await width(item('采用图').filter({hasText:'从未摆放'}).locator('img'),31);
     await item('独立图').getByRole('button',{name:'预览'}).click();
-    await width(reader.getByAltText('资料原图'),31);
-    await reader.getByRole('button',{name:'关闭查看'}).click();
+    await width(viewer.locator('img'),31);
+    await viewer.getByRole('button',{name:'关闭查看'}).click();
     await item('独立图').getByRole('button',{name:'问 AI'}).click();
     await expect(bench.getByTestId('ai-ref-item')).toContainText('独立图');
   } finally {

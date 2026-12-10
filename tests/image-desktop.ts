@@ -594,6 +594,69 @@ export async function imageDesktop(
     expect(current.closed).toBe(false);
     expect((await state()).nodes.some(n=>current.items.some(i=>i.objectId===n.objectId))).toBe(false);
     expect(fixture.posts).toHaveLength(10);
+
+    // P20-05: Shared preview & compare inside exploration tray without triggering natural retain.
+    await tray.getByRole('button',{name:'收起样品盘'}).click();
+    if (await panel.isVisible()) await panel.getByRole('button',{name:'收起',exact:true}).click();
+    const compareOpId=randomUUID();
+    fixture.setNext('succeeded');
+    const compareSubmit=await page.evaluate(input=>window.morpho.image({type:'direct',...input}),{
+      projectId,operationId:compareOpId,prompt:'同步看图探索批次',workPoint:scene.point,
+      parameters:{profileId,ratio:'1:1',resolution:'1K',count:3}
+    });
+    expect(compareSubmit.kind).toBe('images');
+    await expect.poll(()=>fixture.posts.length).toBe(13);
+    await expect(tray).toHaveAttribute('data-mode','inline');
+    await expect(tray.locator('[data-object-id]')).toHaveCount(3);
+    const compareBatch=(await state()).exploration!.find(b=>b.id===compareOpId)!;
+    const candidateIds=compareBatch.items.map(i=>i.objectId);
+    const viewer=page.getByTestId('image-viewer');
+
+    // Single preview from inline tray keeps inline mode and does NOT retain candidates.
+    await tray.locator(`[data-object-id="${candidateIds[0]}"]`).getByRole('button',{name:'预览',exact:true}).click();
+    await expect(viewer).toHaveAttribute('data-mode','single');
+    await expect(tray).toHaveAttribute('data-mode','inline');
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
+    await expect(tray).toHaveAttribute('data-mode','inline');
+    expect((await state()).nodes.some(n=>candidateIds.includes(n.objectId))).toBe(false);
+
+    // Multi-select compare (3 images): star/benchmark + remove pane + Esc keeps inline tray & zero retain.
+    await tray.locator(`[data-object-id="${candidateIds[0]}"] .m-exploration-candidate`).click();
+    await tray.locator(`[data-object-id="${candidateIds[1]}"] .m-exploration-candidate`).click({modifiers:['Shift']});
+    await tray.locator(`[data-object-id="${candidateIds[2]}"] .m-exploration-candidate`).click({modifiers:['Shift']});
+    await tray.getByRole('button',{name:'对比',exact:true}).click();
+    await expect(viewer).toHaveAttribute('data-mode','compare');
+    await expect(viewer.getByTestId('image-viewer-pane')).toHaveCount(3);
+    await expect(tray).toHaveAttribute('data-mode','inline');
+    const pane0=viewer.locator(`[data-testid="image-viewer-pane"][data-object-id="${candidateIds[0]}"]`);
+    await pane0.getByRole('button',{name:/星标/}).click();
+    await expect(pane0.getByRole('button',{name:/已星标/})).toHaveAttribute('aria-pressed','true');
+    await pane0.getByRole('button',{name:/基准/}).click();
+    await expect(pane0.getByRole('button',{name:/已设基准/})).toHaveAttribute('aria-pressed','true');
+    await viewer.locator(`[data-testid="image-viewer-pane"][data-object-id="${candidateIds[2]}"] .m-viewer-remove`).click();
+    await expect(viewer.getByTestId('image-viewer-pane')).toHaveCount(2);
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
+    await expect(tray).toHaveAttribute('data-mode','inline');
+    await expect(tray.locator(`[data-object-id="${candidateIds[0]}"]`)).toContainText('星标');
+    await expect(tray.locator(`[data-object-id="${candidateIds[0]}"]`)).toContainText('视觉基准');
+    expect((await state()).nodes.some(n=>candidateIds.includes(n.objectId))).toBe(false);
+
+    // Explicit placement from inside compare places ONLY chosen candidate with original identity & 0 extra POSTs.
+    await tray.getByRole('button',{name:'对比',exact:true}).click();
+    await expect(viewer.getByTestId('image-viewer-pane')).toHaveCount(3);
+    const pane1=viewer.locator(`[data-testid="image-viewer-pane"][data-object-id="${candidateIds[1]}"]`);
+    await pane1.getByRole('button',{name:'放上画布',exact:true}).click();
+    await expect(pane1.getByRole('button',{name:'已在画布 · 定位',exact:true})).toBeVisible();
+    await expect(tray).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
+    await expect(tray).toHaveCount(0);
+    const afterPlace=await state();
+    expect(afterPlace.nodes.filter(n=>candidateIds.includes(n.objectId)).map(n=>n.objectId)).toEqual([candidateIds[1]]);
+    expect(afterPlace.exploration!.find(b=>b.id===compareOpId)!.items.find(i=>i.objectId===candidateIds[1])!.promotedAt).not.toBeNull();
+    expect(fixture.posts).toHaveLength(13);
   } finally {
     await text.close();
   }

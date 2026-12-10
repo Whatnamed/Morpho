@@ -1,6 +1,6 @@
 # 工作台与主画布
 
-> 桌面端已确认规格。主画布基础临时 UI 与 PM-11 实现状态见[验收记录](../operations/pm-11-workspace-canvas-validation.md)。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
+> 桌面端已确认规格。主画布基础临时 UI 与 PM-11 实现状态见[验收记录](../operations/pm-11-workspace-canvas-validation.md)，共享预览与同步看图验证见 [PM-20 验证记录](../operations/pm-20-shared-preview-validation.md)。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
 
 ## 工作台公共结构
 
@@ -71,7 +71,7 @@
   - `V` 选择、`H` 抓手、`T` 主题卡、`S` 分区、`Shift+1` 适应全画布、`Shift+2` 聚焦选区、`Ctrl+0` 100%、`Alt+←` 返回上一位置；
   - `I` 对象详情卡、`Delete` 移出画布、`Ctrl+H` 隐藏、`Ctrl+D` 快速复制、`Ctrl+Shift+G` 收成/解散叠卡、`Ctrl+Z / Ctrl+Shift+Z` 撤销/重做、`Esc` 逐层退出；
   - `Ctrl+C/Ctrl+V` 复制粘贴、`Ctrl+A` 全选、`Shift+单击` 增减选区、`Space` 快速预览（单按，区别于空格+拖拽平移）；全局已定：`Ctrl+K` 项目搜索、`Ctrl+L` 呼出/聚焦 AI 悬浮窗、`Ctrl+,` 全局设置。
-- **快速预览**：复用探索样品盘单图查看能力，选中图片单按 Space 或通过右键/更多菜单 `预览 (Space)` 打开；可缩放查看，Esc 回原画布现场，不另占一级浮条按钮、不进入编辑器。
+- **快速预览与同步看图**：与资源、探索共用工作台全屏图像查看器。单选图片单按 `Space`（区分于 `Space+拖拽` 平移）或通过右键/更多 `预览 (Space)` 打开；2–4 张纯图片通过浮条或右键 `对比` 进入同步看图，超过四张提示缩小选择、混选阻止而不静默裁剪；单图浮条提供 `基准`，右键/查看器支持独立星标与基准切换；`Esc` 恢复原画布视口、选区与焦点，不进入编辑器或建立持久对比组。
 
 ## 对象详情
 

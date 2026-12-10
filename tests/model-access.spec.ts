@@ -407,9 +407,11 @@ test('PM-15 attachments use adopted document and image bytes after the files cha
       await expect(reader).toContainText('固定版本');
       await reader.getByRole('button',{ name:'关闭查看', exact:true }).click();
       await button(image.title).click();
-      const preview = bench.getByAltText('资料原图');
+      const viewer = bench.getByTestId('image-viewer');
+      const preview = viewer.locator('img');
       await expect.poll(() => preview.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(31);
-      await bench.getByTestId('basic-reader').getByRole('button',{ name:'关闭查看' }).click();
+      await viewer.getByRole('button',{ name:'关闭查看', exact:true }).click();
+      await expect(viewer).toHaveCount(0);
       await page.keyboard.press('Control+l');
       await expect(input).toBeFocused();
     };

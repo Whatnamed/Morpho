@@ -55,9 +55,13 @@ test('PM-03 real files, frozen versions, protocol decoding and PDF worker in Win
  await page.getByRole('button',{name:'刷新文件',exact:true}).click();
  await page.getByTestId('project-files-list').getByRole('listitem').filter({has:page.getByText('sources/design.jpg',{exact:true})})
    .getByRole('button',{name:'读取',exact:true}).click();
- await expect(page.getByRole('img',{name:'资料原图',exact:true})).toBeVisible();
- await expect.poll(()=>page.getByRole('img',{name:'资料原图',exact:true}).evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBe(4000);
- await page.getByRole('img',{name:'资料缩略图',exact:true}).screenshot({path:info.outputPath('thumbnail.png')});
+ const viewer=page.getByTestId('image-viewer');
+ await expect(viewer).toBeVisible();
+ const previewImg=viewer.locator('img');
+ await expect.poll(()=>previewImg.evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBe(4000);
+ await previewImg.screenshot({path:info.outputPath('thumbnail.png')});
+ await viewer.getByRole('button',{name:'关闭查看',exact:true}).click();
+ await expect(viewer).toHaveCount(0);
  const caches=await readdir(join(project.path,'.morpho/cache'));expect(caches).toHaveLength(1);const cache=join(project.path,'.morpho/cache',`${image.sha256}-thumb-1.png`),mtime=(await stat(cache)).mtimeMs;
  await decode(`morpho-asset://thumb/${projectId}/${image.id}`);expect((await stat(cache)).mtimeMs).toBe(mtime);await rm(cache);await decode(`morpho-asset://thumb/${projectId}/${image.id}`);
  const pages=await request({type:'read',projectId,source:{kind:'asset',id:pdf.id},start:2,count:1});expect(pages).toMatchObject({metadata:{pages:3},start:2,end:2,truncated:true});expect(pages.parts![0].text).toContain('Second distinct page');
