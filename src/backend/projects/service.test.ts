@@ -676,3 +676,40 @@ it('PM-11 assigns new placements and ordinary moves by the same section rule and
   await ok({ type: 'command', projectId: id, command: { type: 'redo' } });
   expect(canvas().nodes.find(node => node.instanceId === addedId)?.sectionId).toBe(upper);
 });
+
+it('PM-20 persists independent starred and benchmark attributes with OCC, undo/redo, fixed placements and reopen', async () => {
+  const objectId = randomUUID(), rev1 = randomUUID(), rev2 = randomUUID();
+  const liveInstance = randomUUID(), fixedInstance = randomUUID();
+  await batch([
+    { type: 'create', objectId, revisionId: rev1, kind: 'image', content: content('v1'), assets: [], inputs: [] },
+    { type: 'place', instanceId: liveInstance, objectId, geometry }
+  ]);
+  await batch([
+    { type: 'editText', objectId, revisionId: rev2, expectedRowVersion: 1, title: 'Card v2', text: 'v2' },
+    { type: 'place', instanceId: fixedInstance, objectId, fixedRevisionId: rev1, geometry: { ...geometry, x: 260 } }
+  ]);
+  const canvas = () => service.context(id).workspace.canvas();
+  expect(canvas().contents.find(c => c.objectId === objectId)?.attributes).toEqual({});
+
+  await batch([{ type: 'attributes', objectId, expectedRowVersion: 2, attributes: { starred: true } }]);
+  await expect(batch([{ type: 'attributes', objectId, expectedRowVersion: 2, attributes: { benchmark: true } }])).rejects.toThrow('conflict');
+  await batch([{ type: 'attributes', objectId, expectedRowVersion: 3, attributes: { benchmark: true } }]);
+
+  const after = canvas();
+  expect(after.contents.find(c => c.objectId === objectId)?.attributes).toEqual({ starred: true, benchmark: true });
+  expect(after.nodes.find(n => n.instanceId === liveInstance)?.attributes).toEqual({ starred: true, benchmark: true });
+  expect(after.nodes.find(n => n.instanceId === fixedInstance)).toMatchObject({
+    revisionId: rev1,
+    fixedRevisionId: rev1,
+    attributes: { starred: true, benchmark: true }
+  });
+
+  await ok({ type: 'command', projectId: id, command: { type: 'undo' } });
+  expect(canvas().contents.find(c => c.objectId === objectId)?.attributes).toEqual({ starred: true });
+  await ok({ type: 'command', projectId: id, command: { type: 'redo' } });
+  expect(canvas().contents.find(c => c.objectId === objectId)?.attributes).toEqual({ starred: true, benchmark: true });
+
+  await ok({ type: 'close', projectId: id });
+  await ok({ type: 'open', path: projectPath });
+  expect(canvas().contents.find(c => c.objectId === objectId)?.attributes).toEqual({ starred: true, benchmark: true });
+});

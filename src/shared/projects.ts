@@ -51,7 +51,7 @@ export const Revision = z.strictObject({ id: Id, objectId: Id, content: Content,
   memoryRef: MemoryProvenance.nullable().optional(), excerpt: DocumentExcerpt.optional() });
 export const DesignAttributes = z.strictObject({
   route: z.string().max(200).optional(), role: z.string().max(200).optional(), cmf: z.string().max(200).optional(),
-  round: z.string().max(200).optional(), benchmark: z.boolean().optional()
+  round: z.string().max(200).optional(), benchmark: z.boolean().optional(), starred: z.boolean().optional()
 });
 export const WorkspaceObject = z.strictObject({ id: Id, kind: ObjectKind, headRevisionId: Id, attributes: DesignAttributes.optional(), rowVersion: Version, active: z.boolean() });
 export const Geometry = z.strictObject({ x: z.number().finite(), y: z.number().finite(), width: z.number().positive().finite(), height: z.number().positive().finite(), order: z.number().int() });
@@ -125,6 +125,7 @@ export const WorkspaceContentSummary = z.strictObject({
   kind: ObjectKind,
   headRevisionId: Id,
   rowVersion: Version,
+  attributes: DesignAttributes.optional(),
   title: z.string(),
   text: z.string(),
   url: z.url().optional(),

@@ -573,7 +573,9 @@ export class AssetService {
         if (r.version && s.asset.sha256 !== r.version) throw new Error('文档版本已变化，请重新选择。');
         return { source: {kind:'asset',id:s.asset.id}, version: s.asset.sha256 };
       }
-      const id = randomUUID(), path = `.morpho/tmp/${id}`;
+      const ext = extname(s.name).toLowerCase();
+      const safeExt = /^\.(?:png|jpe?g|webp|tiff?|avif|gif)$/.test(ext) ? ext : '';
+      const id = randomUUID(), path = `.morpho/tmp/${id}${safeExt}`;
       await mkdir(projectPath(root, '.morpho/tmp'), { recursive: true });
       let version: string;
       try {

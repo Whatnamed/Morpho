@@ -325,6 +325,7 @@ export class WorkspaceService {
         kind: obj.kind,
         headRevisionId: obj.headRevisionId,
         rowVersion: obj.rowVersion,
+        attributes: obj.attributes,
         title: rev.content.title,
         text: rev.content.text,
         ...(rev.content.url !== undefined ? { url: rev.content.url } : {}),
