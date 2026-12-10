@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { deliveryMime,deliveryPath } from '../../shared/deliverables';
 import { MAX_BATCH_ACTIONS } from '../../shared/projects';
@@ -148,6 +148,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const viewerRef = useRef(viewer);
   viewerRef.current = viewer;
   const viewerSeqRef = useRef(0);
+  const pendingViewerFocusRef = useRef<{ returnFocus: HTMLElement | null; origin: 'canvas' | 'resources' | 'exploration' | 'other' } | null>(null);
   const [pendingAttributes, setPendingAttributes] = useState<Set<string>>(() => new Set());
   const pendingAttrRef = useRef(new Set<string>());
   const [memoryView,setMemoryView]=useState<{hit?:MemoryMatch}|null>(null);
@@ -448,24 +449,28 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const closeImageViewer = useCallback((restoreFocus = true) => {
     const current = viewerRef.current;
     if (!current) return;
+    pendingViewerFocusRef.current = restoreFocus ? { returnFocus: current.returnFocus, origin: current.origin } : null;
     viewerRef.current = null;
     setViewer(null);
-    if (!restoreFocus) return;
-    requestAnimationFrame(() => {
-      if (!activeRef.current || viewerRef.current) return;
-      if (current.returnFocus?.isConnected) {
-        current.returnFocus.focus({ preventScroll: true });
-        return;
-      }
-      const fallbackSelector = current.origin === 'exploration'
-        ? '.m-exploration-tray'
-        : current.origin === 'resources'
-          ? '.m-resources-panel'
-          : '.m-canvas-host';
-      (root.current?.querySelector<HTMLElement>(fallbackSelector)
-        ?? root.current?.querySelector<HTMLElement>('.m-canvas-host'))?.focus({ preventScroll: true });
-    });
   }, []);
+
+  useLayoutEffect(() => {
+    if (viewer || !pendingViewerFocusRef.current) return;
+    const pending = pendingViewerFocusRef.current;
+    pendingViewerFocusRef.current = null;
+    if (!activeRef.current) return;
+    if (pending.returnFocus?.isConnected) {
+      pending.returnFocus.focus({ preventScroll: true });
+      return;
+    }
+    const fallbackSelector = pending.origin === 'exploration'
+      ? '.m-exploration-tray'
+      : pending.origin === 'resources'
+        ? '.m-resources-panel'
+        : '.m-canvas-host';
+    (root.current?.querySelector<HTMLElement>(fallbackSelector)
+      ?? root.current?.querySelector<HTMLElement>('.m-canvas-host'))?.focus({ preventScroll: true });
+  }, [viewer]);
 
   const removeViewerItem = useCallback((key: string) => {
     const current = viewerRef.current;
