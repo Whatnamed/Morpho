@@ -54,11 +54,12 @@ export function imageDefaults(settings: Settings) {
 export function ImageParams({
   settings,
   value,
-  change
+  change, fixedCount
 }: {
   settings: Settings;
   value: ImageParameters;
   change: (v: ImageParameters) => void;
+  fixedCount?:boolean;
 }) {
   const models = settings?.config.models.filter((m) => m.kind === 'image') ?? [],
     profile = models.find((m) => m.id === value.profileId);
@@ -103,7 +104,7 @@ export function ImageParams({
           ))}
         </select>
       </label>
-      <label>
+      {!fixedCount && <label>
         张数
         <input
           type="number"
@@ -112,7 +113,7 @@ export function ImageParams({
           value={value.count}
           onChange={(e) => change({ ...value, count: Number(e.target.value) })}
         />
-      </label>
+      </label>}
     </div>
   );
 }
@@ -138,6 +139,7 @@ export function QuickImage({
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   const [operationId] = useState(() => crypto.randomUUID());
+  const [destination,setDestination]=useState<'canvas'|'exploration'>();
   const model = settings?.config.models.find(profile => profile.id === value.profileId && profile.kind === 'image');
   const credential = model && settings?.credentials[model.providerId];
   const compatible = model?.kind === 'image' && (credential === 'saved' || credential === 'temporary') &&
@@ -152,7 +154,7 @@ export function QuickImage({
         setBusy(true);
         setError('');
         try {
-          await requestImage({ type: 'direct', projectId, instanceId, revisionId, operationId, prompt, parameters: value, workPoint: getWorkPoint() });
+          await requestImage({ type: 'direct', projectId, instanceId, revisionId, operationId, prompt, parameters: value, destination,workPoint: getWorkPoint() });
           close();
         } catch (e) {
           setError(String(e));
@@ -173,6 +175,9 @@ export function QuickImage({
       <details>
         <summary>生成参数</summary>
         <ImageParams settings={settings} value={value} change={change} />
+        <label>结果位置 <select value={destination??''} onChange={e=>setDestination(e.target.value==='canvas'?'canvas':e.target.value==='exploration'?'exploration':undefined)}>
+          <option value="">按张数自动选择</option><option value="canvas">主画布</option><option value="exploration">样品盘</option>
+        </select></label>
       </details>
       {!compatible && <small>{model?.kind === 'image' && instanceId && !model.edits
         ? '当前模型不接受参考图，请在生成参数中切换。' : '请选择已配置的图像模型及其支持的参数。'}</small>}
@@ -216,12 +221,13 @@ export function SlotActions({
   projectId,
   card,
   slot: s,
-  getWorkPoint, onLocate
+  getWorkPoint, onLocate, compact
 }: {
   projectId: string;
   card: ImageCard;
   slot: ImageCard['slots'][number];
   onLocate?: (objectId: string, assetId?: string, preview?: boolean) => void;
+  compact?:boolean;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const { act, busy, error } = useImageAction();
@@ -240,7 +246,7 @@ export function SlotActions({
             </button>
           </>
         )}
-        {s.attempts.map((a, i) => (
+        {s.attempts.map((a, i) => compact && a.saved ? null : (
           <div key={a.id}>
             {i < s.attempts.length - 1 ? '先前提交 · ' : ''}
             {a.saved ? '已保存' : states[a.remote]}
@@ -277,7 +283,7 @@ export function ImageOperationCard({
   projectId,
   card,
   settings,
-  getWorkPoint, parameters, onParameters, onSettings, onLocate, onEditResults
+  getWorkPoint, parameters, onParameters, onSettings, onLocate, onEditResults, onOpenExploration
 }: {
   projectId: string;
   card: ImageCard;
@@ -286,6 +292,7 @@ export function ImageOperationCard({
   onParameters?: (value: ImageParameters) => void;
   onSettings?: () => void;
   onEditResults?: () => void;
+  onOpenExploration?: () => void;
   onLocate?: (objectId: string, assetId?: string, preview?: boolean) => void;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
@@ -301,6 +308,7 @@ export function ImageOperationCard({
     <article className="m-image-card" aria-label="图像任务">
       <strong>{card.plan.prompt}</strong>
       {onEditResults && <button onClick={onEditResults}>查看编辑结果</button>}
+      {onOpenExploration && <button onClick={onOpenExploration}>打开样品盘</button>}
       {card.plan.refs.map((r, i) => (
         <div key={i} className="m-chat-image-ref">
           <img alt={r.title} src={`morpho-asset://thumb/${projectId}/${r.assetId}`} />

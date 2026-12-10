@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AssetRequest, AssetResult, AssetValue, ProjectFile, Source, TrashEntry } from '../../shared/assets';
 import type { CanvasNodeProjection, ExplicitAiRef, ProjectValue, WorkspaceContentSummary } from '../../shared/projects';
 import { materialUrl, projectedMaterial, toExplicitAiRef } from './canvas/placement';
@@ -6,7 +6,7 @@ import { ResourceFilesPanel, type ResourceRequest } from './resource-files';
 import { originalDocument, type DocumentTarget } from './document-reader';
 export { materialKind } from './resource-files';
 
-export type ResourceLocation = {tab:'files'|'contents'|'hidden'|'trash'; focus?:string; preview?:Source};
+export type ResourceLocation = {tab:'files'|'contents'|'hidden'|'trash'|'exploration'; focus?:string; preview?:Source};
 interface Props {
   hiddenNodes:CanvasNodeProjection[];
   onRestore:(nodes:CanvasNodeProjection[],locate:boolean)=>Promise<void>;
@@ -19,6 +19,7 @@ interface Props {
   files:ProjectFile[];
   imports:AssetResult[];
   contents:WorkspaceContentSummary[];
+  exploration:ReactNode;
   mediaNonce:number;
   busy:boolean;
   error:string;
@@ -177,10 +178,12 @@ export function ResourcesPanel(props:Props) {
       <button role="tab" aria-selected={tab==='contents'} onClick={()=>setTab('contents')}>内容 ({contents.length})</button>
       <button role="tab" aria-selected={tab==='files'} onClick={()=>setTab('files')}>文件 ({files.length})</button>
       <button role="tab" aria-selected={tab==='hidden'} onClick={()=>setTab('hidden')}>隐藏 ({props.hiddenNodes.length})</button>
+      <button role="tab" aria-selected={tab==='exploration'} onClick={()=>setTab('exploration')}>探索</button>
     </div>
     <div className="m-panel-body">
       {error&&<p role="alert">{error}</p>}{feedback&&<p role="status">{feedback}</p>}
       {tab==='files'&&props.notice&&<p className="m-muted">{props.notice}</p>}
+      {tab==='exploration'&&props.exploration}
       {visitedFiles.current&&<div hidden={tab!=='files'}>
         {imports.length>0&&<ul className="m-compact-list" aria-label="导入结果">{imports.map((r,i)=><li key={i}>{r.ok?'导入成功：'+(r.value.file?.path??r.value.asset?.path):'导入失败：'+r.error}</li>)}</ul>}
         <ResourceFilesPanel projectId={projectId} files={files} directories={props.directories} contents={contents} busy={disabled} feedback={feedback} focus={tab==='files'?focus:undefined}

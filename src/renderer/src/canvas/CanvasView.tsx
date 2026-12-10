@@ -7,7 +7,8 @@ import type { CanvasGroup, Geometry } from '../../../shared/projects';
 import { MAX_BATCH_ACTIONS } from '../../../shared/projects';
 import { layoutPlacementGeometries } from './placement';
 import { autoPlaceImage, resultGeometry, type ImageCard } from '../../../shared/images';
-import { canvasWorkPoint } from '../../../shared/canvas-placement';
+import { canvasWorkPoint, explorationAnchorGeometry, explorationGeometry } from '../../../shared/canvas-placement';
+import { ExplorationTray, readExplorationDrag, traySize, type ExplorationActions, type Tray } from '../exploration';
 import { QuickImage,SlotActions } from '../image-generation';
 import type { ModelSettings } from '../../../shared/model-config';
 import type { CanvasNavigation } from '../../../shared/preferences';
@@ -68,6 +69,9 @@ interface CanvasViewProps {
   onMessage:(text:string)=>void; modalOpen:boolean;
   imageSettings:ModelSettings|null;
   imageCards:ImageCard[];
+  explorationTray:Tray | null;
+  explorationActions:ExplorationActions;
+  onDropExploration:(batchId:string,ids:string[],point:{x:number;y:number})=>void;
   projectId: string;
   projection: CanvasProjection;
   disabled: boolean;
@@ -101,7 +105,8 @@ interface CanvasViewProps {
 
 export type ViewportBridge = { remember:()=>void; back:()=>void; locate:(id:string, remember?:boolean)=>void;
   selection:()=>CanvasNodeProjection[]; workLocation:()=>WorkLocation; goToWork:(location:WorkLocation)=>void;
-  locateSection:(id:string)=>void; fit:()=>Promise<void>; selectImported:(ids:string[])=>void; flush:()=>Promise<void>; center:()=>{x:number;y:number} };
+  locateSection:(id:string)=>void; fit:()=>Promise<void>; selectImported:(ids:string[])=>void; flush:()=>Promise<void>;
+  center:()=>{x:number;y:number}; inView:(point:{x:number;y:number})=>boolean };
 
 function toFlowNodes(
   projectId: string,
@@ -157,6 +162,22 @@ export function CanvasView(props: CanvasViewProps) {
   const rf = useReactFlow<MorphoFlowNode>();
   const panKeyPressed = useKeyPress(panActivationKey, { target: window, preventDefault: false });
   const containerRef = useRef<HTMLDivElement>(null);
+  const nodeVisit=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  useEffect(()=>()=>clearTimeout(nodeVisit.current),[]);
+  const tray = props.explorationTray;
+  const batch = projection.exploration?.find(b=>b.id===tray?.id);
+  const trayGeometry = batch && explorationGeometry(projection,batch,traySize);
+  const anchorKey = batch?.anchor && `${batch.anchor.kind}:${batch.anchor.id}`;
+  const siblings = anchorKey ? (projection.exploration ?? []).filter(b=>b.anchor && `${b.anchor.kind}:${b.anchor.id}`===anchorKey) : batch?[batch]:[];
+  const anchors = new Map<string,NonNullable<CanvasProjection['exploration']>[number]>();
+  for (const b of projection.exploration ?? []) {
+    if (!b.anchor) continue;
+    const key=`${b.anchor.kind}:${b.anchor.id}`;
+    if (!anchors.has(key) && (b.items.length || b.images.length)) anchors.set(key,b);
+  }
+  const leave = () => {
+    if (tray?.mode==='inline' && trayGeometry) props.explorationActions.close(true,{x:trayGeometry.x,y:trayGeometry.y});
+  };
   const rightStart = useRef<{x: number; y: number; dragged: boolean} | null>(null);
   const initialViewport = useMemo(() => projection.viewState?.viewport ?? DEFAULT_VIEWPORT, [projectId]);
   const [zoomPercent, setZoomPercent] = useState(() => Math.round(initialViewport.zoom * 100));
@@ -488,7 +509,11 @@ export function CanvasView(props: CanvasViewProps) {
       if(projectionRef.current.nodes.some(n=>ids.includes(n.instanceId))){
         selectedIdsRef.current=new Set(ids);setNodes(prev=>prev.map(n=>({...n,selected:ids.includes(n.id)})));
       }else imported.current=ids;
-    }, flush: () => persistViewportNow(), center: getViewportCenter });
+    }, flush: () => persistViewportNow(), center: getViewportCenter,
+    inView:point=>{
+      const rect=containerRef.current?.getBoundingClientRect(), screen=rf.flowToScreenPosition(point);
+      return !!rect && screen.x>=rect.left&&screen.x<=rect.right&&screen.y>=rect.top&&screen.y<=rect.bottom;
+    } });
   });
 
   const focusSelection = useCallback(async () => {
@@ -571,6 +596,7 @@ export function CanvasView(props: CanvasViewProps) {
           void removeSelected();
         }
       } else if (event.key === 'Escape') {
+        if (tray) { event.preventDefault(); props.explorationActions.close(); return; }
         if(details){setDetails(false);return;}
         if (editingRef.current) {
           if (!editingRef.current.saving) onCancelEdit(editingRef.current.instanceId);
@@ -595,6 +621,11 @@ export function CanvasView(props: CanvasViewProps) {
     if (disabled) return;
     const anchor = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY });
     const point = { x: Math.round(anchor.x), y: Math.round(anchor.y) };
+    const exploration=readExplorationDrag(event.dataTransfer);
+    if (exploration) {
+      props.onDropExploration(exploration.batchId,exploration.ids,point);
+      return;
+    }
     if (event.dataTransfer.files.length > 0) {
       void onDropExternalFiles(Array.from(event.dataTransfer.files), point);
       return;
@@ -608,7 +639,7 @@ export function CanvasView(props: CanvasViewProps) {
     if (objectIds) {
       void onDropResourceObject(objectIds.split(','), point);
     }
-  }, [disabled, rf, onDropExternalFiles, onDropResourceFile, onDropResourceObject]);
+  }, [disabled, rf, onDropExternalFiles, onDropResourceFile, onDropResourceObject, props.onDropExploration]);
 
   const occupied = visibleNodes.map(n=>n.data.projection.geometry);
   for(const stack of groups.filter(g=>g.kind==='stack'&&!expanded.has(g.id))){
@@ -634,7 +665,8 @@ export function CanvasView(props: CanvasViewProps) {
           ? { x: e.clientX, y: e.clientY, dragged: false } : null;
         if(target.closest('.react-flow__pane,.react-flow__node')&&!target.closest('input,textarea,button,[contenteditable]'))containerRef.current?.focus({preventScroll:true});
         if(!target.closest('.m-menu'))setMenu(null);
-        if(disabled||tool!=='section'||panKeyPressed||!target.closest('.react-flow')||e.button!==0)return;
+        if(disabled||tool!=='section'||panKeyPressed||!target.closest('.react-flow')||target.closest('.m-exploration-tray,.m-exploration-anchor')||e.button!==0)return;
+        leave();
         e.preventDefault();e.stopPropagation();
         const host=e.currentTarget, start=rf.screenToFlowPosition({x:e.clientX,y:e.clientY});
         host.focus({preventScroll:true});
@@ -664,8 +696,13 @@ export function CanvasView(props: CanvasViewProps) {
           nodeTypes={nodeTypes}
           defaultViewport={initialViewport}
           onNodesChange={onNodesChange}
-          onNodeDragStart={onNodeDragStart}
-          onNodeClick={()=>setGroupId(null)}
+          onNodeDragStart={(...args)=>{leave();onNodeDragStart(...args);}}
+          onNodeClick={(event)=>{
+            setGroupId(null);
+            if (!tray || tray.mode!=='inline' || (event.target as HTMLElement).closest('button,a,input,textarea')) return;
+            clearTimeout(nodeVisit.current);
+            nodeVisit.current=setTimeout(leave,320);
+          }}
           onNodeContextMenu={(e,n)=>{e.preventDefault();setGroupId(null);if(!selectedIdsRef.current.has(n.id)){selectedIdsRef.current=new Set([n.id]);setNodes(prev=>prev.map(i=>({...i,selected:i.id===n.id})));}setMenu({x:e.clientX,y:e.clientY,blank:false});}}
           onPaneContextMenu={e=>{e.preventDefault();setMenu({x:e.clientX,y:e.clientY,blank:true});}}
 
@@ -692,13 +729,17 @@ export function CanvasView(props: CanvasViewProps) {
           }}
           onNodeDragStop={onNodeDragStop}
           onNodeDoubleClick={(_event, node) => {
+            clearTimeout(nodeVisit.current);
             if (!disabled && !props.modalOpen && node.data.projection.kind === 'image') {
+              if (tray) props.explorationActions.close();
               setQuick(null); setMenu(null); props.onEditImage(node.data.projection);
             }
           }}
+          onMoveStart={event=>{if(event && !(event.target instanceof Element && event.target.closest('.m-exploration-tray')))leave();}}
           onMove={(_event, vp) => setZoomPercent(Math.round(vp.zoom * 100))}
           onMoveEnd={(_event, vp) => scheduleViewportSave(vp)}
           onPaneClick={(event) => {
+            leave();
             setGroupId(null);
             if (tool === 'topic' && !disabled) {
               const point = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY });
@@ -720,6 +761,16 @@ export function CanvasView(props: CanvasViewProps) {
           proOptions={{ hideAttribution: true }}
         >
           <ViewportPortal>
+            {[...anchors].map(([key,b])=>{
+              const position=explorationAnchorGeometry(projection,b.anchor);
+              if (!position) return null;
+              return <button key={key} className="m-exploration-anchor nodrag nopan" aria-label="展开来源探索"
+                title={b.title} style={{left:position.x+position.width+7,top:position.y+5}}
+                onClick={e=>{e.stopPropagation(); props.explorationActions.open(b.id,'float');}}>◇</button>;
+            })}
+            {tray?.mode==='inline' && batch && trayGeometry && <ExplorationTray key={batch.id} state={tray} batch={batch}
+              siblings={siblings} projection={projection} projectId={projectId} settings={props.imageSettings} cards={props.imageCards}
+              actions={props.explorationActions} geometry={trayGeometry} dropPoint={getViewportCenter()} frame={containerRef.current} nonce={mediaNonce}/>}
             {guides.x!==undefined&&<div className="m-guide" style={{left:guides.x,top:-50000,height:100000,width:1}}/>}
             {guides.y!==undefined&&<div className="m-guide" style={{top:guides.y,left:-50000,width:100000,height:1}}/>}
             {details&&relations&&selected.length===1&&<svg width={1} height={1} style={{position:'absolute',overflow:'visible',pointerEvents:'none'}}>
@@ -744,6 +795,9 @@ export function CanvasView(props: CanvasViewProps) {
           <Background gap={24} size={1} color="#d6d8d2" />
         </ReactFlow>
       </CanvasNodeActionsContext.Provider>
+      {tray?.mode==='float' && batch && trayGeometry && <ExplorationTray key={batch.id} state={tray} batch={batch}
+        siblings={siblings} projection={projection} projectId={projectId} settings={props.imageSettings} cards={props.imageCards}
+        actions={props.explorationActions} geometry={trayGeometry} dropPoint={getViewportCenter()} frame={containerRef.current} nonce={mediaNonce}/>}
 
       {props.showEmptyHint && projection.nodes.length === 0 && (
         <div className="m-canvas-empty" data-testid="canvas-empty">

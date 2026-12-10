@@ -1,6 +1,6 @@
 # AI 会话与项目记忆
 
-> 桌面端目标规格已确认。PM-06 的基础会话、补充与停止、真实工具、压缩与重开恢复，以及 PM-07 的三段式 Context、按需资料与像素读取、连续项目记忆与 Skill 读取均已通过网页端最终复审（accepted）。PM-15 的完整会话工作体验也已通过最终复审。探索样品盘属于后续范围。正式视觉由负责人定案。[PM-06 验收证据](../operations/m0-validation.md#pm-06-runtime-与-session-验证) · [PM-07 验收证据](../operations/m0-validation.md#pm-07-context连续记忆与-skill-验证) · [PM-15 验证](../operations/pm-15-ai-conversation-validation.md) · [产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)
+> 桌面端目标规格已确认。PM-06 的基础会话、补充与停止、真实工具、压缩与重开恢复，以及 PM-07 的三段式 Context、按需资料与像素读取、连续项目记忆与 Skill 读取均已通过网页端最终复审（accepted）。PM-15 的完整会话工作体验也已通过最终复审。PM-19 的探索结果可从会话回执打开样品盘，详见 [PM-19 验证](../operations/pm-19-exploration-validation.md)。正式视觉由负责人定案。[PM-06 验收证据](../operations/m0-validation.md#pm-06-runtime-与-session-验证) · [PM-07 验收证据](../operations/m0-validation.md#pm-07-context连续记忆与-skill-验证) · [PM-15 验证](../operations/pm-15-ai-conversation-validation.md) · [产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)
 
 ## AI 会话与记忆
 

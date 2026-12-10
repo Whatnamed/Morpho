@@ -42,7 +42,7 @@ const labels = {
 const purposeOptions = ['', '主体', '参考材质', '参考结构', '参考局部', '参考风格', '参考环境'];
 
 export function AskAiPanel({
-  open,imageCards,inputRef,
+  open,imageCards,inputRef,explorationByOperation,onOpenExploration,
   chat,
   settings,
   shortcut,
@@ -58,6 +58,8 @@ export function AskAiPanel({
   attachments, attachmentSource, mediaNonce, onAttach, onImport, onDrop, onPreviewRef, onSource, onPlaceReply, onSaveConflict, onLocateObject
 }: {
   imageCards:ImageCard[];
+  explorationByOperation:Map<string,string>;
+  onOpenExploration:(id:string)=>void;
   activeProject: boolean;
   layout: ChatWindow;
   onLayout: (value: ChatWindow) => void;
@@ -439,6 +441,7 @@ export function AskAiPanel({
           const processExpanded = processOpen[item.id] ?? (item.status === 'running' || process.some(e => e.isError));
           return <section key={item.id} data-chat-run={item.id}>
             {entries.filter(e => e.role !== 'toolResult' && (e.role !== 'assistant' || e.text)).map(e => renderEntry(e))}
+            {entries.flatMap(e=>e.explorationId ? [<button key={e.seq} onClick={()=>onOpenExploration(e.explorationId!)}>打开样品盘 · {e.text}</button>] : [])}
             {!!process.length && <details className="m-chat-process" open={processExpanded} onToggle={event => {
               const open = event.currentTarget.open;
               if (open !== processExpanded) setProcessOpen(previous => ({ ...previous, [item.id]: open }));
@@ -447,6 +450,7 @@ export function AskAiPanel({
               {process.map(e => renderEntry(e, true))}
             </details>}
             {cards.map(card => <ImageOperationCard key={card.id} projectId={projectId} card={card} settings={settings}
+              onOpenExploration={explorationByOperation.has(card.id) ? ()=>onOpenExploration(explorationByOperation.get(card.id)!) : undefined}
               getWorkPoint={getWorkPoint} onSettings={onSettings} onLocate={onLocateObject} parameters={reviewParams[card.id]}
               onParameters={value => setReviewParams(prev => ({ ...prev, [card.id]: value }))} />)}
             {item.status === 'awaiting_approval' && cards.some(c => c.plan.review && c.reviewState === 'available') &&

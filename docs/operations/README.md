@@ -7,4 +7,5 @@
 - [PM-08 图像服务验证](pm-08-image-validation.md)：ImageService 离线/宿主验收及 GrsAI 国内节点真实实测、回执与样图。
 - [PM-09 Agent Lab 运行与验证](pm-09-agent-lab-validation.md)：同核 CLI 命令、桌面调试记录边界及 AiJWS 真实实测证据。
 - V1 验收入口：[主页与项目](pm-10-desktop-projects-validation.md) · [工作台画布](pm-11-workspace-canvas-validation.md) · [资源](pm-12-resources-validation.md) · [阅读器](pm-13-document-reader-validation.md) · [项目检索](pm-14-project-search-validation.md) · [AI 会话](pm-15-ai-conversation-validation.md) · [设置与联网](pm-16-settings-and-network-validation.md) · [Skill 管理](pm-17-skill-management-validation.md) · [图像编辑器](pm-18-image-editor-validation.md)。
+- [PM-19 探索验证](pm-19-exploration-validation.md)：候选身份、图像与 Agent 产出、原位与浮窗、历史和清理验证。
 - [历史基线](../archive/README.md)：旧 Web 运行、案例、部署及验收资料；旧 Web 不再常态维护。

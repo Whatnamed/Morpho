@@ -363,6 +363,10 @@ export async function imageDesktop(
     await first.locator('..').getByRole('checkbox', { name: '选中' }).check();
     await comparison.getByRole('button', { name: '放置所选' }).click();
     await expect.poll(async () => (await state()).nodes.some(node => node.objectId === pickedResult.objectId)).toBe(true);
+    expect((await state()).exploration?.find(b=>b.id===batch.id)?.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({objectId:pickedResult.objectId,promotedAt:expect.any(Number)}),
+      expect.objectContaining({objectId:unplacedResult.objectId,promotedAt:null})
+    ]));
     await comparison.getByRole('button', { name: '完成', exact: true }).click();
     await page.getByText('生图结果', { exact: true }).click();
     await page.getByRole('article', { name: '图像任务' }).filter({ hasText: batchPrompt })
@@ -411,6 +415,108 @@ export async function imageDesktop(
     await expect(panel.getByLabel('问 AI 输入')).not.toHaveValue(/只保留在裁剪外的原图批注/);
     expect(fixture.posts).toHaveLength(6);
     expect(text.requests.filter(r => r.url === '/v1/responses')).toHaveLength(textBeforeEdit);
+
+    // Exercise the same exploration actions with the real renderer and isolated providers in all three hosts.
+    await panel.getByRole('button',{name:'收起',exact:true}).click();
+    const canvasBox=(await canvas.boundingBox())!;
+    await page.mouse.move(canvasBox.x+canvasBox.width/2,canvasBox.y+canvasBox.height/2);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0,180);
+    await page.keyboard.up('Control');
+    await expect(page.getByTestId('zoom-readout')).not.toHaveText('100%');
+    await page.getByRole('button',{name:'抓手 (H)',exact:true}).click();
+    for (let i=0;i<2;i++) {
+      await page.mouse.move(canvasBox.x+45,canvasBox.y+55);
+      await page.mouse.down();
+      await page.mouse.move(canvasBox.x+45,canvasBox.y+canvasBox.height-90,{steps:4});
+      await page.mouse.up();
+    }
+    await page.getByRole('button',{name:'选择 (V)',exact:true}).click();
+    const scene=await workLocation();
+    const operationId=randomUUID();
+    fixture.setNext('running');
+    const submit=await page.evaluate(input=>window.morpho.image({type:'direct',...input}),{
+      projectId,operationId,prompt:'样品盘逐槽验收',workPoint:{x:scene.point.x-100,y:scene.point.y-110},
+      parameters:{profileId,ratio:'1:1',resolution:'1K',count:3}
+    });
+    expect(submit.kind).toBe('images');
+    await expect.poll(()=>fixture.posts.length).toBe(9);
+    const tasks=[...fixture.outcomes.keys()].slice(-3);
+    fixture.outcomes.set(tasks[0],'succeeded');
+    const tray=page.getByTestId('exploration-tray');
+    await expect(tray).toHaveAttribute('data-mode','inline');
+    await expect(tray.locator('[data-object-id]')).toHaveCount(1);
+    const before=await state(), local=before.exploration!.find(b=>b.id===operationId)!;
+    const x=await tray.evaluate(el=>Number.parseFloat(el.style.left));
+    expect((await tray.boundingBox())!.width).toBeLessThan(530);
+    expect(before.nodes.some(n=>n.objectId===local.items[0].objectId)).toBe(false);
+    await page.mouse.click(canvasBox.x+16,canvasBox.y+16);
+    await expect(tray).toHaveCount(0);
+    await expect.poll(async()=> (await state()).nodes.find(n=>n.objectId===local.items[0].objectId)?.geometry.x).toBe(x);
+    for(const task of tasks.slice(1))fixture.outcomes.set(task,'succeeded');
+    await expect.poll(async()=> (await state()).exploration!.find(b=>b.id===operationId)!.items.filter(i=>i.promotedAt!==null).length).toBe(3);
+    expect((await workLocation()).transform).toBe(scene.transform);
+
+    await page.getByRole('button',{name:/^问 AI \(/}).click();
+    await panel.getByLabel('问 AI 输入').fill('给出两个文字方向');
+    text.tool('create_exploration',{title:'真实方向样品盘',directions:[
+      {title:'木纹方向',summary:'用竖纹控制重心。',text:'保留长纹走向与边缘厚度。'},
+      {title:'金属方向',summary:'用平面光泽保留轮廓。',text:'局部拉丝，边缘维持亮面。'}
+    ]});
+    await panel.getByRole('button',{name:'发送',exact:true}).click();
+    const receipt=panel.getByRole('button',{name:/打开样品盘 · 已保存探索「真实方向样品盘」/});
+    await expect(receipt).toBeVisible();
+    await receipt.click();
+    await expect(tray).toHaveAttribute('data-mode','float');
+    await panel.getByRole('button',{name:'收起',exact:true}).click();
+    const direction=tray.getByRole('button',{name:/木纹方向/});
+    await direction.click();
+    await expect(direction).toHaveAttribute('aria-pressed','true');
+    await direction.dblclick();
+    await expect(tray.getByText(/保留长纹走向与边缘厚度/)).toBeVisible();
+    await tray.getByText('生成方向预览',{exact:true}).click();
+    fixture.setNext('succeeded');
+    await tray.getByRole('button',{name:'生成一张预览',exact:true}).click();
+    await expect(tray.getByRole('img',{name:'已生成的方向预览'})).toBeVisible();
+    expect(fixture.posts.at(-1)?.prompt).toContain('保留长纹走向与边缘厚度');
+    const directions=(await state()).exploration!.find(b=>b.title==='真实方向样品盘')!;
+    const picked=directions.items[0].objectId;
+    expect(directions.images[0].directionId).toBe(picked);
+    expect((await state()).nodes.some(n=>directions.items.some(i=>i.objectId===n.objectId))).toBe(false);
+    await tray.getByRole('button',{name:'放上画布',exact:true}).click();
+    await expect(tray).toHaveCount(0);
+    expect((await state()).nodes.filter(n=>directions.items.some(i=>i.objectId===n.objectId)).map(n=>n.objectId)).toEqual([picked]);
+    expect(fixture.posts).toHaveLength(10);
+
+    const other=directions.items[1].objectId;
+    await page.getByRole('button',{name:/^资料 \(/}).click();
+    const resources=page.getByTestId('resources-panel');
+    await expect(resources.locator(`[data-object-id="${other}"]`)).toHaveCount(0);
+    await resources.getByRole('tab',{name:'探索',exact:true}).click();
+    await resources.getByLabel('搜索探索历史').fill('金属方向');
+    const history=resources.locator(`[data-resource-id="${directions.id}"]`);
+    await expect(history).toContainText('2 项未放置');
+    await history.getByText('更多',{exact:true}).click();
+    await history.getByRole('button',{name:'重命名',exact:true}).click();
+    await history.getByLabel('批次名称').fill('表面工艺方向');
+    await history.getByRole('button',{name:'保存',exact:true}).click();
+    await expect(history.getByRole('button',{name:'表面工艺方向',exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'搜索',exact:true}).click();
+    const search=page.getByRole('dialog',{name:'项目搜索'});
+    await search.getByRole('button',{name:'探索',exact:true}).click();
+    await search.getByLabel('搜索项目').fill('金属方向');
+    await search.getByRole('button',{name:/金属方向/}).click();
+    const candidate=tray.locator(`[data-object-id="${other}"]`);
+    await expect(candidate).toHaveAttribute('data-focused','true');
+    await candidate.getByRole('button',{name:/金属方向/}).click();
+    await tray.getByRole('button',{name:'问 AI',exact:true}).click();
+    await expect(panel.getByText('金属方向',{exact:true}).first()).toBeVisible();
+    await panel.getByRole('button',{name:'收起',exact:true}).click();
+    await tray.focus();
+    await page.keyboard.press('Escape');
+    await expect(tray).toHaveCount(0);
+    expect((await state()).nodes.some(n=>n.objectId===other)).toBe(false);
+    expect(fixture.posts).toHaveLength(10);
   } finally {
     await text.close();
   }

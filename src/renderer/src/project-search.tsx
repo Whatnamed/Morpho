@@ -104,7 +104,8 @@ export function ProjectSearch({ projectId, close, onHit, onCommand }: {
             {!command && item.snippet && <span>{item.snippet}</span>}
           </button>
           {!command && target?.kind==='object' && target.state==='hidden' && <button disabled={busy} onClick={()=>void pick(item,'restore')}>恢复并定位</button>}
-          {!command && target?.kind==='object' && target.instanceId && target.state==='visible' && (item.document||item.category==='delivery') &&
+          {!command && target?.kind==='object' && target.instanceId && target.state==='visible' &&
+            (item.document||item.category==='delivery'||item.category==='exploration') &&
             <button disabled={busy} onClick={()=>void pick(item,'locate')}>在画布定位</button>}
           {!command && target?.kind==='file' && target.state!=='missing' && <button disabled={busy} onClick={()=>void pick(item,'resources')}>在资源中查看</button>}
         </li>;

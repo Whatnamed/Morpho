@@ -1,0 +1,266 @@
+import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from 'react';
+import type { AssetValue } from '../../shared/assets';
+import type { CanvasPoint, CanvasProjection, ExplorationBatch, ExplorationCommand, Geometry, WorkspaceContentSummary } from '../../shared/projects';
+import type { ImageCard } from '../../shared/images';
+import type { ModelSettings } from '../../shared/model-config';
+import { imageDefaults, ImageParams, requestImage, SlotActions } from './image-generation';
+import { materialUrl, projectedMaterial, toExplicitAiRef, type ExplicitAiRef } from './canvas/placement';
+
+export const explorationDrag = 'application/x-morpho-exploration';
+export const traySize = {width:530,height:376};
+export type Tray = {id:string;mode:'inline'|'float'; selected:string[]; touched:boolean; focus?:string; point?:CanvasPoint};
+export type ExplorationActions = {
+  open(id:string,mode?:Tray['mode'],focus?:string):void;
+  change(tray:Tray):void;
+  command(id:string,command:ExplorationCommand):Promise<boolean>;
+  close(natural?:boolean,at?:CanvasPoint):void;
+  locate(instanceId:string):void;
+  preview(title:string,source:NonNullable<ReturnType<typeof projectedMaterial>>):void;
+  edit(content:WorkspaceContentSummary):void;
+  ask(refs:ExplicitAiRef[]):void;
+  clean(id:string,preview:boolean):Promise<AssetValue['outcomes']>;
+  settings():void;
+};
+
+export function readExplorationDrag(data:DataTransfer) {
+  const raw = data.getData(explorationDrag);
+  if (!raw) return;
+  try {
+    const payload=JSON.parse(raw) as {batchId:string;ids:string[]};
+    if (typeof payload.batchId==='string' && Array.isArray(payload.ids) && payload.ids.every(id=>typeof id==='string')) return payload;
+  } catch { /* External drags can contain arbitrary data. */ }
+}
+
+function dragCandidates(event:DragEvent, batchId:string, ids:string[]) {
+  event.dataTransfer.setData(explorationDrag,JSON.stringify({batchId,ids}));
+  event.dataTransfer.effectAllowed='copyMove';
+}
+
+function CleanExploration({id,clean}:{id:string;clean:ExplorationActions['clean']}) {
+  const [rows,setRows] = useState<AssetValue['outcomes']>();
+  const [result,setResult] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
+  async function run(preview:boolean) {
+    setBusy(true);setError('');
+    try {setRows(await clean(id,preview));setResult(!preview);}
+    catch (err) {setError(err instanceof Error?err.message:String(err));}
+    finally {setBusy(false);}
+  }
+  const eligible = rows?.filter(row=>!row.error).length ?? 0;
+  return <div className="m-exploration-clean">
+    {!rows && <button disabled={busy} onClick={()=>void run(true)}>清理未上画布项</button>}
+    {rows && <>
+      <p role="status">{result ? `已移入回收站 ${eligible} 项` : `可清理 ${eligible} 项`}</p>
+      {rows.filter(row=>row.error).map((row,i)=><small key={i}>{row.name} · {row.error}</small>)}
+      {!result && <button disabled={busy||!eligible} onClick={()=>void run(false)}>移入回收站</button>}
+      <button disabled={busy} onClick={()=>{setRows(undefined);setResult(false);}}>关闭清理</button>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
+export function ExplorationHistory({batches,contents,projectId,actions}:{
+  batches:ExplorationBatch[];contents:WorkspaceContentSummary[];projectId:string;actions:ExplorationActions;
+}) {
+  const [query,setQuery] = useState('');
+  const [rename,setRename] = useState<{id:string;title:string}>();
+  const map = new Map(contents.map(c=>[c.objectId,c]));
+  const needle=query.trim().toLocaleLowerCase();
+  const visible=batches.filter(b=>!needle || [b.title,...b.items.map(i=>map.get(i.objectId)?.title ?? '')]
+    .some(title=>title.toLocaleLowerCase().includes(needle)));
+  return <section className="m-exploration-history" aria-label="探索历史">
+    <input aria-label="搜索探索历史" placeholder="搜索批次或候选名称" value={query} onChange={e=>setQuery(e.target.value)} />
+    {!visible.length && <p className="m-muted">{needle?'没有匹配的探索批次':'项目还没有探索批次。'}</p>}
+    {visible.map(b=>{
+      const thumb=b.items.map(i=>map.get(i.objectId)).find(c=>c?.kind==='image');
+      const attachment=b.items.flatMap(i=>i.attachments)[0];
+      const thumbnail=thumb ? projectedMaterial(thumb) : attachment ? {kind:'asset' as const,id:attachment.assetId} : null;
+      const waiting=b.items.filter(i=>map.get(i.objectId)?.placedCount===0);
+      return <article key={b.id} className="m-exploration-history-row" data-resource-id={b.id}
+        draggable={!!waiting.length} onDragStart={e=>dragCandidates(e,b.id,waiting.map(i=>i.objectId))}>
+        {thumbnail && <img alt="" src={materialUrl(projectId,thumbnail,'thumb') ?? undefined} />}
+        <div>
+          <button className="m-exploration-history-title" onClick={()=>actions.open(b.id,'float')}>{b.title}</button>
+          <small>{waiting.length} 项未放置 · {b.updatedAt ? new Date(b.updatedAt).toLocaleString() : '时间未知'}</small>
+          {b.sessionId&&!b.sourceAvailable && <small>来源消息不可用</small>}
+          <details>
+            <summary>更多</summary>
+            {rename?.id===b.id ? <form onSubmit={e=>{
+              e.preventDefault();
+              void actions.command(b.id,{action:'rename',title:rename.title}).then(ok=>{if(ok)setRename(undefined);});
+            }}>
+              <input aria-label="批次名称" value={rename.title} maxLength={80} required onChange={e=>setRename({id:b.id,title:e.target.value})} />
+              <button type="submit">保存</button><button type="button" onClick={()=>setRename(undefined)}>取消</button>
+            </form> : <button onClick={()=>setRename({id:b.id,title:b.title})}>重命名</button>}
+            <CleanExploration id={b.id} clean={actions.clean} />
+          </details>
+        </div>
+      </article>;
+    })}
+  </section>;
+}
+
+function GeneratePreview({batch,item,projectId,settings,at,openSettings}:{
+  batch:ExplorationBatch;item:WorkspaceContentSummary;projectId:string;settings:ModelSettings|null;at:CanvasPoint;
+  openSettings():void;
+}) {
+  const [parameters,setParameters] = useState(()=>imageDefaults(settings));
+  const [prompt,setPrompt] = useState('根据该方向绘制一张概念预览。');
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
+  const model = settings?.config.models.find(m=>m.kind==='image' && m.id===parameters.profileId);
+  const credential = model && settings?.credentials[model.providerId];
+  const available = model?.kind==='image' && (credential==='saved' || credential==='temporary');
+  return <form className="m-exploration-generate" onSubmit={async e=>{
+    e.preventDefault();setBusy(true);setError('');
+    try {
+      await requestImage({type:'direct',projectId,operationId:crypto.randomUUID(),prompt,parameters:{...parameters,count:1},
+        direction:{batchId:batch.id,objectId:item.objectId,revisionId:item.headRevisionId},workPoint:at});
+    } catch (err) {setError(err instanceof Error ? err.message : String(err));}
+    finally {setBusy(false);}
+  }}>
+    <textarea aria-label="方向预览指令" value={prompt} onChange={e=>setPrompt(e.target.value)} maxLength={4000} />
+    <ImageParams settings={settings} value={parameters} change={setParameters} fixedCount />
+    {!available && <button type="button" onClick={openSettings}>配置图像模型</button>}
+    <button type="submit" disabled={busy||!available||!prompt.trim()}>生成一张预览</button>
+    {error && <p role="alert">{error}</p>}
+  </form>;
+}
+
+export function ExplorationTray({state,batch,siblings,projection,cards,projectId,settings,actions,geometry,dropPoint,frame,nonce}:{
+  state:Tray;batch:ExplorationBatch;siblings:ExplorationBatch[];projection:CanvasProjection;cards:ImageCard[];
+  projectId:string;settings:ModelSettings|null;actions:ExplorationActions;geometry:Geometry;dropPoint:CanvasPoint;
+  frame:HTMLElement|null;nonce:number;
+}) {
+  const [details,setDetails] = useState<string>();
+  const [working,setWorking] = useState(false);
+  const grid=useRef<HTMLDivElement>(null);
+  const focus=state.focus;
+  useEffect(()=>{
+    if (focus) grid.current?.querySelector(`[data-object-id="${CSS.escape(focus)}"]`)?.scrollIntoView({block:'nearest'});
+  },[focus]);
+  const drag = useRef<{x:number;y:number;offsetX:number;offsetY:number}|null>(null);
+  const {selected} = state;
+  const contents = new Map(projection.contents.map(c=>[c.objectId,c]));
+  const active = batch.items.flatMap(i=>{const content=contents.get(i.objectId);return content?[{...i,content}]:[];});
+  const selectedContents = active.filter(i=>selected.includes(i.objectId)).map(i=>i.content);
+  const cardsById = new Map(cards.map(c=>[c.id,c]));
+  const preview = (content:WorkspaceContentSummary) => {
+    if (content.kind==='topic') {setDetails(details===content.objectId?undefined:content.objectId);return;}
+    const source = projectedMaterial(content);
+    if (source) actions.preview(content.title,source);
+  };
+  const choose = (id:string, extend:boolean) => actions.change({...state,focus:id,touched:true,
+    selected:extend ? (selected.includes(id) ? selected.filter(s=>s!==id) : [...selected,id]) : [id]});
+  function move(e:PointerEvent<HTMLElement>) {
+    const start=drag.current, rect=frame?.getBoundingClientRect();
+    if (!start || !rect || Math.hypot(e.clientX-start.x,e.clientY-start.y)<4) return;
+    actions.change({...state,mode:'float',point:{
+      x:Math.max(6,Math.min(rect.width-Math.min(traySize.width,rect.width-24)-6,e.clientX-rect.left-start.offsetX)),
+      y:Math.max(6,Math.min(rect.height-Math.min(traySize.height,rect.height-26)-6,e.clientY-rect.top-start.offsetY))
+    }});
+  }
+  const float = state.mode==='float';
+  return <section className={`m-exploration-tray nodrag nopan nowheel ${float?'is-floating':''}`}
+    aria-label="探索样品盘" data-testid="exploration-tray" data-mode={state.mode} tabIndex={0}
+    style={float?{left:state.point?.x??16,top:state.point?.y??18}:{left:geometry.x,top:geometry.y,width:geometry.width,height:geometry.height}}
+    onKeyDown={e=>{
+      if (e.key==='Escape') {e.stopPropagation();e.preventDefault();actions.close();return;}
+      if ((e.target as HTMLElement).closest('input,textarea,select')) return;
+      if ((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='a') {
+        e.preventDefault();e.stopPropagation();actions.change({...state,touched:true,selected:active.map(i=>i.objectId)});
+      }
+      if (e.code==='Space' && !(e.target as HTMLElement).closest('button,summary')) {
+        const target=contents.get(state.focus ?? selected[0]);
+        if (target) {e.preventDefault();e.stopPropagation();preview(target);}
+      }
+    }}>
+    <header onPointerDown={e=>{
+      if (e.button!==0 || (e.target as HTMLElement).closest('button,select,details')) return;
+      const rect=e.currentTarget.getBoundingClientRect();
+      drag.current={x:e.clientX,y:e.clientY,offsetX:e.clientX-rect.left,offsetY:e.clientY-rect.top};
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }} onPointerMove={e=>{if(float)move(e);}} onPointerUp={e=>{if(!float)move(e);}} onLostPointerCapture={()=>{drag.current=null;}}>
+      {siblings.length>1 ? <select aria-label="切换探索批次" value={batch.id} onChange={e=>actions.open(e.target.value,state.mode)}>
+        {siblings.map(b=><option value={b.id} key={b.id}>{b.title}</option>)}
+      </select> : <strong title={batch.title}>{batch.title}</strong>}
+      <button onClick={()=>actions.close()} aria-label="收起样品盘">收起</button>
+    </header>
+    <div className="m-exploration-controls">
+      <button disabled={working||!selectedContents.length} onClick={async()=>{
+        setWorking(true);
+        try {
+          if (await actions.command(batch.id,{action:'place',at:float?dropPoint:{x:geometry.x,y:geometry.y},
+            items:selectedContents.map(c=>({objectId:c.objectId,rowVersion:c.rowVersion}))})) actions.close();
+        } finally {setWorking(false);}
+      }}>放上画布</button>
+      <button disabled={!selectedContents.length} onClick={()=>actions.ask(selectedContents.map(toExplicitAiRef))}>问 AI</button>
+      {selectedContents.length>=2&&selectedContents.length<=4&&selectedContents.every(c=>c.kind==='image')&&
+        <button disabled title="PM-20 接入同步看图">对比 · 待接入</button>}
+      <details className="m-exploration-more"><summary>更多</summary><CleanExploration id={batch.id} clean={actions.clean}/></details>
+    </div>
+    <div ref={grid} className="m-exploration-grid" data-testid="exploration-candidates">
+      {active.map(({content,...item})=>{
+        const source=projectedMaterial(content), node=projection.nodes.find(n=>n.objectId===item.objectId&&!n.hidden)
+          ?? projection.nodes.find(n=>n.objectId===item.objectId);
+        const linked=batch.images.filter(link=>link.directionId===item.objectId);
+        const generated=linked.flatMap(link=>cardsById.get(link.operationId)?.slots.flatMap(slot=>slot.attempts
+          .flatMap(a=>a.saved&&a.objectId&&contents.has(a.objectId)?[contents.get(a.objectId)!]:[])) ?? []);
+        const latest=generated.at(-1);
+        return <article key={item.objectId} data-object-id={item.objectId} className={selected.includes(item.objectId)?'is-selected':''}
+          data-focused={state.focus===item.objectId||undefined}
+          draggable onDragStart={e=>dragCandidates(e,batch.id,selected.includes(item.objectId)?selected:[item.objectId])}
+          onDragOver={e=>{if(e.dataTransfer.types.includes(explorationDrag)){e.preventDefault();e.stopPropagation();}}}
+          onDrop={e=>{
+            const moved=readExplorationDrag(e.dataTransfer);
+            if (!moved) return;
+            e.preventDefault();e.stopPropagation();
+            if (moved.batchId===batch.id && moved.ids[0]) void actions.command(batch.id,{action:'reorder',objectId:moved.ids[0],before:item.objectId});
+          }}>
+          <button className="m-exploration-candidate" aria-pressed={selected.includes(item.objectId)}
+            onClick={e=>choose(item.objectId,e.shiftKey||e.ctrlKey||e.metaKey)}
+            onDoubleClick={()=>preview(content)}
+            onKeyDown={e=>{if(e.code==='Space'){e.preventDefault();e.stopPropagation();preview(content);}}}>
+            {content.kind==='image' && source && <img draggable={false} alt="" src={materialUrl(projectId,source,'thumb',1,nonce) ?? undefined} />}
+            <strong>{content.title}</strong>
+            {content.kind==='topic' && <span>{content.text.split('\n\n')[0]}</span>}
+          </button>
+          {item.attachments.length>0 && <div className="m-exploration-attachments">{item.attachments.map(attachment=>{
+            const ref=contents.get(attachment.objectId);
+            const fixed=projection.nodes.find(n=>n.objectId===attachment.objectId&&n.revisionId===attachment.revisionId&&n.fixedRevisionId);
+            const readable=fixed ?? (ref?.headRevisionId===attachment.revisionId ? ref : undefined);
+            return <div key={attachment.revisionId}><button title={attachment.purpose} aria-label={attachment.title}
+              onClick={()=>actions.preview(attachment.title,{kind:'asset',id:attachment.assetId})}>
+              <img draggable={false} alt="" src={materialUrl(projectId,{kind:'asset',id:attachment.assetId},'thumb') ?? undefined}/></button>
+              {readable && details===item.objectId && <button onClick={()=>actions.ask([{...toExplicitAiRef(readable),purpose:attachment.purpose}])}>带入参考图</button>}
+            </div>;
+          })}</div>}
+          {latest && <button className="m-exploration-direction-preview" onClick={()=>preview(latest)}>
+            <img draggable={false} alt="已生成的方向预览" src={materialUrl(projectId,projectedMaterial(latest),'thumb',1,nonce) ?? undefined} /></button>}
+          <div className="m-exploration-item-actions">
+            {node && <button onClick={()=>actions.locate(node.instanceId)}>{node.hidden?'已隐藏 · 查看':'已在画布 · 定位'}</button>}
+            {!node && item.promotedAt!==null && <small>曾放置 · 可补放</small>}
+            <button onClick={()=>preview(content)}>{content.kind==='topic'?'详情':'预览'}</button>
+            {content.kind==='image' && <button onClick={()=>actions.edit(content)}>编辑</button>}
+          </div>
+          {details===item.objectId && <>
+            <p className="m-exploration-detail">{content.text}</p>
+            <details><summary>生成方向预览</summary>
+              <GeneratePreview batch={batch} item={content} projectId={projectId} settings={settings} at={dropPoint} openSettings={actions.settings} />
+            </details>
+          </>}
+        </article>;
+      })}
+      {batch.images.flatMap(link=>{
+        const card=cardsById.get(link.operationId);
+        return (card?.slots??[]).filter(s=>s.cancelled||!s.attempts.at(-1)?.saved || s.attempts.some(a=>!a.saved&&a.remote!=='failed'))
+          .map(s=><article key={s.id} className="m-exploration-slot">
+            {link.directionId && <small>方向预览 · {contents.get(link.directionId)?.title}</small>}
+            <SlotActions projectId={projectId} card={card!} slot={s} getWorkPoint={()=>dropPoint} compact />
+          </article>);
+      })}
+      {!active.length && !batch.images.length && <p>此批次没有可用候选。</p>}
+    </div>
+  </section>;
+}

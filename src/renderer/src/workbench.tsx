@@ -12,6 +12,7 @@ import type {
   CanvasViewState,
   ChatWindow,
   FailedCommand,
+  ExplorationCommand,
   ProjectInfo,
   WorkspaceAction,
   WorkspaceCommand,
@@ -48,7 +49,8 @@ import {
 import { materialKind, ResourcesPanel, type ResourceLocation } from './resources';
 import { DocumentReader, originalDocument, type DocumentTarget } from './document-reader';
 import { ProjectSearch, type SearchAction, type SearchCommand } from './project-search';
-import { clearPlacement, collapsedCanvasCards } from '../../shared/canvas-placement';
+import { clearPlacement, collapsedCanvasCards, explorationAnchorGeometry, explorationGeometry } from '../../shared/canvas-placement';
+import { ExplorationHistory, traySize, type ExplorationActions, type Tray } from './exploration';
 
 export interface ProjectUiState {
   editing: EditingTopic | null;
@@ -116,6 +118,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const { editing, aiOpen, chatWindow, settingsOpen, resourcesOpen, resourcesTouched, tool, imports, unsavedMemory } = uiState;
 
   const [projection, setProjection] = useState<CanvasProjection | null>(null);
+  const [tray,setTray] = useState<Tray|null>(null);
+  const trayRef=useRef<Tray|null>(null);
+  const [explorationReady,setExplorationReady] = useState<string>();
+  const seenExploration = useRef(new Set<string>());
+  const awaitingExploration = useRef(new Map<string,number>());
   const [imageSurface, setImageSurface] = useState<{ target: EditorTarget; resetCrop?: boolean } | { operationId: string }>();
   const [delivery,setDelivery]=useState<{entry:ProjectFile;anchor:{x:number;y:number}}|null>(null);
   const [attachments,setAttachments]=useState<string[]>([]);
@@ -304,9 +311,75 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       else if (change.resources || change.assets.length) void scanFiles(false);
       if (change.resourceAdded) setFileNotice('发现 '+change.resourceAdded+' 个新文件。');
       if (change.media) setMediaNonce(v=>Math.max(v+1,Date.now()));
-      if (change.media || change.objects.length || change.instances.length || change.groups?.length) void loadCanvas();
+      if (change.exploration || change.media || change.objects.length || change.instances.length || change.groups?.length) void loadCanvas();
     });
   }, [project.id, ready, loadCanvas, scanFiles]);
+
+  const explore = useCallback(async (batchId:string,command:ExplorationCommand) => {
+    try {
+      const res=await window.morpho.project({type:'explore',projectId:project.id,batchId,command});
+      if (!res.ok) {
+        if (res.error.code==='storage') onSaveFailure(project.id,res.error.message);
+        onMessage(res.error.message);return false;
+      }
+      return true;
+    } catch (err) {onMessage(String(err));return false;}
+  },[project.id,onMessage,onSaveFailure]);
+  const changeTray = useCallback((next:Tray|null)=>{
+    trayRef.current=next;setTray(next);
+  },[]);
+  const openTray = useCallback((id:string,mode:Tray['mode']='float',focus?:string)=>{
+    changeTray({id,mode,focus,selected:[],touched:false});
+    awaitingExploration.current.delete(id);
+    setExplorationReady(old=>old===id?undefined:old);
+  },[changeTray]);
+  const closeTray = useCallback((natural?:boolean,at?:{x:number;y:number})=>{
+    const current=trayRef.current;
+    if (!current) return;
+    changeTray(null);
+    const retain=natural&&at&&current.mode==='inline'&&!current.touched;
+    const batch=projectionRef.current?.exploration?.find(b=>b.id===current.id);
+    if (!retain && batch?.images.length) awaitingExploration.current.set(batch.id,batch.items.length);
+    void explore(current.id,retain?{action:'retain',at}:{action:'close'}).then(ok=>{
+      if (!ok && retain && activeRef.current && !trayRef.current) openTray(current.id,'float');
+    });
+  },[changeTray,explore,openTray]);
+  const activeSessionId = chat.view?.session.id;
+  const traySession = useRef(activeSessionId);
+  useEffect(()=>{
+    if (!active || traySession.current!==activeSessionId || reader) closeTray();
+    else if ((imageSurface || sourcePreview) && trayRef.current?.mode==='inline')
+      changeTray({...trayRef.current,mode:'float'});
+    traySession.current=activeSessionId;
+  },[active,activeSessionId,imageSurface,sourcePreview,reader,changeTray,closeTray]);
+  const receivedExploration = chat.view?.entries.filter(e=>e.explorationId).map(e=>e.explorationId).join(',') ?? '';
+  useEffect(()=>{if (receivedExploration && ready) void loadCanvas();},[receivedExploration,ready,loadCanvas]);
+  useEffect(()=>{
+    if (!projection) return;
+    const shown=projection.exploration?.find(b=>b.id===trayRef.current?.id);
+    if (shown?.anchor && trayRef.current?.mode==='inline' && !explorationAnchorGeometry(projection,shown.anchor))
+      changeTray({...trayRef.current,mode:'float'});
+    for (const batch of (projection.exploration ?? []).slice().reverse()) {
+      const newBatch=!seenExploration.current.has(batch.id);
+      seenExploration.current.add(batch.id);
+      if (newBatch && !batch.closed) {
+        const bridge=viewportBridgeRef.current, center=bridge?.center();
+        const position=explorationGeometry(projection,batch,traySize);
+        const moved=!!center && !!batch.workPoint && Math.hypot(center.x-batch.workPoint.x,center.y-batch.workPoint.y)>180;
+        const local=bridge?.inView({x:position.x+60,y:position.y+30}) &&
+          (batch.anchor ? !!explorationAnchorGeometry(projection,batch.anchor) : !moved);
+        if (active && !trayRef.current && !imageSurface && !sourcePreview && !reader && !searching.current &&
+          (!batch.sessionId || batch.sessionId===activeSessionId) && local) openTray(batch.id,'inline');
+        else awaitingExploration.current.set(batch.id,0);
+      } else if (newBatch && batch.images.length && !batch.items.length) {
+        awaitingExploration.current.set(batch.id,0);
+      }
+      if (batch.items.length>(awaitingExploration.current.get(batch.id) ?? Infinity)) {
+        awaitingExploration.current.delete(batch.id);
+        setExplorationReady(batch.id);
+      }
+    }
+  },[active,activeSessionId,projection,openTray,imageSurface,sourcePreview,reader,changeTray]);
 
   const saveViewState = useCallback(async (viewState: CanvasViewState) => {
     if (!ready || activeProjectIdRef.current !== project.id) return;
@@ -690,7 +763,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const kind = materialKind(file);
     return kind ? [{ key: 'file:' + file.id, fileId: file.id, kind, title: file.name, isFixedRevision: false }] : [];
   };
-  const contentRefs = (projection?.contents ?? []).filter(content => content.kind !== 'deliverable').map(toExplicitAiRef);
+  const contentRefs = (projection?.contents ?? []).filter(content => content.kind !== 'deliverable' && !content.explorationOnly).map(toExplicitAiRef);
   const refProjection = (ref: ExplicitAiRef) => ref.instanceId
     ? projection?.nodes.find(node => node.instanceId === ref.instanceId && node.revisionId === ref.revisionId)
     : ref.objectId ? projection?.contents.find(content => content.objectId === ref.objectId && content.headRevisionId === ref.revisionId) : undefined;
@@ -832,7 +905,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   function locateResultObject(objectId: string, assetId?: string, preview = false) {
     const node = projection?.nodes.find(item => item.objectId === objectId && !item.hidden)
       ?? projection?.nodes.find(item => item.objectId === objectId);
+    const batch=projection?.exploration?.find(b=>b.items.some(item=>item.objectId===objectId));
     if (node && !preview) locateResult(node.instanceId);
+    else if (batch) {
+      const item=projection?.contents.find(item=>item.objectId===objectId);
+      const source=item && projectedMaterial(item);
+      if (preview && source) setSourcePreview({title:item.title,image:source});
+      else openTray(batch.id,'float',objectId);
+    }
     else {
       const available = projection?.contents.some(item => item.objectId === objectId);
       if (!available && !assetId) { onMessage('原对象已移出项目资料。'); return; }
@@ -984,6 +1064,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if(!latest.groups?.some(g=>g.id===target.sectionId&&g.kind==='section'&&!g.removed))return false;
       bridge?.locateSection(target.sectionId);showCanvas();return true;
     }
+    if(target.kind==='exploration') {
+      if(!latest.exploration?.some(b=>b.id===target.batchId))return false;
+      setProjection(latest);openTray(target.batchId);return true;
+    }
     const nodes=latest.nodes.filter(n=>n.objectId===target.objectId&&n.revisionId===target.revisionId&&!!n.fixedRevisionId===target.fixed);
     const node=target.instanceId ? nodes.find(n=>n.instanceId===target.instanceId)??nodes.find(n=>!n.hidden)??nodes[0] : undefined;
     const content=latest.contents.find(c=>c.objectId===target.objectId&&c.headRevisionId===target.revisionId);
@@ -1001,6 +1085,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if(action==='locate' || node && hit.category==='canvas' && !hit.document) {
       if(!node)return false;
       bridge?.locate(node.instanceId);showCanvas();return true;
+    }
+    if(target.batchId && hit.category==='exploration') {
+      if (!latest.exploration?.some(b=>b.id===target.batchId && b.items.some(item=>item.objectId===target.objectId)))return false;
+      setProjection(latest);openTray(target.batchId,'float',target.objectId);return true;
     }
     if(hit.document || target.objectKind==='document') {
       const reading=projectedDocument(node??content!);
@@ -1049,6 +1137,20 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     return { objectId: id, revisionId: content.headRevisionId, instanceId: node?.instanceId };
   };
   const openImageEditor = (target: EditorTarget, resetCrop?: boolean) => setImageSurface({ target, resetCrop });
+  const explorationByOperation = new Map((projection?.exploration ?? []).flatMap(b=>b.images.map(link=>[link.operationId,b.id] as const)));
+  const explorationActions:ExplorationActions={
+    open:openTray, change:changeTray, command:explore, close:closeTray,locate:locateResult,
+    preview:(title,image)=>setSourcePreview({title,image}),
+    edit:item=>openImageEditor({objectId:item.objectId,revisionId:item.headRevisionId}),
+    ask:refs=>{handleAskAi(refs);},
+    settings:props.onModelSettings,
+    clean:async (batchId,preview)=>{
+      await flushChat();
+      const res=await window.morpho.asset({type:'cleanExploration',projectId:project.id,batchId,preview});
+      if (!res.ok) throw new Error(res.error);
+      return res.value.outcomes;
+    }
+  };
   const closeImageSurface = () => {
     setImageSurface(undefined);
     requestAnimationFrame(() => {
@@ -1075,6 +1177,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   return (
     <section ref={root} className="m-workbench" onKeyDown={e=>{
       if(!active||imageSurface||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
+      if(e.key==='Escape'&&tray){e.preventDefault();closeTray();return;}
       if(matchesShortcut(e.nativeEvent, 'back', shortcuts)){e.preventDefault();viewportBridgeRef.current?.back();return;}
       const el=e.target as HTMLElement;
       if(el.closest('[data-focus-panel],.m-menu,.m-quick-image')||(e.key!=='Escape'&&el.closest('textarea,input,select,[contenteditable="true"]')))return;
@@ -1115,6 +1218,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               {images.cards.filter(c=>!c.sessionId || c.sessionDeleted || chat.items.length && !chat.items.some(item=>item.id===c.sessionId))
                 .map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings}
                   onSettings={props.onModelSettings} onLocate={locateResultObject} getWorkPoint={workPoint}
+                  onOpenExploration={explorationByOperation.has(card.id) ? ()=>openTray(explorationByOperation.get(card.id)!) : undefined}
                   onEditResults={card.plan.editor ? () => setImageSurface({ operationId: card.id }) : undefined}/>)}
             </div></details>}
           <button type="button" disabled={busy} onClick={() => void onGoHome()}>主页</button>
@@ -1155,7 +1259,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           files={files}
           directories={directories}
           imports={imports}
-          contents={projection?.contents ?? []}
+          contents={(projection?.contents ?? []).filter(item=>!item.explorationOnly)}
+          exploration={<ExplorationHistory projectId={project.id} batches={projection?.exploration ?? []} contents={projection?.contents ?? []} actions={explorationActions}/>}
           mediaNonce={mediaNonce}
           busy={busy || fileBusy}
           error={fileError}
@@ -1175,6 +1280,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         />
 
         <div className="m-canvas-area">
+          {explorationReady && !tray && <button className="m-exploration-ready" onClick={()=>openTray(explorationReady)}>
+            探索结果已就绪 · 打开样品盘</button>}
           {projection ? (
             <ReactFlowProvider key={project.id}>
               <CanvasView
@@ -1182,6 +1289,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 onMessage={onMessage} modalOpen={settingsOpen || !!imageSurface}
                 navigation={props.navigation} shortcuts={shortcuts}
                 imageSettings={props.modelSettings} imageCards={images.cards}
+                explorationTray={tray} explorationActions={explorationActions}
+                onDropExploration={(batchId,ids,at)=>{
+                  const current=projectionRef.current;
+                  const batch=current?.exploration?.find(b=>b.id===batchId);
+                  if (!batch) return;
+                  const items=current?.contents.filter(c=>ids.includes(c.objectId) && batch.items.some(i=>i.objectId===c.objectId)) ?? [];
+                  if (items.length) void explore(batchId,{action:'place',items:items.map(c=>({objectId:c.objectId,rowVersion:c.rowVersion})),at,drop:true});
+                }}
                 projectId={project.id}
                 projection={projection}
                 disabled={!active || !ready || busy || !!imageSurface}
@@ -1259,6 +1374,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onSaveConflict={saveConflict}
           onLocateObject={locateResultObject}
           imageCards={images.cards}
+          explorationByOperation={explorationByOperation} onOpenExploration={openTray}
           open={aiOpen}
           inputRef={aiInput}
           chat={chat}
