@@ -1856,7 +1856,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         key={imageSurface.target.revisionId + ':' + (imageSurface.target.instanceId ?? '') + ':' + !!imageSurface.target.historical + ':' + !!imageSurface.resetCrop}
         projectId={project.id} target={imageSurface.target} resetCrop={imageSurface.resetCrop} cards={images.cards} settings={props.modelSettings}
         options={imageOptions} navigation={props.navigation} getWorkPoint={workPoint} openSettings={props.onModelSettings}
-        returnLabel={inMatrix?'返回矩阵':inEvolution?'返回演进':undefined}
+        returnLabel={inMatrix?'返回矩阵':undefined}
         close={closeImageSurface} edit={openImageEditor} targetForObject={imageTarget} dirty={imageDirty}
         importFiles={async () => {
           const imported = await window.morpho.importFiles(project.id);
