@@ -17,6 +17,8 @@ import type { HostCapability, HostCapabilityResult } from '../../shared/model-co
 import { DebugTraces } from '../models/debug-traces';
 import { ProjectError } from '../storage/database';
 import type { CommandDiscards, ProjectRequest, ProjectResult } from '../../shared/projects';
+import { EvolutionLabels } from '../../shared/projects';
+import { cachedEvolutionLabels, evolutionLabelInput, readEvolution, saveEvolutionLabels } from '../workspace/evolution';
 
 const port = process.parentPort;
 if (!port) throw new Error('Backend entry requires Electron utilityProcess');
@@ -66,6 +68,71 @@ const agent = new AgentRuntime(projects, assets, models, value => send({ type: '
 });
 let lifecycle:Promise<unknown>=Promise.resolve();
 type Project = ReturnType<ProjectService['context']>;
+const evolutionCalls = new WeakMap<Project,{id:string;controller:AbortController}>();
+async function evolutionAction(input: Extract<ProjectRequest,{type:'polishEvolution'|'cancelEvolutionPolish'|'placeEvolution'}>): Promise<ProjectResult> {
+  try {
+    const p = projects.context(input.projectId);
+    if (input.type==='placeEvolution') {
+      if (p.info.saveError) throw new ProjectError('storage',p.info.saveError);
+      if (p.db.prepare('SELECT 1 FROM exploration_items WHERE object_id=? AND promoted_at IS NULL').get(input.objectId))
+        throw new ProjectError('invalid','请通过原探索批次放置候选。');
+      const identity = () => {
+        if (input.historical) return p.workspace.historicalRevision({objectId:input.objectId,revisionId:input.revisionId});
+        const object = p.workspace.object(input.objectId), revision = p.workspace.revision(input.revisionId);
+        if (!object.active || object.headRevisionId!==revision.id || revision.objectId!==object.id)
+          throw new ProjectError('conflict','当前版本已变化，请重新选择。');
+        return {object,revision,source:p.workspace.revisionMediaSource(revision,false)};
+      };
+      const {object,source} = identity();
+      if (object.kind==='image'||object.kind==='document'||object.kind==='deliverable') {
+        if (!source) throw new ProjectError('invalid','该修订没有可读取的资料。');
+        await assets.source(input.projectId,source);
+      }
+      identity();
+      const result = p.workspace.execute({type:'batch',actions:[{
+        type:'place',objectId:object.id,instanceId:input.instanceId,geometry:input.geometry,
+        ...(input.historical ? {fixedRevisionId:input.revisionId} : {})
+      }]});
+      return {ok:true,value:result};
+    }
+    const running = evolutionCalls.get(p);
+    if (input.type==='cancelEvolutionPolish') {
+      if (running?.id===input.operationId) running.controller.abort(new Error('已取消润色。'));
+      return {ok:true,value:{}};
+    }
+    if (running) throw new Error('已有润色请求在进行。');
+    const ids = [...new Set(input.revisions)].sort();
+    const projection = readEvolution(p), cached = cachedEvolutionLabels(p,projection,ids);
+    if (cached) return {ok:true,value:{evolutionLabels:cachedEvolutionLabels(p,projection)}};
+    const facts = evolutionLabelInput(projection,ids);
+    if (facts.nodes.length!==ids.length) throw new ProjectError('invalid','所选修订已变化。');
+    const key = JSON.stringify(facts), controller = new AbortController();
+    evolutionCalls.set(p,{id:input.operationId,controller});
+    try {
+      const connection = await models.connection(null,true);
+      const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(45_000)]);
+      signal.throwIfAborted();
+      const {message} = await models.adapter.run(connection,{
+        systemPrompt:'只输出 JSON 对象 {"titles":{"节点 id":"短标题"},"edges":{"边 id":"变化词"}}。仅根据已知标题与用途压缩文字；不得添加事实、原因、采纳决定、节点或边。无依据的条目留空省略。节点最多 36 字，变化词最多 12 字。',
+        messages:[{role:'user',timestamp:Date.now(),content:[{type:'text',text:key}]}]
+      },{signal,maxTokens:Math.min(1800,connection.profile.maxOutputTokens)});
+      signal.throwIfAborted();
+      const output = message.content.flatMap(part=>part.type==='text'?[part.text]:[]).join('').trim();
+      if (message.stopReason!=='stop' || output.includes(connection.key)) throw new Error('模型未返回可用润色。');
+      const labels = EvolutionLabels.parse(JSON.parse(output));
+      const edgeIds = new Set(facts.edges.map(edge=>edge.id));
+      if (Object.keys(labels.titles).some(id=>!ids.includes(id)) || Object.keys(labels.edges).some(id=>!edgeIds.has(id)))
+        throw new Error('模型返回了未知修订或关系。');
+      if (projects.context(input.projectId)!==p || JSON.stringify(evolutionLabelInput(readEvolution(p),ids))!==key)
+        throw new Error('脉络已变化，保留本地标签。');
+      saveEvolutionLabels(p,{ids,key,labels});
+      return {ok:true,value:{evolutionLabels:cachedEvolutionLabels(p,projection)}};
+    } finally { evolutionCalls.delete(p); }
+  } catch (error) {
+    return {ok:false,error:{code:error instanceof ProjectError?error.code:'invalid',
+      message:error instanceof SyntaxError ? '模型未返回有效 JSON，保留本地标签。' : error instanceof Error ? error.message : String(error)}};
+  }
+}
 function closeFailure(error: unknown): ProjectResult {
   return { ok: false, error: { code: 'storage', message: error instanceof Error ? error.message : String(error) } };
 }
@@ -85,6 +152,7 @@ async function pauseImages(connections: Project[]) {
   if (blocked.length) throw await imageCloseError(blocked);
 }
 function projectRequest(input: ProjectRequest, requireCatalog = false) {
+  if (input.type==='polishEvolution'||input.type==='cancelEvolutionPolish'||input.type==='placeEvolution') return evolutionAction(input);
   if (input.type === 'activity') return activity(input.projectId);
   if (input.type === 'rescue') {
     return assets.readForRescue(input.projectId, () => projects.request(input)).catch(closeFailure);
@@ -118,6 +186,7 @@ function projectRequest(input: ProjectRequest, requireCatalog = false) {
 async function closeProject(id: string, discard?: NonNullable<CommandDiscards[0]['commands']>) {
   await projects.settleRequests();
   const p = projects.context(id);
+  evolutionCalls.get(p)?.controller.abort(new Error('项目已关闭。'));
   agent.checkClose(p, discard);
   await checkImages([p]);
   try {

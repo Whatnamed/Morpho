@@ -36,6 +36,8 @@ export type MemoryState = z.infer<typeof MemoryState>;
 
 export const MemoryRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('get'), projectId: Id }),
+  z.strictObject({ type: z.literal('history'), projectId: Id }),
+  z.strictObject({ type: z.literal('revision'), projectId: Id, revisionId: Id }),
   z.strictObject({
     type: z.literal('save'),
     projectId: Id,
@@ -71,6 +73,8 @@ export const MemoryResult = z.discriminatedUnion('ok', [
     ok: z.literal(true),
     value: z.strictObject({
       state: MemoryState.optional(),
+      history: z.strictObject({currentId:Id.nullable(), revisions:z.array(MemoryRevisionInfo)}).optional(),
+      revision: z.strictObject({info:MemoryRevisionInfo,content:MemoryContent,sourceAvailable:z.boolean()}).optional(),
       undoToken: Id.optional(),
       unchanged: z.boolean().optional(),
       exportPath: z.string().optional()

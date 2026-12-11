@@ -442,6 +442,24 @@ export class MemoryService {
     try {
       const r = MemoryRequest.parse(raw);
       if (r.type === 'get') return { ok: true, value: { state: this.get(r.projectId) } };
+      if (r.type === 'history' || r.type === 'revision') {
+        const {db} = this.projects.context(r.projectId);
+        if (r.type === 'history') {
+          const pointer = db.prepare('SELECT current_revision_id FROM memory_state WHERE project_id=?').get(r.projectId);
+          const revisions = db.prepare(`SELECT id,version,parent_revision_id,actor,summary,source_kind,
+            source_session_id,source_seq,source_run_id,source_excerpt,created_at FROM memory_revisions
+            WHERE project_id=? ORDER BY version DESC`).all(r.projectId).map(parseRevisionRow);
+          return {ok:true,value:{history:{currentId:pointer?.current_revision_id ? String(pointer.current_revision_id) : null,revisions}}};
+        }
+        const row = db.prepare('SELECT * FROM memory_revisions WHERE id=? AND project_id=?').get(r.revisionId,r.projectId);
+        if (!row) throw new ProjectError('invalid','该项目没有此记忆修订。');
+        const info = parseRevisionRow(row);
+        const sourceAvailable = !!(info.sourceSessionId && info.sourceSeq &&
+          db.prepare(`SELECT 1 FROM session_entries e JOIN sessions s ON s.id=e.sessionId
+            WHERE s.projectId=? AND s.deleted=0 AND e.sessionId=? AND e.seq=? AND e.runId=?`)
+            .get(r.projectId,info.sourceSessionId,info.sourceSeq,info.sourceRunId));
+        return {ok:true,value:{revision:{info,content:String(row.content),sourceAvailable}}};
+      }
       if (r.type === 'save') {
         const res = this.saveManual(r.projectId, r.expectedVersion, r.content, r.summary);
         return { ok: true, value: res };

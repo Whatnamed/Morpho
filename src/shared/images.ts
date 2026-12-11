@@ -30,7 +30,7 @@ export const FrozenReference = ImageReference.extend({
   title: z.string().max(1000)
 });
 export type FrozenReference = z.infer<typeof FrozenReference>;
-const EditorTarget = z.strictObject({ objectId: Id, revisionId: Id, instanceId: Id.optional() });
+const EditorTarget = z.strictObject({ objectId: Id, revisionId: Id, instanceId: Id.optional(), historical: z.literal(true).optional() });
 export type EditorTarget = z.infer<typeof EditorTarget>;
 const EditorReference = z.union([
   EditorTarget.extend({ purpose: ImageReference.shape.purpose }),
@@ -135,6 +135,7 @@ export const ImageRequest = z.discriminatedUnion('type', [
     prompt: ImagePrompt,
     instanceId: Id.optional(),
     revisionId: Id.optional(),
+    sourceTarget: EditorTarget.omit({instanceId:true}).optional(),
     workPoint: CanvasPoint.optional(),
     destination: ImagePlan.shape.destination,
     output: ImagePlan.shape.output,

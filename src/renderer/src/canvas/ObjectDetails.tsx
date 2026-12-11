@@ -5,6 +5,8 @@ import type { z } from 'zod';
 import { scopeLabel, type DocumentExcerpt } from '../../../shared/documents';
 import type { DocumentTarget } from '../document-reader';
 import type { ExportItems } from '../delivery-export';
+import type { EditorTarget } from '../../../shared/images';
+import type { EvolutionRevision } from '../../../shared/projects';
 export function ObjectDetails({
   projectId,
   selected,
@@ -14,7 +16,8 @@ export function ObjectDetails({
   commit,
   locate,
   close,
-  message, onReadDocument, onViewOriginal, onEditImage, onToggleAttribute, pendingAttributes, onExport
+  message, onReadDocument, onViewOriginal, onEditImage, onToggleAttribute, pendingAttributes, onExport,
+  onEvolution, evolution, onMemory
 }: {
   projectId: string;
   selected: Node[];
@@ -27,16 +30,21 @@ export function ObjectDetails({
   message: (s: string) => void;
   onReadDocument: (target: DocumentTarget) => void;
   onViewOriginal: (excerpt: DocumentExcerpt) => void;
-  onEditImage: (node: Node, resetCrop?: boolean) => void;
+  onEditImage: (target: EditorTarget, resetCrop?: boolean) => void;
   onToggleAttribute: (objectId: string, key: 'starred' | 'benchmark', value: boolean) => Promise<boolean>;
   pendingAttributes: ReadonlySet<string>;
   onExport: ExportItems;
+  onEvolution: (revisionId:string)=>void;
+  evolution?: EvolutionRevision;
+  onMemory?: (revisionId:string)=>void;
 }) {
   const n = selected[0],
-    single = selected.length === 1;
+    single = !!evolution || selected.length === 1;
+  const identity = evolution ? {objectId:evolution.objectId,revisionId:evolution.id,instanceId:undefined} : n;
   const [loaded, setData] = useState<Details | null>(null),
     [historical, setHistorical] = useState<string | null>(null);
-  const data = loaded?.revision.id === (historical ?? n.revisionId) ? loaded : null;
+  const data = loaded?.revision.id === (historical ?? identity.revisionId) ? loaded : null;
+  const readOnly = !!(historical || evolution);
   const [error, setError] = useState(''),
     [readMemory, setReadMemory] = useState(false);
   const [draft, setDraft] = useState<{ field: string; value: string; original: string } | null>(null);
@@ -44,8 +52,8 @@ export function ObjectDetails({
     let live = true;
     setError('');
     async function read() {
-      const id = historical ?? n.revisionId;
-      let objectId = n.objectId;
+      const id = historical ?? identity.revisionId;
+      let objectId = identity.objectId;
       if (historical) {
         const r = await window.morpho.project({ type: 'revision', projectId, revisionId: id });
         if (!r.ok || !r.value.revision) throw new Error('修订不可用');
@@ -57,7 +65,8 @@ export function ObjectDetails({
         projectId,
         revisionId: id,
         objectId,
-        instanceId: historical ? undefined : n.instanceId
+        instanceId: historical ? undefined : identity.instanceId,
+        current: !historical && evolution?.head && evolution.active ? true : undefined
       });
       if (!r.ok) throw new Error(r.error.message);
       if (live) setData(r.value.details ?? null);
@@ -69,7 +78,7 @@ export function ObjectDetails({
     return () => {
       live = false;
     };
-  }, [single, projectId, n.objectId, n.revisionId, n.instanceId, historical, readMemory]);
+  }, [single, projectId, identity.objectId, identity.revisionId, identity.instanceId, evolution?.head, evolution?.active, historical, readMemory]);
   const baseline = useRef<Node[]>([]);
   const objects = [...new Map(selected.map((item) => [item.objectId, item])).values()];
   function field(key: 'route' | 'role' | 'cmf' | 'round', label: string) {
@@ -131,7 +140,8 @@ export function ObjectDetails({
         <button onClick={close}>关闭</button>
       </header>
       {error && <p role="alert">{error}</p>}
-      {single && n.kind === 'image' && !historical && <>
+      {single&&<button onClick={()=>onEvolution(historical ?? identity.revisionId)}>在演进视图查看完整脉络 ↗</button>}
+      {single && !readOnly && n.kind === 'image' && <>
         <button onClick={() => onEditImage(n)}>编辑图像与批注</button>
         {n.content.imageEdit?.transform.crop && <button onClick={() => onEditImage(n, true)}>重置裁剪</button>}
       </>}
@@ -139,17 +149,19 @@ export function ObjectDetails({
         const { x, y, width, height } = data.revision.content.imageEdit.extracted;
         return <p>局部来源区域 · ({x}, {y}) · {width} × {height} px</p>;
       })()}
-      {historical && data?.revision.content.imageEdit?.notes.map(note => <p key={note.id}>批注 {note.number} · {note.text}</p>)}
+      {readOnly && data?.revision.content.imageEdit?.notes.map(note => <p key={note.id}>批注 {note.number} · {note.text}</p>)}
       {data?.revision.excerpt&&<p>{data.revision.excerpt.name} · {scopeLabel(data.revision.excerpt.selection,data.revision.excerpt.mime)}
         {' '}<button onClick={()=>onViewOriginal(data.revision.excerpt!)}>查看原文</button></p>}
       {data?.kind==='document'&&data.mediaSource&&<button onClick={()=>onReadDocument({
-        source:data.mediaSource!,identity:{revisionId:data.revision.id,instanceId:historical?undefined:n.instanceId,
-          fileId:data.revision.files[0]?.fileId}})}>阅读此版本</button>}
-      {historical ? (
+        source:data.mediaSource!,name:data.revision.content.title,readOnly:evolution?!evolution.active:undefined,
+        historicalObjectId:evolution?.active&&data.fixed?data.revision.objectId:undefined,
+        identity:{revisionId:data.revision.id,instanceId:historical?undefined:identity.instanceId,
+          fileId:data.fixed&&evolution ? undefined : data.revision.files[0]?.fileId}})}>阅读此版本</button>}
+      {readOnly ? (
         <>
-          <button onClick={() => setHistorical(null)}>返回所选对象</button>
+          {historical&&<button onClick={() => setHistorical(null)}>返回所选对象</button>}
           <h3>{data?.revision.content.title}</h3>
-          <p>历史修订 {historical}</p>
+          <p>{data?.fixed?'固定修订':'当前修订'} {historical ?? identity.revisionId}</p>
           {data && <button onClick={() => onExport([{ kind: 'object', objectId: data.revision.objectId,
             revisionId: data.revision.id }], data.kind === 'deliverable')}>导出此版本</button>}
           <p>{data?.revision.content.text}</p>
@@ -254,7 +266,7 @@ export function ObjectDetails({
           )}
         </>
       )}
-      {(historical || !relations) && data?.generation && (
+      {(readOnly || !relations) && data?.generation && (
         <>
           <p>生成记录 · 修订 {data.provenanceRevisionId}</p>
           <p>
@@ -270,7 +282,7 @@ export function ObjectDetails({
           </details>
         </>
       )}
-      {(historical || relations) && data && (
+      {(readOnly || relations) && data && (
         <>
           <p>上游来源</p>
           {data.upstream.length ? <ul>{data.upstream.map(ref => related(ref, false))}</ul> : '无已登记来源'}
@@ -284,7 +296,7 @@ export function ObjectDetails({
                 {i.hidden ? '已隐藏' : '定位摆放'}
               </button>
             ))}
-          {!historical && n.stackId && (
+          {!readOnly && n.stackId && (
             <p>
               同叠卡 ·{' '}
               {nodes
@@ -303,7 +315,8 @@ export function ObjectDetails({
                 历史记忆 v{data.memoryRef.memoryVersion} · {data.memoryRef.coverage} ·{' '}
                 {data.memoryRef.deliveredChars}/{data.memoryRef.totalChars} 字符
               </summary>
-              <p>记忆来源修订 {data.provenanceRevisionId}</p>
+              <p>记忆来源修订 {data.memorySourceRevisionId ?? data.provenanceRevisionId}</p>
+              {onMemory&&data.memoryRef.memoryRevisionId&&<button onClick={()=>onMemory(data.memoryRef!.memoryRevisionId!)}>打开记忆版本</button>}
               <pre>{data.memoryContent}</pre>
             </details>
           )}

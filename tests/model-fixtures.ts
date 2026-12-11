@@ -27,6 +27,7 @@ export async function responseFixture() {
   const releases: Array<() => void> = [];
   const fixtureImage = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#2862d8' } }).png().toBuffer();
   let mode: 'normal' | 'gate' | 'hang' | 'auth' | 'broken' | 'abrupt' | 'context' | 'rate' | 'tool' | 'echo' | 'trace-secrets' | 'redirect' | 'length' = 'normal';
+  let text: string | undefined;
   let usage: Record<string, unknown> | undefined = {
     input_tokens: 12, output_tokens: 5, total_tokens: 17,
     input_tokens_details: { cached_tokens: 3 }, output_tokens_details: { reasoning_tokens: 0 }
@@ -95,10 +96,10 @@ export async function responseFixture() {
     } });
     const message = { type: 'message', id: 'msg_fixture', role: 'assistant', content: [] };
     const echo = behavior === 'echo' || behavior === 'trace-secrets';
-    const first = echo ? canary.slice(0, 14) : 'fixture ';
+    const first = echo ? canary.slice(0, 14) : behavior === 'normal' && text !== undefined ? '' : 'fixture ';
     const second = behavior === 'trace-secrets' ? canary.slice(14) +
       ' https://fixture.example/image.png?token=fixture-url-secret#private data:image/png;base64,' + fixtureImage.toString('base64') :
-      echo ? canary.slice(14) : behavior === 'length' ? 'cut off at' : 'completed';
+      echo ? canary.slice(14) : behavior === 'length' ? 'cut off at' : behavior === 'normal' && text !== undefined ? text : 'completed';
     emit(reply, 'response.output_item.added', { output_index: 1, item: message });
     emit(reply, 'response.output_text.delta', { output_index: 1, delta: first });
     if (behavior === 'hang') return;
@@ -118,6 +119,7 @@ export async function responseFixture() {
     tool(name:string,args:Record<string,unknown>,truncate=false) { calls.push({name,args,truncate}); },
     gateTool(name:string,args:Record<string,unknown>) { calls.push({name,args,gated:true}); },
     setMode(value: typeof mode) { mode = value; }, setUsage(value: typeof usage) { usage = value; },
+    setText(value?:string) {text=value;},
     release() { for (const finish of releases.splice(0)) finish(); }, get closed() { return closed; },
     async close() { this.release(); await shutdown(server); }
   };

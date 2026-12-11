@@ -49,7 +49,7 @@ export function AskAiPanel({
   shortcut,
   skillCatalog,
   unsavedMemory,
-  memoryView,onMemoryView,
+  memoryView,onMemoryView,onMemoryEvolution,memorySourceJump,
   onUnsavedMemoryChange,
   onSaveFailure,
   onClose,
@@ -87,6 +87,8 @@ export function AskAiPanel({
   unsavedMemory: UnsavedMemoryDraft | null;
   memoryView: { hit?:MemoryMatch } | null;
   onMemoryView:(value:{ hit?:MemoryMatch } | null)=>void;
+  onMemoryEvolution:(revisionId?:string)=>void;
+  memorySourceJump?:{sessionId:string;seq:number};
   onUnsavedMemoryChange: (draft: UnsavedMemoryDraft | null) => void;
   onSaveFailure: (message: string) => void;
   onClose: () => void;
@@ -147,8 +149,10 @@ export function AskAiPanel({
     !card.archived && (card.status === 'pending' || card.slots.some(slot => !slot.cancelled && (!slot.attempts.length || !slot.attempts.at(-1)?.saved)))
   )).map(card => card.runId));
   const { firstRun } = history;
-  const visibleRuns = runs.filter((run, index) => index >= firstRun || neededRuns.has(run.id) || currentHit?.runId === run.id);
-  const hitSeq = currentHit?.seq;
+  const sourceEntry=memorySourceJump?.sessionId===session?.id&&memorySourceJump ?
+    view?.entries.find(entry=>entry.seq===memorySourceJump.seq) : undefined;
+  const visibleRuns = runs.filter((run, index) => index >= firstRun || neededRuns.has(run.id) || currentHit?.runId === run.id || sourceEntry?.runId===run.id);
+  const hitSeq = finding?currentHit?.seq:sourceEntry?.seq ?? currentHit?.seq;
   useLayoutEffect(() => {
     if (finding) findInput.current?.focus({preventScroll:true});
   }, [finding]);
@@ -160,7 +164,7 @@ export function AskAiPanel({
     const details = row?.closest('details');
     if (details) details.open = true;
     row?.scrollIntoView({block:'nearest'});
-  }, [hitSeq, firstRun, history.history]);
+  }, [hitSeq, firstRun, history.history,memorySourceJump]);
   const run = view?.runs.at(-1);
   const active = run?.status === 'running' && view?.live?.runId === run.id;
   const id = { projectId, sessionId: session?.id ?? '' };
@@ -419,6 +423,7 @@ export function AskAiPanel({
           onUnsavedChange={onUnsavedMemoryChange}
           onSaveFailure={onSaveFailure}
           onMemorySaved={(info) => setMemoryReceipt(info)}
+          onEvolution={onMemoryEvolution}
           onClose={() => onMemoryView(null)}
         />
       )}

@@ -192,8 +192,9 @@ export function ImageEditor(props: Props) {
     busyRef.current = true; setBusy(action); setError('');
     try {
       let editor = opened.current;
-      if (action === 'save' || (action === 'generate' || action === 'ask') && dirty) editor = await commit(editor, independent);
-      const transform = action === 'save' || dirty && (action === 'generate' || action === 'ask') ? editor.transform : state.transform;
+      const commitFirst = action === 'save' || (action === 'generate' || action === 'ask') && dirty && !editor.target.historical;
+      if (commitFirst) editor = await commit(editor, independent);
+      const transform = commitFirst ? editor.transform : state.transform;
       if (action === 'extract') {
         await requestImage({ type: 'editExtract', ...editArguments(editor, transform) });
       } else if (action === 'generate' || action === 'ask') {
@@ -368,7 +369,7 @@ export function ImageEditor(props: Props) {
         {!canGenerate && <small>生图需要已配置、支持传图的模型及有效的比例和分辨率。 <button onClick={props.openSettings}>模型设置</button></small>}
         {error && <div role="alert">{error} {dirty && !busy && <button onClick={() => void run('save', true)}>另存独立图片</button>}</div>}
         {closeConfirm && <div role="alert" className="m-edit-confirm">有未保存的本地调整。
-          <button disabled={!!busy} onClick={() => void run('save', false, true)}>应用并退出</button>
+          <button disabled={!!busy} onClick={() => void run('save', !!view?.target.historical, true)}>{view?.target.historical?'另存独立图片并退出':'应用并退出'}</button>
           <button onClick={props.close}>取消调整并退出</button>
           <button onClick={() => setCloseConfirm(false)}>继续编辑</button>
         </div>}

@@ -223,6 +223,8 @@ function scopedDocumentSource(p:Project,ref:Extract<ExplicitAiRef,{documentScope
   const source=ref.assetId ? {kind:'asset' as const,id:ref.assetId} : {kind:'file' as const,id:ref.fileId!};
   const mismatch=()=>new ProjectError('invalid','文档来源与对象、修订或摆放不匹配，请重新带入。');
   if (ref.isFixedRevision!==(source.kind==='asset') || !ref.revisionId && (ref.objectId || ref.instanceId)) throw mismatch();
+  if (ref.historical && (!ref.objectId || !ref.revisionId || !ref.isFixedRevision || ref.instanceId || ref.fileId))
+    throw mismatch();
   const fileId=ref.fileId ? workspace.fileIdentity(ref.fileId) : undefined;
   const recorded=source.kind==='asset' && workspace.hasExcerptSource(source.id,ref.revisionId,fileId);
   if (!ref.revisionId) {
@@ -233,8 +235,10 @@ function scopedDocumentSource(p:Project,ref:Extract<ExplicitAiRef,{documentScope
   }
 
   const revision=workspace.revision(ref.revisionId), object=workspace.object(revision.objectId);
+  if (ref.historical && workspace.historicalRevision({objectId:ref.objectId!, revisionId:ref.revisionId}).source?.id!==source.id)
+    throw mismatch();
   const instance=ref.instanceId ? workspace.instance(ref.instanceId) : undefined;
-  if (object.kind!=='document' || ref.objectId && ref.objectId!==object.id ||
+  if (!object.active || object.kind!=='document' || ref.objectId && ref.objectId!==object.id ||
       instance && (instance.removed || instance.objectId!==object.id || (instance.fixedRevisionId??object.headRevisionId)!==revision.id))
     throw mismatch();
   const live=workspace.revisionMediaSource(revision,false);
@@ -246,7 +250,7 @@ function scopedDocumentSource(p:Project,ref:Extract<ExplicitAiRef,{documentScope
     if (workspace.revisionMediaSource(revision,true)?.id!==source.id ||
         fileId && (!boundFile || workspace.fileIdentity(boundFile)!==fileId)) throw mismatch();
   }
-  return {source,fileId,objectId:object.id,rowVersion:object.rowVersion};
+  return {source,fileId,objectId:object.id,rowVersion:source.kind==='file'?object.rowVersion:undefined};
 }
 
 export async function freezeInputs(
@@ -330,7 +334,7 @@ export async function freezeInputs(
     if ('editorMaterial' in ref) {
       const material = p.db.prepare('SELECT 1 FROM image_draft_materials WHERE id=? AND objectId=? AND revisionId=? AND assetId=?')
         .get(ref.editorMaterial, ref.objectId, ref.revisionId, ref.assetId);
-      if (!material) throw new ProjectError('invalid', '编辑器中的冻结图片已不可用。');
+      if (!material || !p.workspace.object(ref.objectId).active) throw new ProjectError('invalid', '编辑器中的冻结图片已不可用。');
       const input: FrozenInput = { kind: 'image', title: ref.title, text: '', fixed: true,
         objectId: ref.objectId, revisionId: ref.revisionId, purpose: ref.purpose };
       await freezeMaterial(input, { kind: 'asset', id: ref.assetId });
@@ -344,6 +348,7 @@ export async function freezeInputs(
       const input: FrozenInput = {kind:'document',fixed:source.kind==='asset',title:ref.title,text:'',objectId,revisionId:ref.revisionId,
         rowVersion,fileId,instanceId:ref.instanceId,purpose:ref.purpose};
       const asset = await freezeMaterial(input,source,ref.documentVersion);
+      if (ref.historical) scopedDocumentSource(p,ref);
       const stable: Source = {kind:'asset',id:asset.id};
       const {document} = await assetRequest(assets,{type:'document',projectId:p.info.id,source:stable});
       if (!document || document.mime !== ref.documentMime || document.version !== ref.documentVersion)
@@ -377,16 +382,17 @@ export async function freezeInputs(
     if (!ref.revisionId) throw new ProjectError('invalid','缺少对象修订。');
     const rev = p.workspace.revision(ref.revisionId);
     const instance = ref.instanceId ? p.workspace.instance(ref.instanceId) : undefined;
-    const fixed = Boolean(instance?.fixedRevisionId);
-    const source = p.workspace.revisionMediaSource(rev,fixed);
+    const historical = ref.historical && p.workspace.historicalRevision(ref);
+    const fixed = Boolean(historical || instance?.fixedRevisionId);
+    const source = historical ? historical.source : p.workspace.revisionMediaSource(rev,fixed);
     if (
       !object.active ||
       rev.objectId !== object.id ||
       ref.kind !== object.kind ||
       ref.isFixedRevision !== fixed ||
       (instance && (instance.removed || instance.objectId !== object.id)) ||
-      (instance?.fixedRevisionId ?? object.headRevisionId) !== rev.id ||
-      (ref.assetId && !rev.assets.some((a) => a.assetId === ref.assetId)) ||
+      (!historical && (instance?.fixedRevisionId ?? object.headRevisionId) !== rev.id) ||
+      (ref.assetId && (historical ? source?.id !== ref.assetId : !rev.assets.some(a => a.assetId === ref.assetId))) ||
       (ref.fileId && (fixed || ![
         ...(source?.kind==='file'?[source.id]:[]),...rev.files.map(f=>f.fileId)
       ].some(id=>id===ref.fileId || p.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(id)?.target_id===ref.fileId)))
@@ -410,6 +416,7 @@ export async function freezeInputs(
       if (source.kind==='file') input.fileId=resourceFile(p,source.id).id;
       await freezeMaterial(input,source);
     }
+    if (historical) p.workspace.historicalRevision(ref);
     inputs.push(input);
   }
   return { inputs, pixels, skills };

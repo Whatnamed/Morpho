@@ -14,7 +14,7 @@ export function MemoryPanel({
   onUnsavedChange,
   onSaveFailure,
   onMemorySaved,
-  onClose
+  onClose,onEvolution
 }: {
   projectId: string;
   memory: MemoryState | null;
@@ -25,6 +25,7 @@ export function MemoryPanel({
   onSaveFailure: (message: string) => void;
   onMemorySaved: (info: { version: number; summary: string; undoToken?: string }) => void;
   onClose: () => void;
+  onEvolution:(revisionId?:string)=>void;
 }) {
   const [editing, setEditing] = useState(Boolean(unsavedDraft));
   const [draft, setDraft] = useState(unsavedDraft?.content ?? memory?.content ?? '');
@@ -155,6 +156,9 @@ export function MemoryPanel({
       <div className="m-panel-header">
         <strong>项目记忆 · v{memory?.version ?? 0}</strong>
         <div className="actions">
+          <button type="button" className="m-btn-sm" onClick={()=>onEvolution()}>查看演进</button>
+          {memory?.revisionId&&<button type="button" className="m-btn-sm"
+            onClick={()=>onEvolution(memory.revisionId!)}>查看此版本关联</button>}
           {memory?.hasUnsavedFailure && (
             <button type="button" className="m-btn-sm" disabled={busy} onClick={() => void discardFailure()}>
               放弃未保存记忆

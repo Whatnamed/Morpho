@@ -13,18 +13,21 @@ import type {
   ChatWindow,
   FailedCommand,
   ExplorationCommand,
+  EvolutionRevision,
   ProjectInfo,
+  WorkLocation,
   WorkspaceAction,
   WorkspaceCommand,
   WorkspaceContentSummary
 } from '../../shared/projects';
 import { useChat } from './use-chat';
 import type { ChatDraft, ChatSource, TopicConflict } from '../../shared/sessions';
+import type { MemoryRevisionInfo } from '../../shared/memory';
 import type { ModelSettings } from '../../shared/model-config';
 import type { CanvasNavigation, SendShortcut } from '../../shared/preferences';
 import { matchesShortcut, shortcuts as shortcutDefaults, type ShortcutOverrides } from '../../shared/shortcuts';
 import { useSkillCatalog } from './use-skill-catalog';
-import { ImageOperationCard,useImages } from './image-generation';
+import { ImageOperationCard,QuickImage,useImages } from './image-generation';
 import { ImageEditor, type EditorReferenceOption } from './image-editor';
 import { ImageEditResults } from './image-edit-results';
 import type { EditorTarget } from '../../shared/images';
@@ -48,14 +51,18 @@ import {
   type ExplicitAiRef
 } from './canvas/placement';
 import { ImageViewer, type ImageViewerItem } from './image-viewer';
-import { MAX_COMPARE_ITEMS } from './image-viewer-coords';
+import { MAX_COMPARE_ITEMS, validateCompareSelection } from './image-viewer-coords';
 import { materialKind, ResourcesPanel, type ResourceLocation } from './resources';
 import { DocumentReader, originalDocument, type DocumentTarget } from './document-reader';
 import { ProjectSearch, type SearchAction, type SearchCommand } from './project-search';
 import { clearPlacement, collapsedCanvasCards, explorationAnchorGeometry, explorationGeometry } from '../../shared/canvas-placement';
 import { ExplorationHistory, traySize, type ExplorationActions, type Tray } from './exploration';
+import { EvolutionView, useEvolution, type EvolutionBridge, type EvolutionFocus } from './evolution-view';
+import { ObjectDetails } from './canvas/ObjectDetails';
+import { EvolutionMemory } from './evolution-memory';
 
 export interface ProjectUiState {
+  view?: 'canvas'|'evolution';
   editing: EditingTopic | null;
   unsavedChat: { sessionId: string; draft: ChatDraft } | null;
   unsavedMemory: UnsavedMemoryDraft | null;
@@ -120,6 +127,18 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   } = props;
 
   const { editing, aiOpen, chatWindow, settingsOpen, resourcesOpen, resourcesTouched, tool, imports, unsavedMemory } = uiState;
+  const inEvolution = uiState.view==='evolution';
+  const evolution = useEvolution(project.id,active&&ready&&inEvolution,onMessage);
+  const evolutionBridge = useRef<EvolutionBridge|null>(null);
+  const registerEvolution = useCallback((bridge:EvolutionBridge|null)=>{evolutionBridge.current=bridge;},[]);
+  const [evolutionFocus,setEvolutionFocus] = useState<EvolutionFocus>();
+  const [evolutionDetails,setEvolutionDetails] = useState<string>();
+  const [evolutionGenerate,setEvolutionGenerate] = useState<EvolutionRevision>();
+  const [evolutionMemory,setEvolutionMemory] = useState<string>();
+  const [memorySourceJump,setMemorySourceJump] = useState<{sessionId:string;seq:number}>();
+  const history = useRef<(() => void)[]>([]);
+  const back = () => history.current.pop()?.();
+  const pushBack = (restore:()=>void) => {history.current.push(restore);if(history.current.length>32)history.current.shift();};
 
   const [projection, setProjection] = useState<CanvasProjection | null>(null);
   const [tray,setTray] = useState<Tray|null>(null);
@@ -383,7 +402,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         const moved=!!center && !!batch.workPoint && Math.hypot(center.x-batch.workPoint.x,center.y-batch.workPoint.y)>180;
         const local=bridge?.inView({x:position.x+60,y:position.y+30}) &&
           (batch.anchor ? !!explorationAnchorGeometry(projection,batch.anchor) : !moved);
-        if (active && !trayRef.current && !imageSurface && !sourcePreview && !viewer && !reader && !searching.current &&
+        if (active && !inEvolution && !trayRef.current && !imageSurface && !sourcePreview && !viewer && !reader && !searching.current &&
           (!batch.sessionId || batch.sessionId===activeSessionId) && local) openTray(batch.id,'inline');
         else awaitingExploration.current.set(batch.id,0);
       } else if (firstSeen && (!batch.closed || (batch.images.length && !batch.items.length))) {
@@ -394,7 +413,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         setExplorationReady(batch.id);
       }
     }
-  },[active,activeSessionId,projection,openTray,imageSurface,sourcePreview,viewer,reader,changeTray]);
+  },[active,activeSessionId,projection,openTray,imageSurface,sourcePreview,viewer,reader,changeTray,inEvolution]);
 
   const saveViewState = useCallback(async (viewState: CanvasViewState) => {
     if (!ready || activeProjectIdRef.current !== project.id) return;
@@ -415,10 +434,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     lastChatWindow.current = chatWindowKey;
     void viewportBridgeRef.current.flush();
   }, [ready, active, chatWindowKey]);
+  const flushEvolution = evolution.flush;
   const flushBeforeLeave = useCallback(async (strict = false) => {
-    const results = await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush(),readerFlush.current(), chatScrollFlush.current()]);
+    const results = await Promise.allSettled([flushChat(), inEvolution ? flushEvolution() : viewportBridgeRef.current?.flush(),
+      readerFlush.current(), chatScrollFlush.current()]);
     if (strict) for (const result of results) if (result.status === 'rejected') throw result.reason;
-  }, [flushChat]);
+  }, [flushChat,inEvolution,flushEvolution]);
 
   useEffect(() => registerBeforeLeave(project.id, flushBeforeLeave), [project.id, registerBeforeLeave, flushBeforeLeave]);
 
@@ -473,10 +494,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       ? '.m-exploration-tray'
       : pending.origin === 'resources'
         ? '.m-resources-panel'
-        : '.m-canvas-host';
+        : inEvolution ? '.m-evolution' : '.m-canvas-host';
     (root.current?.querySelector<HTMLElement>(fallbackSelector)
       ?? root.current?.querySelector<HTMLElement>('.m-canvas-host'))?.focus({ preventScroll: true });
-  }, [viewer]);
+  }, [viewer,inEvolution]);
 
   const removeViewerItem = useCallback((key: string) => {
     const current = viewerRef.current;
@@ -844,7 +865,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       return { ...draft, refs, text };
     }, sessionId);
     if (!added) { onMessage(reason); return false; }
-    const focus = incoming.some(ref => 'documentScope' in ref || 'editorMaterial' in ref);
+    const focus = incoming.some(ref => 'documentScope' in ref || 'editorMaterial' in ref || 'historical' in ref);
     if (focus) focusAiWhenReady.current = true;
     updateUi(prev => ({ ...prev, aiOpen: true }));
     if (focus && aiOpen && canFocusAi) { focusAiWhenReady.current = false; requestAnimationFrame(() => aiInput.current?.focus()); }
@@ -937,14 +958,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }
 
   function openReader(target:DocumentTarget, remember=true) {
-    if(remember)viewportBridgeRef.current?.remember();
+    if(remember)rememberLocation();
     readerLocation.current=null;
     setReader({target,key:++readerKey.current,fileStamp:target.source.kind==='file'?fileStamp(files.find(f=>f.id===target.source.id)):undefined});
   }
   function closeReader() {
     readerLocation.current=null;
     setReader(null);
-    document.querySelector<HTMLElement>(`[data-project-id="${project.id}"] .m-canvas-host`)?.focus({preventScroll:true});
+    focusWork();
   }
   function projectedDocument(item:CanvasNodeProjection|WorkspaceContentSummary):DocumentTarget|null {
     const source=projectedMaterial(item);
@@ -966,22 +987,64 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }, [onMessage]);
 
   const focusCanvas=()=>requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>('.m-canvas-host')?.focus({preventScroll:true}));
+  const focusWork=()=>requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>(inEvolution?'.m-evolution':'.m-canvas-host')?.focus({preventScroll:true}));
   const capturePanels=()=>{
     const target=reader && (readerLocation.current?.()??reader.target);
+    const savedTray=trayRef.current;
     const focused=searching.current ? searchOrigin.current : document.activeElement;
     const panel=root.current?.querySelector<HTMLElement>('.m-resources-panel .m-panel-body');
     const scroll=panel?.scrollTop;
     return ()=>{
       if(target)openReader(target,false);else {readerLocation.current=null;setReader(null);}
       setResourceLocation(resourceLocation);setMemoryView(memoryView);
-      updateUi(prev=>({...prev,resourcesOpen,aiOpen,chatWindow,settingsOpen}));
+      changeTray(savedTray);
+      updateUi(prev=>({...prev,resourcesOpen,aiOpen,chatWindow,settingsOpen,view:inEvolution?'evolution':'canvas'}));
       requestAnimationFrame(()=>{
         if(panel&&scroll!==undefined)panel.scrollTop=scroll;
         if(focused instanceof HTMLElement&&focused.isConnected)focused.focus({preventScroll:true});
-        else if(!target)focusCanvas();
+        else if(!target)focusWork();
       });
     };
   };
+
+  const workLocation = () => inEvolution ? evolutionBridge.current?.location() : viewportBridgeRef.current?.workLocation();
+  function rememberLocation() {
+    if (!inEvolution) {viewportBridgeRef.current?.remember();return;}
+    const restore = capturePanels(), location = evolutionBridge.current?.location();
+    const snapshot = evolution.stateRef.current;
+    pushBack(()=>{
+      restore();evolution.patch(snapshot);
+      setEvolutionFocus({viewport:location?.viewport ?? snapshot.viewport ?? undefined});
+      setEvolutionDetails(evolutionDetails);setEvolutionMemory(evolutionMemory);
+    });
+  }
+  function switchView(view:'canvas'|'evolution') {
+    if ((view==='evolution')===inEvolution) return;
+    if (inEvolution) {setEvolutionFocus(undefined);void evolution.flush().catch(error=>onMessage(String(error)));}
+    else changeTray(null);
+    updateUi(prev=>({...prev,view}));
+  }
+  function enterEvolution(revisionId?:string,memoryId?:string) {
+    rememberLocation();
+    switchView('evolution');
+    setReader(null);setMemoryView(null);
+    updateUi(prev=>({...prev,aiOpen:false}));
+    evolution.patch({mode:revisionId?'detail':'overview',selection:revisionId?[revisionId]:[],memoryId:memoryId??null});
+    setEvolutionFocus({revisionId});setEvolutionDetails(undefined);
+    if (memoryId) setEvolutionMemory(memoryId);
+    requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>('.m-evolution')?.focus({preventScroll:true}));
+  }
+  function goToWork(location:WorkLocation) {
+    if (location.view==='canvas') {
+      if (inEvolution) rememberLocation();
+      switchView('canvas');
+      viewportBridgeRef.current?.goToWork(location,!inEvolution);revealCanvas();
+    } else {
+      rememberLocation();switchView('evolution');setReader(null);
+      if (location.revisionId) evolution.patch({mode:'detail',selection:[location.revisionId]});
+      setEvolutionFocus({revisionId:location.revisionId??undefined,viewport:location.viewport});
+    }
+  }
 
   function revealCanvas() {
     setReader(null);
@@ -991,7 +1054,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   function locateResult(instanceId: string) {
     const node = projection?.nodes.find(item => item.instanceId === instanceId);
     if (node?.hidden) { showResource({ tab: 'hidden', focus: instanceId }); revealCanvas(); }
-    else if (node) { viewportBridgeRef.current?.locate(instanceId); revealCanvas(); }
+    else if (node) {
+      if (inEvolution) {rememberLocation();switchView('canvas');}
+      viewportBridgeRef.current?.locate(instanceId,!inEvolution); revealCanvas();
+    }
     else onMessage('该摆放已移出画布，请在项目资料中查看原对象。');
   }
   function locateResultObject(objectId: string, assetId?: string, preview = false) {
@@ -1046,7 +1112,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       const scope = 'documentScope' in ref ? ref.documentScope : undefined;
       const item = refProjection(ref);
       const identity = item && projectedDocument(item)?.identity;
-      readChatDocument({ source, name: ref.title, identity: { fileId: ref.fileId ?? identity?.fileId, revisionId: ref.revisionId, instanceId: ref.instanceId },
+      readChatDocument({ source, name: ref.title,historicalObjectId:'historical' in ref&&ref.historical?ref.objectId:undefined,
+        identity: { fileId: ref.fileId ?? identity?.fileId, revisionId: ref.revisionId, instanceId: ref.instanceId },
         version: 'documentVersion' in ref ? ref.documentVersion : undefined,
         locator: scope?.kind === 'range' ? { unit: scope.start } : scope?.kind === 'text' || scope?.kind === 'region' ? scope : undefined });
     } else if (ref.kind === 'image' && source) {
@@ -1144,7 +1211,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }
 
   function showResource(location:ResourceLocation) {
-    viewportBridgeRef.current?.remember();
+    rememberLocation();
     setReader(null);setResourceLocation(location);
     updateUi(prev=>({...prev,resourcesOpen:true,resourcesTouched:true}));
   }
@@ -1160,7 +1227,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if(target.kind==='memory') {
       const reply=await window.morpho.memory({type:'get',projectId:project.id});
       if(!current()||!reply.ok||reply.value.state?.revisionId!==target.revisionId||reply.value.state.version!==target.version)return false;
-      bridge?.remember();setReader(null);setMemoryView({hit:target});updateUi(prev=>({...prev,aiOpen:true}));
+      rememberLocation();setReader(null);setMemoryView({hit:target});updateUi(prev=>({...prev,aiOpen:true}));
       requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>('.m-memory-panel button')?.focus({preventScroll:true}));
       return true;
     }
@@ -1190,11 +1257,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const latest=reply.value.canvas;
     if(target.kind==='section') {
       if(!latest.groups?.some(g=>g.id===target.sectionId&&g.kind==='section'&&!g.removed))return false;
-      bridge?.locateSection(target.sectionId);showCanvas();return true;
+      if(inEvolution){rememberLocation();switchView('canvas');}
+      bridge?.locateSection(target.sectionId,!inEvolution);showCanvas();return true;
     }
     if(target.kind==='exploration') {
       if(!latest.exploration?.some(b=>b.id===target.batchId))return false;
-      setProjection(latest);openTray(target.batchId);return true;
+      setProjection(latest);openEvolutionTray(target.batchId);return true;
     }
     const nodes=latest.nodes.filter(n=>n.objectId===target.objectId&&n.revisionId===target.revisionId&&!!n.fixedRevisionId===target.fixed);
     const node=target.instanceId ? nodes.find(n=>n.instanceId===target.instanceId)??nodes.find(n=>!n.hidden)??nodes[0] : undefined;
@@ -1204,7 +1272,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if(!node?.hidden)return false;
       const restored=await runCommand({type:'batch',actions:[{type:'organize',instanceId:node.instanceId,expectedRowVersion:node.instanceRowVersion,hidden:false}]});
       if(!restored||!current())return false;
-      bridge?.remember();
+      rememberLocation();switchView('canvas');
       if(projectionRef.current?.nodes.some(n=>n.instanceId===node.instanceId&&!n.hidden))bridge?.locate(node.instanceId,false);
       else pendingLocate.current={id:node.instanceId,remember:false};
       showCanvas();return true;
@@ -1212,11 +1280,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if(node?.hidden){showResource({tab:'hidden',focus:node.instanceId});return true;}
     if(action==='locate' || node && hit.category==='canvas' && !hit.document) {
       if(!node)return false;
-      bridge?.locate(node.instanceId);showCanvas();return true;
+      if(inEvolution){rememberLocation();switchView('canvas');}
+      bridge?.locate(node.instanceId,!inEvolution);showCanvas();return true;
     }
     if(target.batchId && hit.category==='exploration') {
       if (!latest.exploration?.some(b=>b.id===target.batchId && b.items.some(item=>item.objectId===target.objectId)))return false;
-      setProjection(latest);openTray(target.batchId,'float',target.objectId);return true;
+      setProjection(latest);openEvolutionTray(target.batchId,target.objectId);return true;
     }
     if(hit.document || target.objectKind==='document') {
       const reading=projectedDocument(node??content!);
@@ -1254,13 +1323,13 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   function runSearchCommand(command:SearchCommand) {
     if(command==='resources'){showResource({tab:'contents'});return;}
     if(command==='ai'){
-      viewportBridgeRef.current?.remember();setReader(null);focusAiWhenReady.current=true;
+      rememberLocation();setReader(null);focusAiWhenReady.current=true;
       updateUi(prev=>({...prev,aiOpen:true}));
       if(aiOpen&&canFocusAi){focusAiWhenReady.current=false;requestAnimationFrame(()=>aiInput.current?.focus());}
       return;
     }
-    if(reader){viewportBridgeRef.current?.remember();setReader(null);}
-    if(command==='fit')void viewportBridgeRef.current?.fit();
+    if(reader){rememberLocation();setReader(null);}
+    if(command==='fit') {if(inEvolution)evolutionBridge.current?.fit();else void viewportBridgeRef.current?.fit();}
     else updateUi(prev=>({...prev,tool:'section'}));
     focusCanvas();
   }
@@ -1277,6 +1346,65 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     return { objectId: id, revisionId: content.headRevisionId, instanceId: node?.instanceId };
   };
   const openImageEditor = (target: EditorTarget, resetCrop?: boolean) => setImageSurface({ target, resetCrop });
+  const evolutionTarget = (node:EvolutionRevision):EditorTarget => ({
+    objectId:node.objectId,revisionId:node.id,...(node.fixed?{historical:true} as const:{})
+  });
+  function evolutionRef(node:EvolutionRevision):ExplicitAiRef {
+    return {...evolutionTarget(node),key:'evolution:'+node.id,title:node.title,kind:node.kind,isFixedRevision:node.fixed,
+      assetId:node.source?.kind==='asset'?node.source.id:undefined,fileId:node.source?.kind==='file'?node.source.id:undefined};
+  }
+  function evolutionViewerItem(node:EvolutionRevision):ImageViewerItem {
+    const instance = projectionRef.current?.nodes.find(item=>item.revisionId===node.id&&!item.hidden);
+    return {key:'evolution:'+node.id,title:node.title||'图片',source:node.source,objectId:node.objectId,
+      revisionId:node.id,instanceId:instance?.instanceId,fixed:node.fixed,readOnly:!node.active};
+  }
+  function openEvolutionNode(node:EvolutionRevision) {
+    if (!node.available || !node.source) {
+      if(node.kind==='image'||node.kind==='document'){onMessage('此修订的资料不可读取。');return;}
+      setEvolutionDetails(node.id);return;
+    }
+    if (node.kind==='image') openImageViewer([evolutionViewerItem(node)]);
+    else if (node.kind==='document') openReader({source:node.source,name:node.title,identity:{revisionId:node.id},readOnly:!node.active,
+      historicalObjectId:node.fixed&&node.active?node.objectId:undefined});
+    else setEvolutionDetails(node.id);
+  }
+  function compareEvolution(nodes:EvolutionRevision[]) {
+    const result=validateCompareSelection(nodes.length,nodes.filter(node=>node.kind==='image').length);
+    if (!result.ok) {onMessage(result.message);return;}
+    if (nodes.some(node=>!node.available)) {onMessage('选区中有不可读取的图像版本。');return;}
+    openImageViewer(nodes.map(evolutionViewerItem));
+  }
+  function openEvolutionTray(batchId:string,focus?:string) {
+    if (inEvolution) {rememberLocation();switchView('canvas');setReader(null);}
+    openTray(batchId,'float',focus);
+    if (inEvolution) focusCanvas();
+  }
+  async function placeEvolutionNode(node:EvolutionRevision) {
+    const canvas=projectionRef.current;
+    if (!canvas) return;
+    const point=workPoint()??{x:240,y:180};
+    const candidate=canvas.exploration?.find(batch=>batch.items.some(item=>item.objectId===node.objectId&&item.promotedAt===null));
+    const content=canvas.contents.find(item=>item.objectId===node.objectId&&item.headRevisionId===node.id);
+    if (candidate) {
+      if (!content || node.fixed) {onMessage('请从探索样品盘放置此候选的当前版本。');return;}
+      await placeViewerCandidate(candidate.id,node.objectId,content.rowVersion);return;
+    }
+    const size=node.kind==='image'?imageInitialSize(node.width,node.height):
+      node.kind==='topic'?DEFAULT_TOPIC_SIZE:node.kind==='link'?DEFAULT_LINK_SIZE:DEFAULT_DOC_SIZE;
+    const geometry=clearPlacement({x:point.x-size.width/2,y:point.y-size.height/2,...size,order:nextOrder(canvas.nodes)},
+      'x',collapsedCanvasCards(canvas).map(item=>item.geometry),24);
+    const result=await window.morpho.project({type:'placeEvolution',projectId:project.id,objectId:node.objectId,
+      revisionId:node.id,instanceId:crypto.randomUUID(),historical:node.fixed,geometry});
+    onMessage(result.ok?'已放上主画布。':result.error.message);
+  }
+  async function openEvolutionMemorySource(info:MemoryRevisionInfo) {
+    if (!info.sourceSessionId || !info.sourceSeq) return;
+    rememberLocation();
+    if (await chat.action({type:'select',projectId:project.id,sessionId:info.sourceSessionId})) {
+      setEvolutionMemory(undefined);setMemoryView(null);updateUi(prev=>({...prev,aiOpen:true}));
+      setMemorySourceJump({sessionId:info.sourceSessionId,seq:info.sourceSeq});
+    }
+  }
   const explorationByOperation = new Map((projection?.exploration ?? []).flatMap(b=>b.images.map(link=>[link.operationId,b.id] as const)));
   const runExplorationCommand = useCallback(async (id: string, command: ExplorationCommand) => {
     const saved = await explore(id, command);
@@ -1316,7 +1444,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     setImageSurface(undefined);
     requestAnimationFrame(() => {
       if (focusAiWhenReady.current && aiInput.current) { focusAiWhenReady.current = false; aiInput.current.focus(); }
-      else root.current?.querySelector<HTMLElement>('.m-canvas-host')?.focus({ preventScroll: true });
+      else focusWork();
     });
   };
   const fileReference = (file: ProjectFile): EditorReferenceOption => ({ key: 'file:' + file.id, name: file.name,
@@ -1330,33 +1458,40 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       key: 'content:' + content.objectId, name: '内容 · ' + content.title,
       reference: { objectId: content.objectId, revisionId: content.headRevisionId, purpose: '视觉参考' }
     })) ?? [],
+    ...(evolution.data?.nodes.filter(node=>node.kind==='image'&&node.active&&node.fixed&&node.available).map(node=>({
+      key:'historical:'+node.id,name:'历史 · '+(node.title||node.id),reference:{...evolutionTarget(node),purpose:'视觉参考'}
+    })) ?? []),
     ...files.filter(file => materialKind(file) === 'image' && file.status !== 'missing').map(fileReference)
   ] : [];
   const resultCard = imageSurface && 'operationId' in imageSurface ? images.cards.find(card => card.id === imageSurface.operationId) : undefined;
+  const detailRevision=evolution.data?.nodes.find(node=>node.id===evolutionDetails);
   const alertMessage = images.warning || chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
 
   return (
     <section ref={root} className="m-workbench" onKeyDown={e=>{
       if(!active||imageSurface||viewer||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
-      if(e.key==='Escape'&&tray){e.preventDefault();closeTray();return;}
-      if(matchesShortcut(e.nativeEvent, 'back', shortcuts)){e.preventDefault();viewportBridgeRef.current?.back();return;}
+      if(e.key==='Escape'&&tray&&!inEvolution){e.preventDefault();closeTray();return;}
+      if(matchesShortcut(e.nativeEvent, 'back', shortcuts)){e.preventDefault();back();return;}
       const el=e.target as HTMLElement;
       if(el.closest('[data-focus-panel],.m-menu,.m-quick-image')||(e.key!=='Escape'&&el.closest('textarea,input,select,[contenteditable="true"]')))return;
       if(e.key==='Escape'&&el.closest('aside')){
         if(el.closest('.m-resources-panel'))updateUi(prev=>({...prev,resourcesOpen:false}));
         else if(el.closest('[data-testid="ask-ai-panel"]'))updateUi(prev=>({...prev,aiOpen:false}));
         else if(settingsOpen)updateUi(prev=>({...prev,settingsOpen:false}));
-        e.preventDefault();e.currentTarget.querySelector<HTMLElement>('.m-canvas-host')?.focus();
+        e.preventDefault();focusWork();
       }
     }} aria-label={`项目工作台：${project.name}`} data-testid="project-workbench" data-project-id={project.id}>
       <div className="m-workbench-underlay" inert={!!imageSurface || !!viewer}>
       <header className="m-workbench-bar">
         <div className="m-workbench-title">
           <button onClick={()=>updateUi(prev=>({...prev,settingsOpen:true}))}>{project.name}</button>
-          <span>主画布</span><small title={project.path}>{project.path} · Schema {project.schemaVersion}</small>
+          <nav aria-label="工作台视图">
+            <button aria-pressed={!inEvolution} onClick={()=>switchView('canvas')}>主画布</button>
+            <button aria-pressed={inEvolution} onClick={()=>switchView('evolution')}>演进</button>
+          </nav><small title={project.path}>{project.path} · Schema {project.schemaVersion}</small>
         </div>
         <div className="actions">
-          <button type="button" title={(shortcuts.back ?? shortcutDefaults.back.key).replace('ArrowLeft', '←').replace('ArrowRight', '→')} onClick={()=>viewportBridgeRef.current?.back()}>返回上一位置</button>
+          <button type="button" title={(shortcuts.back ?? shortcutDefaults.back.key).replace('ArrowLeft', '←').replace('ArrowRight', '→')} onClick={back}>返回上一位置</button>
           <button type="button" title={shortcuts.search ?? shortcutDefaults.search.key} disabled={!ready} onClick={openSearch}>搜索</button>
           <button
             type="button"
@@ -1411,7 +1546,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         <button disabled={fileBusy||attachments.length>99} onClick={()=>void placeDelivery()}>建立交付物</button><button disabled={fileBusy} onClick={()=>setDelivery(null)}>取消</button></dialog>}
       <div className="m-workbench-body">
         <ResourcesPanel
-          hiddenNodes={projection?.nodes.filter(n=>n.hidden)??[]} onLocateObject={id=>{const n=projection?.nodes.find(n=>n.objectId===id&&!n.hidden);if(n)viewportBridgeRef.current?.locate(n.instanceId);else onMessage('无可见摆放');}}
+          hiddenNodes={projection?.nodes.filter(n=>n.hidden)??[]} onLocateObject={id=>{const n=projection?.nodes.find(n=>n.objectId===id&&!n.hidden);if(n)locateResult(n.instanceId);else onMessage('无可见摆放');}}
           onRestore={async(nodes,locate)=>{
             if(locate&&nodes[0])pendingLocate.current={id:nodes[0].instanceId,remember:true};
             if(!await runCommand({type:'batch',actions:nodes.map(n=>({type:'organize',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,hidden:false}))}))pendingLocate.current=null;
@@ -1443,12 +1578,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         />
 
         <div className="m-canvas-area">
-          {explorationReady && !tray && <button className="m-exploration-ready" onClick={()=>openTray(explorationReady)}>
+          {explorationReady && (!tray||inEvolution) && <button className="m-exploration-ready" onClick={()=>openEvolutionTray(explorationReady)}>
             探索结果已就绪 · 打开样品盘</button>}
+          <div className={'m-canvas-layer'+(inEvolution?' is-background':'')} inert={inEvolution}>
           {projection ? (
             <ReactFlowProvider key={project.id}>
               <CanvasView
                 capturePanels={capturePanels}
+                back={back} pushBack={pushBack} onEvolution={enterEvolution}
                 onMessage={onMessage} modalOpen={settingsOpen || !!imageSurface || !!viewer || !!exportSelection}
                 onExport={exportItems}
                 navigation={props.navigation} shortcuts={shortcuts}
@@ -1463,7 +1600,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 }}
                 projectId={project.id}
                 projection={projection}
-                disabled={!active || !ready || busy || !!imageSurface || !!viewer}
+                disabled={inEvolution || !active || !ready || busy || !!imageSurface || !!viewer}
                 showEmptyHint={!aiOpen && !chat.draft.text && !chat.view?.entries.length}
                 mediaNonce={mediaNonce}
                 readingObjectIds={chat.view?.live?.readingObjectIds}
@@ -1511,6 +1648,31 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           ) : (
             <div className="m-canvas-loading">正在加载项目画布…</div>
           )}
+          </div>
+          {inEvolution&&<EvolutionView projectId={project.id} graph={evolution} mediaNonce={mediaNonce} request={evolutionFocus}
+            active={active&&!reader&&!settingsOpen&&!viewer&&!imageSurface&&!exportSelection} navigation={props.navigation} shortcuts={shortcuts}
+            onOpen={openEvolutionNode} onDetails={node=>setEvolutionDetails(node.id)} onRegister={registerEvolution}
+            onEdit={node=>openImageEditor(evolutionTarget(node))} onGenerate={setEvolutionGenerate}
+            onCompare={compareEvolution} onAsk={nodes=>handleAskAi(nodes.map(evolutionRef))}
+            onLocate={locateResult} onPlace={node=>void placeEvolutionNode(node).catch(error=>onMessage(String(error)))}
+            onExplore={openEvolutionTray} onMemory={info=>setEvolutionMemory(info.id)} message={onMessage}
+            onToggleAttribute={(node,key)=>void toggleObjectAttribute(node.objectId,key,!node.attributes[key])}>
+            {detailRevision&&<ObjectDetails key={detailRevision.id} projectId={project.id} selected={[]} nodes={projection?.nodes??[]}
+              evolution={detailRevision} relations setRelations={()=>{}} commit={actions=>runCommand({type:'batch',actions})}
+              locate={locateResult} close={()=>{setEvolutionDetails(undefined);focusWork();}} message={onMessage}
+              onReadDocument={openReader} onViewOriginal={excerpt=>openReader(originalDocument(excerpt))}
+              onEditImage={openImageEditor} onExport={exportItems} onToggleAttribute={toggleObjectAttribute} pendingAttributes={pendingAttributes}
+              onEvolution={enterEvolution} onMemory={id=>{evolution.patch({memoryId:id});setEvolutionMemory(id);}}/>}
+            {evolutionMemory&&<EvolutionMemory key={evolutionMemory} projectId={project.id} id={evolutionMemory}
+              onClose={()=>{setEvolutionMemory(undefined);focusWork();}} onSource={info=>void openEvolutionMemorySource(info)}
+              onEdit={()=>{rememberLocation();setEvolutionMemory(undefined);setMemoryView({});updateUi(prev=>({...prev,aiOpen:true}));}}/>}
+          </EvolutionView>}
+          {inEvolution&&evolutionGenerate&&<dialog aria-label="从所选修订生图" ref={el=>{if(el&&!el.open)el.showModal();}}
+            onClose={()=>{setEvolutionGenerate(undefined);focusWork();}}>
+            <QuickImage projectId={project.id} sourceTarget={evolutionTarget(evolutionGenerate)}
+              sourceTitle={evolutionGenerate.title} getWorkPoint={()=>workPoint()??{x:240,y:180}}
+              settings={props.modelSettings} close={()=>{setEvolutionGenerate(undefined);focusWork();}}/>
+          </dialog>}
         </div>
 
         <ProjectSettingsPanel
@@ -1530,15 +1692,16 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           activeProject={active}
           layout={chatWindow} onLayout={value => updateUi(prev => ({ ...prev, chatWindow: value }))}
           onBeforeLeave={flush => { chatScrollFlush.current = async () => {
-            const sessionId = chat.currentSession(), work = viewportBridgeRef.current?.workLocation();
+            const sessionId = chat.currentSession(), work = workLocation();
             await flush();
             if (sessionId && work && aiOpen) await chat.savePosition(sessionId, { work });
           }; }}
-          getWorkLocation={() => viewportBridgeRef.current?.workLocation()}
-          onWorkLocation={work => { viewportBridgeRef.current?.goToWork(work); revealCanvas(); }}
+          getWorkLocation={workLocation}
+          onWorkLocation={goToWork}
           attachments={chatAttachments}
           attachmentSource={refSource} mediaNonce={mediaNonce}
-          onAttach={refs => void attachToChat(refs ?? viewportBridgeRef.current?.selection().map(toExplicitAiRef) ?? [])}
+          onAttach={refs => void attachToChat(refs ?? (inEvolution ? evolutionBridge.current?.selection().map(evolutionRef) :
+            viewportBridgeRef.current?.selection().map(toExplicitAiRef)) ?? [])}
           onImport={() => void importChatFiles()}
           onDrop={dropInChat}
           onPreviewRef={previewAttachment}
@@ -1557,6 +1720,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           skillCatalog={skillCatalog}
           unsavedMemory={unsavedMemory}
           memoryView={memoryView} onMemoryView={setMemoryView}
+          memorySourceJump={memorySourceJump} onMemoryEvolution={id=>enterEvolution(undefined,id)}
           onUnsavedMemoryChange={next => updateUi(prev => ({ ...prev, unsavedMemory: next }))}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onSettings={props.onModelSettings}
@@ -1574,7 +1738,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         </dialog>}
         {reader&&<DocumentReader key={reader.key} projectId={project.id} target={reader.target} active={active} shortcuts={shortcuts}
           changed={reader.target.source.kind==='file'&&reader.fileStamp!==fileStamp(files.find(f=>f.id===reader.target.source.id))}
-          changeToken={projection} onClose={closeReader} onBack={()=>viewportBridgeRef.current?.back()} captureLocation={read=>{readerLocation.current=read;}}
+          changeToken={projection} onClose={closeReader} onBack={back} captureLocation={read=>{readerLocation.current=read;}}
           onRefresh={unit=>openReader({...reader.target,version:reader.target.source.kind==='file'?undefined:reader.target.version,location:undefined,locator:{unit}},false)} onOpen={openReader} onAsk={handleAskAi}
           onLocate={(id,state)=>{
             const node=projection?.nodes.find(n=>n.objectId===id&&!n.hidden);

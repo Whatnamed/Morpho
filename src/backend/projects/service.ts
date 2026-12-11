@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { CatalogRecord, PREVIOUS_REVISION_PURPOSE, ProjectRequest, ProjectResult, WorkspaceCommand, type ProjectInfo, type CatalogItem, type Change, type ProjectValue, type FailedCommand } from '../../shared/projects';
 import { applicationId, check, consistentBackup, initialSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { explore } from '../workspace/exploration';
+import { cachedEvolutionLabels, evolutionView, readEvolution } from '../workspace/evolution';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath, within } from '../storage/project-paths';
 import { writeAtomicJson } from '../config/atomic-json';
@@ -632,6 +633,8 @@ export class ProjectService {
       case 'details': {
         const p=this.get(request.projectId), rev=p.workspace.revision(request.revisionId), object=p.workspace.object(request.objectId);
         if(rev.objectId!==object.id)throw new ProjectError('invalid','对象与修订不匹配');
+        if(request.current && (!object.active || object.headRevisionId!==rev.id || request.instanceId))
+          throw new ProjectError('conflict','对象当前版本已变化。');
         if(request.instanceId){
           const inst=p.workspace.instance(request.instanceId);
           if(inst.removed || inst.objectId!==object.id || (inst.fixedRevisionId??object.headRevisionId)!==rev.id)throw new ProjectError('conflict','摆放版本已变化');
@@ -653,15 +656,24 @@ export class ProjectService {
         const gen=p.db.prepare(`SELECT json_extract(o.approved,'$.prompt') AS prompt,json_extract(o.approved,'$.parameters.ratio') AS ratio,
           json_extract(o.approved,'$.parameters.resolution') AS resolution,CASE WHEN json_valid(a.identity) THEN json_extract(a.identity,'$[3]') END AS model,o.authorizedAt FROM image_results r JOIN image_attempts a ON r.attemptId=a.id
           JOIN image_slots s ON s.id=a.slotId JOIN image_operations o ON o.id=s.operationId WHERE r.revisionId=?`).get(provenance.id);
-        const memoryRef = provenance.memoryRef ?? null;
+        const memoryRef = rev.memoryRef ?? provenance.memoryRef ?? null;
         const mem=request.includeMemoryContent && memoryRef?.memoryRevisionId && p.db.prepare('SELECT content FROM memory_revisions WHERE id=?').get(memoryRef.memoryRevisionId);
         const asset=rev.assets[0] && p.db.prepare('SELECT bytes FROM assets WHERE id=?').get(rev.assets[0].assetId);
-        const fixed=request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:true;
+        const fixed=request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:!request.current;
         const mediaSource=p.workspace.revisionMediaSource(rev,fixed);
-        return {details:{fixed,mediaSource,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),provenanceRevisionId:provenance.id,memoryRef,memoryContent:mem?String(mem.content):null,
+        return {details:{fixed,mediaSource,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),
+          provenanceRevisionId:provenance.id,memorySourceRevisionId:memoryRef?(rev.memoryRef ? rev.id : provenance.id):undefined,memoryRef,memoryContent:mem?String(mem.content):null,
           bytes:asset?Number(asset.bytes):null,generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};
       }
       case 'canvas': { const p = this.get(request.projectId); return { project: { ...p.info }, canvas: p.workspace.canvas(), failedCommands: this.failedCommands(p) }; }
+      case 'evolution': {
+        const p = this.get(request.projectId), evolution = readEvolution(p);
+        return {evolution,evolutionView:evolutionView(p),evolutionLabels:cachedEvolutionLabels(p,evolution)};
+      }
+      case 'saveEvolutionView': return {evolutionView:evolutionView(this.get(request.projectId),request.viewState)};
+      case 'polishEvolution':
+      case 'cancelEvolutionPolish':
+      case 'placeEvolution': throw new ProjectError('invalid','此操作须由工作台服务执行。');
       case 'explore': {
         const p = this.get(request.projectId);
         if (p.info.saveError) throw new ProjectError('storage',p.info.saveError);

@@ -122,6 +122,7 @@ export function QuickImage({
   projectId,
   instanceId,
   revisionId,
+  sourceTarget,
   sourceTitle,
   getWorkPoint,
   settings,
@@ -130,6 +131,7 @@ export function QuickImage({
   projectId: string;
   instanceId?: string;
   revisionId?: string;
+  sourceTarget?: Omit<import('../../shared/images').EditorTarget,'instanceId'>;
   sourceTitle?: string;
   getWorkPoint: () => CanvasPoint;
   settings: Settings;
@@ -145,7 +147,7 @@ export function QuickImage({
   const model = settings?.config.models.find(profile => profile.id === value.profileId && profile.kind === 'image');
   const credential = model && settings?.credentials[model.providerId];
   const compatible = model?.kind === 'image' && (credential === 'saved' || credential === 'temporary') &&
-    (!instanceId || model.edits) && model.ratios.includes(value.ratio) && model.resolutions.includes(value.resolution);
+    (!(instanceId || sourceTarget) || model.edits) && model.ratios.includes(value.ratio) && model.resolutions.includes(value.resolution);
   return (
     <form
       className="m-image-form"
@@ -156,7 +158,7 @@ export function QuickImage({
         setBusy(true);
         setError('');
         try {
-          await requestImage({ type: 'direct', projectId, instanceId, revisionId, operationId, prompt, parameters: value,
+          await requestImage({ type: 'direct', projectId, instanceId, revisionId, sourceTarget, operationId, prompt, parameters: value,
             output: deliverable ? 'deliverable' : undefined, destination: deliverable ? undefined : destination, workPoint: getWorkPoint() });
           close();
         } catch (e) {

@@ -31,7 +31,6 @@ import type {
   CanvasNodeProjection,
   CanvasProjection,
   CanvasViewState,
-  WorkLocation,
   WorkspaceAction,
   WorkspaceCommand
 } from '../../../shared/projects';
@@ -106,11 +105,14 @@ interface CanvasViewProps {
   onOpenExternal: (url: string) => void;
   onSaveViewState: (viewState: CanvasViewState) => Promise<void>;
   registerViewportBridge: (bridge: ViewportBridge) => void;
+  pushBack: (restore:()=>void) => void;
+  back: () => void;
+  onEvolution: (revisionId:string) => void;
 }
 
 export type ViewportBridge = { remember:()=>void; back:()=>void; locate:(id:string, remember?:boolean)=>void;
-  selection:()=>CanvasNodeProjection[]; workLocation:()=>WorkLocation; goToWork:(location:WorkLocation)=>void;
-  locateSection:(id:string)=>void; fit:()=>Promise<void>; selectImported:(ids:string[])=>void; flush:()=>Promise<void>;
+  selection:()=>CanvasNodeProjection[]; workLocation:()=>CanvasViewState['workLocation']; goToWork:(location:CanvasViewState['workLocation'],save?:boolean)=>void;
+  locateSection:(id:string,save?:boolean)=>void; fit:()=>Promise<void>; selectImported:(ids:string[])=>void; flush:()=>Promise<void>;
   center:()=>{x:number;y:number}; inView:(point:{x:number;y:number})=>boolean };
 
 function toFlowNodes(
@@ -160,7 +162,6 @@ export function CanvasView(props: CanvasViewProps) {
   const imported=useRef<string[]>([]);
   const [guides,setGuides]=useState<{x?:number;y?:number}>({});
   const snapDelta=useRef({x:0,y:0});
-  const history=useRef<{viewport:RfViewport;selected:Set<string>;group:string|null;expanded:Set<string>;restore:()=>void}[]>([]);
   const groups=projection.groups??[];
   const group=groups.find(g=>g.id===groupId);
   const [quick,setQuick]=useState<{instanceId?:string;revisionId?:string;x:number;y:number}|null>(null);
@@ -170,7 +171,7 @@ export function CanvasView(props: CanvasViewProps) {
   const nodeVisit=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const tray = props.explorationTray;
   useEffect(()=>()=>clearTimeout(nodeVisit.current),[tray?.id,tray?.mode]);
-  useEffect(()=>{if(props.modalOpen)clearTimeout(nodeVisit.current);},[props.modalOpen]);
+  useEffect(()=>{if(props.modalOpen||disabled)clearTimeout(nodeVisit.current);},[props.modalOpen,disabled]);
   const batch = projection.exploration?.find(b=>b.id===tray?.id);
   const trayGeometry = batch && explorationGeometry(projection,batch,traySize);
   const anchorKey = batch?.anchor && `${batch.anchor.kind}:${batch.anchor.id}`;
@@ -182,7 +183,7 @@ export function CanvasView(props: CanvasViewProps) {
     if (!anchors.has(key) && (b.items.length || b.images.length)) anchors.set(key,b);
   }
   const leave = () => {
-    if (props.modalOpen) return;
+    if (props.modalOpen || disabled) return;
     if (tray?.mode==='inline' && trayGeometry)
       props.explorationActions.close({batchId:tray.id,at:{x:trayGeometry.x,y:trayGeometry.y}});
   };
@@ -276,8 +277,15 @@ export function CanvasView(props: CanvasViewProps) {
   }, [rf]);
 
   function remember(){
-    history.current.push({viewport:rf.getViewport(),selected:new Set(selectedIdsRef.current),group:groupId,expanded,restore:props.capturePanels()});
-    history.current=history.current.slice(-32);
+    const last = {viewport:rf.getViewport(),selected:new Set(selectedIdsRef.current),group:groupId,expanded,restore:props.capturePanels()};
+    props.pushBack(()=>{
+      last.restore();void rf.setViewport(last.viewport);
+      const projection=projectionRef.current;
+      setGroupId(projection.groups?.some(g=>g.id===last.group&&!g.removed)?last.group:null);
+      setExpanded(last.expanded);
+      const selected=new Set(projection.nodes.filter(n=>!n.hidden&&last.selected.has(n.instanceId)).map(n=>n.instanceId));
+      selectedIdsRef.current=selected;setNodes(prev=>prev.map(n=>({...n,selected:selected.has(n.id)})));
+    });
   }
   function locate(id:string, save = true) {
     const n=projectionRef.current.nodes.find(n=>n.instanceId===id);
@@ -289,21 +297,14 @@ export function CanvasView(props: CanvasViewProps) {
     selectedIdsRef.current=new Set([id]);
     void rf.setCenter(n.geometry.x+n.geometry.width/2,n.geometry.y+n.geometry.height/2,{zoom:1,duration:250});
   }
-  function locateSection(id:string) {
+  function locateSection(id:string,save=true) {
     const g=projectionRef.current.groups?.find(group=>group.id===id&&group.kind==='section'&&!group.removed);
     if(!g) { props.onMessage('分区已移除，请重新搜索。'); return; }
-    remember();setGroupId(id);selectedIdsRef.current=new Set();setNodes(prev=>prev.map(n=>({...n,selected:false})));
+    if(save)remember();
+    setGroupId(id);selectedIdsRef.current=new Set();setNodes(prev=>prev.map(n=>({...n,selected:false})));
     void rf.fitBounds(g.geometry,{padding:.23,duration:250});
   }
-  function back(){
-    const last=history.current.pop();if(!last)return;
-    last.restore();void rf.setViewport(last.viewport);
-    const projection=projectionRef.current;
-    setGroupId(projection.groups?.some(g=>g.id===last.group&&!g.removed)?last.group:null);
-    setExpanded(last.expanded);
-    const selected=new Set(projection.nodes.filter(n=>!n.hidden&&last.selected.has(n.instanceId)).map(n=>n.instanceId));
-    selectedIdsRef.current=selected;setNodes(prev=>prev.map(n=>({...n,selected:selected.has(n.id)})));
-  }
+  const back = props.back;
 
   useEffect(() => () => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -543,8 +544,8 @@ export function CanvasView(props: CanvasViewProps) {
       remember, back, locate, locateSection, fit:fitAll,
       selection: () => group ? projection.nodes.filter(n => !n.hidden && (n.sectionId===group.id || n.stackId===group.id)) : selected,
       workLocation: () => buildViewState(rf.getViewport()).workLocation,
-      goToWork: ({ viewport, focusInstanceId }) => {
-        remember();
+      goToWork: ({ viewport, focusInstanceId },save=true) => {
+        if(save)remember();
         setGroupId(null);
         const node = projectionRef.current.nodes.find(n => n.instanceId === focusInstanceId && !n.hidden);
         if (node?.stackId) setExpanded(old => new Set([...old,node.stackId!]));
@@ -797,7 +798,7 @@ export function CanvasView(props: CanvasViewProps) {
           }}
           onMoveStart={event=>{if(spaceTapRef.current)spaceTapRef.current.panned=true;if(event && !(event.target instanceof Element && event.target.closest('.m-exploration-tray')))leave();}}
           onMove={(_event, vp) => {if(spaceTapRef.current)spaceTapRef.current.panned=true;setZoomPercent(Math.round(vp.zoom * 100));}}
-          onMoveEnd={(_event, vp) => scheduleViewportSave(vp)}
+          onMoveEnd={(_event, vp) => {if(!disabled)scheduleViewportSave(vp);}}
           onPaneClick={(event) => {
             leave();
             setGroupId(null);
@@ -874,7 +875,9 @@ export function CanvasView(props: CanvasViewProps) {
           <button disabled={editing.saving} onClick={()=>onCommitEdit(n)}>保存修改</button><button disabled={editing.saving} onClick={()=>onCancelEdit(n.instanceId)}>取消</button></dialog>;})()}
       {details&&selected.length>0&&<ObjectDetails key={selected.map(n=>n.instanceId).join(',')} projectId={projectId} selected={selected} nodes={projection.nodes}
         relations={relations} setRelations={setRelations} commit={commit} locate={locate} close={()=>{setDetails(false);containerRef.current?.focus();}}
-        message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal} onEditImage={props.onEditImage}
+        message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal}
+        onEditImage={(target,reset)=>{const node=projection.nodes.find(n=>n.instanceId===target.instanceId);if(node)props.onEditImage(node,reset);}}
+        onEvolution={props.onEvolution}
         onToggleAttribute={props.onToggleAttribute} pendingAttributes={props.pendingAttributes} onExport={props.onExport}/>}
       {menu&&<div className="m-menu" role="menu" style={{left:Math.min(menu.x,innerWidth-215),top:Math.max(4,Math.min(menu.y,innerHeight-425))}} onClick={()=>{setMenu(null);containerRef.current?.focus();}}>
         {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>粘贴</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>导入资料</button>

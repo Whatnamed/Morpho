@@ -21,6 +21,11 @@ type Material = { source: Source; name: string; output?: boolean };
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 export function targetImage(p: Project, target: EditorTarget) {
+  if (target.historical) {
+    const {object, revision, source} = p.workspace.historicalRevision(target);
+    if (object.kind !== 'image' || !source) throw new ProjectError('invalid', '该历史修订没有可读取的图像。');
+    return {object, revision, source, instance: undefined};
+  }
   const object = p.workspace.object(target.objectId);
   const instance = target.instanceId ? p.workspace.instance(target.instanceId) : undefined;
   const revision = p.workspace.revision(target.revisionId);
@@ -51,7 +56,7 @@ export class ImageEditor {
       const version = rootAsset ? hash(await this.read(p, source, true)) : original.version;
       const preview = await this.assets.stageImage(p, original.data, pixelSource);
       const view: EditorSource = { id: randomUUID(), target, name: revision.content.title, root: original.size,
-        transform: meta?.transform ?? identityTransform, notes: meta?.notes ?? [], source: preview, fixed: !!instance?.fixedRevisionId };
+        transform: meta?.transform ?? identityTransform, notes: meta?.notes ?? [], source: preview, fixed: !!(target.historical || instance?.fixedRevisionId) };
       const open = this.opened.get(p) ?? new Map();
       this.opened.set(p, open);
       open.set(view.id, { view, version, rowVersion: object.rowVersion, rootAsset, originalSource: original.retained });
@@ -105,7 +110,8 @@ export class ImageEditor {
   private async verify(p: Project, entry: OpenImage, independent = false) {
     if (independent && !entry.view.fixed) return;
     const current = targetImage(p, entry.view.target);
-    if (current.object.rowVersion !== entry.rowVersion || hash(await this.read(p, current.source, !!entry.rootAsset)) !== entry.version)
+    if ((!entry.view.target.historical && current.object.rowVersion !== entry.rowVersion) ||
+      hash(await this.read(p, current.source, !!entry.rootAsset)) !== entry.version)
       throw new ProjectError('conflict', '来源已有新版。请刷新或另存独立图片。');
   }
 
@@ -127,7 +133,7 @@ export class ImageEditor {
     const { entry, view, clean, selection } = await this.prepare(p, r);
     const extract = r.type === 'editExtract';
     if (extract && !selection) throw new Error('请先选择要提取的像素。');
-    const independent = r.type === 'editApply' && !!r.independent;
+    const independent = r.type === 'editApply' && (!!r.independent || !!view.target.historical);
     const object = p.workspace.object(view.target.objectId);
     const revision = p.workspace.revision(view.target.revisionId);
     const instance = view.target.instanceId ? p.workspace.instance(view.target.instanceId) : undefined;
@@ -149,7 +155,8 @@ export class ImageEditor {
       const title = extract ? revision.content.title.slice(0, 990) + ' · 局部' : revision.content.title;
       const target: EditorTarget = { objectId, revisionId, instanceId: extract ? randomUUID() : independent && !detach ? undefined : instance?.id };
       await this.assets.publishEditorImages(p, entries, ([current, root = current, original]) => {
-        if (!independent || detach) {
+        if (view.target.historical) targetImage(p, view.target);
+        if (!view.target.historical && (!independent || detach)) {
           const live = targetImage(p, view.target);
           if (live.object.rowVersion !== entry.rowVersion) throw new ProjectError('conflict', '来源已有新版。请刷新或另存独立图片。');
         }
@@ -159,7 +166,7 @@ export class ImageEditor {
             ...(extract ? [] : original ? [{ assetId: original.id, role: 'edit-original' }] :
               revision.assets.filter(ref => ref.role === 'edit-original'))
           ],
-          inputs: [{ revisionId: revision.id, purpose: extract ? '选区' : PREVIOUS_REVISION_PURPOSE,
+          inputs: [{ revisionId: revision.id, purpose: extract ? '选区' : objectId === object.id ? PREVIOUS_REVISION_PURPOSE : '编辑来源',
             intent: extract ? 'cropped_from' as const : 'derived_from' as const },
           ...(!extract ? revision.inputs.filter(ref => ref.intent === 'cropped_from') : [])],
           content: { ...revision.content, title, imageEdit: {
@@ -345,6 +352,8 @@ export class ImageEditor {
         partial: !!selection && !selection.full, transform: r.transform,
         selectionBounds: selection?.rootBounds, expand: r.expand, userPrompt: r.prompt, optimizedPrompt: optimized } }, identity => {
       guard();
+      if (view.target.historical) targetImage(p,view.target);
+      for (const ref of r.extra) if ('historical' in ref && ref.historical) targetImage(p,ref);
       if (namespace(connection) !== identity) throw new Error('图像模型连接已变化，请重新确认生成。');
     });
   }

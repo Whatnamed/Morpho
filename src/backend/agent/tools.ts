@@ -274,7 +274,9 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         const refs:import('../../shared/images').FrozenReference[]=[];
         for(const ref of args.refs) {
           const verified=host.verifiedSources.get(ref.revisionId), revision=ws.revision(ref.revisionId);
-          if(revision.objectId!==ref.objectId || (!verified?.assetId && !verified?.fileId) || ws.object(ref.objectId).kind!=='image') throw new ProjectError('invalid','请先读取所引用的图像版本。');
+          const object=ws.object(ref.objectId);
+          if(revision.objectId!==ref.objectId || (!verified?.assetId && !verified?.fileId) || object.kind!=='image'||!object.active)
+            throw new ProjectError('invalid','请先读取可用于执行的图像版本。');
           const explicit=host.inputs.find(input=>input.revisionId===ref.revisionId);
           if(explicit?.purpose && explicit.purpose!==ref.purpose) throw new ProjectError('invalid','参考用途须与用户指定用途一致。');
           if(refs.some(r=>r.revisionId===ref.revisionId))throw new ProjectError('invalid','参考图重复。');
@@ -380,7 +382,10 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           if (obj.active && !place?.fixedRevisionId && rev.id === obj.headRevisionId)
             observed.set(obj.id, { revisionId: rev.id, version: obj.rowVersion });
           if (place) placements.set(place.id, place.rowVersion);
-          host.verifiedSources.set(rev.id, { revisionId: rev.id, assetId: rev.assets[0]?.assetId });
+          if (!host.verifiedSources.get(rev.id)?.assetId) {
+            const source = ws.revisionMediaSource(rev,true);
+            host.verifiedSources.set(rev.id,{revisionId:rev.id,assetId:source?.kind==='asset'?source.id:undefined});
+          }
           const payload: Record<string, unknown> = {
             object: obj,
             revision: { ...rev, content: { ...rev.content, text: rev.content.text.slice(0, 8000) } },

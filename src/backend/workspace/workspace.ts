@@ -248,6 +248,13 @@ export class WorkspaceService {
     const fileId = rev.files[0]?.fileId ?? (asset?.ownership==='user_file' ? this.fileSummaryByAsset(asset.id)?.id : undefined);
     return materialSource(asset,fileId,fixed);
   }
+  historicalRevision(target: {objectId: string; revisionId: string; instanceId?: string}) {
+    const object = this.object(target.objectId);
+    const revision = this.revision(target.revisionId);
+    if (!object.active || revision.objectId !== object.id || target.instanceId)
+      throw new ProjectError('invalid', '历史引用与活跃对象的固定修订不匹配。');
+    return {object, revision, source: this.revisionMediaSource(revision, true)};
+  }
   fileIdentity(fileId:string):string {
     const row=this.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(fileId);
     return row ? String(row.target_id) : fileId;

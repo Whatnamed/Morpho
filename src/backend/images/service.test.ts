@@ -446,6 +446,77 @@ it('P21-01 publishes three approved delivery images directly on canvas and keeps
   expect(fixture.posts).toHaveLength(7);
 });
 
+it('P24-04 sends and edits the explicitly selected revision without a placement or head rollback',async()=>{
+  const sourcePath=join(root,'old.jpg'), currentPath=join(root,'current.png'), docPath=join(root,'brief.md');
+  const jpeg=await sharp({create:{width:64,height:38,channels:3,background:'red'}}).jpeg().toBuffer();
+  await writeFile(sourcePath,jpeg);
+  await writeFile(currentPath,await sharp({create:{width:29,height:48,channels:3,background:'blue'}}).png().toBuffer());
+  await writeFile(docPath,'# Historical brief\n\nRed prototype.');
+  const old=(await assets.publish(projectId,sourcePath,'old.jpg','.morpho/snapshots')).asset;
+  const newer=(await assets.publish(projectId,currentPath,'current.png','.morpho/snapshots')).asset;
+  const doc=(await assets.publish(projectId,docPath,'brief.md','.morpho/snapshots')).asset;
+  const objectId=randomUUID(), revisionId=randomUUID(), head=randomUUID(), docId=randomUUID(), docRev=randomUUID();
+  const {workspace}=p();
+  const content={version:1 as const,title:'Historical JPEG',text:''};
+  workspace.execute({type:'batch',actions:[
+    {type:'create',kind:'image',objectId,revisionId,content,assets:[{assetId:old.id,role:'entry'}],inputs:[]},
+    {type:'create',kind:'document',objectId:docId,revisionId:docRev,content,assets:[{assetId:doc.id,role:'entry'}],inputs:[]}
+  ]});
+  const target={objectId,revisionId,historical:true as const};
+  const opened=await request({type:'editOpen',projectId,target});
+  if(opened.kind!=='editor')throw new Error('Missing historical editor');
+  workspace.execute({type:'batch',actions:[
+    {type:'edit',objectId,revisionId:head,expectedRowVersion:1,
+      content:{...content,title:'青蓝现版'},assets:[{assetId:newer.id,role:'entry'}],inputs:[{revisionId,purpose:PREVIOUS_REVISION_PURPOSE,intent:'derived_from'}]},
+    {type:'edit',objectId:docId,revisionId:randomUUID(),expectedRowVersion:1,
+      content:{...content,title:'Current document'},assets:[],inputs:[{revisionId:docRev,purpose:PREVIOUS_REVISION_PURPOSE,intent:'derived_from'}]}
+  ]});
+  const ref={...target,key:'historical',title:'Historical JPEG',kind:'image' as const,isFixedRevision:true,assetId:old.id};
+  const guard=()=>{};
+  const frozen=await freezeInputs(p(),assets,[ref,{key:'doc',kind:'document',title:'Historical brief',objectId:docId,
+    revisionId:docRev,isFixedRevision:true,historical:true,assetId:doc.id}],true,guard);
+  expect(frozen.inputs).toMatchObject([{fixed:true,revisionId,assetId:old.id,originalWidth:64,originalHeight:38},
+    {fixed:true,revisionId:docRev,assetId:doc.id}]);
+  await expect(freezeInputs(p(),assets,[{...ref,assetId:newer.id}],true,guard)).rejects.toThrow('引用已变化');
+  await expect(freezeInputs(p(),assets,[{...ref,objectId:docId}],true,guard)).rejects.toThrow('固定修订');
+  expect(await images.request({type:'editOpen',projectId,target:{objectId,revisionId}})).toMatchObject({kind:'imageError'});
+  expect(opened.editor).toMatchObject({fixed:true,root:{width:64,height:38}});
+  expect(workspace.canvas().nodes).toHaveLength(0);
+
+  const edit={projectId,editorId:opened.editor.id,transform:{...identityTransform,turn:1 as const},notes:[],strokes:[],selectedNotes:[]};
+  const applied=await request({...edit,type:'editApply',independent:false});
+  if(applied.kind!=='editApplied'||!applied.target)throw new Error('Missing derived target');
+  expect(applied.target.objectId).not.toBe(objectId);
+  expect(applied.target.instanceId).toBeUndefined();
+  const derived=workspace.revision(applied.target.revisionId);
+  expect(derived.inputs).toMatchObject([{revisionId,purpose:'编辑来源'}]);
+  const media=await assets.source(projectId,workspace.revisionMediaSource(derived,true)!);
+  expect(await sharp(await readFile(media.path)).metadata()).toMatchObject({width:38,height:64});
+  const region={...edit,transform:identityTransform,strokes:[{kind:'rectangle' as const,box:{x:9,y:8,width:20,height:12}}]};
+  const extract=await request({...region,type:'editExtract'});
+  if(extract.kind!=='editApplied'||!extract.target)throw new Error('Missing historical extraction');
+  expect(workspace.revision(extract.target.revisionId).inputs).toMatchObject([{revisionId,intent:'cropped_from'}]);
+  const extraction=await assets.source(projectId,workspace.revisionMediaSource(workspace.revision(extract.target.revisionId),true)!);
+  expect(await sharp(await readFile(extraction.path)).metadata()).toMatchObject({width:20,height:12});
+  const draft=await request({...region,type:'editAsk',extra:[],prompt:'说明旧版选区'});
+  expect(draft).toMatchObject({kind:'editDraft',refs:[{objectId,revisionId,isFixedRevision:true}, {objectId,revisionId,isFixedRevision:true}]});
+  const operationId=randomUUID();
+  await request({type:'direct',projectId,sourceTarget:target,parameters:params,prompt:'继续旧版',operationId,destination:'canvas'});
+  await results(1);
+  const submitted=fixture.posts[0] as Record<string,unknown>;
+  expect(JSON.stringify(submitted)).toContain(jpeg.toString('base64'));
+  expect(workspace.revision(String(rows('image_results')[0].revisionId)).inputs).toMatchObject([{revisionId,purpose:'主体'}]);
+  await request({...region,type:'editGenerate',extra:[],prompt:'旧版上调整外壳',parameters:params,optimize:false,operationId:randomUUID()});
+  await results(2);
+  const generated=workspace.revision(String(rows('image_results')[1].revisionId)).inputs;
+  expect(generated.map(edge=>edge.revisionId)).toEqual([revisionId,revisionId]);
+  expect(workspace.object(objectId).headRevisionId).toBe(head);
+  await request({type:'editRelease',projectId,editorId:opened.editor.id});
+  await unlink(join(p().info.path,old.path));
+  await expect(freezeInputs(p(),assets,[ref],true,guard)).rejects.toThrow();
+  expect(await images.request({type:'editOpen',projectId,target})).toMatchObject({kind:'imageError'});
+},20_000);
+
 it('PM-18 refuses blank generation from cropped-out notes and asks with only visible notes', async () => {
   await direct();
   await results(1);

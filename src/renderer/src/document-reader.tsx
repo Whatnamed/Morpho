@@ -8,6 +8,7 @@ import { materialUrl } from './canvas/placement';
 import { matchesShortcut, type ShortcutOverrides } from '../../shared/shortcuts';
 
 export type DocumentTarget = {source:Exclude<Source,{kind:'frozen'}>; identity?:DocumentIdentity; name?:string;
+  historicalObjectId?:string; readOnly?:boolean;
   locator?:DocumentLocator; version?:string; fromSearch?:boolean;
   location?:{position:ReadingPosition; top:number; left:number; full:boolean; guide:'navigation'|'excerpts'|null}};
 export function originalDocument(excerpt:DocumentExcerpt):DocumentTarget {
@@ -389,12 +390,13 @@ export function DocumentReader(props:Props) {
     return {page:a.page,x,y,width:Math.min(1-x,Math.abs(a.x-b.x)),height:Math.min(1-y,Math.abs(a.y-b.y))};
   }
   function ask(scope:DocumentScope) {
-    if(!read)return;
+    if(!read||target.readOnly)return;
     if(scope.kind==='range'&&(!Number.isInteger(scope.start)||!Number.isInteger(scope.end)||scope.start<1||scope.end<scope.start||scope.end>read.info.total)) {
       setNotice('请输入有效的阅读范围。');return;
     }
     const identity=target.identity;
     const added=props.onAsk([{key:crypto.randomUUID(),kind:'document', title:(target.name??read.info.name).slice(0,1000),
+      ...(target.historicalObjectId ? {objectId:target.historicalObjectId,historical:true} as const : {}),
       revisionId:identity?.revisionId,instanceId:identity?.instanceId,
       assetId:pinned?target.source.id:undefined,fileId:pinned?identity?.fileId:target.source.id,
       isFixedRevision:pinned,documentMime:read.info.mime,documentScope:scope,documentVersion:read.info.version}]);
@@ -489,7 +491,7 @@ export function DocumentReader(props:Props) {
       </form>
       <button aria-label={'下一'+unitLabel} disabled={position.unit>=info.total} onClick={()=>jump(position.unit+1)}>›</button>
       <button aria-pressed={search} onClick={()=>search?closeSearch():showSearch()}>搜索</button>
-      <button aria-expanded={aiMenu} onClick={()=>{setAiMenu(!aiMenu);setRange(false);}}>问 AI ▾</button>
+      {!target.readOnly&&<button aria-expanded={aiMenu} onClick={()=>{setAiMenu(!aiMenu);setRange(false);}}>问 AI ▾</button>}
       {pdf&&<button aria-pressed={regionMode} onClick={()=>{clearSelection();setRegionMode(!regionMode);}}>{regionMode?'选择文字':'区域截图'}</button>}
       <details className="m-document-options"><summary>阅读选项</summary><div>
         <button onClick={()=>{const part=parts[position.unit];setPosition(old=>({...old,fit:'manual',zoom:Math.max(.25,(part?scale(part):old.zoom)/1.2)}));}}>缩小</button>
@@ -521,8 +523,8 @@ export function DocumentReader(props:Props) {
     </div>}
     {selection&&info&&<div className="m-document-tools m-document-selection" aria-label="选区操作">
       <small>{scopeLabel(selection,info.mime)}</small>
-      <button disabled={operation} onClick={()=>void perform('createExcerpt')}>摘录到画布</button>
-      <button disabled={operation} onClick={()=>ask(selection)}>问 AI</button>
+      {!target.readOnly&&<button disabled={operation} onClick={()=>void perform('createExcerpt')}>摘录到画布</button>}
+      {!target.readOnly&&<button disabled={operation} onClick={()=>ask(selection)}>问 AI</button>}
       <button disabled={operation} onClick={()=>void perform('copyDocumentSelection')}>复制</button>
       <button onClick={clearSelection}>取消选区</button>
     </div>}

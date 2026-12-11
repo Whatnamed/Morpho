@@ -14,6 +14,7 @@ const ObjectAiRef = z.strictObject({
   title: z.string().max(1000),
   revisionId: Id,
   isFixedRevision: z.boolean(),
+  historical: z.literal(true).optional(),
   assetId: Id.optional(),
   fileId: Id.optional(),
   purpose: z.string().trim().max(80).optional()
@@ -21,7 +22,7 @@ const ObjectAiRef = z.strictObject({
 export const DocumentAiRef = z.strictObject({
   key:ObjectAiRef.shape.key, title:ObjectAiRef.shape.title, kind:z.literal('document'), purpose:ObjectAiRef.shape.purpose,
   objectId:Id.optional(), revisionId:Id.optional(), instanceId:Id.optional(), assetId:Id.optional(), fileId:Id.optional(),
-  isFixedRevision:z.boolean(), documentMime:DocumentMime, documentVersion:DocumentVersion, documentScope:DocumentScope
+  isFixedRevision:z.boolean(), historical:z.literal(true).optional(), documentMime:DocumentMime, documentVersion:DocumentVersion, documentScope:DocumentScope
 }).refine(ref => !!ref.assetId || !!ref.fileId, '缺少文档来源。');
 export const ExplicitAiRef = z.union([ObjectAiRef, z.strictObject({
   key:ObjectAiRef.shape.key, title:ObjectAiRef.shape.title, purpose:ObjectAiRef.shape.purpose,
@@ -68,7 +69,9 @@ export type CanvasGroup = z.infer<typeof CanvasGroup>;
 export const CanvasInstance = z.strictObject({ id: Id, objectId: Id, fixedRevisionId: Id.nullable(), geometry: Geometry, ...layoutFields, rowVersion: Version, removed: z.boolean() });
 export const Workspace = z.strictObject({ groups: z.array(CanvasGroup).optional(), objects: z.array(WorkspaceObject), revisions: z.array(Revision), assets: z.array(Asset), instances: z.array(CanvasInstance) });
 export const Viewport = z.strictObject({ x: z.number().finite(), y: z.number().finite(), zoom: z.number().positive().finite() });
-export const WorkLocation = z.strictObject({ view: z.literal('canvas'), viewport: Viewport, focusInstanceId: Id.nullable().default(null) });
+const CanvasLocation = z.strictObject({ view: z.literal('canvas'), viewport: Viewport, focusInstanceId: Id.nullable().default(null) });
+export const EvolutionLocation = z.strictObject({ view: z.literal('evolution'), viewport: Viewport, revisionId: Id.nullable() });
+export const WorkLocation = z.discriminatedUnion('view', [CanvasLocation, EvolutionLocation]);
 export const ChatWindow = z.strictObject({
   mode: z.enum(['float', 'dock-left', 'dock-right', 'half-left', 'half-right', 'full']),
   rect: z.strictObject({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() }).optional()
@@ -77,7 +80,7 @@ export type ChatWindow = z.infer<typeof ChatWindow>;
 export const CanvasViewState = z.strictObject({
   version: z.literal(1),
   viewport: Viewport,
-  workLocation: WorkLocation,
+  workLocation: CanvasLocation,
   tool: z.enum(['select', 'hand']).default('select'),
   resourcesOpen: z.boolean().default(false),
   aiOpen: z.boolean().optional(),
@@ -238,9 +241,44 @@ export const ObjectDetails = z.strictObject({
   mediaSource:z.strictObject({kind:z.enum(['file','asset']),id:Id}).nullable(),
   downstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
   generation:z.strictObject({prompt:z.string(),ratio:z.string(),resolution:z.string(),model:z.string().optional(),authorizedAt:z.number().nullable()}).nullable(),
-  provenanceRevisionId: Id, memoryRef: MemoryProvenance.nullable(), memoryContent:z.string().nullable(), bytes:z.number().nullable()
+  provenanceRevisionId: Id, memorySourceRevisionId:Id.optional(), memoryRef: MemoryProvenance.nullable(),
+  memoryContent:z.string().nullable(), bytes:z.number().nullable()
 });
 export type ObjectDetails=z.infer<typeof ObjectDetails>;
+const EvolutionMedia = z.strictObject({kind:z.enum(['file','asset']),id:Id});
+const EvolutionPlacements = z.strictObject({id:Id,revisionId:Id,fixed:z.boolean(),hidden:z.boolean(),removed:z.boolean(),stackId:Id.nullable(),cover:z.boolean()});
+export const EvolutionProjection = z.strictObject({
+  nodes:z.array(z.strictObject({
+    id:Id,objectId:Id,kind:ObjectKind,head:z.boolean(),active:z.boolean(),trashed:z.boolean(),title:z.string(),summary:z.string(),
+    attributes:DesignAttributes,createdAt:z.number().nullable(),source:EvolutionMedia.nullable(),available:z.boolean(),
+    fixed:z.boolean(),width:z.number().optional(),height:z.number().optional(),memory:MemoryProvenance.nullable()
+  })),
+  edges:z.array(SourceRef.extend({targetId:Id})),
+  placements:z.record(Id,z.array(EvolutionPlacements)),
+  batches:z.array(z.strictObject({
+    id:Id,title:z.string(),createdAt:z.number(),sources:z.array(Id),
+    items:z.array(ExplorationItem.pick({objectId:true,originalRevisionId:true,promotedAt:true}))
+  }))
+});
+export type EvolutionProjection = z.infer<typeof EvolutionProjection>;
+export type EvolutionRevision = EvolutionProjection['nodes'][number];
+export const EvolutionViewState = z.strictObject({
+  viewport:Viewport.nullable(), mode:z.enum(['auto','overview','detail']), detail:z.boolean(), selection:z.array(z.string()),
+  expanded:z.array(Id), memory:z.boolean(), hidden:z.boolean(), removed:z.boolean(), stacks:z.boolean(),
+  timeline:z.boolean(), time:z.number().int().nullable(), memoryId:Id.nullable(), hand:z.boolean()
+});
+export type EvolutionViewState = z.infer<typeof EvolutionViewState>;
+export const initialEvolution: EvolutionViewState = {
+  viewport:null,mode:'auto',detail:false,selection:[],expanded:[],memory:true,hidden:false,
+  removed:false,stacks:false,timeline:false,time:null,memoryId:null,hand:false
+};
+export const EvolutionLabels = z.strictObject({
+  titles:z.record(Id,z.string().trim().min(1).max(36)),
+  edges:z.record(z.string().max(700),z.string().trim().min(1).max(12))
+});
+export type EvolutionLabels = z.infer<typeof EvolutionLabels>;
+export const evolutionLinkKey = (edge: EvolutionProjection['edges'][number]) =>
+  JSON.stringify([edge.revisionId,edge.targetId,edge.purpose]);
 export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('list') }),
   z.strictObject({ type: z.literal('create'), parent: z.string().min(1), name: z.string().min(1).max(200) }),
@@ -258,8 +296,13 @@ export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('relocate'), path: z.string().min(1), projectId: Id }),
   z.strictObject({ type: z.literal('close'), projectId: Id, discard: z.array(WorkspaceCommand).optional() }),
   z.strictObject({ type: z.literal('workspace'), projectId: Id }),
-  SelectionIdentity.extend({type:z.literal('details'),includeMemoryContent:z.boolean().optional()}),
+  SelectionIdentity.extend({type:z.literal('details'),includeMemoryContent:z.boolean().optional(), current:z.literal(true).optional()}),
   z.strictObject({ type: z.literal('canvas'), projectId: Id }),
+  z.strictObject({ type: z.literal('evolution'), projectId: Id }),
+  z.strictObject({ type: z.literal('saveEvolutionView'), projectId: Id, viewState: EvolutionViewState }),
+  z.strictObject({ type: z.literal('polishEvolution'), projectId: Id, operationId: Id, revisions: z.array(Id).min(1).max(32) }),
+  z.strictObject({ type: z.literal('cancelEvolutionPolish'), projectId: Id, operationId: Id }),
+  z.strictObject({ type: z.literal('placeEvolution'), projectId: Id, objectId: Id, revisionId: Id, instanceId: Id, historical: z.boolean(), geometry: Geometry }),
   z.strictObject({ type: z.literal('explore'), projectId: Id, batchId: Id, command: ExplorationCommand }),
   z.strictObject({ type: z.literal('saveViewState'), projectId: Id, viewState: CanvasViewState }),
   z.strictObject({ type: z.literal('revision'), projectId: Id, revisionId: Id }),
@@ -273,7 +316,9 @@ export const ProjectValue = z.strictObject({
   catalogError: z.string().optional(), failedCommands: z.array(FailedCommand).optional(),
   workspace: Workspace.optional(), canvas: CanvasProjection.optional(), viewState: CanvasViewState.nullable().optional(),
   revision: Revision.optional(), change: Change.optional(), undoToken: Id.optional(), exportPath: z.string().optional(),
-  details:ObjectDetails.optional(), directoryKind: z.enum(['project', 'materials']).optional(), coverData: z.base64().optional(),
+  details:ObjectDetails.optional(), evolution:EvolutionProjection.optional(), evolutionView:EvolutionViewState.nullable().optional(),
+  evolutionLabels:EvolutionLabels.optional(),
+  directoryKind: z.enum(['project', 'materials']).optional(), coverData: z.base64().optional(),
   folder: z.string().optional(), activity: ProjectActivity.optional()
 });
 export const ProjectResult = z.discriminatedUnion('ok', [

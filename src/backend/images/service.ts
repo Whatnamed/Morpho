@@ -19,7 +19,7 @@ import type { ModelService } from '../models/service';
 import { ProjectError, transaction } from '../storage/database';
 import { canApprovePlan, attempt, cards, imageRecoveryPending, insertPlan, operation, slot } from './store';
 import { GrsProvider, namespace, parameters, raster, type Receipt } from './provider';
-import { ImageEditor } from './editor';
+import { ImageEditor, targetImage } from './editor';
 import { MemoryService } from '../memory/service';
 import { normalizeEditorImage, preserveOutside } from './edit';
 import { addExplorationSources, explorationAnchor, insertExploration } from '../workspace/exploration';
@@ -172,14 +172,16 @@ export class ImageService {
         if (r.type === 'direct') {
           const refs: FrozenReference[] = [];
           const direction = r.direction;
-          if (direction && (r.instanceId || r.revisionId || r.destination || r.parameters.count!==1))
+          if (direction && (r.instanceId || r.revisionId || r.sourceTarget || r.destination || r.parameters.count!==1))
             throw new Error('方向预览只生成一张图。');
+          if (r.sourceTarget && (r.instanceId || r.revisionId)) throw new Error('请选择单一参考来源。');
           const directionText = direction ? this.direction(p,direction).content : undefined;
           const node = r.instanceId ? p.workspace.canvas().nodes.find((n) => n.instanceId === r.instanceId) : undefined;
-          if (r.instanceId) {
-            if (node?.kind !== 'image' || (r.revisionId && node.revisionId !== r.revisionId))
+          if (r.instanceId || r.sourceTarget) {
+            if (!r.sourceTarget && (node?.kind !== 'image' || (r.revisionId && node.revisionId !== r.revisionId)))
               throw new Error('请选择画布上可用的图片。');
-            const source = p.workspace.revisionMediaSource(p.workspace.revision(node.revisionId), !!node.fixedRevisionId);
+            const target = targetImage(p,r.sourceTarget ?? node!);
+            const {source,revision} = target;
             if (!source) throw new Error('图片没有可读取的来源。');
             const result = await this.assets.request({
               type: 'persist',
@@ -188,12 +190,13 @@ export class ImageService {
               source
             });
             if (!result.ok || !result.value.asset) throw new Error('无法冻结参考图片。');
+            if (r.sourceTarget) targetImage(p,r.sourceTarget);
             refs.push({
-              objectId: node.objectId,
-              revisionId: node.revisionId,
+              objectId: revision.objectId,
+              revisionId: revision.id,
               assetId: result.value.asset.id,
               purpose: '主体',
-              title: node.content.title
+              title: revision.content.title
             });
           }
           const prompt = directionText ? `${r.prompt}\n\n方向：${directionText.title}\n${directionText.text}`.slice(0, 8000) : r.prompt;

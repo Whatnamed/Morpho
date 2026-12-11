@@ -735,8 +735,9 @@ export class AssetService {
       const fileMatch = origin.kind === 'file' && (revision.files.some(ref => ref.fileId===fileId ||
         p.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(ref.fileId)?.target_id===fileId)
         || p.workspace.revisionMediaSource(revision,false)?.id === fileId);
-      if (p.workspace.object(revision.objectId).kind !== 'document' || (instance && (instance.objectId !== revision.objectId ||
-        instance.fixedRevisionId && instance.fixedRevisionId !== revisionId)) || (!versionMatch && !fileMatch && !fromRecordedExcerpt))
+      const object = p.workspace.object(revision.objectId);
+      if (!object.active || object.kind !== 'document' || (instance && (instance.removed || instance.objectId !== revision.objectId ||
+        (instance.fixedRevisionId ?? object.headRevisionId) !== revisionId)) || (!versionMatch && !fileMatch && !fromRecordedExcerpt))
         throw new Error('摘录来源与所读修订不匹配。');
     }
     const id = randomUUID(), prepared: PreparedAssets = new Map(), label = `${s.name} · ${documentUnit(mime)} ${locatorUnit(r.selection)}`;

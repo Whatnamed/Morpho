@@ -19,6 +19,7 @@ import { ProjectBackupService } from './backup';
 import { ProjectService } from './service';
 import type { ProjectInfo, ProjectRequest } from '../../shared/projects';
 import type { BackupHostResult } from '../../shared/backup';
+import { initialEvolution } from '../../shared/projects';
 import * as copy from '../assets/stable-copy';
 
 let root: string, projects: ProjectService, assets: AssetService, backups: ProjectBackupService, source: ProjectInfo;
@@ -110,7 +111,11 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   db.prepare('INSERT INTO compaction_checkpoints VALUES(?,?,?,?)').run(sessionId,seq,'compaction-canary',randomUUID());
   db.prepare('UPDATE sessions SET draft=? WHERE id=?').run(JSON.stringify({text:'draft-canary',refs:[]}),sessionId);
   const memory = new MemoryService(projects);
-  expect(memory.request({ type:'save', projectId:id, expectedVersion:0, content:'A preserved memory' }).ok).toBe(true);
+  const memoryChange=memory.request({type:'recordExplicit',projectId:id,expectedVersion:0,sessionId,runId,seq,content:'A preserved memory'});
+  if(!memoryChange.ok)throw new Error(memoryChange.error.message);
+  const memoryRevisionId=memoryChange.value.state!.revisionId!;
+  const viewState={...initialEvolution,mode:'detail' as const,selection:[old],viewport:{x:120,y:140,zoom:.64},time:123,memoryId:memoryRevisionId};
+  await project({type:'saveEvolutionView',projectId:id,viewState});
   expect(db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const full = completed(await exportTo('Studio.zip'));
   const manifest = await readBackupArchive(full.path);
@@ -132,6 +137,14 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   expect(entries(projects.context(duplicate.id).db,sessionId)).toEqual([]);
   expect(projects.context(duplicate.id).db.prepare('SELECT content,project_id FROM memory_revisions').get()).toMatchObject({
     content:'A preserved memory', project_id:duplicate.id });
+  for(const copy of [moved,duplicate]){
+    const evolution=await project({type:'evolution',projectId:copy.id});
+    expect(evolution.evolutionView).toEqual(viewState);
+    expect(evolution.evolution?.edges).toContainEqual({revisionId:old,targetId:head,intent:'derived_from',purpose:'history'});
+    expect(memory.request({type:'revision',projectId:copy.id,revisionId:memoryRevisionId})).toMatchObject({
+      ok:true,value:{revision:{content:'A preserved memory',sourceAvailable:copy.id===moved.id}}
+    });
+  }
   const restoredTrash = await assets.request({type:'restoreTrash',projectId:duplicate.id,id:trashId});
   expect(restoredTrash).toMatchObject({ok:true});
   expect(await readFile(join(duplicate.path,'to restore.txt'),'utf8')).toBe('Recoverable');
