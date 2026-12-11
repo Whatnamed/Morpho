@@ -93,8 +93,9 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     await form.getByLabel('API Key',{exact:true}).fill(canary);
     await form.getByLabel('仅当次使用').check();
     await form.getByRole('button',{name:'保存凭证'}).click();
-    await saved;
-    await settings.getByRole('button',{name:'关闭设置'}).click();
+    expect(await saved).toMatchObject({kind:'settings',settings:{credentials:{[provider.id]:'temporary'}}});
+    await settings.close();
+    await page.bringToFront();
 
     await page.getByRole('button',{name:'Evolution Studio',exact:true}).click();
     const bench=activeWorkbench(page), canvas=bench.getByTestId('canvas-host');
@@ -129,7 +130,7 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     await expect(node(old).locator('article')).toHaveAttribute('data-selected','true');
     await graphButton('定位当前版本').click();
     await expect(canvas).toBeVisible();
-    await page.keyboard.press('Alt+ArrowLeft');
+    await canvas.press('Alt+ArrowLeft');
     await expect(node(old).locator('article')).toHaveAttribute('data-selected','true');
     await node(head).click({modifiers:['Control']});
     await graphButton('对比所选 (2)').click();
@@ -157,7 +158,7 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     await graph.getByText('探索',{exact:true}).click();
     await graphButton('Prototype directions').click();
     await expect(bench.locator('.m-exploration-tray')).toContainText('Unplaced exploration candidate');
-    await page.keyboard.press('Alt+ArrowLeft');
+    await canvas.press('Alt+ArrowLeft');
     await expect(graph).toBeVisible();
     expect((await read()).canvas.nodes).toEqual(before.canvas.nodes);
     expect((await read()).graph.batches[0].items[0].promotedAt).toBeNull();
@@ -242,7 +243,7 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
       await editor.getByRole('button',{name:'返回画布',exact:true}).click();
       await graphButton('定位画布').click();
       await expect(findPlacement(placement)).toHaveClass(/is-selected/);
-      await page.keyboard.press('Alt+ArrowLeft');
+      await canvas.press('Alt+ArrowLeft');
       await expect(media).toHaveValue(version);
       await graphButton('问 AI').click();
       await expect(ai.getByTestId('ai-ref-item').filter({hasText:'Same revision JPEG'})).toHaveCount(version==='fixed'?2:1);
