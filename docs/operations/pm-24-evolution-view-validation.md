@@ -1,6 +1,6 @@
 # PM-24 独立演进视图与记忆关联
 
-实施提交 `62313c96b04e15efb585a84f5f7b15d35158b465`，基线为 `main` 的 `126a456f7716e9abe1c582a8331d9b886dfee82b`。状态为 validating，等网页端复审。最终候选的完整 Windows 检查见 [任务分支 Quality 运行](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fpm-24-evolution-view)。
+实施提交 `62313c96b04e15efb585a84f5f7b15d35158b465`，基线为 `main` 的 `126a456f7716e9abe1c582a8331d9b886dfee82b`。实际受测候选为 `cd5ca195eec33464f367d6146ec6645781972302`。状态为 validating，等网页端复审。
 
 ## P24-01 · 图谱真实性与规模
 
@@ -10,7 +10,7 @@ SQLite fixture 验证多个独立起点、同对象旧修订作为分叉输入�
 
 ## P24-02 · 独立视图
 
-实际 Electron 用例覆盖一级切换、自动缩放到明细、适应画面、锁定明细、跨视图返回、选区持久化及重开。用同一 SQLite 摆放核对回到画布后原几何和当前修订一致。演进状态以独立 `view_settings` key 保存。
+实际 Electron 用例覆盖一级切换、自动缩放到明细、适应画面、锁定明细、跨视图返回、选区持久化及重开，并验证 900×600 窗口的工具栏仍可见。用同一 SQLite 摆放核对回到画布后原几何和当前修订一致。演进状态以独立 `view_settings` key 保存。
 
 ## P24-03 · 记忆、时间与本地回退
 
@@ -27,6 +27,11 @@ Electron 操作旧图预览退出、定位当前摆放、Alt+← 恢复演进、
 ## P24-06 · 重开与备份
 
 Electron 关闭重开恢复明细与旧修订选区。PM-22 ZIP（含聊天）与独立复制（不含聊天）的往返 fixture 校验独立项目 ID、原修订边、固定 JPEG、演进状态、记忆版本及会话来源有无。PM-22 既有图像回归继续校验往返后任务为只读历史。
+
+## Windows 质量门禁
+
+- 同一 SHA 的两次 Windows Quality 均通过 `npm ci`、lint 和 typecheck，每次 Vitest 通过 209/210。首轮在 PM-15 Schema 11 会话事实迁移用例超时，同 SHA 复跑通过该用例，PM-18 Schema 12 图像计划迁移用例触及 5 秒上限。两次都停在 Vitest，后续 Electron 步骤跳过。保留原工作流和测试门限。[首轮](https://github.com/Whatnamed/Morpho/actions/runs/48730184776/attempts/1) · [同 SHA 复跑](https://github.com/Whatnamed/Morpho/actions/runs/48730184776/attempts/2)
+- 本机 Windows 在同一 SHA 上通过 lint、typecheck、`git diff --check`、PM-15 迁移定向复核和 `npm test -- --maxWorkers=4`（210/210）。真实 dev Electron 1/1，生产构建和打包通过，built、packaged Electron 各 34/34，均包含 PM-24 与 PM-04 的实际宿主用例。后续仅提交此验证记录。
 
 ## 外部请求与人工验收
 
