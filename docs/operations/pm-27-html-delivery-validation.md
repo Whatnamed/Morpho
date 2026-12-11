@@ -1,6 +1,6 @@
 # PM-27 HTML 交付验证
 
-状态为 validating，等待网页端复审。实施基线为 `c61d4e060cf27d43fb2d4d46d90658b3a8814331`，业务实现为 `e531a3aa89c2f961ccdc09c7fc775eb626c71f78`。继续使用 Schema 16。
+状态为 **accepted**。网页端最终复审接受 [`4abea86`](https://github.com/Whatnamed/Morpho/commit/4abea869abd7dde9f34c140ef4b5801517872886)（仅补录验收记录，实际业务代码及测试证据对应受测实现 [`1d5a6f0`](https://github.com/Whatnamed/Morpho/commit/1d5a6f059d0c6941570b0729ef53b5782dfdf19f)）。实施基线为 `c61d4e060cf27d43fb2d4d46d90658b3a8814331`，主体业务实现为 `e531a3aa89c2f961ccdc09c7fc775eb626c71f78`。继续使用 Schema 16。
 
 ## 实施
 
