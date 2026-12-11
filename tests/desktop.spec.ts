@@ -244,7 +244,7 @@ test('real utilityProcess loads Pi and validates file SQLite', async ({}, testIn
     expect(await page.evaluate(() => ({ node: typeof Reflect.get(window, 'require'), process: typeof Reflect.get(window, 'process'), ipc: typeof Reflect.get(window, 'ipcRenderer'), keys: Object.keys(window.morpho).sort() }))).toEqual({
       node: 'undefined', process: 'undefined', ipc: 'undefined',
       keys: ['asset', 'backup', 'chooseDirectory', 'copyCanvas', 'credential', 'desktopProject', 'droppedProject', 'exportChoices', 'exportFiles', 'exportMemoryMarkdown', 'getRuntime', 'getState', 'image', 'importDroppedFiles', 'importFiles',
-        'manageSkill', 'memory', 'model', 'mountSkillDirectory', 'onDiagnostic', 'onFlush', 'onImage', 'onMemoryChange', 'onProjectChange', 'onProjectEntry', 'onSession', 'onSettingsNotice', 'onSettingsSection', 'onSkillChange', 'onState', 'openExternal', 'openSkill', 'pasteClipboard', 'preferences', 'project', 'reconnect', 'search', 'selectionAction', 'session', 'settingsWindow', 'showExport', 'skills', 'takeProjectEntries']
+        'manageSkill', 'memory', 'model', 'mountSkillDirectory', 'onDeliveryPreviewAction', 'onDiagnostic', 'onFlush', 'onImage', 'onMemoryChange', 'onProjectChange', 'onProjectEntry', 'onSession', 'onSettingsNotice', 'onSettingsSection', 'onSkillChange', 'onState', 'openExternal', 'openSkill', 'pasteClipboard', 'preferences', 'project', 'reconnect', 'search', 'selectionAction', 'session', 'settingsWindow', 'showExport', 'skills', 'takeProjectEntries']
     });
     const privateFile = join(profile, 'private-fixture.txt');
     await writeFile(privateFile, 'must-not-be-readable-from-renderer');
