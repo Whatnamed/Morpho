@@ -12,4 +12,10 @@
 | P22-06 抢救 | 保留原数据库与保存失败标记，核对草稿、可读已提交文件、图像未登记文件的真实字节与回执和内部路径重定向拒绝。 |
 | P22-07 Electron 用户入口 | `tests/project-backup.spec.ts` 使用真实 Renderer → Main → utilityProcess → SQLite，替换操作系统选择器回执。覆盖设置备份/复制、同名冲突、主页关闭项目备份、导入项目备份、菜单与取消、打开新标签和清单回读。 |
 
+## Windows 验证
+
+最终受测候选为 `c4ec6de4cd5ba8624f1fd8ca85e5c4585f3462ca`。[Windows Quality 48702154906（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/48702154906/attempts/2) 已通过 `npm ci`、lint、typecheck、Vitest 208/208、开发态 Electron 1/1 和生产构建。构建态 PM-22 用例通过，整套 32/33。尝试 1 停在 PM-15 的会话锚点等待，尝试 2 停在 PM-04 的工作台重开后节点等待。远端两个尝试均跳过了之后的打包步骤，完整远端门禁仍未通过。
+
+本地 Windows 以 `c56dcb4b04d167b9768d0187efaf81964a0ef779` 生产构建和打包，构建态 33/33、打包态 33/33，均包含 PM-22 往返和内部路径别名抢救回归。测试进程使用工作区临时目录，保留 Windows 系统目录的回收站保护。其后 `c4ec6de` 仅将 Schema 13 测试夹具写入合并为一个 SQLite 事务。P19-01 与 P22-04 本地定向通过，各自沿用原超时。
+
 真实外部 Provider 请求 **0**，费用 **0**。回环结果仅用于端到端行为验证。正式视觉、系统文件选择器人工交互、实际超大型项目耗时和 macOS 留待人工验证。
