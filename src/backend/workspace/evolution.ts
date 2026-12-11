@@ -1,7 +1,46 @@
+import { randomUUID } from 'node:crypto';
 import { materialSource } from '../../shared/assets';
 import { Asset, DesignAttributes, EvolutionLabels, EvolutionProjection, EvolutionViewState, PREVIOUS_REVISION_PURPOSE,
   evolutionLinkKey, type EvolutionRevision } from '../../shared/projects';
-import type { ReadableProject } from '../projects/service';
+import type { ProjectRequest, WorkspaceAction } from '../../shared/projects';
+import type { AssetService } from '../assets/service';
+import type { ProjectService, ReadableProject } from '../projects/service';
+import { ProjectError } from '../storage/database';
+
+export async function placeEvolution(p: ReturnType<ProjectService['context']>, assets: AssetService,
+  {objectId,revisionId,instanceId,historical,geometry}: Extract<ProjectRequest,{type:'placeEvolution'}>) {
+  const projectId = p.info.id;
+  const identity = () => {
+    if (p.info.saveError) throw new ProjectError('storage',p.info.saveError);
+    if (p.db.prepare('SELECT 1 FROM exploration_items WHERE object_id=? AND promoted_at IS NULL').get(objectId))
+      throw new ProjectError('invalid','请通过原探索批次放置候选。');
+    if (historical) return p.workspace.historicalRevision({objectId,revisionId});
+    const object = p.workspace.object(objectId), revision = p.workspace.revision(revisionId);
+    if (!object.active || object.headRevisionId!==revision.id || revision.objectId!==object.id)
+      throw new ProjectError('conflict','当前版本已变化，请重新选择。');
+    return {object,revision,source:p.workspace.revisionMediaSource(revision,false)};
+  };
+  const {object,revision,source} = identity();
+  if ((object.kind==='image'||object.kind==='document'||object.kind==='deliverable') && !source)
+    throw new ProjectError('invalid','该修订没有可读取的资料。');
+  if (historical) {
+    // Fixed placements retain the original revision/asset IDs; reads recover matching snapshots by hash.
+    for (const assetId of new Set(revision.assets.map(ref=>ref.assetId))) {
+      const saved = await assets.request({type:'persist',projectId,source:{kind:'asset',id:assetId},reason:'history'});
+      if (!saved.ok) throw new ProjectError(saved.saveFailed?'storage':'invalid',saved.error);
+    }
+  } else if (source) await assets.source(projectId,source);
+
+  identity();
+  const actions: WorkspaceAction[] = [];
+  let placedObjectId = objectId;
+  if (!historical && p.db.prepare('SELECT 1 FROM instances WHERE object_id=? AND removed=0 AND fixed_revision_id IS NULL LIMIT 1').get(objectId)) {
+    placedObjectId = randomUUID();
+    actions.push({type:'copy',sourceRevisionId:revisionId,objectId:placedObjectId,revisionId:randomUUID()});
+  }
+  actions.push({type:'place',objectId:placedObjectId,instanceId,geometry,...(historical?{fixedRevisionId:revisionId}:{})});
+  return p.workspace.execute({type:'batch',actions});
+}
 
 export function readEvolution({db}: ReadableProject) {
   const placements: EvolutionProjection['placements'] = {};

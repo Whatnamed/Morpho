@@ -18,7 +18,7 @@ import { DebugTraces } from '../models/debug-traces';
 import { ProjectError } from '../storage/database';
 import type { CommandDiscards, ProjectRequest, ProjectResult } from '../../shared/projects';
 import { EvolutionLabels } from '../../shared/projects';
-import { cachedEvolutionLabels, evolutionLabelInput, readEvolution, saveEvolutionLabels } from '../workspace/evolution';
+import { cachedEvolutionLabels, evolutionLabelInput, placeEvolution, readEvolution, saveEvolutionLabels } from '../workspace/evolution';
 
 const port = process.parentPort;
 if (!port) throw new Error('Backend entry requires Electron utilityProcess');
@@ -72,29 +72,7 @@ const evolutionCalls = new WeakMap<Project,{id:string;controller:AbortController
 async function evolutionAction(input: Extract<ProjectRequest,{type:'polishEvolution'|'cancelEvolutionPolish'|'placeEvolution'}>): Promise<ProjectResult> {
   try {
     const p = projects.context(input.projectId);
-    if (input.type==='placeEvolution') {
-      if (p.info.saveError) throw new ProjectError('storage',p.info.saveError);
-      if (p.db.prepare('SELECT 1 FROM exploration_items WHERE object_id=? AND promoted_at IS NULL').get(input.objectId))
-        throw new ProjectError('invalid','请通过原探索批次放置候选。');
-      const identity = () => {
-        if (input.historical) return p.workspace.historicalRevision({objectId:input.objectId,revisionId:input.revisionId});
-        const object = p.workspace.object(input.objectId), revision = p.workspace.revision(input.revisionId);
-        if (!object.active || object.headRevisionId!==revision.id || revision.objectId!==object.id)
-          throw new ProjectError('conflict','当前版本已变化，请重新选择。');
-        return {object,revision,source:p.workspace.revisionMediaSource(revision,false)};
-      };
-      const {object,source} = identity();
-      if (object.kind==='image'||object.kind==='document'||object.kind==='deliverable') {
-        if (!source) throw new ProjectError('invalid','该修订没有可读取的资料。');
-        await assets.source(input.projectId,source);
-      }
-      identity();
-      const result = p.workspace.execute({type:'batch',actions:[{
-        type:'place',objectId:object.id,instanceId:input.instanceId,geometry:input.geometry,
-        ...(input.historical ? {fixedRevisionId:input.revisionId} : {})
-      }]});
-      return {ok:true,value:result};
-    }
+    if (input.type==='placeEvolution') return {ok:true,value:await placeEvolution(p,assets,input)};
     const running = evolutionCalls.get(p);
     if (input.type==='cancelEvolutionPolish') {
       if (running?.id===input.operationId) running.controller.abort(new Error('已取消润色。'));

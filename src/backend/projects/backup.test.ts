@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import { pdfFixture } from '../../../tests/material-fixtures';
 import { AssetService } from '../assets/service';
+import { placeEvolution } from '../workspace/evolution';
 import { createSession, append, entries } from '../agent/store';
 import { MemoryService } from '../memory/service';
 import { check } from '../storage/database';
@@ -154,6 +155,57 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   check(projects.context(moved.id).db); check(projects.context(duplicate.id).db);
   expect(createSession(projects.context(duplicate.id).db,duplicate.id)).not.toBe(sessionId);
   expect(entries(db,sessionId)[0].message.content).toBe('transcript-canary');
+});
+
+it('freezes a fixed evolution placement by hash before a mutable source changes and round trips backup', async () => {
+  const {id,path}=source, p=active(), {workspace,db}=p;
+  const image=join(root,'Original.png'), other=join(root,'Other.png');
+  const png=async (background:string)=>sharp({create:{width:16,height:12,channels:3,background}}).png().toBuffer();
+  const original=await png('red'), edited=await png('blue');
+  await writeFile(image,original);
+  await writeFile(other,await png('green'));
+  const bound=await assets.publish(id,image,'Original.png','sources');
+  const missing=await assets.publish(id,other,'Other.png','sources');
+  const makeContent=(file:typeof bound)=>({
+    type:'create' as const, kind:'image' as const, objectId:randomUUID(), revisionId:randomUUID(),
+    content:{version:1 as const,title:'Original',text:''},assets:[{assetId:file.asset.id,role:'original'}],
+    files:[{fileId:file.file!.id,role:'source'}],inputs:[]
+  });
+  const sourceContent=makeContent(bound), lostContent=makeContent(missing);
+  workspace.execute({type:'batch',actions:[sourceContent,lostContent]});
+  for (const content of [sourceContent,lostContent]) workspace.execute({type:'batch',actions:[{
+    type:'editText',objectId:content.objectId,revisionId:randomUUID(),expectedRowVersion:1,title:'Renamed'
+  }]});
+  const placement=(content:typeof sourceContent)=>({
+    type:'placeEvolution' as const, projectId:id,instanceId:randomUUID(),objectId:content.objectId,revisionId:content.revisionId,
+    historical:true,geometry:{x:20,y:30,width:100,height:80,order:0}
+  });
+  const fixed=placement(sourceContent);
+  expect(db.prepare("SELECT count(*) AS count FROM assets WHERE ownership='snapshot'").get()?.count).toBe(0);
+  await placeEvolution(p,assets,fixed);
+  expect(workspace.canvas().nodes.find(n=>n.instanceId===fixed.instanceId)).toMatchObject({
+    objectId:sourceContent.objectId,fixedRevisionId:sourceContent.revisionId,primaryAsset:{id:bound.asset.id}
+  });
+  await writeFile(join(path,bound.asset.path),edited);
+  await writeFile(join(path,missing.asset.path),edited);
+  const lost=placement(lostContent);
+  await expect(placeEvolution(p,assets,lost)).rejects.toThrow('fixed version unavailable');
+  expect(workspace.canvas().nodes.some(n=>n.instanceId===lost.instanceId)).toBe(false);
+  const historicalSource=workspace.historicalRevision({objectId:fixed.objectId,revisionId:fixed.revisionId}).source!;
+  expect(await readFile((await assets.source(id,historicalSource)).path)).toEqual(original);
+  expect(await readFile((await assets.source(id,{kind:'file',id:bound.file!.id})).path)).toEqual(edited);
+
+  const repeat=placement(sourceContent);
+  await placeEvolution(p,assets,repeat);
+  expect(workspace.canvas().nodes.find(n=>n.instanceId===repeat.instanceId)?.fixedRevisionId).toBe(fixed.revisionId);
+  const snapshots=db.prepare("SELECT path,sha256 FROM assets WHERE ownership='snapshot'").all();
+  expect(snapshots).toEqual([{path:expect.stringMatching(/^\.morpho\/snapshots\//),sha256:bound.asset.sha256}]);
+
+  await assets.scan(id);
+  const backup=completed(await exportTo('Fixed history.zip'));
+  const restored=completed(await backups.request({type:'restore',source:backup.path,parent:root,name:'Restored history',appData:appData()})).project!;
+  expect(projects.context(restored.id).workspace.canvas().nodes.find(n=>n.instanceId===fixed.instanceId)?.fixedRevisionId).toBe(fixed.revisionId);
+  expect(await readFile((await assets.source(restored.id,historicalSource)).path)).toEqual(original);
 });
 
 it('P22-01/02 preserves real PDF excerpt identity and readable source in a copy', async () => {

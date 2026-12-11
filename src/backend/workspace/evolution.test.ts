@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { PREVIOUS_REVISION_PURPOSE, initialEvolution, type EvolutionProjection, type EvolutionRevision, type WorkspaceAction } from '../../shared/projects';
 import { evolutionLayout, evolutionPath, cardSize } from '../../renderer/src/evolution-layout';
+import { AssetService } from '../assets/service';
 import { MemoryService } from '../memory/service';
+import { placeEvolution } from './evolution';
 import { ProjectService } from '../projects/service';
 
 it('P24-01/03 projects real history, auxiliary references, promotion state and every memory coverage',async()=>{
@@ -103,6 +105,50 @@ it('P24-01/03 projects real history, auxiliary references, promotion state and e
     expect(rendered.nodes.find(n=>n.id===other.revisionId)?.status).toBe('回收站');
     expect(new Set(rendered.nodes.map(n=>JSON.stringify(n.position))).size).toBe(rendered.nodes.length);
     console.info(`P24 larger Workspace: ${large.nodes.length} revisions / ${large.edges.length} edges, ${rendered.nodes.length} layout nodes / ${rendered.edges.length} displayed links, projection ${projectionMs.toFixed(1)} ms / layout ${renderMs.toFixed(1)} ms`);
+  } finally {await projects.shutdown();await rm(root,{recursive:true,force:true});}
+});
+
+it('copies repeat ordinary evolution placements but reuses the object after removing its regular placement',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'morpho-evolution-place-'));
+  const projects=new ProjectService(join(root,'catalog')), assets=new AssetService(projects);
+  try {
+    const created=await projects.request({type:'create',parent:root,name:'Evolution'});
+    if(!created.ok)throw new Error(created.error.message);
+    const projectId=created.value.project!.id, p=projects.context(projectId), {db,workspace}=p;
+    const objectId=randomUUID(), revisionId=randomUUID(), geometry={x:12,y:20,width:170,height:100,order:0};
+    workspace.execute({type:'batch',actions:[{type:'create',kind:'topic',objectId,revisionId,
+      content:{version:1,title:'Original',text:''},assets:[],inputs:[]}]});
+    const place=(historical=false)=>({type:'placeEvolution' as const,projectId,objectId,revisionId,instanceId:randomUUID(),historical,geometry});
+    const fixed=place(true), regular=place(), duplicate=place(), rePlaced=place();
+    await placeEvolution(p,assets,fixed);
+    await placeEvolution(p,assets,regular);
+    expect(workspace.instance(regular.instanceId).objectId).toBe(objectId);
+    workspace.execute({type:'batch',actions:[{type:'organize',instanceId:regular.instanceId,expectedRowVersion:1,hidden:true}]});
+    await placeEvolution(p,assets,duplicate);
+    const placement=workspace.instance(duplicate.instanceId), copy=workspace.object(placement.objectId);
+    expect(copy.id).not.toBe(objectId);
+    expect(workspace.revision(copy.headRevisionId).inputs).toEqual([{revisionId,purpose:'source',intent:'derived_from'}]);
+    workspace.execute({type:'batch',actions:[{type:'editText',objectId:copy.id,revisionId:randomUUID(),
+      expectedRowVersion:copy.rowVersion,title:'Independent edit'}]});
+    expect(workspace.canvas().nodes).toEqual(expect.arrayContaining([
+      expect.objectContaining({instanceId:regular.instanceId,hidden:true,objectId,revisionId,content:expect.objectContaining({title:'Original'})}),
+      expect.objectContaining({instanceId:duplicate.instanceId,fixedRevisionId:null,content:expect.objectContaining({title:'Independent edit'})})
+    ]));
+    workspace.execute({type:'batch',actions:[{type:'remove',instanceId:regular.instanceId,expectedRowVersion:2}]});
+    await placeEvolution(p,assets,rePlaced);
+    expect(workspace.instance(rePlaced.instanceId)).toMatchObject({objectId,fixedRevisionId:null});
+    expect(workspace.instance(fixed.instanceId)).toMatchObject({objectId,fixedRevisionId:revisionId});
+
+    const batchId=randomUUID(), candidateId=randomUUID(), candidateRev=randomUUID();
+    workspace.execute({type:'batch',actions:[{type:'create',kind:'topic',objectId:candidateId,revisionId:candidateRev,
+      content:{version:1,title:'Candidate',text:''},assets:[],inputs:[]}]});
+    db.prepare('INSERT INTO exploration_batches(id,title,created_at,updated_at) VALUES(?,?,?,?)').run(batchId,'Exploration',20,21);
+    db.prepare('INSERT INTO exploration_items(object_id,batch_id,revision_id,position) VALUES(?,?,?,0)').run(candidateId,batchId,candidateRev);
+    await expect(placeEvolution(p,assets,{...place(),objectId:candidateId,revisionId:candidateRev})).rejects.toThrow('原探索批次');
+    expect(await projects.request({type:'explore',projectId,batchId,command:{
+      action:'place',at:{x:0,y:0},items:[{objectId:candidateId,rowVersion:1}]
+    }})).toMatchObject({ok:true});
+    expect(workspace.canvas().nodes.some(n=>n.objectId===candidateId)).toBe(true);
   } finally {await projects.shutdown();await rm(root,{recursive:true,force:true});}
 });
 
