@@ -143,6 +143,7 @@ it('P19-01 migrates Schema 13 result, source, pending slot and placement identit
   await projects.request({type:'close',projectId});
   await unlink(file);
   const old=new DatabaseSync(file);
+  old.exec('BEGIN');
   old.exec(initialSchema+projectMigrations.filter(m=>m.version<=13).map(m=>m.sql).join(''));
   old.prepare('INSERT INTO project VALUES(?,?)').run(projectId,'Studio');
   const [sessionId,runId,one,many,edit]=Array.from({length:5},()=>randomUUID());
@@ -158,7 +159,6 @@ it('P19-01 migrates Schema 13 result, source, pending slot and placement identit
     if(state==='pending')return {objectId,revisionId,assetId,instanceId,attempt};
     const name=assetId+'.png';
     await writeFile(join(path,'generated',name),fixture.bytes);
-    old.exec('BEGIN');
     old.prepare("INSERT INTO assets VALUES (?,?,'morpho_output','image/png',?,?)").run(assetId,'generated/'+name,fixture.bytes.length,sha);
     old.prepare('INSERT INTO revisions VALUES (?,?,?)').run(revisionId,objectId,JSON.stringify({version:1,title:name,text:''}));
     old.prepare("INSERT INTO revision_assets VALUES (?,?,'original')").run(revisionId,assetId);
@@ -166,7 +166,6 @@ it('P19-01 migrates Schema 13 result, source, pending slot and placement identit
     old.prepare('INSERT INTO image_results VALUES (?,0,?,?,?)').run(attempt,assetId,objectId,revisionId);
     if(state==='placed'||state==='removed')old.prepare('INSERT INTO instances(id,object_id,geometry,row_version,removed) VALUES(?,?,?,1,?)')
       .run(instanceId,objectId,JSON.stringify(geometry),Number(state==='removed'));
-    old.exec('COMMIT');
     return {objectId,revisionId,assetId,instanceId,attempt};
   };
   const save=(id:string,plan:Parameters<typeof insertPlan>[3],fromSession=false)=>{
@@ -188,7 +187,7 @@ it('P19-01 migrates Schema 13 result, source, pending slot and placement identit
   const editPlaced=await seed(edit,0,'placed');
   const editUnplaced=await seed(edit,1,'unplaced');
   const previous=old.prepare('SELECT * FROM image_operations ORDER BY rowid').all();
-  old.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=13`);
+  old.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=13; COMMIT`);
   old.close();
   expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:15}}});
   expect(rows('image_operations')).toEqual(previous.map(row => ({ ...row, archived:0 })));
