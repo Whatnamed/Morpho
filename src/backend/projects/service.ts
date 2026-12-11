@@ -19,7 +19,7 @@ import { rescueFiles } from './rescue-files';
 import { externalDirectory } from '../delivery/export-files';
 import { createCanvas } from '@napi-rs/canvas';
 
-type OpenProject = { databaseIdentity: { dev: bigint; ino: bigint }; background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: Map<string, string> };
+type OpenProject = { databaseIdentity: { dev: bigint; ino: bigint }; internalDirectory: string; background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: Map<string, string> };
 export type ReadableProject = Pick<OpenProject, 'info' | 'db' | 'workspace'>;
 const Catalog = z.array(CatalogRecord);
 type Record = z.infer<typeof CatalogRecord>;
@@ -242,7 +242,7 @@ export class ProjectService {
       if (!background && catalog) this.register(info, db);
       const workspace = new WorkspaceService(db, id, root);
       const unsubscribe = workspace.subscribe(change => { for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error(error); } } });
-      this.opened.set(id, { databaseIdentity: statSync(file, { bigint: true }), background,imageRescue:new Map(),info, file, db, workspace, unsubscribe, sessionRescue: new Map(), memoryRescue: [], failures: new Map() });
+      this.opened.set(id, { databaseIdentity: statSync(file, { bigint: true }), internalDirectory: projectPath(root, '.morpho'), background,imageRescue:new Map(),info, file, db, workspace, unsubscribe, sessionRescue: new Map(), memoryRescue: [], failures: new Map() });
       return { ...info };
     } catch (error) { db.close(); throw error; }
   }
@@ -464,6 +464,18 @@ export class ProjectService {
     if (key(projectDatabase(project.info.path)) !== key(project.file)) throw new ProjectError('invalid', 'Project database path has changed');
     return project;
   }
+  private rescueDatabase(p: OpenProject) {
+    this.get(p.info.id);
+    const actual = lstatSync(p.file, { bigint: true });
+    if (!actual.isFile() || actual.nlink !== 1n || actual.dev !== p.databaseIdentity.dev || actual.ino !== p.databaseIdentity.ino)
+      throw new ProjectError('identity', '项目数据库文件已替换或包含链接。');
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      const sidecar = lstatSync(p.file + suffix, { throwIfNoEntry: false });
+      if (sidecar && (!sidecar.isFile() || sidecar.nlink !== 1))
+        throw new ProjectError('invalid', 'SQLite 辅助文件包含链接或特殊文件：' + suffix);
+    }
+    return p.db;
+  }
   private resolveFailure(project: OpenProject, command: unknown) {
     if (project.failures.delete(JSON.stringify(command))) project.info.saveError = [...project.failures.values()].at(-1) ?? null;
   }
@@ -681,9 +693,14 @@ export class ProjectService {
         const commands = new Map(this.failedCommands(p).map(({ command }) => [JSON.stringify(command), command]));
         for (const command of request.uncommitted?.commands ?? []) commands.set(JSON.stringify(command), command);
         if (request.uncommitted || commands.size) writeFileSync(join(destination, 'uncommitted.json'), JSON.stringify({ status: 'uncommitted', ...request.uncommitted, commands: [...commands.values()] }, null, 2), { flag: 'wx' });
-        try { writeFileSync(join(destination, 'workspace.json'), JSON.stringify(this.get(request.projectId).workspace.state(), null, 2), { flag: 'wx' }); } catch (error) { missing.push(`Workspace unreadable: ${String(error)}`); }
-        try { await consistentBackup(this.get(request.projectId).db, join(destination, 'project.sqlite')); } catch (error) { missing.push(`SQLite backup failed: ${String(error)}`); }
-        const rescuedImages = await rescueFiles(p, destination, this.exportRoots().filter(root => key(root) !== key(p.info.path)), missing);
+        try {
+          this.rescueDatabase(p);
+          writeFileSync(join(destination, 'workspace.json'), JSON.stringify(p.workspace.state(), null, 2), { flag: 'wx' });
+        } catch (error) { missing.push(`Workspace unreadable: ${String(error)}`); }
+        try { await consistentBackup(this.rescueDatabase(p), join(destination, 'project.sqlite')); }
+        catch (error) { missing.push(`SQLite backup failed: ${String(error)}`); }
+        const rescuedImages = await rescueFiles(p, destination, this.exportRoots().filter(root => key(root) !== key(p.info.path)), missing,
+          () => this.rescueDatabase(p));
         writeFileSync(join(destination, 'report.json'), JSON.stringify({ project: p.info, missing, rescuedImages, saveFailures: [...p.failures.values()], assets: '可读取资料在 files/。这是保存失败抢救，无法作为完整项目备份恢复。' }, null, 2));
         return { exportPath: destination };
       }

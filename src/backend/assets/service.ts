@@ -111,25 +111,33 @@ export class AssetService {
     return task;
   }
   async readForExport<T>(projectId: string, allowClosed: boolean, work: (p: ReadableProject) => Promise<T>, snapshot = false) {
-    return this.projects.readProject(projectId, allowClosed, async (p, connected) => {
-      const state = connected && this.state(connected);
-      if (state?.closing) throw new Error('项目正在关闭。');
-      this.exportReads.set(projectId, (this.exportReads.get(projectId) ?? 0) + 1);
-      const read = Promise.resolve(state?.tail).then(() => {
-        if (snapshot && connected && (p.info.saveError || connected.sessionRescue.size || connected.memoryRescue.length || connected.imageRescue.size))
-          throw new Error('项目仍有未保存数据。请先重试保存或使用抢救导出。');
-        return work(p);
-      });
-      // Queue file publication behind the copy. ZIP compression runs after this read ends.
-      if (snapshot && state) state.tail = read.catch(() => {});
-      state?.reads.add(read);
-      try { return await read; }
-      finally {
-        state?.reads.delete(read);
-        const remaining = this.exportReads.get(projectId)! - 1;
-        if (remaining) this.exportReads.set(projectId, remaining); else this.exportReads.delete(projectId);
-      }
-    }, snapshot);
+    return this.projects.readProject(projectId, allowClosed,
+      (p, connected) => this.guardExportRead(projectId, connected, () => work(p), snapshot), snapshot);
+  }
+  async readForRescue<T>(projectId: string, work: () => Promise<T>) {
+    await this.projects.settleRequests();
+    // The open connection owns the file queue even when its database path is unsafe.
+    const connected = this.projects.connections().find(p => p.info.id === projectId);
+    return this.guardExportRead(projectId, connected, work);
+  }
+  private async guardExportRead<T>(projectId: string, connected: Project | undefined, work: () => Promise<T>, snapshot = false) {
+    const state = connected && this.state(connected);
+    if (state?.closing) throw new Error('项目正在关闭。');
+    this.exportReads.set(projectId, (this.exportReads.get(projectId) ?? 0) + 1);
+    const read = Promise.resolve(state?.tail).then(() => {
+      if (snapshot && connected && (connected.info.saveError || connected.sessionRescue.size || connected.memoryRescue.length || connected.imageRescue.size))
+        throw new Error('项目仍有未保存数据。请先重试保存或使用抢救导出。');
+      return work();
+    });
+    // Queue file publication behind the copy. ZIP compression runs after this read ends.
+    if (snapshot && state) state.tail = read.catch(() => {});
+    state?.reads.add(read);
+    try { return await read; }
+    finally {
+      state?.reads.delete(read);
+      const remaining = this.exportReads.get(projectId)! - 1;
+      if (remaining) this.exportReads.set(projectId, remaining); else this.exportReads.delete(projectId);
+    }
   }
   trackProject(p: Project) {
     const state = this.state(p);

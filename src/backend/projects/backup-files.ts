@@ -94,7 +94,7 @@ export function fileReferences(db: DatabaseSync, partial = false) {
   return { locations, files, fixed, trash, roots, requiredInternal };
 }
 
-async function inventory(root: string, refs: Files, excluded: string[], warning?: (message: string) => void) {
+async function inventory(root: string, refs: Files | undefined, excluded: string[], warning?: (message: string) => void) {
   const result: Inventory = new Map();
   let entries = 0;
   const walk = async (relative: string) => {
@@ -132,6 +132,7 @@ async function inventory(root: string, refs: Files, excluded: string[], warning?
     result.set('.morpho/skills', skills);
     await walk('.morpho/skills');
   }
+  if (!refs) return result;
   for (const path of refs.requiredInternal) {
     const info = await readable(path);
     if (info?.isFile()) result.set(path, info);
@@ -214,7 +215,7 @@ export function checkReferences(refs: Files, proofs: Map<string, Proof>, directo
   return [...new Set(missing)];
 }
 
-export async function collectBackupFiles(root: string, destination: string, refs: Files, excluded: string[], missing?: string[]) {
+export async function collectBackupFiles(root: string, destination: string, refs: Files | undefined, excluded: string[], missing?: string[]) {
   if (pathKey(realpathSync(root)) !== pathKey(root)) throw new Error('源项目目录已重定向。');
   const found = await inventory(root, refs, excluded, missing && (message => missing.push(message)));
   const proofs = new Map<string, Proof>(), directories = new Set<string>();
@@ -242,7 +243,7 @@ export async function collectBackupFiles(root: string, destination: string, refs
     if (found.size !== after.size || [...found].some(([path, info]) => !after.has(path) || !same(info, after.get(path)!)))
       throw new Error('采集期间项目文件或目录已变化，请重试。');
   }
-  const notices = checkReferences(refs, proofs, directories, !!missing);
+  const notices = refs ? checkReferences(refs, proofs, directories, !!missing) : [];
   return { proofs, directories, notices, found };
 }
 

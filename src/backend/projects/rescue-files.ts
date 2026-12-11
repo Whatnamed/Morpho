@@ -1,25 +1,42 @@
 import { realpathSync } from 'node:fs';
 import { lstat, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { stableCopy } from '../assets/stable-copy';
-import { internalMaterialPaths, pathKey } from '../storage/project-paths';
-import { backupLimits, backupPath } from './backup-archive';
+import { internalMaterialPaths, pathKey, projectPath } from '../storage/project-paths';
+import { backupLimits, backupPath, databasePath } from './backup-archive';
 import { collectBackupFiles, fileReferences } from './backup-files';
 import { unpublishedImageFiles } from '../images/store';
 import type { ProjectService } from './service';
 
 export async function rescueFiles(project: ReturnType<ProjectService['context']>, destination: string,
-  excluded: string[], missing: string[]) {
+  excluded: string[], missing: string[], readDatabase: () => DatabaseSync) {
   const root = project.info.path, target = join(destination, 'files');
   const notices: string[] = [];
-  const protectedPaths = [project.file, ...['-wal','-shm','-journal'].map(suffix => project.file + suffix)];
+  const databaseSuffixes = ['', '-wal', '-shm', '-journal'];
+  const protectedPaths = [project.internalDirectory, ...databaseSuffixes.map(suffix => project.file + suffix)];
   try { protectedPaths.push(...internalMaterialPaths(root)); }
-  catch (error) { missing.push('项目内部路径无法解析：' + String(error)); }
+  catch (error) {
+    missing.push('项目内部路径无法解析：' + String(error));
+    // One unsafe link must not conceal the other internal targets from the ordinary file scan.
+    for (const path of ['.morpho', ...databaseSuffixes.map(suffix => databasePath + suffix)]) {
+      try { protectedPaths.push(projectPath(root, path)); }
+      catch { /* The inventory rejects the unresolved link itself. */ }
+    }
+  }
+  let db: DatabaseSync | undefined;
+  try { db = readDatabase(); }
+  catch (error) { missing.push('项目资料登记与图像回执不可读：' + String(error)); }
   let unpublished: ReturnType<typeof unpublishedImageFiles> = [];
-  try { unpublished = unpublishedImageFiles(project.db); }
-  catch (error) { missing.push('图像回执不可读：' + String(error)); }
+  let refs: ReturnType<typeof fileReferences> | undefined;
+  if (db) {
+    try { unpublished = unpublishedImageFiles(db); }
+    catch (error) { missing.push('图像回执不可读：' + String(error)); }
+    try { refs = fileReferences(db, true); }
+    catch (error) { missing.push('项目资料登记不可读：' + String(error)); }
+  }
   try {
-    const collected = await collectBackupFiles(root, target, fileReferences(project.db, true),
+    const collected = await collectBackupFiles(root, target, refs,
       [...excluded, ...protectedPaths, ...unpublished.map(row => join(root, row.path))], notices);
     missing.push(...collected.notices);
   } catch (error) { missing.push('无法收集全部项目资料：' + String(error)); }

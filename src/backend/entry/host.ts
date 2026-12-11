@@ -87,7 +87,7 @@ async function pauseImages(connections: Project[]) {
 function projectRequest(input: ProjectRequest, requireCatalog = false) {
   if (input.type === 'activity') return activity(input.projectId);
   if (input.type === 'rescue') {
-    return assets.readForExport(input.projectId, false, () => projects.request(input)).catch(closeFailure);
+    return assets.readForRescue(input.projectId, () => projects.request(input)).catch(closeFailure);
   }
   if(!['open','create','initialize','relocate','close','remove'].includes(input.type))return projects.request(input);
   const run=lifecycle.then(async ()=>{

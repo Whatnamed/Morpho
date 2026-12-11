@@ -9,12 +9,22 @@
 | P22-03 聊天选项 | 含聊天副本读取实际消息。不含聊天 ZIP 从关闭项目采集，核对原登记不变、SQLite 检查，确认消息、草稿和摘要测试字串及废弃编辑草稿资产已移除。 |
 | P22-04 付费静态化 | `images/service.test.ts` 使用真实回环 Provider。已提交、远端成功待登记、未提交槽、提交意图、失败和待确认方案在复制/恢复后保持静态。后台发现、重开、连接恢复检查和旧操作直接请求产生 **0 POST / 0 GET / 0 下载**。新副本显式生成增加一条新 POST。原项目仍按原 taskId 查询并收取结果。原结果及探索批次保留。 |
 | P22-05 失败边界 | 校验错误身份/Schema、缺清单、hash 不符、截断、超限声明、压缩链接、穿越及保留名。拒绝硬链接数据库别名、缺失固定资产、写入期间的外部改写和同名目标。失败不发布目录或留本次暂存。 |
-| P22-06 抢救 | 保留原数据库与保存失败标记，核对草稿、可读已提交文件、图像未登记文件的真实字节与回执和内部路径重定向拒绝。 |
+| P22-06 抢救 | 核对草稿、可读已提交文件及未登记图像的真实字节和回执。`tests/desktop.spec.ts` 通过真实 Host/IPC 将已打开项目的内部 junction 改指外部，确认普通读取仍被拒绝，抢救仍导出未落盘草稿、Host 记录的失败命令和安全普通文件。报告列出不可取得的工作区、SQLite、文件登记与图像回执，原保存失败标记和原始文件保留。 |
 | P22-07 Electron 用户入口 | `tests/project-backup.spec.ts` 使用真实 Renderer → Main → utilityProcess → SQLite，替换操作系统选择器回执。覆盖设置备份/复制、同名冲突、主页关闭项目备份、导入项目备份、菜单与取消、打开新标签和清单回读。 |
 
 ## Windows 验证
 
-最终受测候选为 `c4ec6de4cd5ba8624f1fd8ca85e5c4585f3462ca`。[Windows Quality 48702154906（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/48702154906/attempts/2) 已通过 `npm ci`、lint、typecheck、Vitest 208/208、开发态 Electron 1/1 和生产构建。构建态 PM-22 用例通过，整套 32/33。尝试 1 停在 PM-15 的会话锚点等待，尝试 2 停在 PM-04 的工作台重开后节点等待。远端两个尝试均跳过了之后的打包步骤，完整远端门禁仍未通过。
+### 主体复审前的候选
+
+`c4ec6de4cd5ba8624f1fd8ca85e5c4585f3462ca` 的 Windows Quality 五次尝试均保留原验证门禁。
+
+| 尝试 | 结果 |
+| --- | --- |
+| [1](https://github.com/Whatnamed/Morpho/actions/runs/48702154906/attempts/1) | 构建态 PM-15 等待会话锚点读取超时，未进入打包。 |
+| [2](https://github.com/Whatnamed/Morpho/actions/runs/48702154906/attempts/2) | `npm ci`、lint、typecheck、Vitest 208/208、开发态 Electron 1/1 和生产构建通过。构建态 32/33，PM-22 通过，PM-04 等待工作台重开后的节点超时，未进入打包。 |
+| [3](https://github.com/Whatnamed/Morpho/actions/runs/48702154906/attempts/3) | Vitest 207/208，P22-01/02/03 的 SQLite、资产、回收站与聊天往返用例达到 5 秒超时，后续步骤未运行。 |
+| [4](https://github.com/Whatnamed/Morpho/actions/runs/48702154906/attempts/4) | Vitest 208/208、构建态 33/33、Windows 打包通过。打包态 32/33，PM-10 右键标签后等待「关闭右侧标签页」超时。 |
+| [5](https://github.com/Whatnamed/Morpho/actions/runs/48702154906/attempts/5) | Vitest 208/208，构建态 32/33，PM-06 创建项目后等待「问 AI」按钮超时，未进入打包。 |
 
 本地 Windows 以 `c56dcb4b04d167b9768d0187efaf81964a0ef779` 生产构建和打包，构建态 33/33、打包态 33/33，均包含 PM-22 往返和内部路径别名抢救回归。测试进程使用工作区临时目录，保留 Windows 系统目录的回收站保护。其后 `c4ec6de` 仅将 Schema 13 测试夹具写入合并为一个 SQLite 事务。P19-01 与 P22-04 本地定向通过，各自沿用原超时。
 

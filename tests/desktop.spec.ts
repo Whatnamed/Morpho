@@ -3,7 +3,7 @@ import { imageFixture } from './image-fixture';
 import { imageDesktop } from './image-desktop';
 import { test, expect, _electron as electron, chromium, type ElectronApplication, type Page } from '@playwright/test';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtemp, rm, writeFile, readFile, mkdir, rename, symlink, readdir } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, mkdir, rename, symlink, readdir, rmdir, unlink, lstat } from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -23,7 +23,16 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
   const list = await page.evaluate(() => window.morpho.project({ type: 'list' }));
   if (!list.ok) throw new Error(list.error.message);
   const project = list.value.opened![0];
-  const file = join(project.path, '.morpho', 'project.sqlite');
+  const internal = join(project.path, '.morpho'), store = join(project.path, 'store');
+  const removeJunction = () => process.platform === 'win32' ? rmdir(internal) : unlink(internal);
+  // Open through a legal internal junction so it can be retargeted with SQLite still open on Windows.
+  await page.getByRole('button', { name: '关闭项目', exact: true }).click();
+  await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
+  await rename(internal, store);
+  await symlink(store, internal, 'junction');
+  await page.getByRole('button', { name: 'Persisted', exact: true }).click();
+  await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toBeVisible();
+  const file = join(store, 'project.sqlite');
   const db = new DatabaseSync(file);
   try {
     expect(db.prepare('SELECT id FROM project').get()!.id).toBe(project.id);
@@ -80,6 +89,36 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
     expect(committed.revisions).toHaveLength(committedRevisions);
     const committedHead = committed.revisions.find((r: { id: string }) => r.id === committed.objects[0].headRevisionId);
     expect(committedHead.content.text).toBe('Committed in utilityProcess');
+
+    const outside = join(profile, 'outside-store');
+    await mkdir(outside);
+    const outsideDb = join(outside, 'project.sqlite');
+    await writeFile(outsideDb, 'external database bytes');
+    await mkdir(join(outside, 'skills'));
+    await writeFile(join(outside, 'skills', 'secret.md'), 'external skill bytes');
+    await writeFile(join(store, 'private.bin'), 'original internal bytes');
+    await writeFile(join(project.path, 'notes.md'), 'safe ordinary notes');
+    await symlink(outside, join(project.path, 'outside-alias'), 'junction');
+    await removeJunction();
+    await symlink(outside, internal, 'junction');
+    let partialResult;
+    try {
+      expect(await page.evaluate(projectId => window.morpho.project({ type: 'workspace', projectId }), project.id))
+        .toMatchObject({ ok: false, error: { code: 'invalid' } });
+      // The normal UI export above captures the draft. Leave commands to the Host's failure ledger here.
+      const directory = await page.evaluate(() => window.morpho.chooseDirectory());
+      if (!directory) throw new Error('Expected rescue directory selection');
+      partialResult = await page.evaluate(({ projectId, directory, draft }) => window.morpho.project({
+        type: 'rescue', projectId, directory, uncommitted: { draft, commands: [] }
+      }), { projectId: project.id, directory, draft: rescued.draft });
+    } finally {
+      await removeJunction();
+      await symlink(store, internal, 'junction');
+    }
+    expect(await readFile(outsideDb, 'utf8')).toBe('external database bytes');
+    expect(await readFile(join(store, 'private.bin'), 'utf8')).toBe('original internal bytes');
+    expect(Number(db.prepare('SELECT count(*) AS n FROM revisions').get()!.n)).toBe(committedRevisions);
+    await expect(page.getByTestId('save-failure')).toBeVisible();
     await page.getByRole('button', { name: '放弃此未保存操作', exact: true }).nth(1).click();
     await expect(page.getByRole('button', { name: '重试保存', exact: true })).toHaveCount(1);
     await page.getByRole('button', { name: '重试保存', exact: true }).click();
@@ -88,6 +127,23 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
     await page.getByRole('button', { name: '取消', exact: true }).click();
     await expect(page.getByTestId('canvas-node')).toContainText('unsaved first content');
     await events.evaluate(value => value.stop());
+    expect(partialResult).toMatchObject({ ok: true });
+    if (!partialResult.ok) throw new Error(partialResult.error.message);
+    const partial = partialResult.value.exportPath!;
+    expect(partial).not.toBe(destination);
+    expect(JSON.parse(await readFile(join(partial, 'uncommitted.json'), 'utf8'))).toEqual(rescued);
+    const report = JSON.parse(await readFile(join(partial, 'report.json'), 'utf8'));
+    expect(report.project.saveError).toBe('real SQLite fixture failure');
+    expect(report.saveFailures).toEqual(['real SQLite fixture failure', 'real SQLite fixture failure']);
+    expect(report.missing).toEqual(expect.arrayContaining([
+      expect.stringMatching(/Workspace unreadable: .*Internal path escapes project directory/),
+      expect.stringMatching(/SQLite backup failed: .*Internal path escapes project directory/),
+      expect.stringMatching(/项目资料登记与图像回执不可读：.*Internal path escapes project directory/),
+      expect.stringContaining('outside-alias')
+    ]));
+    expect(await readFile(join(partial, 'files', 'notes.md'), 'utf8')).toBe('safe ordinary notes');
+    for (const path of ['workspace.json', 'project.sqlite', 'files/store', 'files/outside-alias', 'files/.morpho'])
+      await expect(lstat(join(partial, path))).rejects.toMatchObject({ code: 'ENOENT' });
   } finally { db.close(); }
   await page.getByRole('button', { name: '关闭项目', exact: true }).click();
   await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
