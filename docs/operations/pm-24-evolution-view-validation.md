@@ -44,3 +44,5 @@ Electron 关闭重开恢复明细与旧修订选区。PM-22 ZIP（含聊天）�
 - 首轮 Windows Quality 在 `2a11225` 上通过依赖安装、lint、typecheck、Vitest、dev Electron 和构建。built 通过 32/34，PM-24 的当前文档卡片被工具栏遮住点击位置，另有 PM-12 资料入口等待超时。随后固定 fixture 的组件顺序，在进入文档分量前及展开修订后使用实际「适应画面」操作，保留原点击、阅读与回退断言。[首轮运行](https://github.com/Whatnamed/Morpho/actions/runs/48735563038)
 - `4d1bcc6` 的 Windows Quality 通过前述阶段，built 通过 31/34。PM-24 的失败快照显示按返回快捷键后仍在主画布，返回记录仍有效。测试改为向画布发送相同的 Alt+←，并在凭证设置结束后显式切回工作台窗口。PM-20 的 AI 输入框焦点和 PM-04 的项目创建用例各有一次失败，两个用例在本机同 SHA 的 built 全套运行中通过。工作流与其余用例继续使用原有设置。[第二轮运行](https://github.com/Whatnamed/Morpho/actions/runs/48737514145)
 - 最终有效证据：[Windows Quality 48739321824](https://github.com/Whatnamed/Morpho/actions/runs/48739321824) 对应受测实现 `fe0a64adccdf18054778aee5c0038d4618ff6bef`。依赖安装、lint、typecheck、Vitest、dev Electron、构建、built Electron、打包和 packaged Electron 均通过；[测试产物 16499655107](https://github.com/Whatnamed/Morpho/actions/runs/48739321824/artifacts/16499655107) 已归档。本机 Windows 同一 SHA 使用 `CI=true` 通过 `npm ci`、lint、typecheck、Vitest 212/212、dev Electron 1/1、构建、built 34/34、打包与 packaged 34/34。受测实现之后仅更新文档，正式收尾复用该运行，不重复验证。
+
+固定历史摆放固化与独立普通摆放的后续回归，以及跨视图样品盘导航，见[阶段复审整改验收](v1-stage-review-validation.md)。

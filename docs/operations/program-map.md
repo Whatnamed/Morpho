@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-11 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24 已通过网页端最终复审（accepted）。
+> 2026-12-11 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24 及[阶段复审整改](v1-stage-review-validation.md)已通过网页端最终复审（accepted）。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -271,6 +271,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-22、V2 的 PM-24 已 accepted；PM-23 按原安排后置。
+**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-22、V2 的 PM-24 已 accepted；[阶段复审整改](v1-stage-review-validation.md)已 accepted，联合验证中远端 CI 为部分通过。PM-23 按原安排后置，PM-25 尚未开始。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立。负责人持续授权后续开发中合理必要的真实文本、图片及联网测试，按需使用隔离测试项目和已配置连接并记录用量。桌面产品继续使用原付费确认。PM-23 专业设计调优由负责人安排后置，可独立推进。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选。

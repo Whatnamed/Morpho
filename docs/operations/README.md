@@ -11,4 +11,5 @@
 - [PM-20 共享预览与同步看图验证](pm-20-shared-preview-validation.md)：共享单图预览、2–4 图相对坐标同步看图、星标与基准标记及探索集成验证。
 - [PM-22 项目备份、恢复与独立复制验证](pm-22-project-backup-validation.md) · 一致快照、独立项目与只读付费历史。
 - [PM-21 基本成果输出验证](pm-21-basic-delivery-validation.md)：成品生图、实际修订导出、HTML 附件及项目分享包。
+- [阶段复审整改验收](v1-stage-review-validation.md)：演进摆放与样品盘、备份会话存根及检索文档；记录远端与本机的联合证据。
 - [历史基线](../archive/README.md)：旧 Web 运行、案例、部署及验收资料；旧 Web 不再常态维护。
