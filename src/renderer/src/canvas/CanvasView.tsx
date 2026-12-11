@@ -414,7 +414,12 @@ export function CanvasView(props: CanvasViewProps) {
   }, [onCommand, projectId, mediaNonce]);
 
   const nodeActions = useMemo<CanvasNodeActions>(() => ({
-    onPreview: async n=>{if(!mode)await window.morpho.selectionAction({action:'preview',projectId,objectId:n.objectId,instanceId:n.instanceId,revisionId:n.revisionId}).catch(e=>props.onMessage(String(e)));},
+    onPreview: async n=>{
+      if(mode)return;
+      try {return await window.morpho.selectionAction({action:'preview',projectId,objectId:n.objectId,
+        instanceId:n.instanceId,revisionId:n.revisionId});}
+      catch(error){props.onMessage(String(error));return undefined;}
+    },
     onResizeStart: handleResizeStart,
     onResizeEnd: handleResizeEnd,
     onStartEdit:n=>{if(!mode)onStartEdit(n);},
