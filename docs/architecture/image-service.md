@@ -85,6 +85,8 @@ ImageService 按最终授权的目的地和张数关联探索批次，编辑器�
 
 成品由已授权 `ImagePlan.output = 'deliverable'` 决定。每槽以预分配资产 ID 和实际格式发布到 `deliverables/`，复用同一暂存字节、哈希、Workspace 发布事务及原 task 恢复；原生成修订作为回执导出身份。画布按实际像素比例放置各张成品。旧计划和普通生图缺省仍写入 `generated/`，原有探索及编辑分流继续按各自计划执行。
 
+矩阵补图每格登记一个 ImageOperation，每张图沿用现有槽位。提交前核对格子仍为空、行列匹配授权意图及实际参考版本。可变文件按选择时的 SHA-256 冻结。计划可保存共享设计分类，生成对象在结果发布事务中写入该分类。矩阵操作在发布时按稳定行列 ID 解析最新名称，再按主画布目的地放置。
+
 ## PM-08 桌面运行边界
 
 `src/backend/images/service.ts` 与 ProjectService、ModelService、AssetService 共用 utilityProcess。Schema 6 在原项目中登记计划、冻结资产的外键引用、逐槽 attempts 和结果关联。提交使用授权时选定的端点、模型和凭证身份；已知服务商 ID、下载地址与本地发布状态分别保存。

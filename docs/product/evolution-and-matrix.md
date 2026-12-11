@@ -1,6 +1,6 @@
 # 演进视图与对照矩阵
 
-> 桌面端目标规格已确认。演进视图已接入真实工作台，处于 [PM-24 验证](../operations/pm-24-evolution-view-validation.md)。对照矩阵由 PM-25 实施。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
+> 桌面端目标规格已确认。工作台已接入演进视图与对照矩阵，实施状态见 [PM-24 验证](../operations/pm-24-evolution-view-validation.md) 和 [PM-25 验证](../operations/pm-25-matrix-validation.md)。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
 
 ## 演进视图
 
