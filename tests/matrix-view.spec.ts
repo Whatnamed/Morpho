@@ -119,14 +119,30 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await button('待归位 (2)').click();
     await button('全选待归位图片').click();
     await button('New reference').dragTo(cell('Beta · 使用场景'));
-    await expect.poll(async()=>{
+    const placedAttributes = async()=>{
       const result = await read();
       return result.ok && result.value.matrix?.images.filter(image=>image.objectId===loose.objectId || image.objectId===secondLoose.objectId)
-        .map(image=>image.attributes?.role);
-    }).toEqual(['使用场景','使用场景']);
+        .map(image=>image.attributes);
+    };
+    const assigned = [{route:'Beta',role:'使用场景',round:'V1'},{route:'Beta',role:'使用场景'}];
+    await expect(cell('Beta · 使用场景')).toHaveAttribute('data-empty','false');
+    expect(await placedAttributes()).toEqual(assigned);
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(cell('Beta · 使用场景')).toHaveAttribute('data-empty','true');
+    await expect(button('待归位 (2)')).toBeVisible();
+    expect(await placedAttributes()).toEqual([{round:'V1'},{}]);
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(cell('Beta · 使用场景')).toHaveAttribute('data-empty','false');
+    await expect(button('待归位 (2)')).toHaveCount(0);
+    expect(await placedAttributes()).toEqual(assigned);
     await button('CMF').click();
     await button('+ CMF').click();
-    await matrix.getByLabel('行列名称').fill('暖木');
+    const axisName = matrix.getByLabel('行列名称');
+    await axisName.pressSequentially('x');
+    await axisName.press('ControlOrMeta+z');
+    await expect(axisName).toHaveValue('');
+    expect(await placedAttributes()).toEqual(assigned);
+    await axisName.fill('暖木');
     await button('添加').click();
     await expect(button('暖木')).toBeVisible();
     await button('编辑路线 Alpha').click();

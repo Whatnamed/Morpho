@@ -1,6 +1,6 @@
 # PM-25 完整矩阵与单格 / 批量补图
 
-状态为已实施，待网页复审。制定和实际执行基线为 `65995f7183e0ff99230f8479a06b48083ad00f4f`，主体实现为 `49006fb065cf49ea60da9efc552649ea74f51e34`，最终受测产品代码为 `0a5b5feec289b8000bb248b6f93e51fed40f1351`。任务分支为 `codex/pm-25-matrix`。
+状态为已实施，复审修正待网页确认。制定和实际执行基线为 `65995f7183e0ff99230f8479a06b48083ad00f4f`，主体实现为 `49006fb065cf49ea60da9efc552649ea74f51e34`，网页复审基线为 `2b3a9e8436a87b95adc818595e94f94e02504744`。任务分支为 `codex/pm-25-matrix`。
 
 ## 实施与验证范围
 
@@ -25,3 +25,9 @@
 
 - `b0b44fcad00d14aed837674714bff9927c5904b0` 的 Windows Quality 通过依赖安装、lint、typecheck、Vitest 216/216、Electron dev 1/1 和生产构建。built 为 33/35，PM-25 通过。演进编辑器返回文案回归及探索 3 图对比只出现 2 张导致失败，远端跳过打包和 packaged。 [Windows Quality 48799863025](https://github.com/Whatnamed/Morpho/actions/runs/48799863025)
 - 本机恢复演进既有返回文案后成功生成 Windows 打包产物，PM-24 和 PM-25 定向用例在 built 和 packaged 均通过。共享图像宿主用例在 built 定向复测通过，packaged 首次复测未及时出现原位盘。测试改用提交当时的实际画布工作点并逐张检查选中状态，保留三图比较和退回后的断言，packaged 定向复测通过。
+
+## 网页复审修正
+
+- Agent 生图采用明确提交的 `classification`。回环测试验证指定路线写入结果，单张材质参考可保留明确的视角与轮次，路线留待归位。快速生图和编辑的主体路线继承由现有 ImageService 用例覆盖。
+- 矩阵直接调用 Workspace 撤销及重做。Windows built Electron 验证两图整批归位、撤销时返回待归位及重做后回到目标格，确认其他维度属性和输入框原生撤销均有效。
+- 本机 lint、typecheck、生产构建、8 项定向 Vitest 及 1 项矩阵 built Electron 通过。本轮真实 Provider 请求 0 次。

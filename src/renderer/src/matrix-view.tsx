@@ -5,7 +5,7 @@ import type { ImageCard } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
 import type { CanvasNavigation } from '../../shared/preferences';
 import { keyChord, matchesShortcut, type ShortcutOverrides } from '../../shared/shortcuts';
-import { materialUrl, projectedMaterial } from './canvas/placement';
+import { isEditableTarget, materialUrl, projectedMaterial } from './canvas/placement';
 import { MatrixFill, MatrixTask, matrixTaskStatus } from './matrix-fill';
 import type { useMatrix } from './use-matrix';
 import './matrix.css';
@@ -28,6 +28,7 @@ type Props = {
   onRegister:(bridge:MatrixBridge|null)=>void;onPreview:(images:MatrixImage[])=>void;onCompare:(images:MatrixImage[])=>void;
   onAsk:(images:MatrixImage[])=>void;onExport:(images:MatrixImage[])=>void;onLocate:(image:MatrixImage)=>void;
   onDetails:(image:MatrixImage)=>void;onEdit:(image:MatrixImage)=>void;onToggle:(image:MatrixImage,key:'starred'|'benchmark')=>void;
+  onHistory:(type:'undo'|'redo')=>void;
   onCloseDetails?:()=>void;
   onPlaceCandidate:(image:MatrixImage)=>void;message:(text:string)=>void;onSettings:()=>void;
   workPoint:()=>CanvasPoint|undefined;onLocateResult:(objectId:string,assetId?:string,preview?:boolean)=>void;children?:ReactNode;
@@ -102,6 +103,7 @@ export function MatrixView(props:Props) {
   };
   const command = async (action:MatrixCommand) => {
     setError('');
+    if (action.type==='place') root.current?.focus({preventScroll:true});
     try {return await matrix.command(action);}
     catch (error) {setError(error instanceof Error ? error.message : String(error));return undefined;}
   };
@@ -318,13 +320,20 @@ export function MatrixView(props:Props) {
     }}
     onKeyDown={event=>{
       if (!interactive || event.defaultPrevented || event.nativeEvent.isComposing ||
-          (event.key!=='Escape' && (event.target as Element).closest('input,textarea,select,[contenteditable="true"]'))) return;
+          (event.key!=='Escape' && isEditableTarget(event.target))) return;
+      const chord = keyChord(event.nativeEvent);
+      if (chord==='Ctrl+Z' || chord==='Ctrl+Shift+Z' || chord==='Ctrl+Y') {
+        event.preventDefault();
+        root.current?.focus({preventScroll:true});
+        props.onHistory(chord==='Ctrl+Z' ? 'undo' : 'redo');
+        return;
+      }
       const control = (event.target as Element).closest('button,summary');
       if (event.code==='Space' && (!control || control.classList.contains('m-matrix-image'))) {
         if (!space.current) moved.current=false;
         space.current=true;event.preventDefault();
       }
-      if (one && keyChord(event.nativeEvent)==='I') {event.preventDefault();props.onDetails(one);}
+      if (one && chord==='I') {event.preventDefault();props.onDetails(one);}
       if (matchesShortcut(event.nativeEvent,'fit',shortcuts)) {event.preventDefault();fit();}
       if (matchesShortcut(event.nativeEvent,'resetZoom',shortcuts)) {event.preventDefault();zoomTo(1);}
       if (event.key==='Escape' && (fill || task || edit || unplaced || props.onCloseDetails || selected.length || selection.cells.length)) {

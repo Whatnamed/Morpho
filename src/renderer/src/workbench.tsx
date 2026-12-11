@@ -1747,6 +1747,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               if (result.ok) previewMatrix(items);else onMessage(result.message);
             }}
             onAsk={items=>handleAskAi(items.map(matrixReference))} onDetails={item=>setMatrixDetails(item.objectId)}
+            onHistory={type=>void runCommand({type})}
             onCloseDetails={matrixDetail ? ()=>setMatrixDetails(undefined) : undefined}
             onEdit={item=>openImageEditor(matrixTarget(item))} onLocate={locateMatrixImage}
             onExport={items=>exportItems(items.map(image=>({kind:'object',objectId:image.objectId,revisionId:image.headRevisionId,current:true})),items.length>1)}
