@@ -1,6 +1,6 @@
 # PM-21 基本成果输出验证
 
-2026-12-11 · **validating**。基线为 PM-20 accepted 的 `62ae550c33fd60666c174b8313360e1fdc2e431b`。实现分支 `codex/pm-21-basic-delivery`，供网页端复审。
+2026-12-11 · **validating**。基线为 PM-20 accepted 的 `62ae550c33fd60666c174b8313360e1fdc2e431b`。实现分支 `codex/pm-21-basic-delivery`，主体已通过网页端复审，导出去重修复待最终复审。
 
 | 验收组 | 实现与证据 |
 | --- | --- |
@@ -11,9 +11,15 @@
 | P21-05 Electron 使用链 | `tests/basic-delivery.spec.ts` 验证画布主题卡、资源真实 JPEG 与 Markdown、目录/ZIP 及打开/关闭项目的分享。 `tests/image-desktop.ts` 验证 Agent 成品及原任务恢复。Windows Quality 覆盖现有 HTML 隔离预览、资源删除保护、图像编辑、探索与共享预览回归。 |
 | P21-06 Windows 质量 | 本地 lint、typecheck、Vitest 全量和恢复用例、定向 built Electron 3/3、构建与 diff 检查通过。最终 Windows Quality 完整通过。 |
 
-## Windows Quality
+## 网页端复审修复
 
-最终受测 SHA 为 [`db3fa05f22cb665c0c3b2160822d5d256e069f82`](https://github.com/Whatnamed/Morpho/commit/db3fa05f22cb665c0c3b2160822d5d256e069f82)。Windows Quality 第 4 次尝试完整通过 `npm ci`、lint、typecheck、Vitest **202/202**（20 个文件）、Electron dev **1/1**、build、built E2E **32/32**、package 及 packaged E2E **32/32**。[Windows Quality 48597913823](https://github.com/Whatnamed/Morpho/actions/runs/48597913823/attempts/4) · [测试产物](https://github.com/Whatnamed/Morpho/actions/runs/48597913823/artifacts/16433598426)
+画布批量导出先按修订及媒体来源解析选择，分别核验普通文件与固定资产。同一修订的不同字节各自导出并消歧同名文件，同一修订的相同字节合并，不同修订各自保留。固定资产缺失时保留可用普通文件，并在部分成功结果及导出说明中报告缺失。
+
+扩展后的 PM-18 JPEG 回归在 `7e5cc52` 复现完整成功却只写出一张 JPEG。修复后核对了两个同名 JPEG 的文件数与字节、固定资产缺失时的部分成功，以及相同字节跨修订仍输出两份。提交 `09e0054` 的本地 lint、typecheck 和两个定向测试文件共 **32/32** 通过；其后 [Windows Quality 48609754970 #2](https://github.com/Whatnamed/Morpho/actions/runs/48609754970/attempts/2) 完整通过 `npm ci`、lint、typecheck、Vitest **202/202**（20 个文件）、Electron dev **1/1**、build、built E2E **32/32**、package 及 packaged E2E **32/32**（首次尝试遇到既有 `project-search` 项目创建 `aria-label` 10s 间歇性超时，同一 SHA 复验通过）。[测试产物](https://github.com/Whatnamed/Morpho/actions/runs/48609754970/artifacts/16473589595)
+
+## 主体实现的 Windows Quality
+
+主体实现的受测 SHA 为 `db3fa05f22cb665c0c3b2160822d5d256e069f82`。Windows Quality 第 4 次尝试完整通过 `npm ci`、lint、typecheck、Vitest **202/202**（20 个文件）、Electron dev **1/1**、build、built E2E **32/32**、package 及 packaged E2E **32/32**。[Windows Quality 48597913823](https://github.com/Whatnamed/Morpho/actions/runs/48597913823/attempts/4) · [测试产物](https://github.com/Whatnamed/Morpho/actions/runs/48597913823/artifacts/16433598426)
 
 ZIP 写入固定为 `yazl@3.3.1`，由原有 yauzl 读回并核对条目和字节。生产态和打包态用例均从实际 Electron 宿主完成 ZIP 输出。[yazl 3.3.1](https://app.unpkg.com/yazl%403.3.1/files/README.md)
 
