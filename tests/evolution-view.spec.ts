@@ -65,7 +65,7 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     db.prepare('INSERT INTO exploration_batches(id,title,created_at,updated_at) VALUES(?,?,?,?)').run(batchId,'Prototype directions',190,191);
     db.prepare('INSERT INTO exploration_sources VALUES(?,?)').run(batchId,old);
     db.prepare('INSERT INTO exploration_items(object_id,batch_id,revision_id,position) VALUES(?,?,?,0)').run(sampleId,batchId,sampleRev);
-    for (const [id,time] of [[old,100],[head,200],[child,140],[docRev,110],[sampleRev,190]] as const)
+    for (const [id,time] of [[old,100],[head,200],[child,140],[docRev,110],[docHead,120],[sampleRev,190],[sharedHead,210]] as const)
       db.prepare('UPDATE revision_activity SET created_at=? WHERE revision_id=?').run(time,id);
     await writeFile(join(created.value.project!.path,liveJpeg.asset.path),
       await sharp({create:{width:36,height:52,channels:3,background:'green'}}).jpeg().toBuffer());
@@ -138,8 +138,10 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     await page.keyboard.press('Escape');
     await graphButton('清空选区').click();
 
+    await graphButton('适应画面').click();
     await node(docHead).click();
     await graphButton('展开修订').click();
+    await graphButton('适应画面').click();
     await node(docRev).dblclick();
     await expect(bench.getByTestId('document-reader')).toContainText('Red prototype required.');
     await page.keyboard.press('Escape');
