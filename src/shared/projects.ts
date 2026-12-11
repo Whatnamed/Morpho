@@ -251,6 +251,7 @@ export const EvolutionProjection = z.strictObject({
   nodes:z.array(z.strictObject({
     id:Id,objectId:Id,kind:ObjectKind,head:z.boolean(),active:z.boolean(),trashed:z.boolean(),title:z.string(),summary:z.string(),
     attributes:DesignAttributes,createdAt:z.number().nullable(),source:EvolutionMedia.nullable(),available:z.boolean(),
+    fixedMedia:z.strictObject({source:EvolutionMedia.nullable(),available:z.boolean()}).optional(),
     fixed:z.boolean(),width:z.number().optional(),height:z.number().optional(),memory:MemoryProvenance.nullable()
   })),
   edges:z.array(SourceRef.extend({targetId:Id})),

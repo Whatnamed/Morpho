@@ -15,6 +15,7 @@ export function useEvolution(projectId:string, active:boolean, message:(text:str
   const [labels,setLabels] = useState<EvolutionLabels>();
   const [state,setState] = useState(initialEvolution);
   const [loaded,setLoaded] = useState(false);
+  const [fixedMediaIds,setFixedMediaIds] = useState<string[]>([]);
   const stateRef = useRef(state), initialized = useRef(false), seq = useRef(0);
   const patch = useCallback((value:Partial<EvolutionViewState>)=>{
     stateRef.current={...stateRef.current,...value};
@@ -64,7 +65,13 @@ export function useEvolution(projectId:string, active:boolean, message:(text:str
     const timer = setTimeout(()=>void flush().catch(error=>message(String(error))),180);
     return ()=>clearTimeout(timer);
   },[state,loaded,flush,message]);
-  return {data,history,labels,state,stateRef,patch,refresh,flush,setLabels};
+  const mediaFor = (node:EvolutionRevision) => node.fixedMedia && fixedMediaIds.includes(node.id)
+    ? {...node,...node.fixedMedia,fixed:true} : node;
+  return {data,history,labels,state,stateRef,patch,refresh,flush,setLabels,fixedMediaIds,setFixedMediaIds,mediaFor};
+}
+
+export function evolutionPlacement(placements:EvolutionProjection['placements'],node:EvolutionRevision) {
+  return placements[node.objectId]?.find(p=>p.revisionId===node.id&&p.fixed===node.fixed&&!p.hidden&&!p.removed);
 }
 
 type Card = Node<{title:string;caption:string;thumbnails:string[];muted:boolean;future:boolean},'evolution'>;
@@ -118,7 +125,8 @@ function EvolutionGraph(props: Props) {
     [data,state.hidden,state.removed,state.stacks,state.expanded,state.time,detail,revisionSelection,memoryHits]);
   const selected = layout?.nodes.filter(node=>node.members.some(member=>state.selection.includes(member.id)) || state.selection.includes(node.id)) ?? [];
   const members = selected.flatMap(group=>group.members);
-  const actions = detail ? members.filter(node=>revisionSelection.includes(node.id)) : [];
+  const actionNodes = detail ? members.filter(node=>revisionSelection.includes(node.id)) : [];
+  const actions = actionNodes.map(graph.mediaFor);
   const one = actions.length===1 ? actions[0] : undefined;
   const focused = useMemo(()=>data && evolutionPath(data.edges,[...revisionSelection,...groupFocus,...memoryHits]),[data,revisionSelection,groupFocus,memoryHits]);
   const focusActive = !!(state.selection.length||state.memoryId&&state.memory);
@@ -266,7 +274,7 @@ function EvolutionGraph(props: Props) {
         const members=layout?.nodes.find(card=>card.id===node.id)?.members;
         if (!members?.length) return;
         if (members.length>1 || !detail) down(members[0]);
-        else props.onOpen(members[0]);
+        else props.onOpen(graph.mediaFor(members[0]));
       }}
       onPaneClick={clear} onMove={(_event,viewport)=>setZoom(viewport.zoom)} onMoveEnd={(_event,viewport)=>saveViewport(viewport)}
       zoomOnScroll={navigation.wheel==='zoom'} panOnScroll={navigation.wheel==='pan'} panActivationKeyCode="Space"
@@ -278,8 +286,19 @@ function EvolutionGraph(props: Props) {
     {layout?.cycle && <p className="m-evolution-warning" role="status">存在无法按先后排布的记录，已保留原关系。</p>}
     {!!selected.length && <aside className="m-evolution-actions" aria-label="演进选区">
       <button onClick={clear}>清空选区</button>
-      {members.some(node=>!actions.includes(node)) && <ul>{members.map(node=><li key={node.id}>
+      {members.some(node=>!actionNodes.includes(node)) && <ul>{members.map(node=><li key={node.id}>
         <button onClick={()=>down(node)}>{node.title||'未命名修订'} · {node.head?'当前':'历史'}</button></li>)}</ul>}
+      {actionNodes.filter(node=>node.fixedMedia && (graph.fixedMediaIds.includes(node.id) || data?.placements[node.objectId]?.some(
+        p=>p.fixed&&p.revisionId===node.id&&!p.removed))).map(node=><label key={node.id}>
+        {actionNodes.length>1 ? `${node.title} · 媒体版本` : '媒体版本'}{' '}
+        <select aria-label={actionNodes.length>1 ? `${node.title} · 媒体版本` : '媒体版本'}
+          value={graph.fixedMediaIds.includes(node.id)?'fixed':'current'} onChange={event=>{
+          const fixed=event.target.value==='fixed';
+          graph.setFixedMediaIds(ids=>fixed?[...ids,node.id]:ids.filter(id=>id!==node.id));
+        }}>
+          <option value="current">普通当前文件</option><option value="fixed">固定版本</option>
+        </select>
+      </label>)}
       {one && <>
         <button onClick={()=>props.onDetails(one)}>详情 (I)</button>
         <button onClick={()=>patch({mode:'detail',expanded:state.expanded.includes(one.objectId)?
@@ -293,9 +312,12 @@ function EvolutionGraph(props: Props) {
         </>}
         {(() => {
           const placements=data?.placements[one.objectId]?.filter(p=>!p.removed&&!p.hidden&&one.active) ?? [];
-          const exact=placements.find(p=>p.revisionId===one.id), current=placements.find(p=>!p.fixed);
+          const exact=one.active&&data ? evolutionPlacement(data.placements,one) : undefined;
+          const current=!one.head&&placements.find(p=>!p.fixed);
+          const fixed=!one.fixed&&!one.fixedMedia&&placements.find(p=>p.fixed&&p.revisionId===one.id);
           return <>{exact ? <button onClick={()=>props.onLocate(exact.id)}>定位画布</button> :
-            current&&<button onClick={()=>props.onLocate(current.id)}>定位当前版本</button>}
+            current ? <button onClick={()=>props.onLocate(current.id)}>定位当前版本</button> :
+            fixed&&<button onClick={()=>props.onLocate(fixed.id)}>定位固定摆放</button>}
             {one.active&&one.available&&!exact&&<button onClick={()=>props.onPlace(one)}>放上画布</button>}</>;
         })()}
       </>}

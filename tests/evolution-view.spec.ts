@@ -33,6 +33,8 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
       assets.publish(projectId,newFile,'Current.png','.morpho/snapshots'),
       assets.publish(projectId,docFile,'Original.md','.morpho/snapshots')
     ]);
+    const liveJpeg=await assets.publish(projectId,oldFile,'Shared.jpg','sources');
+    const sharedObject=randomUUID(), sharedHead=randomUUID(), liveInstance=randomUUID(), fixedInstance=randomUUID();
     const memory=new MemoryService(projects);
     expect(memory.request({type:'save',projectId,expectedVersion:0,content:'Original memory: red prototype.'}).ok).toBe(true);
     const memoryId=memory.get(projectId).revisionId!;
@@ -47,20 +49,26 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
       {type:'create',kind:'topic',objectId:randomUUID(),revisionId:child,content:content('Prior concept','Notes'),assets:[],
         inputs:[{revisionId:old,purpose:'source',intent:'sourced_from'}],
         memoryRef:{memoryRevisionId:memoryId,memoryVersion:1,coverage:'full',deliveredChars:30,totalChars:30}},
-      {type:'create',kind:'topic',objectId:sampleId,revisionId:sampleRev,content:content('Unplaced exploration candidate'),assets:[],inputs:[]}
+      {type:'create',kind:'topic',objectId:sampleId,revisionId:sampleRev,content:content('Unplaced exploration candidate'),assets:[],inputs:[]},
+      {type:'create',kind:'image',objectId:sharedObject,revisionId:sharedHead,content:content('Same revision JPEG'),
+        assets:[{assetId:liveJpeg.asset.id,role:'original'}],files:[{fileId:liveJpeg.file!.id,role:'original'}],inputs:[]}
     ]});
     workspace.execute({type:'batch',actions:[
       {type:'edit',objectId,revisionId:head,expectedRowVersion:1,content:content('Blue current PNG'),assets:[{assetId:newAsset.asset.id,role:'entry'}],
         inputs:[{revisionId:old,purpose:PREVIOUS_REVISION_PURPOSE,intent:'derived_from'}]},
       {type:'edit',objectId:docId,revisionId:docHead,expectedRowVersion:1,content:content('Current brief'),assets:[],
         inputs:[{revisionId:docRev,purpose:PREVIOUS_REVISION_PURPOSE,intent:'derived_from'}]},
-      {type:'place',objectId,instanceId,geometry}
+      {type:'place',objectId,instanceId,geometry},
+      {type:'place',objectId:sharedObject,instanceId:liveInstance,geometry:{...geometry,x:300}},
+      {type:'place',objectId:sharedObject,instanceId:fixedInstance,fixedRevisionId:sharedHead,geometry:{...geometry,x:600}}
     ]});
     db.prepare('INSERT INTO exploration_batches(id,title,created_at,updated_at) VALUES(?,?,?,?)').run(batchId,'Prototype directions',190,191);
     db.prepare('INSERT INTO exploration_sources VALUES(?,?)').run(batchId,old);
     db.prepare('INSERT INTO exploration_items(object_id,batch_id,revision_id,position) VALUES(?,?,?,0)').run(sampleId,batchId,sampleRev);
     for (const [id,time] of [[old,100],[head,200],[child,140],[docRev,110],[sampleRev,190]] as const)
       db.prepare('UPDATE revision_activity SET created_at=? WHERE revision_id=?').run(time,id);
+    await writeFile(join(created.value.project!.path,liveJpeg.asset.path),
+      await sharp({create:{width:36,height:52,channels:3,background:'green'}}).jpeg().toBuffer());
     await projects.shutdown();
 
     const config=new ModelConfigService(data);
@@ -100,7 +108,8 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
       if(!canvas.ok||!evolution.ok)throw new Error('Missing project projection');
       return {canvas:canvas.value.canvas!,graph:evolution.value.evolution!,view:evolution.value.evolutionView};
     },projectId);
-    await expect(canvas.getByTestId('canvas-node')).toHaveCount(1);
+    await expect(canvas.getByTestId('canvas-node')).toHaveCount(3);
+    await expect.poll(async()=>(await read()).canvas.nodes.find(n=>n.instanceId===liveInstance)?.primaryFile?.status).toBe('changed');
     const before=await read();
     await button('演进').click();
     await expect(graphButton('自动')).toHaveAttribute('aria-pressed','true');
@@ -198,6 +207,65 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     const after=await read();
     expect(after.canvas.nodes.find(n=>n.instanceId===instanceId)?.geometry).toEqual(geometry);
     expect(after.canvas.nodes.find(n=>n.instanceId===instanceId)?.revisionId).toBe(head);
+    expect(after.graph.nodes.filter(n=>n.id===sharedHead)).toMatchObject([
+      {fixed:false,source:{kind:'file',id:liveJpeg.file!.id},fixedMedia:{source:{kind:'asset',id:liveJpeg.asset.id}}}
+    ]);
+
+    await graphButton('适应画面').click();
+    await expect(node(sharedHead)).toHaveCount(1);
+    await node(sharedHead).click();
+    await expect(node(sharedHead).locator('article')).toHaveAttribute('data-selected','true');
+    const media=graph.getByLabel('媒体版本',{exact:true});
+    const details=graph.getByLabel('对象详情',{exact:true});
+    const editor=bench.getByRole('dialog',{name:'图像编辑器'});
+    const findPlacement=(id:string)=>canvas.locator(`[data-instance-id="${id}"]`);
+    for (const [version,width,height,placement,label] of [
+      ['current',36,52,liveInstance,'当前'],['fixed',64,38,fixedInstance,'固定']
+    ] as const) {
+      await media.selectOption(version);
+      await graphButton('预览').click();
+      await expect.poll(()=>viewer.locator('img').first().evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBe(width);
+      const pane=expect(viewer.getByTestId('image-viewer-pane').first());
+      if (version==='fixed') await pane.toHaveAttribute('data-fixed','true');
+      else await pane.not.toHaveAttribute('data-fixed','true');
+      await page.keyboard.press('Escape');
+      await graphButton('详情 (I)').click();
+      await expect(details).toContainText(`${label}修订 ${sharedHead}`);
+      await expect(details.getByRole('button',{name:'定位'+label+'摆放',exact:true})).toHaveCount(1);
+      await expect(details.getByRole('button',{name:version==='fixed'?'定位当前摆放':'定位固定摆放',exact:true})).toHaveCount(0);
+      await details.getByRole('button',{name:'关闭',exact:true}).click();
+      await graphButton('编辑').click();
+      await expect(editor.getByTestId('image-editor-stage')).toHaveAttribute('data-image-ready','true');
+      await expect(editor.locator('header small')).toHaveText(`${width} × ${height} px${version==='fixed'?' · 固定版本':''}`);
+      await editor.getByRole('button',{name:'返回画布',exact:true}).click();
+      await graphButton('定位画布').click();
+      await expect(findPlacement(placement)).toHaveClass(/is-selected/);
+      await page.keyboard.press('Alt+ArrowLeft');
+      await expect(media).toHaveValue(version);
+      await graphButton('问 AI').click();
+      await expect(ai.getByTestId('ai-ref-item').filter({hasText:'Same revision JPEG'})).toHaveCount(version==='fixed'?2:1);
+    }
+    const refs=ai.getByTestId('ai-ref-item').filter({hasText:'Same revision JPEG'});
+    await expect(refs.first()).not.toContainText('固定版本');
+    await expect(refs.last()).toContainText('固定版本');
+    fixture.setText('Both JPEG versions received.');
+    const beforeSharedAsk=fixture.requests.length;
+    await ai.getByLabel('问 AI 输入',{exact:true}).fill('Compare these attachments.');
+    await ai.getByRole('button',{name:'发送',exact:true}).click();
+    await expect(ai.getByLabel('消息历史')).toContainText('Both JPEG versions received.');
+    const bodies=JSON.stringify(fixture.requests.slice(beforeSharedAsk).map(call=>call.body));
+    expect(bodies).toContain('原图 36×52');
+    expect(bodies).toContain('原图 64×38');
+    await graphButton('编辑').click();
+    await editor.getByRole('button',{name:'旋转 90°',exact:true}).click();
+    await editor.getByRole('button',{name:'保存本地编辑',exact:true}).click();
+    await expect(editor.locator('header small')).toHaveText('38 × 64 px');
+    await editor.getByRole('button',{name:'返回画布',exact:true}).click();
+    const edited=await read();
+    const derived=edited.graph.nodes.find(n=>n.title==='Same revision JPEG'&&n.objectId!==sharedObject);
+    expect(derived).toBeDefined();
+    expect(edited.graph.edges).toContainEqual({revisionId:sharedHead,targetId:derived!.id,purpose:'编辑来源',intent:'derived_from'});
+    expect(edited.canvas.nodes.filter(n=>n.objectId===sharedObject).map(n=>n.revisionId)).toEqual([sharedHead,sharedHead]);
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]?.setSize(900,600));
     await expect(graph.getByRole('toolbar',{name:'演进工具'})).toBeInViewport();
   } finally {

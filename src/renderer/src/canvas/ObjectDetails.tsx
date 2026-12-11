@@ -66,7 +66,7 @@ export function ObjectDetails({
         revisionId: id,
         objectId,
         instanceId: historical ? undefined : identity.instanceId,
-        current: !historical && evolution?.head && evolution.active ? true : undefined
+        current: !historical && evolution && !evolution.fixed ? true : undefined
       });
       if (!r.ok) throw new Error(r.error.message);
       if (live) setData(r.value.details ?? null);
@@ -78,7 +78,7 @@ export function ObjectDetails({
     return () => {
       live = false;
     };
-  }, [single, projectId, identity.objectId, identity.revisionId, identity.instanceId, evolution?.head, evolution?.active, historical, readMemory]);
+  }, [single, projectId, identity.objectId, identity.revisionId, identity.instanceId, evolution?.fixed, historical, readMemory]);
   const baseline = useRef<Node[]>([]);
   const objects = [...new Map(selected.map((item) => [item.objectId, item])).values()];
   function field(key: 'route' | 'role' | 'cmf' | 'round', label: string) {
@@ -156,14 +156,14 @@ export function ObjectDetails({
         source:data.mediaSource!,name:data.revision.content.title,readOnly:evolution?!evolution.active:undefined,
         historicalObjectId:evolution?.active&&data.fixed?data.revision.objectId:undefined,
         identity:{revisionId:data.revision.id,instanceId:historical?undefined:identity.instanceId,
-          fileId:data.fixed&&evolution ? undefined : data.revision.files[0]?.fileId}})}>阅读此版本</button>}
+          fileId:evolution ? (data.mediaSource?.kind==='file'?data.mediaSource.id:undefined) : data.revision.files[0]?.fileId}})}>阅读此版本</button>}
       {readOnly ? (
         <>
           {historical&&<button onClick={() => setHistorical(null)}>返回所选对象</button>}
           <h3>{data?.revision.content.title}</h3>
           <p>{data?.fixed?'固定修订':'当前修订'} {historical ?? identity.revisionId}</p>
           {data && <button onClick={() => onExport([{ kind: 'object', objectId: data.revision.objectId,
-            revisionId: data.revision.id }], data.kind === 'deliverable')}>导出此版本</button>}
+            revisionId: data.revision.id, ...(evolution&&!data.fixed?{current:true}:{}) }], data.kind === 'deliverable')}>导出此版本</button>}
           <p>{data?.revision.content.text}</p>
         </>
       ) : (
@@ -290,10 +290,11 @@ export function ObjectDetails({
           {data.downstream.length ? <ul>{data.downstream.map(ref => related(ref, true))}</ul> : '无已登记衍生'}
           <p>此修订的摆放</p>
           {nodes
-            .filter((i) => i.revisionId === data.revision.id)
+            .filter((i) => i.revisionId === data.revision.id &&
+              (!evolution?.fixedMedia || historical || !!i.fixedRevisionId===data.fixed))
             .map((i) => (
               <button key={i.instanceId} disabled={i.hidden} onClick={() => locate(i.instanceId)}>
-                {i.hidden ? '已隐藏' : '定位摆放'}
+                {i.hidden ? '已隐藏' : evolution ? (i.fixedRevisionId?'定位固定摆放':'定位当前摆放') : '定位摆放'}
               </button>
             ))}
           {!readOnly && n.stackId && (

@@ -57,7 +57,7 @@ export function ImageEditor(props: Props) {
   const credential = model && props.settings?.credentials[model.providerId];
   const canGenerate = model?.kind === 'image' && model.edits && (credential === 'saved' || credential === 'temporary') &&
     !!params.ratio && !!params.resolution && Number.isInteger(params.count) && params.count >= 1 && params.count <= 16;
-  const { objectId, revisionId, instanceId } = props.target;
+  const { objectId, revisionId, instanceId, historical } = props.target;
 
   useEffect(() => {
     isMounted.current = true;
@@ -65,7 +65,7 @@ export function ImageEditor(props: Props) {
     const load = async () => {
       setError(''); setView(undefined);
       try {
-        const result = await requestImage({ type: 'editOpen', projectId, target: { objectId, revisionId, instanceId } });
+        const result = await requestImage({ type: 'editOpen', projectId, target: { objectId, revisionId, instanceId, historical } });
         if (result.kind !== 'editor') return;
         if (!live) {
           await requestImage({ type: 'editRelease', projectId, editorId: result.editor.id });
@@ -89,7 +89,7 @@ export function ImageEditor(props: Props) {
       opened.current = null;
       if (editorId) void requestImage({ type: 'editRelease', projectId, editorId }).catch(() => {});
     };
-  }, [projectId, objectId, revisionId, instanceId, resetCrop, reload]);
+  }, [projectId, objectId, revisionId, instanceId, historical, resetCrop, reload]);
   useEffect(() => { props.dirty(dirty); }, [props.dirty, dirty]);
   useEffect(() => () => props.dirty(false), [props.dirty]);
 
@@ -268,7 +268,7 @@ export function ImageEditor(props: Props) {
     </header>
     {!view ? <div className="m-edit-load">{error ? <><p role="alert">{error}</p><button onClick={() => {
       const item = props.targetForObject(objectId);
-      if (item && item.revisionId !== revisionId && !instanceId) props.edit(item); else setReload(n => n + 1);
+      if (item && item.revisionId !== revisionId && !instanceId && !historical) props.edit(item); else setReload(n => n + 1);
     }}>刷新原图</button></> : '正在读取原图…'}</div> : <>
       <div className="m-edit-tools" aria-label="编辑工具">
         {(['select', 'hand', ...selectionTools, 'note', 'crop', 'expand'] as const).map(t =>

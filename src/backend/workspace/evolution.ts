@@ -43,14 +43,17 @@ export function readEvolution({db}: ReadableProject) {
     const {id,object_id,kind,active,title,summary,coverage,memoryRevisionId,memoryVersion,deliveredChars,totalChars,sessionId,runId} = row;
     const head = id === row.head_revision_id;
     const fixed = !head || !active;
-    const source = materialSource(row.asset_id ? {id:String(row.asset_id),ownership:Asset.shape.ownership.parse(row.ownership)} : null,
-      row.file_id ? String(row.file_id) : undefined, fixed);
+    const asset = row.asset_id ? {id:String(row.asset_id),ownership:Asset.shape.ownership.parse(row.ownership)} : null;
+    const fileId = row.file_id ? String(row.file_id) : undefined;
+    const source = materialSource(asset,fileId,fixed);
+    const pinned = materialSource(asset,fileId,true);
     const {width,height} = row.metadata ? JSON.parse(String(row.metadata)) as {width?:number;height?:number} : {};
     return {
       id:String(id),objectId:String(object_id),kind:kind as EvolutionRevision['kind'],head,active:!!active,trashed:!!row.trashed,fixed,
       title:String(title ?? ''),summary:String(summary ?? ''), createdAt:row.created_at === null ? null : Number(row.created_at),
       attributes:DesignAttributes.parse(JSON.parse(String(row.attributes))),
       source,available:source?.kind==='file' ? !!row.status && row.status!=='missing' : source?.kind==='asset' ? !!row.asset_available : kind==='topic'||kind==='link',
+      ...(!fixed && source?.kind==='file' ? {fixedMedia:{source:pinned,available:!!pinned && !!row.asset_available}} : {}),
       width,height,
       memory:coverage ? {coverage:coverage as NonNullable<EvolutionRevision['memory']>['coverage'],
         memoryRevisionId:memoryRevisionId ? String(memoryRevisionId) : null,memoryVersion:Number(memoryVersion),

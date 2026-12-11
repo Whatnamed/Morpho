@@ -387,6 +387,15 @@ it('PM-18 keeps the original JPEG bytes readable by the old fixed revision after
   ] });
   const livePlacement = { kind: 'object', objectId, revisionId: sharedRevisionId, instanceId: liveId } as const;
   const fixedPlacement = { ...livePlacement, instanceId: fixedId };
+  const projected = await projects.request({ type: 'evolution', projectId });
+  if (!projected.ok) throw new Error(projected.error.message);
+  const evolution = projected.value.evolution!;
+  expect(evolution.nodes.filter(node => node.id === sharedRevisionId)).toMatchObject([
+    { fixed: false, source: ordinary, available: true, fixedMedia: { source: fixed, available: true } }
+  ]);
+  expect(evolution.placements[objectId]).toMatchObject([
+    { id: liveId, revisionId: sharedRevisionId, fixed: false }, { id: fixedId, revisionId: sharedRevisionId, fixed: true }
+  ]);
   const exportBatch = (...items: ExportSelection[]) => exports.request({ type: 'write', projectId, format: 'directory',
     destination: root, selection: { kind: 'selection', items } });
   const mixed = await exportBatch(livePlacement, fixedPlacement);

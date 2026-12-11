@@ -57,7 +57,7 @@ import { DocumentReader, originalDocument, type DocumentTarget } from './documen
 import { ProjectSearch, type SearchAction, type SearchCommand } from './project-search';
 import { clearPlacement, collapsedCanvasCards, explorationAnchorGeometry, explorationGeometry } from '../../shared/canvas-placement';
 import { ExplorationHistory, traySize, type ExplorationActions, type Tray } from './exploration';
-import { EvolutionView, useEvolution, type EvolutionBridge, type EvolutionFocus } from './evolution-view';
+import { EvolutionView, evolutionPlacement, useEvolution, type EvolutionBridge, type EvolutionFocus } from './evolution-view';
 import { ObjectDetails } from './canvas/ObjectDetails';
 import { EvolutionMemory } from './evolution-memory';
 
@@ -903,7 +903,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         const source = refSource(ref);
         if (!readableSource(source)) throw new Error(`「${ref.title}」缺少可读取的资料。`);
         if (ref.kind !== 'document' || 'documentScope' in ref) return ref;
-        const item = refProjection(ref);
+        const item = 'historical' in ref && ref.historical ? undefined : refProjection(ref);
         const identity = item && projectedDocument(item)?.identity;
         const result = await window.morpho.asset({ type: 'document', projectId: project.id, source });
         if (!result.ok || !result.value.document) throw new Error(result.ok ? `「${ref.title}」没有可读取的文档版本。` : result.error);
@@ -1110,9 +1110,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     }
     if (ref.kind === 'document' && source) {
       const scope = 'documentScope' in ref ? ref.documentScope : undefined;
-      const item = refProjection(ref);
+      const historicalObjectId = 'historical' in ref && ref.historical ? ref.objectId : undefined;
+      const item = historicalObjectId ? undefined : refProjection(ref);
       const identity = item && projectedDocument(item)?.identity;
-      readChatDocument({ source, name: ref.title,historicalObjectId:'historical' in ref&&ref.historical?ref.objectId:undefined,
+      readChatDocument({ source, name: ref.title,historicalObjectId,
         identity: { fileId: ref.fileId ?? identity?.fileId, revisionId: ref.revisionId, instanceId: ref.instanceId },
         version: 'documentVersion' in ref ? ref.documentVersion : undefined,
         locator: scope?.kind === 'range' ? { unit: scope.start } : scope?.kind === 'text' || scope?.kind === 'region' ? scope : undefined });
@@ -1349,14 +1350,15 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const evolutionTarget = (node:EvolutionRevision):EditorTarget => ({
     objectId:node.objectId,revisionId:node.id,...(node.fixed?{historical:true} as const:{})
   });
+  const evolutionMediaKey = (node:EvolutionRevision) => `evolution:${node.id}:${node.fixed?'fixed':'current'}`;
   function evolutionRef(node:EvolutionRevision):ExplicitAiRef {
-    return {...evolutionTarget(node),key:'evolution:'+node.id,title:node.title,kind:node.kind,isFixedRevision:node.fixed,
+    return {...evolutionTarget(node),key:evolutionMediaKey(node),title:node.title,kind:node.kind,isFixedRevision:node.fixed,
       assetId:node.source?.kind==='asset'?node.source.id:undefined,fileId:node.source?.kind==='file'?node.source.id:undefined};
   }
   function evolutionViewerItem(node:EvolutionRevision):ImageViewerItem {
-    const instance = projectionRef.current?.nodes.find(item=>item.revisionId===node.id&&!item.hidden);
-    return {key:'evolution:'+node.id,title:node.title||'图片',source:node.source,objectId:node.objectId,
-      revisionId:node.id,instanceId:instance?.instanceId,fixed:node.fixed,readOnly:!node.active};
+    const instance = node.active && evolution.data && evolutionPlacement(evolution.data.placements,node);
+    return {key:evolutionMediaKey(node),title:node.title||'图片',source:node.source,objectId:node.objectId,
+      revisionId:node.id,instanceId:instance ? instance.id : undefined,fixed:node.fixed,readOnly:!node.active};
   }
   function openEvolutionNode(node:EvolutionRevision) {
     if (!node.available || !node.source) {
@@ -1364,7 +1366,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       setEvolutionDetails(node.id);return;
     }
     if (node.kind==='image') openImageViewer([evolutionViewerItem(node)]);
-    else if (node.kind==='document') openReader({source:node.source,name:node.title,identity:{revisionId:node.id},readOnly:!node.active,
+    else if (node.kind==='document') openReader({source:node.source,name:node.title,
+      identity:{revisionId:node.id,fileId:node.source.kind==='file'?node.source.id:undefined},readOnly:!node.active,
       historicalObjectId:node.fixed&&node.active?node.objectId:undefined});
     else setEvolutionDetails(node.id);
   }
@@ -1464,7 +1467,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     ...files.filter(file => materialKind(file) === 'image' && file.status !== 'missing').map(fileReference)
   ] : [];
   const resultCard = imageSurface && 'operationId' in imageSurface ? images.cards.find(card => card.id === imageSurface.operationId) : undefined;
-  const detailRevision=evolution.data?.nodes.find(node=>node.id===evolutionDetails);
+  const detailNode=evolution.data?.nodes.find(node=>node.id===evolutionDetails);
+  const detailRevision=detailNode && evolution.mediaFor(detailNode);
   const alertMessage = images.warning || chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
 
   return (
@@ -1657,7 +1661,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             onLocate={locateResult} onPlace={node=>void placeEvolutionNode(node).catch(error=>onMessage(String(error)))}
             onExplore={openEvolutionTray} onMemory={info=>setEvolutionMemory(info.id)} message={onMessage}
             onToggleAttribute={(node,key)=>void toggleObjectAttribute(node.objectId,key,!node.attributes[key])}>
-            {detailRevision&&<ObjectDetails key={detailRevision.id} projectId={project.id} selected={[]} nodes={projection?.nodes??[]}
+            {detailRevision&&<ObjectDetails key={evolutionMediaKey(detailRevision)} projectId={project.id} selected={[]} nodes={projection?.nodes??[]}
               evolution={detailRevision} relations setRelations={()=>{}} commit={actions=>runCommand({type:'batch',actions})}
               locate={locateResult} close={()=>{setEvolutionDetails(undefined);focusWork();}} message={onMessage}
               onReadDocument={openReader} onViewOriginal={excerpt=>openReader(originalDocument(excerpt))}
@@ -1758,7 +1762,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       {active&&searchOpen&&<ProjectSearch projectId={project.id} close={closeSearch} onHit={openSearchHit} onCommand={runSearchCommand}/>}
       </div>
       {imageSurface && 'target' in imageSurface && <ImageEditor
-        key={imageSurface.target.revisionId + ':' + (imageSurface.target.instanceId ?? '') + ':' + !!imageSurface.resetCrop}
+        key={imageSurface.target.revisionId + ':' + (imageSurface.target.instanceId ?? '') + ':' + !!imageSurface.target.historical + ':' + !!imageSurface.resetCrop}
         projectId={project.id} target={imageSurface.target} resetCrop={imageSurface.resetCrop} cards={images.cards} settings={props.modelSettings}
         options={imageOptions} navigation={props.navigation} getWorkPoint={workPoint} openSettings={props.onModelSettings}
         close={closeImageSurface} edit={openImageEditor} targetForObject={imageTarget} dirty={imageDirty}
