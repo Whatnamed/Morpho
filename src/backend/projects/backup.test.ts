@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { ZipFile } from 'yazl';
 import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
+import { pdfFixture } from '../../../tests/material-fixtures';
 import { AssetService } from '../assets/service';
 import { createSession, append, entries } from '../agent/store';
 import { MemoryService } from '../memory/service';
@@ -140,6 +141,23 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   check(projects.context(moved.id).db); check(projects.context(duplicate.id).db);
   expect(createSession(projects.context(duplicate.id).db,duplicate.id)).not.toBe(sessionId);
   expect(entries(db,sessionId)[0].message.content).toBe('transcript-canary');
+});
+
+it('P22-01/02 preserves real PDF excerpt identity and readable source in a copy', async () => {
+  const id = source.id;
+  const path = join(root, 'Reference.pdf');
+  const original = await pdfFixture(true);
+  await writeFile(path, original);
+  const pdf = (await assets.publish(id,path,'Reference.pdf','.morpho/snapshots')).asset;
+  const material = {kind:'asset',id:pdf.id} as const;
+  const selection = {kind:'text',from:{unit:2,offset:0},to:{unit:2,offset:8}} as const;
+  const excerpt = await assets.request({type:'createExcerpt',projectId:id,source:material,version:pdf.sha256,selection,identity:{},anchor:{x:20,y:25}});
+  if (!excerpt.ok) throw Error(excerpt.error);
+  const copied=completed(await backups.request({type:'copy',projectId:id,includesChat:true,parent:root,name:'PDF copy',appData:appData()})).project!;
+  const sourceExcerpt=active().workspace.canvas().nodes.find(node=>node.excerpt)?.excerpt;
+  expect(sourceExcerpt).toMatchObject({assetId:pdf.id,selection});
+  expect(projects.context(copied.id).workspace.canvas().nodes.find(node=>node.excerpt)?.excerpt).toEqual(sourceExcerpt);
+  expect(await readFile((await assets.source(copied.id,material)).path)).toEqual(original);
 });
 
 it('P22-03 removes transcript content from a closed project ZIP and preserves its registration', async () => {

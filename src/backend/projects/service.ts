@@ -683,8 +683,8 @@ export class ProjectService {
         if (request.uncommitted || commands.size) writeFileSync(join(destination, 'uncommitted.json'), JSON.stringify({ status: 'uncommitted', ...request.uncommitted, commands: [...commands.values()] }, null, 2), { flag: 'wx' });
         try { writeFileSync(join(destination, 'workspace.json'), JSON.stringify(this.get(request.projectId).workspace.state(), null, 2), { flag: 'wx' }); } catch (error) { missing.push(`Workspace unreadable: ${String(error)}`); }
         try { await consistentBackup(this.get(request.projectId).db, join(destination, 'project.sqlite')); } catch (error) { missing.push(`SQLite backup failed: ${String(error)}`); }
-        await rescueFiles(p, destination, this.exportRoots().filter(root => key(root) !== key(p.info.path)), missing);
-        writeFileSync(join(destination, 'report.json'), JSON.stringify({ project: p.info, missing, saveFailures: [...p.failures.values()], assets: '可读取资料在 files/。这是保存失败抢救，无法作为完整项目备份恢复。' }, null, 2));
+        const rescuedImages = await rescueFiles(p, destination, this.exportRoots().filter(root => key(root) !== key(p.info.path)), missing);
+        writeFileSync(join(destination, 'report.json'), JSON.stringify({ project: p.info, missing, rescuedImages, saveFailures: [...p.failures.values()], assets: '可读取资料在 files/。这是保存失败抢救，无法作为完整项目备份恢复。' }, null, 2));
         return { exportPath: destination };
       }
       case 'rescueRaw': {

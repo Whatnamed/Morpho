@@ -6,6 +6,18 @@ const unresolvedAttempts = (db: DatabaseSync) => `FROM image_attempts a JOIN ima
     WHERE o.projectId=? AND r.attemptId IS NULL AND a.remote!='failed'
     ${Number(db.prepare('PRAGMA user_version').get()?.user_version) >= 15 ? 'AND o.archived=0' : ''}`;
 
+export function unpublishedImageFiles(db: DatabaseSync) {
+  return db.prepare(`SELECT a.id,a.taskId,a.assetId,a.digest,a.format,json_extract(o.approved,'$.output') AS output
+    FROM image_attempts a JOIN image_slots s ON s.id=a.slotId JOIN image_operations o ON o.id=s.operationId
+    WHERE o.archived=0 AND a.digest IS NOT NULL AND NOT EXISTS(SELECT 1 FROM image_results r WHERE r.attemptId=a.id)`).all()
+    .filter(row => /^[a-f0-9-]{36}$/.test(String(row.assetId)) && ['png','jpeg','webp'].includes(String(row.format)))
+    .map(row => ({
+      id: String(row.id), taskId: row.taskId as string | null, digest: String(row.digest),
+      path: (row.output === 'deliverable' ? 'deliverables' : 'generated') + '/' + row.assetId + '.' + row.format,
+      temporary: '.morpho/tmp/' + row.assetId
+    }));
+}
+
 export function imageRecoveryPending(db: DatabaseSync, id: string, recoverableOnly = false) {
   if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < 6) return false;
   return !!db.prepare(

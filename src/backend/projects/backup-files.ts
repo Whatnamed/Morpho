@@ -1,5 +1,5 @@
-import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
-import type { Stats } from 'node:fs';
+import { lstat, mkdir, readdir } from 'node:fs/promises';
+import { realpathSync, type Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -43,7 +43,7 @@ async function safePath(root: string, path: string) {
     current = join(current, part);
     const info = await present(current);
     if (!info) return;
-    if (!info.isDirectory() && (!info.isFile() || info.nlink !== 1) || pathKey(await realpath(current)) !== pathKey(current))
+    if (!info.isDirectory() && (!info.isFile() || info.nlink !== 1) || pathKey(realpathSync(current)) !== pathKey(current))
       throw new Error('文件包含链接或特殊条目：' + path);
     if (current === join(root, path)) return info;
   }
@@ -109,7 +109,7 @@ async function inventory(root: string, refs: Files, excluded: string[], warning?
       try {
         backupPath(path);
         if (info.isDirectory() || info.isFile() && info.nlink === 1) {
-          if (pathKey(await realpath(target)) !== pathKey(target)) throw new Error('已重定向');
+          if (pathKey(realpathSync(target)) !== pathKey(target)) throw new Error('已重定向');
         } else throw new Error('链接或特殊文件');
       } catch (error) {
         const message = path + '：' + String(error);
@@ -215,7 +215,7 @@ export function checkReferences(refs: Files, proofs: Map<string, Proof>, directo
 }
 
 export async function collectBackupFiles(root: string, destination: string, refs: Files, excluded: string[], missing?: string[]) {
-  if (pathKey(await realpath(root)) !== pathKey(root)) throw new Error('源项目目录已重定向。');
+  if (pathKey(realpathSync(root)) !== pathKey(root)) throw new Error('源项目目录已重定向。');
   const found = await inventory(root, refs, excluded, missing && (message => missing.push(message)));
   const proofs = new Map<string, Proof>(), directories = new Set<string>();
   let total = 0;

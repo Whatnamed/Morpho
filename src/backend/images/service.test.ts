@@ -847,6 +847,9 @@ it('V06 retains published bytes, rescue and result IDs across a failed Workspace
   const rescue = await projects.request({ type: 'rescue', projectId, directory: root });
   if (!rescue.ok) throw new Error();
   expect(await readFile(join(rescue.value.exportPath!, a.id + '.image'))).toEqual(fixture.bytes);
+  expect(await readFile(join(rescue.value.exportPath!, 'files', 'generated', name))).toEqual(fixture.bytes);
+  expect(JSON.parse(await readFile(join(rescue.value.exportPath!, 'report.json'), 'utf8')).rescuedImages)
+    .toEqual([{id:a.id, taskId:a.taskId, path:'files/generated/'+name}]);
   p().db.exec('DROP TRIGGER fail_result');
   fixture.setDownloadable(false);
   await Promise.all([recover(String(a.id)), recover(String(a.id))]);
@@ -1169,6 +1172,14 @@ it('P22-04 keeps inherited image and review history static through copy, restore
     expect(await images.request({type:'place',projectId:duplicate.id,attemptId:String(saved.attemptId)})).toMatchObject({kind:'images'});
     const current = await assets.source(duplicate.id,{kind:'asset',id:String(saved.assetId)});
     expect(await readFile(current.path)).toEqual(fixture.bytes);
+    const target={objectId:String(saved.objectId),revisionId:String(saved.revisionId)};
+    const editing=await request({type:'editOpen',projectId:duplicate.id,target});
+    if (editing.kind!=='editor') throw Error('No copied editor target');
+    expect(await request({type:'editApply',projectId:duplicate.id,editorId:editing.editor.id,
+      transform:{...identityTransform,turn:1},notes:[],strokes:[],selectedNotes:[]})).toMatchObject({kind:'editApplied'});
+    expect(p.workspace.object(target.objectId).headRevisionId).not.toBe(target.revisionId);
+    expect(projects.context(projectId).workspace.object(target.objectId).headRevisionId).toBe(target.revisionId);
+    await request({type:'editRelease',projectId:duplicate.id,editorId:editing.editor.id});
   }
   await delay(80);
   expect(captured()).toEqual(baseline);

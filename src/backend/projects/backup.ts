@@ -12,6 +12,7 @@ import { externalDirectory, publishExport, writeText, writeZip } from '../delive
 import { backupLimits, backupPath, databasePath, manifestPath, readBackupArchive, validateManifest, type BackupManifest } from './backup-archive';
 import { snapshotIdentity, neutralizeSnapshot, openRestoredDatabase, removeUnusedDraftMaterials } from './backup-database';
 import { bindCopiedFiles, checkReferences, collectBackupFiles, fileReferences } from './backup-files';
+import { unpublishedImageFiles } from '../images/store';
 import type { ProjectService } from './service';
 
 export class ProjectBackupService {
@@ -88,16 +89,9 @@ export class ProjectBackupService {
         if (snapshot.projectId !== input.projectId || snapshot.schema !== schemaVersion) throw new Error('快照项目身份已变化。');
         removeUnusedDraftMaterials(db, input.includesChat);
         const refs = fileReferences(db);
-        const unpublished = db.prepare(`
-          SELECT a.assetId,a.format,json_extract(o.approved,'$.output') AS output
-          FROM image_attempts a JOIN image_slots s ON s.id=a.slotId JOIN image_operations o ON o.id=s.operationId
-          WHERE o.archived=0 AND a.digest IS NOT NULL AND NOT EXISTS(SELECT 1 FROM image_results r WHERE r.attemptId=a.id)
-        `).all();
-        for (const row of unpublished) {
-          if (!/^[a-f0-9-]{36}$/.test(String(row.assetId)) || !['png','jpeg','webp'].includes(String(row.format))) continue;
-          const folder = row.output === 'deliverable' ? 'deliverables' : 'generated';
-          if (lstatSync(join(project.info.path, folder, row.assetId + '.' + row.format), { throwIfNoEntry: false }) ||
-              lstatSync(join(project.info.path, '.morpho/tmp', String(row.assetId)), { throwIfNoEntry: false }))
+        for (const { path, temporary } of unpublishedImageFiles(db)) {
+          if (lstatSync(join(project.info.path, path), { throwIfNoEntry: false }) ||
+              lstatSync(join(project.info.path, temporary), { throwIfNoEntry: false }))
             throw new Error('有尚未登记的图像文件。请在原项目恢复保存或使用抢救导出。');
         }
         const excluded = roots.filter(path => pathKey(path) !== pathKey(project.info.path));
