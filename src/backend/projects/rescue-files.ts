@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { lstat, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { stableCopy } from '../assets/stable-copy';
-import { pathKey } from '../storage/project-paths';
+import { internalMaterialPaths, pathKey } from '../storage/project-paths';
 import { backupLimits, backupPath } from './backup-archive';
 import { collectBackupFiles, fileReferences } from './backup-files';
 import { unpublishedImageFiles } from '../images/store';
@@ -12,12 +12,15 @@ export async function rescueFiles(project: ReturnType<ProjectService['context']>
   excluded: string[], missing: string[]) {
   const root = project.info.path, target = join(destination, 'files');
   const notices: string[] = [];
+  const protectedPaths = [project.file, ...['-wal','-shm','-journal'].map(suffix => project.file + suffix)];
+  try { protectedPaths.push(...internalMaterialPaths(root)); }
+  catch (error) { missing.push('项目内部路径无法解析：' + String(error)); }
   let unpublished: ReturnType<typeof unpublishedImageFiles> = [];
   try { unpublished = unpublishedImageFiles(project.db); }
   catch (error) { missing.push('图像回执不可读：' + String(error)); }
   try {
     const collected = await collectBackupFiles(root, target, fileReferences(project.db, true),
-      [...excluded, ...unpublished.map(row => join(root, row.path))], notices);
+      [...excluded, ...protectedPaths, ...unpublished.map(row => join(root, row.path))], notices);
     missing.push(...collected.notices);
   } catch (error) { missing.push('无法收集全部项目资料：' + String(error)); }
   missing.push(...notices);

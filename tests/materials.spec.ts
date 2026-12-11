@@ -139,6 +139,9 @@ test('PM-03 review: real internal aliases, partial imports and persistent save r
  await select([profile]);await page.getByRole('button',{name:'抢救导出',exact:true}).click();await expect(page.getByTestId('project-message')).toContainText('已导出可抢救数据：');
  const exportPath=(await page.getByTestId('project-message').textContent())!.replace('已导出可抢救数据：','');
  expect(JSON.parse(await readFile(join(exportPath,'report.json'),'utf8')).saveFailures.join('\n')).toContain('sources/good (1).md');
+ expect(await readFile(join(exportPath,'files/sources/good (1).md'),'utf8')).toBe('# Imported actual text');
+ for(const internal of ['database.sqlite','visible.md','store/cache/private.md'])
+   await expect(readFile(join(exportPath,'files',internal))).rejects.toMatchObject({code:'ENOENT'});
  // Unrelated scan failure must not affect a committed GUI import result.
  const outside=join(profile,'outside');await mkdir(outside);await symlink(outside,join(p.path,'escape'),'junction');
  await select([good]);await page.getByRole('button',{name:'导入资料',exact:true}).click();await expect(page.getByRole('list',{name:'导入结果'})).toContainText('导入成功：sources/good (2).md');
