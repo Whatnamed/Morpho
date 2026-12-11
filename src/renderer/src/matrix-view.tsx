@@ -26,7 +26,7 @@ type Props = {
   projectId:string;matrix:ReturnType<typeof useMatrix>;active:boolean;interactive:boolean;navigation:CanvasNavigation;shortcuts:ShortcutOverrides;
   mediaNonce:number;request?:MatrixFocus;settings:ModelSettings|null;cards:ImageCard[];
   onRegister:(bridge:MatrixBridge|null)=>void;onPreview:(images:MatrixImage[])=>void;onCompare:(images:MatrixImage[])=>void;
-  onAsk:(images:MatrixImage[])=>void;onExport:(images:MatrixImage[])=>void;onLocate:(image:MatrixImage)=>void;
+  onAsk:(images:MatrixImage[])=>void;onExport:(images:MatrixImage[])=>void;onJoinDelivery:(images:MatrixImage[])=>void;onLocate:(image:MatrixImage)=>void;
   onDetails:(image:MatrixImage)=>void;onEdit:(image:MatrixImage)=>void;onToggle:(image:MatrixImage,key:'starred'|'benchmark')=>void;
   onHistory:(type:'undo'|'redo')=>void;
   onCloseDetails?:()=>void;
@@ -235,7 +235,7 @@ export function MatrixView(props:Props) {
     select(cells.flatMap(visibleMembers),cells,{ctrlKey:start.add,metaKey:false,shiftKey:false});
   }
   const imageCard = (image:MatrixImage,target?:MatrixCell) => <button type="button" className="m-matrix-image"
-    key={image.objectId} aria-label={image.title || '图片'} aria-pressed={selection.selected.includes(image.objectId)} title={image.title}
+    key={image.objectId} data-object-id={image.objectId} aria-label={image.title || '图片'} aria-pressed={selection.selected.includes(image.objectId)} title={image.title}
     draggable onDragStart={event=>{
       const multiple = !target && selected.some(item=>item.objectId===image.objectId);
       drag.current = {images:multiple?selected.filter(item=>unassigned.some(other=>other.objectId===item.objectId)):[image]};
@@ -405,6 +405,7 @@ export function MatrixView(props:Props) {
         <button type="button" onClick={()=>void command({type:'place',dimension,cell:selectedCell,
           images:selected.map(({objectId,rowVersion})=>({objectId,rowVersion}))})}>归位所选</button>}
       <button type="button" onClick={()=>props.onAsk(selected)}>问 AI</button>
+      <button type="button" onClick={()=>props.onJoinDelivery(selected)}>加入交付区</button>
       <button type="button" onClick={()=>props.onExport(selected)}>导出</button>
       <button type="button" onClick={()=>void command({type:'participation',include:false,objectIds:selected.map(image=>image.objectId)})
         .then(result=>{if (result) select([],[]);})}>移出矩阵</button>

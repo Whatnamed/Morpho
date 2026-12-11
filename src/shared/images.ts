@@ -81,11 +81,13 @@ export const ImagePlan = z.strictObject({
   editor: FrozenEdit.optional(),
   destination: z.enum(['canvas','exploration']).optional(),
   output: z.literal('deliverable').optional(),
+  deliverySectionId: Id.optional(),
   direction: z.strictObject({batchId:Id,objectId:Id,revisionId:Id}).optional(),
   classification: DesignClassification.optional(),
   matrix: MatrixTarget.optional(),
   review: z.boolean()
-}).refine(plan => !plan.output || !plan.editor && !plan.direction && plan.destination !== 'exploration',
+}).refine(plan => (!plan.deliverySectionId || plan.output==='deliverable' && !plan.matrix) &&
+  (!plan.output || !plan.editor && !plan.direction && plan.destination !== 'exploration'),
   '成品生成须使用主画布落点。');
 export type ImagePlan = z.infer<typeof ImagePlan>;
 export const autoPlaceImage = (plan: ImagePlan) => !plan.direction && (plan.editor
@@ -141,6 +143,7 @@ export const ImageRequest = z.discriminatedUnion('type', [
     workPoint: CanvasPoint.optional(),
     destination: ImagePlan.shape.destination,
     output: ImagePlan.shape.output,
+    deliverySectionId: ImagePlan.shape.deliverySectionId,
     direction: ImagePlan.shape.direction,
     classification: ImagePlan.shape.classification,
     parameters: ImageParameters
@@ -151,7 +154,7 @@ export const ImageRequest = z.discriminatedUnion('type', [
         fileSha256:z.string().regex(/^[a-f0-9]{64}$/).optional()
       })
     })).min(1).max(2048)}),
-  z.strictObject({ type: z.literal('approve'), projectId: Id, operationId: Id, parameters: ImageParameters }),
+  z.strictObject({ type: z.literal('approve'), projectId: Id, operationId: Id, parameters: ImageParameters, deliverySectionId:Id.optional() }),
   z.strictObject({ type: z.literal('cancel'), projectId: Id, operationId: Id, slotId: Id.optional() }),
   z.strictObject({ type: z.literal('continue'), projectId: Id, slotId: Id }),
   z.strictObject({ type: z.enum(['recover', 'regenerate']), projectId: Id, attemptId: Id }),

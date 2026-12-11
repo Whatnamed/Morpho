@@ -10,6 +10,7 @@ import { applicationId, check, consistentBackup, initialSchema, migrate, project
 import { explore } from '../workspace/exploration';
 import { cachedEvolutionLabels, evolutionView, readEvolution } from '../workspace/evolution';
 import { changeMatrix, matrixView, readMatrix } from '../workspace/matrix';
+import { presentationOrder } from '../workspace/presentation';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath, within } from '../storage/project-paths';
 import { writeAtomicJson } from '../config/atomic-json';
@@ -662,7 +663,25 @@ export class ProjectService {
         const asset=rev.assets[0] && p.db.prepare('SELECT bytes FROM assets WHERE id=?').get(rev.assets[0].assetId);
         const fixed=request.instanceId?!!p.workspace.instance(request.instanceId).fixedRevisionId:!request.current;
         const mediaSource=p.workspace.revisionMediaSource(rev,fixed);
+        const deliveryUses=p.db.prepare(`SELECT g.id,g.title,i.id AS instanceId,i.hidden FROM instances i
+          JOIN objects o ON o.id=i.object_id JOIN canvas_groups g ON g.id=i.sectionId
+          LEFT JOIN delivery_sources d ON d.revision_id=coalesce(i.fixed_revision_id,o.head_revision_id)
+          WHERE g.delivery=1 AND g.removed=0 AND i.removed=0 AND o.active=1
+          AND (coalesce(i.fixed_revision_id,o.head_revision_id)=? OR d.source_revision_id=?)`).all(rev.id,rev.id)
+          .map(row=>({sectionId:String(row.id),instanceId:String(row.instanceId),title:String(row.title),hidden:!!row.hidden}));
+        const presentationUses=presentationOrder(p).flatMap(({id,target},index)=>{
+          const row=target.kind==='instance' ? p.db.prepare(`SELECT json_extract(r.content,'$.title') AS title,
+            i.removed=0 AND i.hidden=0 AND o.active=1 AS available FROM instances i JOIN objects o ON o.id=i.object_id
+            JOIN revisions r ON r.id=coalesce(i.fixed_revision_id,o.head_revision_id)
+            WHERE i.id=? AND r.id=? AND (? IS NULL OR i.id=?)`).get(target.id,rev.id,request.instanceId??null,request.instanceId??null) :
+            p.db.prepare(`SELECT g.title,g.removed=0 AS available FROM canvas_groups g JOIN instances i ON i.sectionId=g.id
+              JOIN objects o ON o.id=i.object_id WHERE g.id=? AND g.kind='section' AND i.removed=0 AND o.active=1
+              AND coalesce(i.fixed_revision_id,o.head_revision_id)=? AND (? IS NULL OR i.id=?) LIMIT 1`)
+              .get(target.id,rev.id,request.instanceId??null,request.instanceId??null);
+          return row ? [{stepId:id,number:index+1,title:String(row.title),available:!!row.available}] : [];
+        });
         return {details:{fixed,mediaSource,kind:object.kind,revision:rev,upstream:links(false),downstream:links(true),
+          deliverySource:p.workspace.deliverySource(rev.id),deliveryUses,presentationUses,
           provenanceRevisionId:provenance.id,memorySourceRevisionId:memoryRef?(rev.memoryRef ? rev.id : provenance.id):undefined,memoryRef,memoryContent:mem?String(mem.content):null,
           bytes:asset?Number(asset.bytes):null,generation:gen?{prompt:String(gen.prompt),ratio:String(gen.ratio),resolution:String(gen.resolution),model:gen.model?String(gen.model):undefined,authorizedAt:gen.authorizedAt===null?null:Number(gen.authorizedAt)}:null}};
       }
@@ -682,6 +701,12 @@ export class ProjectService {
         return {matrix:readMatrix(p)};
       }
       case 'saveMatrixView': return {matrixView:matrixView(this.get(request.projectId),request.viewState)};
+      case 'presentation': return {presentation:presentationOrder(this.get(request.projectId),request.steps)};
+      case 'joinDelivery':
+      case 'adoptDelivery':
+      case 'deliveryVersion':
+      case 'suggestPresentation':
+      case 'cancelPresentationSuggestion':
       case 'polishEvolution':
       case 'cancelEvolutionPolish':
       case 'placeEvolution': throw new ProjectError('invalid','此操作须由工作台服务执行。');

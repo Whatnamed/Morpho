@@ -41,7 +41,7 @@ function App() {
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; actions: MenuAction[] }>();
   const [activity, setActivity] = useState<Partial<Record<string, ProjectActivity>>>({});
 
-  const beforeLeaveRef = useRef(new Map<string, (strict?: boolean) => Promise<void>>());
+  const beforeLeaveRef = useRef(new Map<string, (strict?: boolean, closingProject?:boolean) => Promise<void>>());
   const openedRef = useRef(opened);
   const activeRef = useRef(activeId);
   const dragId = useRef<string | null>(null);
@@ -332,7 +332,8 @@ function App() {
   }, [pending, chooseDirectory, runHomeRequest]);
 
   const closeOne = useCallback(async (projectId: string) => {
-    await beforeLeaveRef.current.get(projectId)?.();
+    try {await beforeLeaveRef.current.get(projectId)?.(false,true);}
+    catch(error){setMessage(String(error));return false;}
     const report = closeReport(projectId);
     if (report.risks.length && !await new Promise<boolean>(resolve => setConfirmClose({ report, resolve }))) return false;
     return runHomeRequest({ type: 'close', projectId, discard: report.discard[0]?.commands });
@@ -360,7 +361,7 @@ function App() {
 
   const handleGoHome = useCallback(() => switchProject(null), [switchProject]);
 
-  const registerBeforeLeave = useCallback((projectId: string, flush: (strict?: boolean) => Promise<void>) => {
+  const registerBeforeLeave = useCallback((projectId: string, flush: (strict?: boolean,closingProject?:boolean) => Promise<void>) => {
     const entries = beforeLeaveRef.current;
     entries.set(projectId, flush);
     return () => { if (entries.get(projectId) === flush) entries.delete(projectId); };

@@ -11,6 +11,9 @@ import sharp from 'sharp';
 import { pdfFixture } from '../../../tests/material-fixtures';
 import { AssetService } from '../assets/service';
 import { placeEvolution } from '../workspace/evolution';
+import { deliveryAction } from '../workspace/delivery';
+import { ExportService } from '../delivery/service';
+import { freezeInputs } from '../agent/context';
 import { createSession, append, entries } from '../agent/store';
 import { MemoryService } from '../memory/service';
 import { check } from '../storage/database';
@@ -18,7 +21,7 @@ import { writeText, writeZip } from '../delivery/export-files';
 import { backupPath, databasePath, manifestPath, readBackupArchive, type BackupManifest } from './backup-archive';
 import { ProjectBackupService } from './backup';
 import { ProjectService } from './service';
-import type { ProjectInfo, ProjectRequest } from '../../shared/projects';
+import type { DeliveryIdentity, ProjectInfo, ProjectRequest, WorkspaceAction } from '../../shared/projects';
 import type { BackupHostResult } from '../../shared/backup';
 import { initialEvolution } from '../../shared/projects';
 import * as copy from '../assets/stable-copy';
@@ -50,6 +53,124 @@ afterEach(async () => {
   await projects.shutdown();
   await rm(root, { recursive: true, force: true });
 });
+
+it('PM-26 retains actual selected bytes, source identity, independent edits and presentation through backup and copy', async()=>{
+  const p=active(), {id:projectId,path}=source, {workspace}=p;
+  const command=(...actions:WorkspaceAction[])=>workspace.execute({type:'batch',actions});
+  const external=join(root,'input.png');
+  const pixel=(background:string)=>sharp({create:{width:37,height:29,channels:3,background}}).png().toBuffer();
+  const [red,green,blue]=await Promise.all(['red','green','blue'].map(pixel));
+  await writeFile(external,red);
+  const {asset:mutable,file}=await assets.publish(projectId,external,'input.png','sources');
+  expect((await assets.request({type:'persist',projectId,source:{kind:'asset',id:mutable.id},reason:'history'})).ok).toBe(true);
+  const docPath=join(root,'Brief.pdf'), pdf=await pdfFixture();
+  const html=join(root,'deck.html'), css=join(root,'theme.css');
+  await Promise.all([writeFile(docPath,pdf),writeFile(html,'<link rel="stylesheet" href="theme.css"><h1>Valid deck</h1>'),
+    writeFile(css,'h1 { color: darkgreen }')]);
+  const document=await assets.publish(projectId,docPath,'Brief.pdf','sources');
+  const deck=(await assets.publish(projectId,html,'deck.html','.morpho/snapshots')).asset;
+  const theme=(await assets.publish(projectId,css,'theme.css','.morpho/snapshots')).asset;
+  const geometry={x:20,y:30,width:200,height:130,order:0};
+  const item=(kind:Extract<WorkspaceAction,{type:'create'}>['kind'],title:string,refs:Extract<WorkspaceAction,{type:'create'}>['assets'],
+    fileId?:string):DeliveryIdentity=>{
+    const [objectId,revisionId]=[randomUUID(),randomUUID()];
+    command({type:'create',objectId,revisionId,kind,content:{version:1,title,text:kind==='topic'?'Versioned prose':''},
+      assets:refs,files:fileId?[{fileId,role:'original'}]:[],inputs:[]});
+    return {objectId,revisionId};
+  };
+  const image=item('image','Prototype',[{assetId:mutable.id,role:'original'}],file!.id);
+  const live={...image,instanceId:randomUUID()}, history={...image,instanceId:randomUUID()};
+  const brief=item('document','Brief',[{assetId:document.asset.id,role:'original'}],document.file!.id);
+  const slides=item('deliverable','Deck',[{assetId:deck.id,role:'entry'},{assetId:theme.id,role:'attachment:theme.css'}]);
+  const topic=item('topic','Narrative',[]);
+  const section=randomUUID(), frame={x:500,y:100,width:490,height:170,order:10};
+  const obstruction={x:520,y:120,width:250,height:140,order:6};
+  const briefInstance=randomUUID();
+  command({type:'place',objectId:image.objectId,instanceId:live.instanceId,geometry},
+    {type:'place',objectId:image.objectId,instanceId:history.instanceId,fixedRevisionId:image.revisionId,geometry:{...geometry,y:250}},
+    {type:'group',groupId:section,delivery:true,kind:'section',title:'Review',geometry:frame},
+    {type:'place',objectId:brief.objectId,instanceId:briefInstance,geometry:obstruction});
+  await writeFile(join(path,mutable.path),green);
+  const target={id:section,rowVersion:workspace.group(section).rowVersion};
+  const added=await deliveryAction(p,assets,{type:'joinDelivery',projectId,joins:[{target,items:[live,history,brief,slides,topic]}]});
+  const members=()=>workspace.canvas().nodes.filter(node=>node.sectionId===section);
+  expect(members()).toHaveLength(5);
+  expect(workspace.instance(briefInstance).sectionId).toBeNull();
+  for(const {geometry:card} of members())
+    expect(card.x>=obstruction.x+obstruction.width || card.y>=obstruction.y+obstruction.height).toBe(true);
+  const copyOf=(source:DeliveryIdentity)=>members().find(node=>node.deliverySource?.objectId===source.objectId &&
+    node.deliverySource.instanceId===source.instanceId)!;
+  expect(workspace.instance(live.instanceId).geometry).toEqual(geometry);
+  const chosen=copyOf(live), old=copyOf(history);
+  expect(chosen.objectId).not.toBe(image.objectId);
+  expect(chosen.deliverySource?.revisionId).toBe(old.deliverySource?.revisionId);
+  expect(chosen.deliverySource?.sha256).not.toBe(old.deliverySource?.sha256);
+  const bytes=async (assetId:string,id=projectId)=>readFile((await assets.source(id,{kind:'asset',id:assetId})).path);
+  expect(await bytes(chosen.primaryAsset!.id)).toEqual(green);
+  expect(await bytes(old.primaryAsset!.id)).toEqual(red);
+  await expect(deliveryAction(p,assets,{type:'joinDelivery',projectId,joins:[{target,items:[topic]}]})).rejects.toThrow('交付区已变化');
+  await expect(deliveryAction(p,assets,{type:'joinDelivery',projectId,joins:[{
+    target:{id:section,rowVersion:workspace.group(section).rowVersion},items:[topic,{...live,revisionId:randomUUID()}]}]})).rejects.toThrow();
+  expect(members()).toHaveLength(5);
+  const fixedInput=await freezeInputs(p,assets,[{key:chosen.instanceId,kind:'image',title:'Prototype',objectId:chosen.objectId,
+    revisionId:chosen.revisionId,assetId:chosen.primaryAsset!.id,historical:true,isFixedRevision:true}],true,()=>{});
+  expect(await bytes(fixedInput.inputs[0].assetId!)).toEqual(green);
+  await writeFile(join(path,mutable.path),blue);
+  const selectedVersion=async ()=>{
+    const n=copyOf(live);
+    return (await deliveryAction(p,assets,{type:'deliveryVersion',projectId,objectId:n.objectId,revisionId:n.revisionId})).deliveryVersion!;
+  };
+  const newer=await selectedVersion();
+  expect(newer).toMatchObject({state:'newer',revisionId:image.revisionId,sha256:expect.any(String)});
+  command({type:'editText',objectId:chosen.objectId,expectedRowVersion:chosen.objectRowVersion,title:'Independent',revisionId:randomUUID()});
+  expect(workspace.revision(image.revisionId).content.title).toBe('Prototype');
+  expect(copyOf(live).deliverySource).toEqual(chosen.deliverySource);
+  const edited=copyOf(live);
+  const adopted=await deliveryAction(p,assets,{type:'adoptDelivery',projectId,objectId:edited.objectId,
+    expectedRowVersion:edited.objectRowVersion,sourceRevisionId:newer.revisionId!,sha256:newer.sha256});
+  expect(copyOf(live).instanceId).toBe(chosen.instanceId);
+  expect(await bytes(copyOf(live).primaryAsset!.id)).toEqual(blue);
+  expect(await bytes(chosen.primaryAsset!.id)).toEqual(green);
+  workspace.execute({type:'undo',token:adopted.undoToken});
+  expect(copyOf(live).revisionId).toBe(edited.revisionId);
+  workspace.execute({type:'redo'});
+  expect((await selectedVersion()).state).toBe('current');
+  expect((await assets.request({type:'trashObject',projectId,objectId:image.objectId,expectedRowVersion:workspace.object(image.objectId).rowVersion})).ok).toBe(true);
+  expect((await selectedVersion()).state).toBe('unavailable');
+  expect(await bytes(copyOf(live).primaryAsset!.id)).toEqual(blue);
+  expect((await assets.request({type:'restoreTrash',projectId,id:image.objectId})).ok).toBe(true);
+  expect((await selectedVersion()).state).toBe('current');
+  const steps=[{id:randomUUID(),target:{kind:'section' as const,id:section},cue:'Fixed material'},
+    {id:randomUUID(),target:{kind:'instance' as const,id:live.instanceId},cue:'Current source'}];
+  await project({type:'presentation',projectId,steps});
+  const zip=completed(await exportTo('PM26.zip',false));
+  const restored=completed(await backups.request({type:'restore',source:zip.path,parent:root,name:'PM26 restored',appData:appData()})).project!;
+  const duplicate=completed(await backups.request({type:'copy',projectId,parent:root,name:'PM26 copy',includesChat:true,appData:appData()})).project!;
+  const exports=new ExportService(projects,assets);
+  for(const restoredProject of [restored,duplicate]) {
+    expect((await project({type:'presentation',projectId:restoredProject.id})).presentation).toEqual(steps);
+    const restoredWorkspace=projects.context(restoredProject.id).workspace;
+    const result=await exports.request({type:'write',projectId:restoredProject.id,format:'directory',destination:root,
+      selection:{kind:'section',id:section,rowVersion:restoredWorkspace.group(section).rowVersion}});
+    if(result.status!=='complete')throw new Error(JSON.stringify(result));
+    expect(await readFile(join(result.path,'Brief.pdf'))).toEqual(pdf);
+    expect(await readFile(join(result.path,'Deck','theme.css'),'utf8')).toContain('darkgreen');
+    expect(await readFile(join(result.path,'Narrative.md'),'utf8')).toContain('Versioned prose');
+    expect(await bytes(old.primaryAsset!.id,restoredProject.id)).toEqual(red);
+    expect((await project({type:'details',projectId:restoredProject.id,objectId:chosen.objectId,
+      revisionId:restoredWorkspace.object(chosen.objectId).headRevisionId,instanceId:chosen.instanceId})).details?.presentationUses)
+      .toMatchObject([{stepId:steps[0].id,available:true}]);
+  }
+  const departing=copyOf(live);
+  command({type:'layout',instanceId:departing.instanceId,expectedRowVersion:departing.instanceRowVersion,geometry:{...departing.geometry,x:2000}});
+  expect(workspace.instance(departing.instanceId).sectionId).toBeNull();
+  command(...members().map((node):WorkspaceAction=>({type:'organize',instanceId:node.instanceId,expectedRowVersion:node.instanceRowVersion,sectionId:null})),
+    {type:'updateGroup',groupId:section,expectedRowVersion:workspace.group(section).rowVersion,removed:true});
+  expect(workspace.deliverySection(section)).toBeNull();
+  expect(workspace.object(departing.objectId).active).toBe(true);
+  expect(await bytes(old.primaryAsset!.id)).toEqual(red);
+  expect(added.undoToken).toBeDefined();
+},30_000);
 
 it('P22-01/02/03 round trips live WAL, real files, historical versions, trash and optional transcript', async () => {
   const { id, path } = source;
@@ -136,7 +257,7 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   } finally { redacted.close(); }
   const full = completed(await exportTo('Studio.zip'));
   const manifest = await readBackupArchive(full.path);
-  expect(manifest).toMatchObject({ projectId:id, schema:15, includesChat:true });
+  expect(manifest).toMatchObject({ projectId:id, schema:16, includesChat:true });
   expect(manifest.directories).toContain('User materials/Empty');
   expect(manifest.files.map(file=>file.path)).toEqual(expect.arrayContaining([databasePath,
     'User materials/brief.md', imported.path, frozen.path, edited.path, html.path, css.path, '.morpho/trash/'+trashId,

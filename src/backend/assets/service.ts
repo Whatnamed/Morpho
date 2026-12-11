@@ -438,6 +438,36 @@ export class AssetService {
       }
     });
   }
+  async commitDelivery(p: Project, build: (snapshot: (source: Source, version?: string) => Promise<Asset>) => Promise<
+    {actions:WorkspaceAction[]; options:Parameters<Project['workspace']['execute']>[2]}
+  >) {
+    return this.mutate(p, async () => {
+      const prepared: PreparedAssets = new Map();
+      let committing=false;
+      try {
+        const {actions,options}=await build(async (source,version)=>{
+          const current=await this.projectSource(p,source);
+          const hash=version ?? current.asset?.sha256;
+          if (current.asset?.ownership==='snapshot' && (!version || current.asset.sha256===version)) return current.asset;
+          return (await this.publishFile(p,current.path,current.name,'.morpho/snapshots',hash,prepared)).asset;
+        });
+        const assets=[...prepared.values()].map(({asset}):WorkspaceAction=>({type:'asset',asset}));
+        committing=true;
+        return p.workspace.execute({type:'batch',actions:[...assets,...actions]},prepared,options);
+      } catch (error) {
+        const rejected=!committing || error instanceof ProjectError && ['conflict','invalid'].includes(error.code);
+        for (const {asset,mtime,ctime} of prepared.values()) {
+          if (!rejected) this.projects.recordAssetFailure(p.info.id,asset.path,`保存交付素材失败：${String(error)}`);
+          else {
+            const path=materialPath(p.info.path,asset.path,true), info=await statIfPresent(path);
+            if(info?.isFile() && info.mtimeMs===mtime && info.ctimeMs===ctime && info.size===asset.bytes)
+              await unlink(path).catch(()=>{});
+          }
+        }
+        throw error;
+      }
+    });
+  }
   private async publishFile(p: Project, source: string, name: string, folder: 'sources'|'generated'|'deliverables'|'.morpho/snapshots',
     expectedSha256?: string, prepared?: PreparedAssets) {
     const {id:projectId,path:root}=p.info;
@@ -449,6 +479,8 @@ export class AssetService {
       const version = await stableCopy(source, temp, expectedSha256), meta = await metadata(temp, name);
       if (this.projects.context(projectId) !== p) throw new Error('Project closed during preparation');
       if (folder === '.morpho/snapshots') {
+        const pending=prepared && [...prepared.values()].find(item=>item.asset.sha256===version.sha256 && item.asset.mime===meta.mime);
+        if (pending) return {asset:pending.asset,metadata:meta};
         const existing = p.db.prepare("SELECT * FROM assets WHERE sha256=? AND mime=? AND ownership='snapshot'").all(version.sha256,meta.mime);
         for (const row of existing) { const a = Asset.parse(row); try { await this.source(projectId, { kind: 'asset', id: a.id }); return { asset: a, metadata: meta }; } catch { /* A lost version cannot be reused. */ } }
       }
@@ -483,12 +515,12 @@ export class AssetService {
     } finally { await unlink(temp).catch(() => {}); }
   }
   async publishResult(projectId:string, ids:{objectId:string;assetId:string;digest:string;format:string}, folder:'generated'|'deliverables', bytes:Buffer|undefined,
-    actions:(size?: { width: number; height: number })=>WorkspaceAction[], commit:()=>void) {
+    actions:(size?: { width: number; height: number })=>WorkspaceAction[], commit:()=>void, deliveryPlacements?: ReadonlyMap<string,string>) {
     const p=this.projects.context(projectId);
-    return this.mutate(p,()=>this.publishImageResult(p,ids,folder,bytes,actions,commit));
+    return this.mutate(p,()=>this.publishImageResult(p,ids,folder,bytes,actions,commit,deliveryPlacements));
   }
   private async publishImageResult(p: Project, ids:{objectId:string;assetId:string;digest:string;format:string}, folder:'generated'|'deliverables', bytes:Buffer|undefined,
-    actions:(size?: { width: number; height: number })=>WorkspaceAction[], commit:()=>void) {
+    actions:(size?: { width: number; height: number })=>WorkspaceAction[], commit:()=>void, deliveryPlacements?: ReadonlyMap<string,string>) {
     const {id:projectId,path:root}=p.info;
     if (!['png','jpeg','webp'].includes(ids.format) || !/^[a-f0-9-]{36}$/.test(ids.assetId)) throw new Error('无效的图像文件身份。');
     const path=folder+'/'+ids.assetId+'.'+ids.format, actual=resourcePath(root,path,this.projects.nestedProjectRoots(root));
@@ -519,7 +551,8 @@ export class AssetService {
     const file=ProjectFile.parse({id:p.db.prepare('SELECT id FROM project_files WHERE path=?').get(path)?.id??randomUUID(),
       path,name:basename(path),type:ids.format,bytes:published.size,mtime:published.mtimeMs,status:'available',assetId:ids.assetId});
     const size = 'width' in meta && meta.width && meta.height ? { width: meta.width, height: meta.height } : undefined;
-    p.workspace.execute({type:'batch',actions:[{type:'asset',asset},...actions(size)]},new Map([[asset.id,{asset,mtime:published.mtimeMs,ctime:published.ctimeMs,metadata:meta,file}]]),{objectId:ids.objectId,register:commit});
+    p.workspace.execute({type:'batch',actions:[{type:'asset',asset},...actions(size)]},new Map([[asset.id,{asset,mtime:published.mtimeMs,ctime:published.ctimeMs,metadata:meta,file}]]),
+      {objectId:ids.objectId,register:commit,deliveryPlacements});
     await unlink(stage).catch(()=>{});
     return true;
   }

@@ -1,6 +1,24 @@
-import type { CanvasProjection, CanvasNodeProjection, CanvasPoint, ExplorationBatch, Geometry, Viewport } from './projects';
+import type { CanvasProjection, CanvasNodeProjection, CanvasPoint, ExplorationBatch, Geometry, PresentationTarget, Viewport } from './projects';
 
 export const DEFAULT_VIEWPORT = { x: 40, y: 40, zoom: 1 } as const;
+
+export function presentationSubject(canvas:CanvasProjection,target:PresentationTarget) {
+  if(target.kind==='instance') {
+    const node=canvas.nodes.find(item=>item.instanceId===target.id && !item.hidden);
+    if(node) return {title:node.content.title,geometry:node.geometry,node};
+  } else {
+    const section=canvas.groups?.find(item=>item.id===target.id && item.kind==='section' && !item.removed);
+    if(section) return {title:section.title,geometry:section.geometry,node:undefined};
+  }
+}
+
+export function deliveryAt(canvas:CanvasProjection, geometry:Geometry, previousId?:string|null) {
+  const x=geometry.x+geometry.width/2,y=geometry.y+geometry.height/2;
+  const candidates=canvas.groups?.filter(group=>!group.removed && group.kind==='section' &&
+    x>=group.geometry.x && x<=group.geometry.x+group.geometry.width && y>=group.geometry.y && y<=group.geometry.y+group.geometry.height)??[];
+  const target=candidates.find(group=>group.id===previousId)??candidates.sort((a,b)=>b.geometry.order-a.geometry.order)[0];
+  return target?.delivery ? target : undefined;
+}
 
 export function canvasWorkPoint(viewport: Viewport = DEFAULT_VIEWPORT): CanvasPoint {
   return { x: Math.round((400 - viewport.x) / viewport.zoom), y: Math.round((260 - viewport.y) / viewport.zoom) };

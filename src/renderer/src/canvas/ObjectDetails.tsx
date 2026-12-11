@@ -7,6 +7,7 @@ import type { DocumentTarget } from '../document-reader';
 import type { ExportItems } from '../delivery-export';
 import type { EditorTarget } from '../../../shared/images';
 import type { EvolutionRevision } from '../../../shared/projects';
+import { DeliveryVersion } from './delivery';
 export function ObjectDetails({
   projectId,
   selected,
@@ -17,7 +18,7 @@ export function ObjectDetails({
   locate,
   close,
   message, onReadDocument, onViewOriginal, onEditImage, onToggleAttribute, pendingAttributes, onExport,
-  onEvolution, evolution, currentImage, onMemory
+  onEvolution, evolution, currentImage, onMemory, onLocatePresentation, onLocateSection, mediaNonce, sourceHead
 }: {
   projectId: string;
   selected: Node[];
@@ -38,6 +39,10 @@ export function ObjectDetails({
   evolution?: EvolutionRevision;
   currentImage?: Omit<EditorTarget,'instanceId'|'historical'>;
   onMemory?: (revisionId:string)=>void;
+  onLocatePresentation?:(id:string)=>void;
+  onLocateSection?:(id:string)=>void;
+  mediaNonce?:number;
+  sourceHead?:string;
 }) {
   const n = selected[0],
     single = !!evolution || !!currentImage || selected.length === 1;
@@ -47,6 +52,9 @@ export function ObjectDetails({
     [historical, setHistorical] = useState<string | null>(null);
   const data = loaded?.revision.id === (historical ?? identity.revisionId) ? loaded : null;
   const readOnly = !!(historical || evolution || currentImage);
+  const deliveredFrom=data?.deliverySource;
+  const sourcePlacement=deliveredFrom?.instanceId && nodes.find(node=>node.instanceId===deliveredFrom.instanceId &&
+    node.revisionId===deliveredFrom.revisionId && node.objectId===deliveredFrom.objectId && !node.hidden);
   const current = !historical && (!!currentImage || evolution && !evolution.fixed);
   const [error, setError] = useState(''),
     [readMemory, setReadMemory] = useState(false);
@@ -143,6 +151,7 @@ export function ObjectDetails({
         <button onClick={close}>关闭</button>
       </header>
       {error && <p role="alert">{error}</p>}
+      {!readOnly&&single&&n.deliverySource&&<DeliveryVersion projectId={projectId} node={n} mediaNonce={mediaNonce} sourceHead={sourceHead} message={message}/>}
       {single&&<button onClick={()=>onEvolution(historical ?? identity.revisionId)}>在演进视图查看完整脉络 ↗</button>}
       {currentImage && !historical && <button onClick={()=>onEditImage(currentImage)}>编辑图像与批注</button>}
       {single && !readOnly && n.kind === 'image' && <>
@@ -288,6 +297,22 @@ export function ObjectDetails({
       )}
       {(readOnly || relations) && data && (
         <>
+          {deliveredFrom && <p>选用来源 · {deliveredFrom.title || '未命名'} · {deliveredFrom.revisionId.slice(0,8)}
+            {deliveredFrom.sha256&&<> · SHA-256 {deliveredFrom.sha256.slice(0,12)}</>}
+            {' '}<button onClick={()=>setHistorical(deliveredFrom.revisionId)}>来源修订</button>
+            {sourcePlacement ? <button onClick={()=>locate(sourcePlacement.instanceId)}>定位来源摆放</button> :
+              deliveredFrom.instanceId&&<small> · 此版本的来源摆放不可定位</small>}
+          </p>}
+          {!!data.deliveryUses?.length && <ul>{data.deliveryUses.map(use=><li key={use.instanceId}>
+            交付区 · {use.title}{use.hidden?' · 成员已隐藏':''}{' '}
+            {onLocateSection&&<button onClick={()=>onLocateSection(use.sectionId)}>定位交付区</button>}
+            {!use.hidden&&<button onClick={()=>locate(use.instanceId)}>定位选用素材</button>}
+          </li>)}</ul>}
+          {!!data.presentationUses?.length && <ul>{data.presentationUses.map(use=><li key={use.stepId}>
+            演示步骤 {use.number} · {use.title}{' '}
+            {use.available&&onLocatePresentation ? <button onClick={()=>onLocatePresentation(use.stepId)}>定位演示步骤</button> :
+              !use.available?'不可定位':null}
+          </li>)}</ul>}
           <p>上游来源</p>
           {data.upstream.length ? <ul>{data.upstream.map(ref => related(ref, false))}</ul> : '无已登记来源'}
           <p>衍生使用</p>

@@ -16,7 +16,7 @@ import { archivePath, exportName, externalDirectory, publishExport, uniqueName, 
 import { verifyHtmlDependencies } from './html-export';
 
 type File = { source: Exclude<Source, { kind: 'frozen' }>; path?: string; image?: boolean };
-type Group = { title: string; key: string; mediaRevisionId?: string; category?: string; folder?: boolean; files?: File[]; text?: string; session?: string; error?: string };
+type Group = { title: string; key: string; mediaRevisionId?: string; lineage?:string; category?: string; folder?: boolean; files?: File[]; text?: string; session?: string; error?: string };
 type Manifest = { groups: Group[]; name: string };
 const issue = (error: unknown) => error instanceof Error ? error.message : String(error);
 const heading = (title: string) => title.replace(/[\r\n]+/g, ' ').trim() || '未命名';
@@ -72,7 +72,8 @@ function selected(p: ReadableProject, item: ExportSelection): Group {
   if (instance && (instance.removed || instance.objectId !== object.id || (instance.fixedRevisionId ?? object.headRevisionId) !== rev.id))
     throw new Error('摆放版本已变化，请重新选择。');
   if (item.current && (instance || object.headRevisionId !== rev.id)) throw new Error('当前修订已变化，请重新选择。');
-  const group = { title: rev.content.title, key: 'revision:' + rev.id };
+  const lineage=p.workspace.deliverySource(rev.id)?.revisionId??rev.id;
+  const group = { title: rev.content.title, key: 'revision:' + rev.id,lineage };
   if (object.kind === 'topic') return { ...group, text: `# ${heading(group.title)}\n\n${rev.content.text}` };
   if (object.kind === 'link') {
     if (!rev.content.url) throw new Error('所选链接没有登记 URL。');
@@ -115,6 +116,7 @@ function conversation(p: ReadableProject, id: string, name: string) {
 
 function manifest(p: ReadableProject, scope: ExportScope): Manifest {
   const groups: Group[] = [];
+  let name=scope.kind==='share' ? p.info.name+' - 分享包' : 'Morpho 成果';
   const add = (item: ExportSelection, category?: string, title?: string) => {
     try { groups.push({ ...selected(p, item), category }); }
     catch (error) {
@@ -126,15 +128,34 @@ function manifest(p: ReadableProject, scope: ExportScope): Manifest {
     const content = readState(p.db, p.info.id).content;
     if (content.trim() || scope.kind === 'memory') groups.push({ key: 'memory', title: '项目记忆', text: content });
   };
+  const addSection=(id:string,category?:string)=>{
+    const rows=p.db.prepare(`SELECT i.id,i.object_id,coalesce(i.fixed_revision_id,o.head_revision_id) AS revision_id
+      FROM instances i JOIN objects o ON o.id=i.object_id WHERE i.sectionId=? AND i.removed=0 AND o.active=1 ORDER BY i.rowid`).all(id);
+    for(const row of rows) add({kind:'object',instanceId:String(row.id),objectId:String(row.object_id),revisionId:String(row.revision_id)},category);
+  };
   if (scope.kind === 'selection') {
     for (const item of scope.items) add(item);
+  } else if (scope.kind==='section') {
+    const section=p.workspace.deliverySection(scope.id);
+    if(!section || section.rowVersion!==scope.rowVersion) throw new Error('交付区范围已变化，请重新打开导出。');
+    name=section.title;
+    addSection(section.id);
   } else if (scope.kind === 'memory') memory();
   else {
     const settings = scope.scope, images = generated(p);
+    for(const id of new Set(settings.deliverySections)) {
+      const section=p.workspace.deliverySection(id);
+      if(section) addSection(id,'交付区 - '+exportName(section.title)+' - '+id.slice(0,8));
+      else groups.push({title:id,key:'missing-section:'+id,error:'所选交付区已解散。'});
+    }
+    const deliveryOnly = (id:string) => !!p.db.prepare(`SELECT 1 FROM instances i JOIN canvas_groups g ON g.id=i.sectionId
+      WHERE i.object_id=? AND i.removed=0 AND g.delivery=1 AND NOT EXISTS (
+        SELECT 1 FROM instances other LEFT JOIN canvas_groups s ON s.id=other.sectionId
+        WHERE other.object_id=i.object_id AND other.removed=0 AND coalesce(s.delivery,0)=0)`).get(id);
     for (const { id, revisionId, title, deliverable, candidate } of images) {
       const wantsImage = settings.images === 'all' || settings.images === 'visible' && !candidate ||
         Array.isArray(settings.images) && settings.images.includes(id);
-      if (settings.outputs && deliverable && !candidate || wantsImage)
+      if (settings.outputs && deliverable && !candidate && !deliveryOnly(id) || wantsImage)
         add({ kind: 'object', objectId: id, revisionId }, deliverable ? '成品' : '高清图', title);
     }
     if (Array.isArray(settings.images)) for (const id of new Set(settings.images)) {
@@ -146,6 +167,7 @@ function manifest(p: ReadableProject, scope: ExportScope): Manifest {
         ORDER BY o.sort_id`).all();
       for (const row of objects) {
         if (row.kind === 'topic' ? !settings.topics : !settings.outputs) continue;
+        if (deliveryOnly(String(row.id))) continue;
         add({ kind: 'object', objectId: String(row.id), revisionId: String(row.revisionId) }, row.kind === 'topic' ? '文案' : '成品', String(row.title));
       }
     }
@@ -165,10 +187,10 @@ function manifest(p: ReadableProject, scope: ExportScope): Manifest {
     if (settings.conversations) for (const row of listSessions(p.db))
       groups.push({ title: String(row.name), key: String(row.id), category: '对话整理', session: String(row.id) });
   }
-  return {
-    groups: [...new Map(groups.map(group => [group.key, group])).values()],
-    name: exportName(scope.kind === 'share' ? p.info.name + ' - 分享包' : 'Morpho 成果')
-  };
+  // The chosen delivery sections come first and keep their folder when a general scope also selects the output.
+  const unique=new Map<string,Group>();
+  for(const group of groups) if(!unique.has(group.key)) unique.set(group.key,group);
+  return {groups:[...unique.values()],name:exportName(name)};
 }
 
 export class ExportService {
@@ -178,7 +200,9 @@ export class ExportService {
     try {
       const request = ExportHostRequest.parse(raw);
       if (request.type === 'choices') return await this.assets.readForExport(request.projectId, true, async p => ({
-        status: 'choices', choices: { images: generated(p).map(({ id, title, candidate }) => ({ id, title, candidate })), sources: originalFiles(p) }
+        status: 'choices', choices: { images: generated(p).map(({ id, title, candidate }) => ({ id, title, candidate })), sources: originalFiles(p),
+          deliverySections:p.db.prepare('SELECT id,title FROM canvas_groups WHERE delivery=1 AND removed=0 ORDER BY rowid').all()
+            .map(row=>({id:String(row.id),title:String(row.title)})) }
       }));
       const read = <T>(work: (p: ReadableProject) => Promise<T>) =>
         this.assets.readForExport(request.projectId, request.selection.kind === 'share', work);
@@ -203,7 +227,7 @@ export class ExportService {
           await externalDirectory(parent, [...roots(), p.info.path]);
           const spec = manifest(p, request.selection);
           if (request.format === 'file') this.single(spec);
-          return this.stage(p, spec, temporary, ready);
+          return this.stage(p, spec, temporary, ready, request.selection.kind==='share');
         });
         if (!paths.length) throw new Error(missing.join('\n') || '所选范围没有可导出的内容。');
         if (missing.length || warnings.length) {
@@ -253,10 +277,10 @@ export class ExportService {
     return exportName(name, actual);
   }
 
-  private async stage(p: ReadableProject, spec: Manifest, temporary: string, ready: string) {
+  private async stage(p: ReadableProject, spec: Manifest, temporary: string, ready: string, share:boolean) {
     const paths: string[] = [], missing: string[] = [], warnings: string[] = [];
     const names = new Map<string, Set<string>>();
-    const seenFiles = new Set<string>(), seenRevisionBytes = new Set<string>();
+    const seenFiles = new Set<string>(), seenRevisionBytes = new Set<string>(), seenShare=new Set<string>();
     const root = await realpath(p.info.path);
     for (const group of spec.groups.sort((a,b) => Number(a.key.startsWith('file:')) - Number(b.key.startsWith('file:')))) {
       if (group.error) { missing.push(`${group.title} · ${group.error}`); continue; }
@@ -265,9 +289,11 @@ export class ExportService {
       let mainName = exportName(group.title, group.text === undefined ? '' : '.md');
       let fileKey: string | undefined, revisionBytes: string | undefined;
       const staged: { disk: string; path: string }[] = [], dependencyWarnings: string[] = [];
+      const fingerprint:string[]=[];
       try {
         const text = group.session ? conversation(p, group.session, group.title) || undefined : group.text;
         if (text !== undefined) {
+          if(share && group.lineage) fingerprint.push(text);
           mainName = exportName(group.title, '.md');
           const disk = join(holding, 'text');
           await writeText(disk, text);
@@ -283,6 +309,7 @@ export class ExportService {
           if (!before.isFile() || !within(actual, root))
             throw new Error('文件路径已变化。');
           const proof = await stableCopy(actual, disk, file.source.kind === 'asset' ? source.asset?.sha256 : undefined);
+          if(share && group.lineage) fingerprint.push((file.path??'')+':'+proof.sha256);
           const current = await lstat(source.path);
           if (current.ino !== before.ino || current.dev !== before.dev || current.mtimeMs !== before.mtimeMs ||
             current.ctimeMs !== before.ctimeMs || pathKey(await realpath(source.path)) !== pathKey(actual))
@@ -310,6 +337,11 @@ export class ExportService {
       if (fileKey) seenFiles.add(fileKey);
       if (revisionBytes) seenRevisionBytes.add(revisionBytes);
       if (!staged.length) { await rm(holding, { recursive: true, force: true }); continue; }
+      if(share && group.lineage) {
+        const key=JSON.stringify([group.lineage,...fingerprint.sort()]);
+        if(seenShare.has(key)) {await rm(holding,{recursive:true,force:true}); continue;}
+        seenShare.add(key);
+      }
       const category = group.category ?? '';
       const taken = names.get(category.toLowerCase()) ?? new Set<string>();
       names.set(category.toLowerCase(), taken);

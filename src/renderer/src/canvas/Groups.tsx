@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
-import type { CanvasGroup, CanvasNodeProjection, WorkspaceAction } from '../../../shared/projects';
+import type { CanvasGroup, CanvasNodeProjection, Geometry, WorkspaceAction } from '../../../shared/projects';
 import { members } from './organization';
 import { resolveNodeMediaUrl } from './placement';
 
@@ -16,7 +16,7 @@ export function GroupFrame({
   select,
   commit,
   ask,
-  dissolve
+  dissolve, exportSection, dropStack, presentation
 }: {
   group: CanvasGroup;
   groups: CanvasGroup[];
@@ -30,6 +30,9 @@ export function GroupFrame({
   commit: (actions: WorkspaceAction[]) => void;
   ask: (nodes: CanvasNodeProjection[]) => void;
   dissolve: (remove: boolean) => void;
+  exportSection?:()=>void;
+  dropStack:(next:Geometry)=>boolean;
+  presentation?:{mode:'compose'|'play'|'free';number?:number;pick:()=>void};
 }) {
   const rf = useReactFlow();
   const [page, setPage] = useState(0),
@@ -49,7 +52,7 @@ export function GroupFrame({
   const image = cover && resolveNodeMediaUrl(projectId, cover, 'thumb', 1, mediaNonce);
   const geometry = group.geometry;
   function start(e: React.PointerEvent, resize = false) {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || presentation) return;
     if (group.locked) {
       select();
       return;
@@ -102,12 +105,13 @@ export function GroupFrame({
           }
       }
       if (!resize && isStack) {
+        if(dropStack(next))return;
         const cx = next.x + next.width / 2,
           cy = next.y + next.height / 2;
         const section = groups
           .filter(
             (g) =>
-              g.kind === 'section' &&
+              g.kind === 'section' && (!g.delivery || all.every(node=>node.sectionId===g.id)) &&
               cx >= g.geometry.x &&
               cy >= g.geometry.y &&
               cx <= g.geometry.x + g.geometry.width &&
@@ -129,7 +133,8 @@ export function GroupFrame({
   const collapsed = isStack && !expanded;
   return (
     <div
-      className={'m-group ' + group.kind + (selected ? ' selected' : '')}
+      className={'m-group ' + group.kind + (group.delivery ? ' m-delivery-group' : '') + (selected ? ' selected' : '')}
+      data-delivery-section={group.delivery ? group.id : undefined}
       style={{
         left: geometry.x + delta.x,
         top: geometry.y + delta.y,
@@ -137,8 +142,8 @@ export function GroupFrame({
         height: collapsed ? (cover?.geometry.height ?? 100) + 32 : geometry.height
       }}
     >
-      <header className="nodrag nopan" onClick={select}>
-        {rename ? (
+      <header className="nodrag nopan" onClick={presentation?undefined:select}>
+        {rename && !presentation ? (
           <input
             autoFocus
             defaultValue={group.title}
@@ -161,11 +166,14 @@ export function GroupFrame({
             }}
           />
         ) : (
-          <button onPointerDown={(e) => start(e)} onDoubleClick={() => setRename(true)}>
+          <button onPointerDown={(e) => start(e)} onDoubleClick={()=>{if(!presentation)setRename(true);}}
+            disabled={presentation?.mode==='play' || !!presentation && presentation.mode!=='compose' && !isStack}
+            onClick={presentation?.mode==='compose' && !isStack ? presentation.pick : undefined}>
+            {presentation?.number && <span className="m-step-number">{presentation.number}</span>}
             {group.title}
           </button>
         )}
-        {isStack && (
+        {isStack && presentation?.mode!=='play' && (
           <>
             <button onClick={() => setPage((p) => p + 1)}>
               {visible.length ? 1 + index : 0}/{visible.length}
@@ -173,7 +181,10 @@ export function GroupFrame({
             <button onClick={toggle}>{expanded ? '收起' : '展开'}</button>
           </>
         )}
-        {selected && (
+        {group.delivery && !presentation && <>
+          <button onClick={()=>ask(all)}>问 AI</button><button onClick={exportSection}>导出此区</button>
+        </>}
+        {selected && !presentation && (
           <>
             <button onClick={() => void rf.fitBounds(geometry, { padding: 0.15 })}>聚焦</button>
             {isStack && cover && (
@@ -193,7 +204,14 @@ export function GroupFrame({
                 设为主显
               </button>
             )}
-            <button
+            {group.delivery ? <details className="m-group-menu">
+              <summary aria-label="交付区操作">⋯</summary><div>
+                <button onClick={()=>setRename(true)}>重命名</button>
+                <button onClick={()=>commit([{type:'updateGroup',groupId:group.id,expectedRowVersion:group.rowVersion,locked:!group.locked}])}>
+                  {group.locked?'解锁':'锁定位置'}</button>
+                <button onClick={()=>dissolve(false)}>解散</button>
+              </div>
+            </details> : <><button
               onClick={() =>
                 commit([
                   {
@@ -208,7 +226,7 @@ export function GroupFrame({
               {group.locked ? '解锁' : '锁定位置'}
             </button>
             <button onClick={() => ask(visible)}>问 AI</button>
-            <button onClick={() => dissolve(false)}>解散</button>
+            <button onClick={() => dissolve(false)}>解散</button></>}
           </>
         )}
       </header>
@@ -224,7 +242,7 @@ export function GroupFrame({
         ) : (
           <span>无可见图片</span>
         ))}
-      {!isStack && selected && (
+      {!isStack && selected && !presentation && (
         <button className="m-group-size" aria-label="调整分区大小" onPointerDown={(e) => start(e, true)}>
           ↘
         </button>

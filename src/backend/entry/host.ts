@@ -19,6 +19,8 @@ import { ProjectError } from '../storage/database';
 import type { CommandDiscards, ProjectRequest, ProjectResult } from '../../shared/projects';
 import { EvolutionLabels } from '../../shared/projects';
 import { cachedEvolutionLabels, evolutionLabelInput, placeEvolution, readEvolution, saveEvolutionLabels } from '../workspace/evolution';
+import { deliveryAction } from '../workspace/delivery';
+import { PresentationSuggestions } from '../workspace/presentation';
 
 const port = process.parentPort;
 if (!port) throw new Error('Backend entry requires Electron utilityProcess');
@@ -69,6 +71,7 @@ const agent = new AgentRuntime(projects, assets, models, value => send({ type: '
 let lifecycle:Promise<unknown>=Promise.resolve();
 type Project = ReturnType<ProjectService['context']>;
 const evolutionCalls = new WeakMap<Project,{id:string;controller:AbortController}>();
+const presentationSuggestions=new PresentationSuggestions(models);
 async function evolutionAction(input: Extract<ProjectRequest,{type:'polishEvolution'|'cancelEvolutionPolish'|'placeEvolution'}>): Promise<ProjectResult> {
   try {
     const p = projects.context(input.projectId);
@@ -131,6 +134,18 @@ async function pauseImages(connections: Project[]) {
 }
 function projectRequest(input: ProjectRequest, requireCatalog = false) {
   if (input.type==='polishEvolution'||input.type==='cancelEvolutionPolish'||input.type==='placeEvolution') return evolutionAction(input);
+  if (input.type==='cancelPresentationSuggestion') {
+    presentationSuggestions.cancel(input.projectId,input.operationId);
+    return Promise.resolve({ok:true,value:{}} satisfies ProjectResult);
+  }
+  if(input.type==='suggestPresentation'||input.type==='joinDelivery'||input.type==='adoptDelivery'||input.type==='deliveryVersion') {
+    return Promise.resolve().then(async ():Promise<ProjectResult>=>{
+      const project=projects.context(input.projectId);
+      return {ok:true,value:input.type==='suggestPresentation' ? await presentationSuggestions.suggest(project,input.operationId) :
+        await deliveryAction(project,assets,input)};
+    }).catch((error):ProjectResult=>({ok:false,error:{code:error instanceof ProjectError?error.code:'invalid',
+      message:error instanceof SyntaxError?'模型未返回有效 JSON。': error instanceof Error?error.message:String(error)}}));
+  }
   if (input.type === 'activity') return activity(input.projectId);
   if (input.type === 'rescue') {
     return assets.readForRescue(input.projectId, () => projects.request(input)).catch(closeFailure);
@@ -162,6 +177,7 @@ function projectRequest(input: ProjectRequest, requireCatalog = false) {
   lifecycle=run;return run;
 }
 async function closeProject(id: string, discard?: NonNullable<CommandDiscards[0]['commands']>) {
+  presentationSuggestions.cancel(id);
   await projects.settleRequests();
   const p = projects.context(id);
   evolutionCalls.get(p)?.controller.abort(new Error('项目已关闭。'));
@@ -218,6 +234,7 @@ async function start() {
         await Promise.allSettled(activeExports);
         await projects.settleRequests();
         const connections = projects.connections();
+        for (const p of connections) presentationSuggestions.cancel(p.info.id);
         for (const p of connections) agent.checkClose(p, discard.find(item => item.projectId === p.info.id)?.commands);
         await checkImages(connections);
         paused = connections;

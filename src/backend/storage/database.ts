@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 15;
+export const schemaVersion = 16;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -382,7 +382,16 @@ export const projectMigrations: Migration[] = [
       BEGIN SELECT RAISE(ABORT,'Immutable image attachment'); END;
   ` },
   { version: 14, irreversible: false, sql: explorationSchema },
-  { version: 15, irreversible: false, sql: `ALTER TABLE image_operations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1));` }
+  { version: 15, irreversible: false, sql: `ALTER TABLE image_operations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1));` },
+  { version: 16, irreversible: false, sql: `
+    ALTER TABLE canvas_groups ADD COLUMN delivery INTEGER NOT NULL DEFAULT 0 CHECK(delivery IN (0,1) AND (delivery=0 OR kind='section'));
+    CREATE TABLE delivery_sources (
+      revision_id TEXT PRIMARY KEY REFERENCES revisions(id),
+      source_revision_id TEXT NOT NULL REFERENCES revisions(id),
+      source_instance_id TEXT REFERENCES instances(id),
+      sha256 TEXT
+    ) STRICT;
+  ` }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

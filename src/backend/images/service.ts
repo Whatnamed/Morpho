@@ -27,6 +27,7 @@ import { addExplorationSources, explorationAnchor, insertExploration } from '../
 import { assertMatrixGap, matrixResultClassification } from '../workspace/matrix';
 import { dimensionLabel } from '../../shared/matrix';
 import { generationClassification } from './classification';
+import { deliveryLanding } from '../workspace/delivery';
 
 type Project = ReturnType<ProjectService['context']>;
 type Op = ReturnType<typeof operation>;
@@ -248,13 +249,14 @@ export class ImageService {
           const prompt = directionText ? `${r.prompt}\n\n方向：${directionText.title}\n${directionText.text}`.slice(0, 8000) : r.prompt;
           const classification = generationClassification(r.classification,refs[0] && p.workspace.object(refs[0].objectId));
           plan = { prompt, parameters: r.parameters, refs, classification, sourceInstanceId: node?.instanceId, destination:r.destination,direction,output:r.output,
+            deliverySectionId:r.deliverySectionId,
             workPoint: r.workPoint ?? canvasWorkPoint(p.workspace.viewState()?.viewport), review: false };
         } else {
           const op = operation(db, r.projectId, r.operationId);
           // A tool plan is payable only after its matching result and suspended run are durable.
           if (!canApprovePlan(db, op.runId, r.operationId))
             throw new Error('生图计划尚未完成会话保存。');
-          plan = { ...op.plan, parameters: r.parameters };
+          plan = { ...op.plan, parameters: r.parameters, deliverySectionId:r.deliverySectionId };
         }
         if (r.type === 'direct') await this.generate(p, r.operationId, plan);
         else await this.authorize(p, r.operationId, plan, false);
@@ -405,6 +407,8 @@ export class ImageService {
     const identity = namespace(c);
     beforeCommit?.(identity);
     if (plan.direction) this.direction(p,plan.direction);
+    if(plan.deliverySectionId && !p.workspace.deliverySection(plan.deliverySectionId))
+      throw new ProjectError('invalid','目标交付区已解散，请重新选择生成位置。');
     const saveApproval = () => {
       const ids=transaction(db, () => {
         if (direct && db.prepare('SELECT 1 FROM image_operations WHERE id=?').get(operationId)) return [];
@@ -577,7 +581,7 @@ export class ImageService {
     );
   }
   private placement(p: Project, op: Op, pos: number, objectId: string, instanceId: string, at?: CanvasPoint,
-    actual?: { width: number; height: number }): WorkspaceAction {
+    actual?: { width: number; height: number }): Extract<WorkspaceAction,{type:'place'}> {
     return { type: 'place', instanceId, objectId, geometry: resultGeometry(op.plan, pos, p.workspace.canvas(), undefined, at, actual) };
   }
   private async observe(p: Project, id: string, signal: AbortSignal, recoveredBytes?: Buffer) {
@@ -655,6 +659,8 @@ export class ImageService {
     a: ReturnType<typeof attempt>,
     bytes?: Buffer
   ) {
+    const deliveryPlacements=new Map<string,string>();
+    let deliveryNotice:string|null=null;
     const inputs: Revision['inputs'] = [...new Map(op.plan.refs.map(ref => [ref.revisionId + ':' + ref.purpose, ref])).values()]
       .map(ref=>({revisionId:ref.revisionId,purpose:ref.purpose,intent:'directed_edit'}));
     if (op.plan.direction) inputs.push({revisionId:op.plan.direction.revisionId,purpose:'方向预览',intent:'sourced_from'});
@@ -682,13 +688,22 @@ export class ImageService {
           WHERE b.id=? AND (a.rowid<=b.retained_attempt OR
             a.rowid=(SELECT min(rowid) FROM image_attempts WHERE slotId=a.slotId))`).get(a.id,op.id)?.retained_at;
         const at = retained ? JSON.parse(String(retained)) as CanvasPoint : undefined;
-        return current === a.id && (autoPlaceImage(op.plan) || at)
-          ? [...actions, this.placement(p, op, s.position, a.objectId, a.instanceId, at, op.plan.editor || op.plan.output || at ? size : undefined)]
-          : actions;
+        if (current !== a.id || !autoPlaceImage(op.plan) && !at) return actions;
+        const place=this.placement(p,op,s.position,a.objectId,a.instanceId,at,op.plan.editor || op.plan.output || at ? size : undefined);
+        const target=op.plan.deliverySectionId;
+        if(target) {
+          const landing=deliveryLanding(p,target,place.geometry);
+          if(landing) {
+            deliveryPlacements.set(a.instanceId,target);
+            return [...actions,...landing.actions,{...place,geometry:landing.geometry}];
+          }
+          deliveryNotice=p.workspace.deliverySection(target) ? '交付区已锁定且空间不足，成品已保存到主画布。' : '目标交付区已解散，成品已保存到主画布。';
+        }
+        return [...actions,place];
       }, () => {
         p.db.prepare('INSERT INTO image_results VALUES(?,0,?,?,?)').run(a.id, a.assetId, a.objectId, a.revisionId);
-        p.db.prepare('UPDATE image_attempts SET error=NULL WHERE id=?').run(a.id);
-      });
+        p.db.prepare('UPDATE image_attempts SET error=? WHERE id=?').run(deliveryNotice,a.id);
+      },deliveryPlacements);
     } catch {
       this.hold(p, a.id, { assetId: a.assetId, digest: a.digest, format: a.format, taskId: a.taskId }, () => {}, bytes);
       try {

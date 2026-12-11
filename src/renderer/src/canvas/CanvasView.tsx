@@ -3,13 +3,14 @@ import type { ExportItems } from '../delivery-export';
 import type { DocumentTarget } from '../document-reader';
 import type { DocumentExcerpt } from '../../../shared/documents';
 import { GroupFrame } from './Groups';
+import { deliveryIdentity, type DeliveryJoin, type DeliveryMove } from './delivery';
 import { bounds,copyPlacements,members } from './organization';
-import type { CanvasGroup, Geometry } from '../../../shared/projects';
+import type { CanvasGroup, Geometry, PresentationSteps, PresentationTarget } from '../../../shared/projects';
 import { MAX_BATCH_ACTIONS } from '../../../shared/projects';
 import { validateCompareSelection } from '../image-viewer-coords';
 import { layoutPlacementGeometries } from './placement';
 import { autoPlaceImage, resultGeometry, type ImageCard } from '../../../shared/images';
-import { canvasWorkPoint, explorationAnchorGeometry, explorationGeometry } from '../../../shared/canvas-placement';
+import { canvasWorkPoint, deliveryAt, explorationAnchorGeometry, explorationGeometry, presentationSubject } from '../../../shared/canvas-placement';
 import { ExplorationTray, readExplorationDrag, traySize, type ExplorationActions, type Tray } from '../exploration';
 import { QuickImage,SlotActions } from '../image-generation';
 import type { ModelSettings } from '../../../shared/model-config';
@@ -49,7 +50,7 @@ import {
   type ExplicitAiRef
 } from './placement';
 
-export type CanvasTool = 'select' | 'hand' | 'topic' | 'section';
+export type CanvasTool = 'select' | 'hand' | 'topic' | 'section' | 'delivery';
 const panActivationKey = 'Space';
 
 export interface EditingTopic {
@@ -108,12 +109,19 @@ interface CanvasViewProps {
   pushBack: (restore:()=>void) => void;
   back: () => void;
   onEvolution: (revisionId:string) => void;
+  onChooseDelivery: (nodes:CanvasNodeProjection[])=>void;
+  onJoinDelivery:(joins:DeliveryJoin[],moves?:DeliveryMove[])=>Promise<boolean>;
+  onAskSection:(group:CanvasGroup,nodes:CanvasNodeProjection[])=>void;
+  onExportSection:(group:CanvasGroup,nodes:CanvasNodeProjection[])=>void;
+  presentation?:{mode:'compose'|'play'|'free';steps:PresentationSteps;pick:(target:PresentationTarget)=>void};
+  onLocatePresentation:(id:string)=>void;
 }
 
 export type ViewportBridge = { remember:()=>void; back:()=>void; locate:(id:string, remember?:boolean)=>void;
   selection:()=>CanvasNodeProjection[]; workLocation:()=>CanvasViewState['workLocation']; goToWork:(location:CanvasViewState['workLocation'],save?:boolean)=>void;
   locateSection:(id:string,save?:boolean)=>void; fit:()=>Promise<void>; selectImported:(ids:string[])=>void; flush:()=>Promise<void>;
-  center:()=>{x:number;y:number}; inView:(point:{x:number;y:number})=>boolean };
+  center:()=>{x:number;y:number}; inView:(point:{x:number;y:number})=>boolean;
+  captureCanvas:()=>()=>void; showStep:(target?:PresentationTarget,immediate?:boolean)=>void };
 
 function toFlowNodes(
   projectId: string,
@@ -152,6 +160,9 @@ export function CanvasView(props: CanvasViewProps) {
     onCommand, onImportFiles, onDropExternalFiles, onDropResourceFile, onDropResourceObject,
     onPasteClipboard, onAskAi, onOpenDocument, onOpenExternal, onSaveViewState, registerViewportBridge
   } = props;
+  const {presentation}=props, mode=presentation?.mode;
+  const presenting=useRef(false);
+  presenting.current=!!mode;
 
   const [expanded,setExpanded]=useState(new Set<string>());
   const [groupId,setGroupId]=useState<string|null>(null);
@@ -252,6 +263,7 @@ export function CanvasView(props: CanvasViewProps) {
   }, []);
 
   const persistViewportNow = useCallback(async (vp?: RfViewport) => {
+    if(presenting.current)return;
     if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = undefined; }
     const current = vp ?? rf.getViewport();
     setZoomPercent(Math.round(current.zoom * 100));
@@ -259,11 +271,12 @@ export function CanvasView(props: CanvasViewProps) {
   }, [rf, onSaveViewState, buildViewState]);
 
   const scheduleViewportSave = useCallback((vp: RfViewport) => {
+    if(presenting.current)return;
     setZoomPercent(Math.round(vp.zoom * 100));
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
       saveTimerRef.current = undefined;
-      void onSaveViewState(buildViewState(vp));
+      if(!presenting.current)void onSaveViewState(buildViewState(vp));
     }, 150);
   }, [onSaveViewState, buildViewState]);
 
@@ -276,16 +289,21 @@ export function CanvasView(props: CanvasViewProps) {
     return { x: Math.round(point.x), y: Math.round(point.y) };
   }, [rf]);
 
-  function remember(){
-    const last = {viewport:rf.getViewport(),selected:new Set(selectedIdsRef.current),group:groupId,expanded,restore:props.capturePanels()};
-    props.pushBack(()=>{
-      last.restore();void rf.setViewport(last.viewport);
+  function captureCanvas(){
+    const last={viewport:rf.getViewport(),selected:new Set(selectedIdsRef.current),group:groupId,expanded,details,relations};
+    return ()=>{
+      void rf.setViewport(last.viewport);
       const projection=projectionRef.current;
       setGroupId(projection.groups?.some(g=>g.id===last.group&&!g.removed)?last.group:null);
       setExpanded(last.expanded);
       const selected=new Set(projection.nodes.filter(n=>!n.hidden&&last.selected.has(n.instanceId)).map(n=>n.instanceId));
       selectedIdsRef.current=selected;setNodes(prev=>prev.map(n=>({...n,selected:selected.has(n.id)})));
-    });
+      setDetails(last.details);setRelations(last.relations);
+    };
+  }
+  function remember(){
+    const restore=props.capturePanels(), canvas=captureCanvas();
+    props.pushBack(()=>{restore();canvas();});
   }
   function locate(id:string, save = true) {
     const n=projectionRef.current.nodes.find(n=>n.instanceId===id);
@@ -335,28 +353,39 @@ export function CanvasView(props: CanvasViewProps) {
   const onNodeDragStop = useCallback<OnNodeDrag<MorphoFlowNode>>((_event, _node, dragged) => {
     const baselines = dragBaselinesRef.current;
     dragBaselinesRef.current = new Map();
-    const actions: WorkspaceAction[] = [];
+    const actions: DeliveryMove[] = [], joins = new Map<string,DeliveryJoin>();
+    const canvas=projectionRef.current;
     for (const item of dragged) {
       const base = baselines.get(item.id);
-      if (!base) continue;
+      const node=canvas.nodes.find(n=>n.instanceId===item.id);
+      if (!base || !node || node.locked) continue;
       const nextX = Math.round(item.position.x+snapDelta.current.x);
       const nextY = Math.round(item.position.y+snapDelta.current.y);
       if (Math.abs(nextX - base.x) < 1 && Math.abs(nextY - base.y) < 1) continue;
+      const geometry={x:nextX,y:nextY,width:base.width,height:base.height,order:base.order};
+      const target=deliveryAt(canvas,geometry,node.sectionId);
+      if(target && target.id!==node.sectionId) {
+        const join=joins.get(target.id)??{target:{id:target.id,rowVersion:target.rowVersion},items:[]};
+        join.items.push({...deliveryIdentity(node),instanceVersion:base.expectedRowVersion});
+        joins.set(target.id,join);
+        continue;
+      }
       actions.push({
         type: 'layout',
         instanceId: item.id,
         expectedRowVersion: base.expectedRowVersion,
-        geometry: { x: nextX, y: nextY, width: base.width, height: base.height, order: base.order }
+        geometry
       });
     }
     snapDelta.current={x:0,y:0};setGuides({});
-    if (actions.length === 0) return;
-    void onCommand({ type: 'batch', actions }).then(ok => {
-      if (!ok) {
+    if (!actions.length && !joins.size) return;
+    const request=joins.size ? props.onJoinDelivery([...joins.values()],actions) : onCommand({type:'batch',actions});
+    void request.then(ok => {
+      if (!ok || joins.size) {
         setNodes(toFlowNodes(projectId, projectionRef.current, editingRef.current, mediaNonce, selectedIdsRef.current));
       }
     });
-  }, [onCommand, projectId, mediaNonce]);
+  }, [onCommand, props.onJoinDelivery, projectId, mediaNonce]);
 
   const handleResizeStart = useCallback((proj: CanvasNodeProjection) => {
     resizeBaselinesRef.current.set(proj.instanceId, { order: proj.geometry.order, expectedRowVersion: proj.instanceRowVersion });
@@ -385,16 +414,16 @@ export function CanvasView(props: CanvasViewProps) {
   }, [onCommand, projectId, mediaNonce]);
 
   const nodeActions = useMemo<CanvasNodeActions>(() => ({
-    onPreview: n=>window.morpho.selectionAction({action:'preview',projectId,objectId:n.objectId,instanceId:n.instanceId,revisionId:n.revisionId}).catch(e=>{props.onMessage(String(e));return undefined;}),
+    onPreview: async n=>{if(!mode)await window.morpho.selectionAction({action:'preview',projectId,objectId:n.objectId,instanceId:n.instanceId,revisionId:n.revisionId}).catch(e=>props.onMessage(String(e)));},
     onResizeStart: handleResizeStart,
     onResizeEnd: handleResizeEnd,
-    onStartEdit,
+    onStartEdit:n=>{if(!mode)onStartEdit(n);},
     onChangeDraft,
     onCommitEdit,
     onCancelEdit,
-    onOpenDocument,
-    onOpenExternal
-  }), [handleResizeStart, handleResizeEnd, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit, onOpenDocument, onOpenExternal]);
+    onOpenDocument:n=>{if(!mode||mode==='free')onOpenDocument(n);},
+    onOpenExternal:url=>{if(!mode)onOpenExternal(url);}
+  }), [mode,handleResizeStart, handleResizeEnd, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit, onOpenDocument, onOpenExternal]);
 
   const visibleNodes=nodes.filter(n=>!n.data.projection.stackId || expanded.has(n.data.projection.stackId));
   const visibleMap=new Map(visibleNodes.map(n=>[n.id,n]));
@@ -452,8 +481,10 @@ export function CanvasView(props: CanvasViewProps) {
       list=projection.nodes.filter(n=>ids.has(n.instanceId)||!!n.stackId&&stacks.has(n.stackId));
     }
     const actions:WorkspaceAction[]=[{type:'group',groupId:id,kind,title:kind==='section'?'普通分区':'图片叠卡',geometry}];
+    const parent=list[0]?.sectionId??null;
+    const sectionId=groups.some(g=>g.id===parent&&g.delivery)&&list.some(n=>n.sectionId!==parent)?null:parent;
     for(const n of list) actions.push({type:'organize',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,[field]:id,
-      ...(kind==='stack'?{sectionId:list[0].sectionId??null}:{})});
+      ...(kind==='stack'?{sectionId}:{})});
     void commit(actions).then(ok=>{if(ok){setGroupId(id);setNodes(prev=>prev.map(n=>({...n,selected:false})));selectedIdsRef.current.clear();}});
   }
   function dissolve(g:CanvasGroup,remove:boolean){
@@ -541,7 +572,17 @@ export function CanvasView(props: CanvasViewProps) {
   }, [rf, persistViewportNow,visibleNodes,groups]);
   useEffect(() => {
     registerViewportBridge({
-      remember, back, locate, locateSection, fit:fitAll,
+      remember, back, locate, locateSection, fit:fitAll,captureCanvas,
+      showStep:(target,immediate)=>{
+        // Snap to the current transform first so a jump or free pan interrupts the previous flight.
+        void rf.setViewport(rf.getViewport());
+        const subject=target&&presentationSubject(projectionRef.current,target);
+        if(!subject)return;
+        const stack=subject.node?.stackId;
+        if(stack)setExpanded(old=>new Set([...old,stack]));
+        const duration=immediate||matchMedia('(prefers-reduced-motion: reduce)').matches?0:260;
+        void rf.fitBounds(subject.geometry,{padding:.24,duration,interpolate:'linear',ease:progress=>progress*progress*(3-2*progress)});
+      },
       selection: () => group ? projection.nodes.filter(n => !n.hidden && (n.sectionId===group.id || n.stackId===group.id)) : selected,
       workLocation: () => buildViewState(rf.getViewport()).workLocation,
       goToWork: ({ viewport, focusInstanceId },save=true) => {
@@ -593,9 +634,18 @@ export function CanvasView(props: CanvasViewProps) {
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
       const target=event.target;
-      if (disabled || event.nativeEvent.isComposing || event.defaultPrevented || props.modalOpen || document.querySelector('dialog[open]')) return;
+    if (disabled || event.nativeEvent.isComposing || event.defaultPrevented || props.modalOpen || document.querySelector('dialog[open]')) return;
       if (!(target instanceof HTMLElement) || !containerRef.current?.contains(target)) return;
-      if (menu || quick || target.closest('[data-focus-panel]')) {
+    if(mode) {
+      if(mode==='free'&&event.code==='Space'&&!event.repeat&&!target.closest('button,a,input,textarea')&&
+        !event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey) {
+        if(selected.length>1&&selected.every(n=>n.kind==='image')) {
+          event.preventDefault();triggerCompare();
+        } else if(selected.length===1&&selected[0].kind==='image') spaceTapRef.current={instanceId:selected[0].instanceId,panned:false};
+      }
+      return;
+    }
+    if (menu || quick || target.closest('[data-focus-panel]')) {
         if(event.key==='Escape'){event.preventDefault();setMenu(null);setQuick(null);if(target.closest('[data-focus-panel]'))setDetails(false);containerRef.current.focus();}
         return;
       }
@@ -677,7 +727,7 @@ export function CanvasView(props: CanvasViewProps) {
   const handleDrop = useCallback((event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragActive(false);
-    if (disabled) return;
+    if (disabled || mode) return;
     const anchor = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY });
     const point = { x: Math.round(anchor.x), y: Math.round(anchor.y) };
     const exploration=readExplorationDrag(event.dataTransfer);
@@ -698,7 +748,7 @@ export function CanvasView(props: CanvasViewProps) {
     if (objectIds) {
       void onDropResourceObject(objectIds.split(','), point);
     }
-  }, [disabled, rf, onDropExternalFiles, onDropResourceFile, onDropResourceObject, props.onDropExploration]);
+  }, [disabled, mode, rf, onDropExternalFiles, onDropResourceFile, onDropResourceObject, props.onDropExploration]);
 
   const occupied = visibleNodes.map(n=>n.data.projection.geometry);
   for(const stack of groups.filter(g=>g.kind==='stack'&&!expanded.has(g.id))){
@@ -708,6 +758,16 @@ export function CanvasView(props: CanvasViewProps) {
   return (
     <div
       tabIndex={-1} ref={containerRef} onKeyDown={onKeyDown}
+      onClickCapture={event=>{
+        if(mode!=='compose')return;
+        const card=(event.target as HTMLElement).closest<HTMLElement>('[data-instance-id]');
+        if(!card?.dataset.instanceId)return;
+        event.preventDefault();event.stopPropagation();
+        presentation?.pick({kind:'instance',id:card.dataset.instanceId});
+      }}
+      onDoubleClickCapture={event=>{
+        if(mode==='compose'||mode==='play'){event.preventDefault();event.stopPropagation();}
+      }}
       onPointerMoveCapture={event => {
         if (spaceTapRef.current && event.buttons !== 0) spaceTapRef.current.panned = true;
         const start = rightStart.current;
@@ -726,7 +786,7 @@ export function CanvasView(props: CanvasViewProps) {
           ? { x: e.clientX, y: e.clientY, dragged: false } : null;
         if(target.closest('.react-flow__pane,.react-flow__node')&&!target.closest('input,textarea,button,[contenteditable]'))containerRef.current?.focus({preventScroll:true});
         if(!target.closest('.m-menu'))setMenu(null);
-        if(disabled||tool!=='section'||panKeyPressed||!target.closest('.react-flow')||target.closest('.m-exploration-tray,.m-exploration-anchor')||e.button!==0)return;
+        if(disabled||mode||(tool!=='section'&&tool!=='delivery')||panKeyPressed||!target.closest('.react-flow')||target.closest('.m-exploration-tray,.m-exploration-anchor')||e.button!==0)return;
         leave();
         e.preventDefault();e.stopPropagation();
         const host=e.currentTarget, start=rf.screenToFlowPosition({x:e.clientX,y:e.clientY});
@@ -740,32 +800,34 @@ export function CanvasView(props: CanvasViewProps) {
           clear();
           const r=rect(p);if(r.width<16||r.height<16)return;
           const inside=projection.nodes.filter(n=>n.geometry.x>=r.x&&n.geometry.y>=r.y&&n.geometry.x+n.geometry.width<=r.x+r.width&&n.geometry.y+n.geometry.height<=r.y+r.height);
-          createGroup('section',inside,r);
+          if(tool==='delivery')void props.onJoinDelivery([{target:{geometry:r},items:[]}]);
+          else createGroup('section',inside,r);
         };
       }}
-      className={`m-canvas-host${dragActive ? ' is-drop-target' : ''}${tool === 'topic' ? ' is-topic-mode' : ''}`}
+      className={`m-canvas-host${dragActive ? ' is-drop-target' : ''}${tool === 'topic' ? ' is-topic-mode' : ''}${mode?' m-canvas-presentation m-canvas-'+mode:''}`}
       data-testid="canvas-host"
-      onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (!dragActive) setDragActive(true); }}
+      onDragOver={(e) => { e.preventDefault(); if(mode)return; e.dataTransfer.dropEffect = 'copy'; if (!dragActive) setDragActive(true); }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragActive(false); }}
       onDrop={handleDrop}
     >
       <CanvasNodeActionsContext.Provider value={nodeActions}>
         <ReactFlow<MorphoFlowNode>
           elevateNodesOnSelect={false}
-          nodes={visibleNodes}
+          nodes={mode ? visibleNodes.map(node=>({...node,draggable:false,selected:mode==='free'&&node.selected})) : visibleNodes}
           edges={[]}
           nodeTypes={nodeTypes}
           defaultViewport={initialViewport}
           onNodesChange={onNodesChange}
           onNodeDragStart={(...args)=>{leave();onNodeDragStart(...args);}}
           onNodeClick={(event)=>{
+            if(mode)return;
             setGroupId(null);
             if (!tray || tray.mode!=='inline' || (event.target as HTMLElement).closest('button,a,input,textarea')) return;
             clearTimeout(nodeVisit.current);
             nodeVisit.current=setTimeout(leave,320);
           }}
-          onNodeContextMenu={(e,n)=>{e.preventDefault();setGroupId(null);if(!selectedIdsRef.current.has(n.id)){selectedIdsRef.current=new Set([n.id]);setNodes(prev=>prev.map(i=>({...i,selected:i.id===n.id})));}setMenu({x:e.clientX,y:e.clientY,blank:false});}}
-          onPaneContextMenu={e=>{e.preventDefault();setMenu({x:e.clientX,y:e.clientY,blank:true});}}
+          onNodeContextMenu={(e,n)=>{e.preventDefault();if(mode)return;setGroupId(null);if(!selectedIdsRef.current.has(n.id)){selectedIdsRef.current=new Set([n.id]);setNodes(prev=>prev.map(i=>({...i,selected:i.id===n.id})));}setMenu({x:e.clientX,y:e.clientY,blank:false});}}
+          onPaneContextMenu={e=>{e.preventDefault();if(!mode)setMenu({x:e.clientX,y:e.clientY,blank:true});}}
 
           onNodeDrag={(event,node,dragged)=>{
             const ids=new Set(dragged.map(n=>n.id)), tolerance=6/rf.getZoom(), guide:{x?:number;y?:number}={};
@@ -791,6 +853,7 @@ export function CanvasView(props: CanvasViewProps) {
           onNodeDragStop={onNodeDragStop}
           onNodeDoubleClick={(_event, node) => {
             clearTimeout(nodeVisit.current);
+            if(mode){if(mode==='free'&&!props.modalOpen&&node.data.projection.kind==='image')props.onPreviewImages([node.data.projection]);return;}
             if (!disabled && !props.modalOpen && node.data.projection.kind === 'image') {
               if (tray) props.explorationActions.close();
               setQuick(null); setMenu(null); props.onEditImage(node.data.projection);
@@ -800,6 +863,7 @@ export function CanvasView(props: CanvasViewProps) {
           onMove={(_event, vp) => {if(spaceTapRef.current)spaceTapRef.current.panned=true;setZoomPercent(Math.round(vp.zoom * 100));}}
           onMoveEnd={(_event, vp) => {if(!disabled)scheduleViewportSave(vp);}}
           onPaneClick={(event) => {
+            if(mode)return;
             leave();
             setGroupId(null);
             if (tool === 'topic' && !disabled) {
@@ -810,13 +874,17 @@ export function CanvasView(props: CanvasViewProps) {
           deleteKeyCode={null}
           selectionKeyCode={null}
           multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
-          selectionOnDrag={tool === 'select'}
+          nodesDraggable={!mode}
+          elementsSelectable={!mode||mode==='free'}
+          nodesFocusable={!mode||mode!=='play'}
+          selectionOnDrag={!mode && tool === 'select'}
           selectionMode={props.navigation.selection === 'partial' ? SelectionMode.Partial : SelectionMode.Full}
-          panOnDrag={tool === 'hand' ? (props.navigation.rightDrag ? [0, 1, 2] : [0, 1]) : (props.navigation.rightDrag ? [1, 2] : [1])}
-          panActivationKeyCode={panActivationKey}
-          panOnScroll={props.navigation.wheel === 'pan'}
-          zoomOnScroll={props.navigation.wheel === 'zoom'}
-          zoomActivationKeyCode="Control"
+          panOnDrag={mode==='play'?false:mode==='free'||tool==='hand' ? (props.navigation.rightDrag ? [0, 1, 2] : [0, 1]) : (props.navigation.rightDrag ? [1, 2] : [1])}
+          panActivationKeyCode={mode==='play'?null:panActivationKey}
+          panOnScroll={mode!=='play'&&props.navigation.wheel === 'pan'}
+          zoomOnScroll={mode!=='play'&&props.navigation.wheel === 'zoom'}
+          zoomOnPinch={mode!=='play'}
+          zoomActivationKeyCode={mode==='play'?null:'Control'}
           zoomOnDoubleClick={false}
           minZoom={0.1}
           maxZoom={4}
@@ -824,29 +892,45 @@ export function CanvasView(props: CanvasViewProps) {
           proOptions={{ hideAttribution: true }}
         >
           <ViewportPortal>
-            {[...anchors].map(([key,b])=>{
+            {!mode&&[...anchors].map(([key,b])=>{
               const position=explorationAnchorGeometry(projection,b.anchor);
               if (!position) return null;
               return <button key={key} className="m-exploration-anchor nodrag nopan" aria-label="展开来源探索"
                 title={b.title} style={{left:position.x+position.width+7,top:position.y+5}}
                 onClick={e=>{e.stopPropagation(); props.explorationActions.open(b.id,'float');}}>◇</button>;
             })}
-            {tray?.mode==='inline' && batch && trayGeometry && <ExplorationTray key={batch.id} state={tray} batch={batch}
+            {!mode&&tray?.mode==='inline' && batch && trayGeometry && <ExplorationTray key={batch.id} state={tray} batch={batch}
               siblings={siblings} projection={projection} projectId={projectId} settings={props.imageSettings} cards={props.imageCards}
               actions={props.explorationActions} geometry={trayGeometry} dropPoint={getViewportCenter()} frame={containerRef.current} nonce={mediaNonce}/>}
             {guides.x!==undefined&&<div className="m-guide" style={{left:guides.x,top:-50000,height:100000,width:1}}/>}
             {guides.y!==undefined&&<div className="m-guide" style={{top:guides.y,left:-50000,width:100000,height:1}}/>}
-            {details&&relations&&selected.length===1&&<svg width={1} height={1} style={{position:'absolute',overflow:'visible',pointerEvents:'none'}}>
+            {!mode&&details&&relations&&selected.length===1&&<svg width={1} height={1} style={{position:'absolute',overflow:'visible',pointerEvents:'none'}}>
               {visibleNodes.filter(n=>selected[0].inputs.some(i=>i.revisionId===n.data.projection.revisionId)||n.data.projection.inputs.some(i=>i.revisionId===selected[0].revisionId)).map(n=><line key={n.id}
                 x1={selected[0].geometry.x+selected[0].geometry.width/2} y1={selected[0].geometry.y+selected[0].geometry.height/2}
                 x2={n.position.x+n.data.projection.geometry.width/2} y2={n.position.y+n.data.projection.geometry.height/2} stroke="#687c70" strokeDasharray="6 4"/>)}</svg>}
             {groups.map(g=><GroupFrame key={g.id} group={g} groups={groups} nodes={projection.nodes} projectId={projectId} mediaNonce={mediaNonce}
             selected={g.id===groupId} expanded={expanded.has(g.id)} toggle={()=>setExpanded(old=>{const next=new Set(old);if(next.has(g.id))next.delete(g.id);else next.add(g.id);return next;})}
             select={()=>{setGroupId(g.id);setNodes(prev=>prev.map(n=>({...n,selected:false})));selectedIdsRef.current.clear();}}
-            commit={a=>void commit(a)} dissolve={remove=>dissolve(g,remove)} ask={list=>onAskAi(list.map(toExplicitAiRef))}/>)}
+            commit={a=>void commit(a)} dissolve={remove=>dissolve(g,remove)}
+            ask={list=>g.delivery?props.onAskSection(g,list):onAskAi(list.map(toExplicitAiRef))}
+            exportSection={()=>props.onExportSection(g,members(g,projection.nodes))}
+            dropStack={next=>{
+              const list=members(g,projection.nodes), current=list[0]?.sectionId;
+              const target=deliveryAt(projection,next,current);
+              if(!target||target.id===current)return false;
+              void props.onJoinDelivery([{target:{id:target.id,rowVersion:target.rowVersion},items:list.map(deliveryIdentity)}]);
+              return true;
+            }}
+            presentation={presentation&&{mode:presentation.mode,pick:()=>presentation.pick({id:g.id,kind:'section'}),
+              number:mode==='compose'?(presentation.steps.findIndex(step=>step.target.kind==='section'&&step.target.id===g.id)+1)||undefined:undefined}}/>)}
+            {mode==='compose'&&presentation?.steps.map((step,index)=>{
+              const item=step.target.kind==='instance'&&visibleMap.get(step.target.id)?.data.projection;
+              return item ? <span key={step.id} className="m-step-number m-canvas-step-number"
+                style={{left:item.geometry.x+5,top:item.geometry.y+5}}>{index+1}</span> : null;
+            })}
             {dragRect&&<div className="m-group" style={{left:dragRect.x,top:dragRect.y,width:dragRect.width,height:dragRect.height}}/>}
           </ViewportPortal>
-          <ViewportPortal>{props.imageCards.filter(c=>c.status==='approved'&&autoPlaceImage(c.plan)).flatMap(c=>c.slots.map(s=>{
+          <ViewportPortal>{!mode&&props.imageCards.filter(c=>c.status==='approved'&&autoPlaceImage(c.plan)).flatMap(c=>c.slots.map(s=>{
             const latest=s.attempts.at(-1);
             if(s.cancelled||latest?.saved)return null;
             const geometry = resultGeometry(c.plan, s.position, projection, occupied);
@@ -858,11 +942,11 @@ export function CanvasView(props: CanvasViewProps) {
           <Background gap={24} size={1} color="#d6d8d2" />
         </ReactFlow>
       </CanvasNodeActionsContext.Provider>
-      {tray?.mode==='float' && batch && trayGeometry && <ExplorationTray key={batch.id} state={tray} batch={batch}
+      {!mode&&tray?.mode==='float' && batch && trayGeometry && <ExplorationTray key={batch.id} state={tray} batch={batch}
         siblings={siblings} projection={projection} projectId={projectId} settings={props.imageSettings} cards={props.imageCards}
         actions={props.explorationActions} geometry={trayGeometry} dropPoint={getViewportCenter()} frame={containerRef.current} nonce={mediaNonce}/>}
 
-      {props.showEmptyHint && projection.nodes.length === 0 && (
+      {!mode&&props.showEmptyHint && projection.nodes.length === 0 && (
         <div className="m-canvas-empty" data-testid="canvas-empty">
           拖入或粘贴资料，也可以新建主题卡。
         </div>
@@ -873,19 +957,22 @@ export function CanvasView(props: CanvasViewProps) {
           <input aria-label="主题卡标题" value={editing.title} onChange={e=>onChangeDraft(n.instanceId,{title:e.target.value,text:editing.text})}/>
           <textarea autoFocus aria-label="主题卡全文" value={editing.text} onChange={e=>onChangeDraft(n.instanceId,{title:editing.title,text:e.target.value})}/>
           <button disabled={editing.saving} onClick={()=>onCommitEdit(n)}>保存修改</button><button disabled={editing.saving} onClick={()=>onCancelEdit(n.instanceId)}>取消</button></dialog>;})()}
-      {details&&selected.length>0&&<ObjectDetails key={selected.map(n=>n.instanceId).join(',')} projectId={projectId} selected={selected} nodes={projection.nodes}
+      {!mode&&details&&selected.length>0&&<ObjectDetails key={selected.map(n=>n.instanceId).join(',')} projectId={projectId} selected={selected} nodes={projection.nodes}
         relations={relations} setRelations={setRelations} commit={commit} locate={locate} close={()=>{setDetails(false);containerRef.current?.focus();}}
         message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal}
         onEditImage={(target,reset)=>{const node=projection.nodes.find(n=>n.instanceId===target.instanceId);if(node)props.onEditImage(node,reset);}}
         onEvolution={props.onEvolution}
+        onLocatePresentation={props.onLocatePresentation} onLocateSection={locateSection} mediaNonce={mediaNonce}
+        sourceHead={projection.contents.find(item=>item.objectId===selected[0].deliverySource?.objectId)?.headRevisionId}
         onToggleAttribute={props.onToggleAttribute} pendingAttributes={props.pendingAttributes} onExport={props.onExport}/>}
-      {menu&&<div className="m-menu" role="menu" style={{left:Math.min(menu.x,innerWidth-215),top:Math.max(4,Math.min(menu.y,innerHeight-425))}} onClick={()=>{setMenu(null);containerRef.current?.focus();}}>
+      {!mode&&menu&&<div className="m-menu" role="menu" style={{left:Math.min(menu.x,innerWidth-215),top:Math.max(4,Math.min(menu.y,innerHeight-425))}} onClick={()=>{setMenu(null);containerRef.current?.focus();}}>
         {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>粘贴</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>导入资料</button>
           <button onClick={()=>void createTopicAt(rf.screenToFlowPosition(menu))}>新建主题卡</button><button onClick={()=>onToolChange('section')}>绘制分区</button>
           <button onClick={()=>void fitAll()}>适应全画布</button><button onClick={selectAllVisible}>全选</button></>:<>
           {!selected.some(n=>n.kind==='deliverable')&&<button onClick={()=>onAskAi(selected.map(toExplicitAiRef))}>问 AI</button>}
           {selected.length>0&&<button onClick={()=>props.onExport(selected.map(({instanceId,objectId,revisionId})=>
             ({kind:'object',instanceId,objectId,revisionId})),selected.some(n=>n.kind==='deliverable'))}>导出所选</button>}
+          {selected.length>0&&<button onClick={()=>props.onChooseDelivery(selected)}>加入交付区</button>}
           {showCompare&&<button disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message} onClick={triggerCompare}>对比</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button onClick={()=>setQuick({...menu,instanceId:selected[0].instanceId,revisionId:selected[0].revisionId})}>快速生图</button>}
           {selected.length===1&&selected[0].kind==='image'&&<>
@@ -908,14 +995,17 @@ export function CanvasView(props: CanvasViewProps) {
           <button onClick={()=>setDetails(true)}>对象详情</button><button onClick={()=>void organize(selected,{hidden:true})}>隐藏</button><button onClick={()=>void removeSelected()}>移出画布</button>
         </>}
       </div>}
-      {quick&&<div className="m-quick-image" style={{left:Math.max(8,Math.min(quick.x,window.innerWidth-310)),top:Math.max(8,Math.min(quick.y,window.innerHeight-270))}}>
+      {!mode&&quick&&<div className="m-quick-image" style={{left:Math.max(8,Math.min(quick.x,window.innerWidth-310)),top:Math.max(8,Math.min(quick.y,window.innerHeight-270))}}>
         <QuickImage key={quick.instanceId??'text'} projectId={projectId} instanceId={quick.instanceId} revisionId={quick.revisionId}
           sourceTitle={projection.nodes.find(node => node.instanceId === quick.instanceId)?.content.title}
+          deliverySections={groups.filter(g=>g.delivery)}
           settings={props.imageSettings} getWorkPoint={getViewportCenter} close={()=>setQuick(null)}/></div>}
-      {selected.length > 0 && (
+      {mode==='free'&&compareState.ok&&<div className="m-selection-bar"><button onClick={triggerCompare}>对比图片</button></div>}
+      {!mode&&selected.length > 0 && (
         <div className="m-selection-bar" role="toolbar" aria-label="选中操作" data-testid="selection-bar">
           <button onClick={e=>setMenu({x:e.clientX,y:e.clientY,blank:false})}>更多</button><button onClick={()=>setDetails(v=>!v)}>详情</button>
           {showCompare&&<button type="button" className="m-btn-sm" disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message} onClick={triggerCompare}>对比</button>}
+          {selected.length>1&&<button onClick={()=>props.onChooseDelivery(selected)}>加入交付区</button>}
           {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>收成叠卡</button>}
           <span className="m-meta">已选 {selected.length} 项</span>
           <button
@@ -952,7 +1042,7 @@ export function CanvasView(props: CanvasViewProps) {
         </div>
       )}
 
-      <div className="m-canvas-toolbar" role="toolbar" aria-label="画布工具" data-testid="canvas-toolbar">
+      {!mode&&<div className="m-canvas-toolbar" role="toolbar" aria-label="画布工具" data-testid="canvas-toolbar">
         <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} onClick={() => onToolChange('select')}>选择 ({props.shortcuts.select ?? shortcutDefaults.select.key})</button>
         <button type="button" className={tool === 'hand' ? 'is-active' : ''} aria-pressed={tool === 'hand'} onClick={() => onToolChange('hand')}>抓手 ({props.shortcuts.hand ?? shortcutDefaults.hand.key})</button>
         <button
@@ -965,6 +1055,10 @@ export function CanvasView(props: CanvasViewProps) {
           主题卡 ({props.shortcuts.topic ?? shortcutDefaults.topic.key})
         </button>
         <button aria-pressed={tool==='section'} onClick={()=>onToolChange('section')}>分区 ({props.shortcuts.section ?? shortcutDefaults.section.key})</button>
+        <details className="m-group-menu"><summary aria-label="分区类型">▾</summary>
+          <div><button onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');onToolChange('section');}}>普通分区</button>
+            <button onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');onToolChange('delivery');}}>交付区</button></div>
+        </details>
         <button type="button" disabled={disabled} onClick={e=>setQuick({x:e.clientX,y:e.clientY-200})}>文字生图</button>
         <button type="button" disabled={disabled} onClick={() => void createTopicAt(getViewportCenter())}>新建主题卡</button>
         <span className="m-sep" />
@@ -977,7 +1071,7 @@ export function CanvasView(props: CanvasViewProps) {
         <button type="button" onClick={() => void fitAll()}>适应全画布</button>
         <button type="button" disabled={!group && selected.length === 0} onClick={() => void focusSelection()}>聚焦选区</button>
         <button type="button" onClick={() => void resetZoom100()}>100%</button>
-      </div>
+      </div>}
     </div>
   );
 }

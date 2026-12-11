@@ -3,7 +3,8 @@ import type { DesktopExportResult, ExportChoices, ExportSelection, ShareScope } 
 import { ProjectDialog } from './project-dialog';
 
 export type ExportItems = (items: ExportSelection[], multiple?: boolean) => void;
-export type ExportDialogSelection = { items: ExportSelection[]; multiple?: boolean } | 'share';
+export type ExportDialogSelection = { items: ExportSelection[]; multiple?: boolean } |
+  {section:{id:string;rowVersion:number;title:string;count:number;hidden:number}} | 'share';
 
 const defaults: ShareScope = { outputs: true, topics: true, images: 'visible', sources: 'all', memory: false, conversations: false };
 
@@ -11,7 +12,8 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
   projectId: string; selection: ExportDialogSelection; close: () => void;
 }) {
   const share = selection === 'share';
-  const single = !share && selection.items.length === 1 && !selection.multiple;
+  const section = !share && 'section' in selection ? selection.section : null;
+  const single = !share && 'items' in selection && selection.items.length === 1 && !selection.multiple;
   const [scope, setScope] = useState<ShareScope>(defaults);
   const [format, setFormat] = useState<'directory' | 'zip'>('directory');
   const [choices, setChoices] = useState<ExportChoices>();
@@ -19,13 +21,12 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
   const [busy, setBusy] = useState(single);
   const [result, setResult] = useState<DesktopExportResult>();
   const started = useRef(false);
-  const custom = Array.isArray(scope.images) || Array.isArray(scope.sources);
   const focus = useRef(document.activeElement);
   useEffect(() => () => {
     if (focus.current instanceof HTMLElement && focus.current.isConnected) focus.current.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
-    if (!share || !custom || choices) return;
+    if (!share || choices) return;
     let current = true;
     void window.morpho.exportChoices(projectId).then(value => {
       if (current) setChoices(value);
@@ -33,14 +34,15 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
       if (current) setChoicesError(String(error));
     });
     return () => { current = false; };
-  }, [share, custom, choices, projectId]);
+  }, [share, choices, projectId]);
   async function submit() {
     setBusy(true);
     setResult(undefined);
     try {
       const value = await window.morpho.exportFiles({
         projectId, format: single ? 'file' : format,
-        selection: share ? { kind: 'share', scope } : { kind: 'selection', items: selection.items }
+        selection: share ? { kind: 'share', scope } : 'items' in selection ? { kind: 'selection', items: selection.items } :
+          {kind:'section',id:selection.section.id,rowVersion:selection.section.rowVersion}
       });
       if (single && value.status === 'cancelled') close();
       else setResult(value);
@@ -53,10 +55,10 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
       void submit();
     }
   });
-  const prepared = scope.outputs || scope.topics || scope.memory || scope.conversations ||
+  const prepared = scope.outputs || scope.topics || scope.memory || scope.conversations || !!scope.deliverySections?.length ||
     (typeof scope.images === 'string' ? scope.images !== 'none' : scope.images.length > 0) ||
     (typeof scope.sources === 'string' ? scope.sources !== 'none' : scope.sources.length > 0);
-  const checklist = (key: 'images' | 'sources', items: { id: string; title: string; candidate?: boolean }[], ids: string[]) =>
+  const checklist = (key: 'images' | 'sources' | 'deliverySections', items: { id: string; title: string; candidate?: boolean }[], ids: string[]) =>
     <div className="m-export-choices">
       {choicesError && <p role="alert">{choicesError}</p>}
       {!choices && !choicesError && <p role="status">正在读取范围…</p>}
@@ -66,10 +68,16 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
         {item.title}{item.candidate ? ' · 隐藏或探索候选' : ''}</label>)}
     </div>;
 
-  return <ProjectDialog title={share ? '打包导出' : '导出所选成果'} onCancel={() => { if (!busy) close(); }}>
+  return <ProjectDialog title={share ? '打包导出' : section ? `导出交付区 · ${section.title}` : '导出所选成果'} onCancel={() => { if (!busy) close(); }}>
+    {section && <p>{section.count} 项选用内容{section.hidden ? `，含 ${section.hidden} 项已隐藏成员` : ''}。</p>}
     {share && <fieldset disabled={busy}>
       <legend>分享范围</legend>
       <p>导出可在外部打开的普通文件，用于分享和交接。</p>
+      {choicesError && <p role="alert">{choicesError}</p>}
+      {!choices && !choicesError && <p role="status">正在读取交付区…</p>}
+      {!!choices?.deliverySections?.length && <fieldset><legend>交付区选用内容（含隐藏成员）</legend>
+        {checklist('deliverySections',choices.deliverySections,scope.deliverySections??[])}
+      </fieldset>}
       {(['outputs', 'topics', 'memory', 'conversations'] as const).map(key => <label key={key} className="m-export-option">
         <input type="checkbox" checked={scope[key]} onChange={event => setScope({ ...scope, [key]: event.target.checked })} />
         {{ outputs: '成品图与已登记交付物', topics: '主题卡文案', memory: '项目记忆', conversations: '对话整理' }[key]}

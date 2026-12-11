@@ -272,7 +272,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       z.strictObject({prompt:ImagePrompt,refs:z.array(ImageReference).max(8),count:z.number().int().min(1).max(16),review:z.boolean(),
         destination:ImagePlan.shape.destination.describe('仅在用户明确指定主画布或样品盘时设置。'),
         classification:ImagePlan.shape.classification.describe('填写用户或任务明确的路线、视角、CMF 和设计轮次。任务明确要求沿用迭代主体路线时，填写已读取的路线。仅作材质或风格等辅助参考的图片不提供路线归属。不要从 Prompt 猜测分类，也不要把 Revision 当作设计轮次。'),
-        output:ImagePlan.shape.output.describe('用户明确要求成品图、展板图或作品集视觉时设为 deliverable，落到主画布。')}),host,async args=>{
+        output:ImagePlan.shape.output.describe('用户明确要求成品图、展板图或作品集视觉时设为 deliverable，用户可在确认卡选择交付区。')}),host,async args=>{
         const refs:import('../../shared/images').FrozenReference[]=[];
         for(const ref of args.refs) {
           const verified=host.verifiedSources.get(ref.revisionId), revision=ws.revision(ref.revisionId);

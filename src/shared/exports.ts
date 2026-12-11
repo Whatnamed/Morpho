@@ -9,11 +9,13 @@ export type ExportSelection = z.infer<typeof ExportSelection>;
 const ImageScope = z.union([z.enum(['none', 'visible', 'all']), z.array(Id)]);
 const SourceScope = z.union([z.enum(['none', 'all']), z.array(Id)]);
 export const ShareScope = z.strictObject({
-  outputs: z.boolean(), topics: z.boolean(), images: ImageScope, sources: SourceScope, memory: z.boolean(), conversations: z.boolean()
+  outputs: z.boolean(), topics: z.boolean(), images: ImageScope, sources: SourceScope, memory: z.boolean(), conversations: z.boolean(),
+  deliverySections:z.array(Id).optional()
 });
 export type ShareScope = z.infer<typeof ShareScope>;
 export const ExportScope = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('selection'), items: z.array(ExportSelection).min(1) }),
+  z.strictObject({ kind: z.literal('section'), id:Id, rowVersion:z.number().int().positive() }),
   z.strictObject({ kind: z.literal('share'), scope: ShareScope }),
   z.strictObject({ kind: z.literal('memory') })
 ]);
@@ -24,7 +26,8 @@ export type DesktopExport = z.infer<typeof DesktopExport>;
 
 const Choices = z.strictObject({
   images: z.array(z.strictObject({ id: Id, title: z.string(), candidate: z.boolean() })),
-  sources: z.array(z.strictObject({ id: Id, title: z.string() }))
+  sources: z.array(z.strictObject({ id: Id, title: z.string() })),
+  deliverySections:z.array(z.strictObject({id:Id,title:z.string()})).optional()
 });
 export const ExportHostRequest = z.union([
   z.strictObject({ type: z.literal('choices'), projectId: Id }),

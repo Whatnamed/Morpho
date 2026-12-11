@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ExportItems } from './delivery-export';
 import type { ImageCard, ImageParameters, ImageRequest } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
-import type { CanvasPoint, DesignClassification } from '../../shared/projects';
+import type { CanvasGroup, CanvasPoint, DesignClassification } from '../../shared/projects';
 import { dimensionLabel, matrixAxes } from '../../shared/matrix';
 
 export function ImageClassificationFields({value,change}:{
@@ -133,6 +133,16 @@ export function ImageParams({
     </div>
   );
 }
+function DeliveryDestination({sections,value,change}:{
+  sections:CanvasGroup[];value:string;change:(id:string)=>void
+}) {
+  return <label>成品位置 <select value={value} onChange={event=>change(event.currentTarget.value)}>
+    <option value="">主画布</option>
+    {sections.map(section=><option key={section.id} value={section.id}>{section.title}</option>)}
+    {value&&!sections.some(section=>section.id===value)&&<option value={value}>已解散的交付区</option>}
+  </select></label>;
+}
+
 export function QuickImage({
   projectId,
   instanceId,
@@ -140,7 +150,7 @@ export function QuickImage({
   sourceTarget,
   sourceTitle,
   getWorkPoint,
-  settings,
+  settings, deliverySections=[],
   close
 }: {
   projectId: string;
@@ -150,6 +160,7 @@ export function QuickImage({
   sourceTitle?: string;
   getWorkPoint: () => CanvasPoint;
   settings: Settings;
+  deliverySections?:CanvasGroup[];
   close: () => void;
 }) {
   const [value, change] = useState(() => imageDefaults(settings)),
@@ -159,6 +170,7 @@ export function QuickImage({
   const [operationId] = useState(() => crypto.randomUUID());
   const [destination,setDestination]=useState<'canvas'|'exploration'>();
   const [deliverable, setDeliverable] = useState(false);
+  const [deliverySectionId,setDeliverySectionId]=useState('');
   const [classification,setClassification] = useState<DesignClassification>({});
   const model = settings?.config.models.find(profile => profile.id === value.profileId && profile.kind === 'image');
   const credential = model && settings?.credentials[model.providerId];
@@ -176,7 +188,8 @@ export function QuickImage({
         try {
           await requestImage({ type: 'direct', projectId, instanceId, revisionId, sourceTarget, operationId, prompt, parameters: value,
             classification,
-            output: deliverable ? 'deliverable' : undefined, destination: deliverable ? undefined : destination, workPoint: getWorkPoint() });
+            output: deliverable ? 'deliverable' : undefined, deliverySectionId:deliverable&&deliverySectionId||undefined,
+            destination: deliverable ? undefined : destination, workPoint: getWorkPoint() });
           close();
         } catch (e) {
           setError(String(e));
@@ -195,6 +208,7 @@ export function QuickImage({
         required
       />
       <label><input type="checkbox" checked={deliverable} onChange={e=>setDeliverable(e.target.checked)} /> 生成成品图并放到主画布</label>
+      {deliverable&&deliverySections.length>0&&<DeliveryDestination sections={deliverySections} value={deliverySectionId} change={setDeliverySectionId}/>}
       <details>
         <summary>生成参数</summary>
         <ImageParams settings={settings} value={value} change={change} />
@@ -312,12 +326,13 @@ export function SlotActions({
 export function ImageOperationCard({
   projectId,
   card,
-  settings,
+  settings,deliverySections=[],
   getWorkPoint, parameters, onParameters, onSettings, onLocate, onEditResults, onOpenExploration, onExport
 }: {
   projectId: string;
   card: ImageCard;
   settings: Settings;
+  deliverySections?:CanvasGroup[];
   parameters?: ImageParameters;
   onParameters?: (value: ImageParameters) => void;
   onSettings?: () => void;
@@ -328,6 +343,8 @@ export function ImageOperationCard({
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
   const [local, change] = useState(card.plan.parameters);
+  const [deliverySectionId,setDeliverySectionId]=useState('');
+  const deliveryName=deliverySections.find(section=>section.id===card.plan.deliverySectionId)?.title;
   const value = parameters ?? local;
   const model = settings?.config.models.find(m => m.kind === 'image' && m.id === value.profileId);
   const credential = model && settings?.credentials[model.providerId];
@@ -342,7 +359,7 @@ export function ImageOperationCard({
         const value = card.plan.classification?.[axis];
         return value ? [(axis==='route'?'路线':dimensionLabel[axis])+' '+value] : [];
       }).join(' · ')}</small>}
-      {card.plan.output === 'deliverable' && <small>成品图 · 主画布 · 原格式保存</small>}
+      {card.plan.output === 'deliverable' && <small>成品图 · {deliveryName??(card.plan.deliverySectionId?'目标交付区已解散':'主画布')} · 原格式保存</small>}
       {onEditResults && <button onClick={onEditResults}>查看编辑结果</button>}
       {onOpenExploration && <button onClick={onOpenExploration}>打开样品盘</button>}
       {card.plan.refs.map((r, i) => (
@@ -356,10 +373,13 @@ export function ImageOperationCard({
         <>
           {card.approvalUnavailable ? <small>确认所需的会话记录尚未完整保存。可以取消此方案。</small> :
             <ImageParams settings={settings} value={value} change={onParameters ?? change} />}
+          {!card.approvalUnavailable&&card.plan.output==='deliverable'&&deliverySections.length>0&&
+            <DeliveryDestination sections={deliverySections} value={deliverySectionId} change={setDeliverySectionId}/>}
           {!card.approvalUnavailable && !compatible && <small>请选择可用且支持这些参数与参考图的图像模型。 {onSettings && <button onClick={onSettings}>配置模型</button>}</small>}
           <button
             disabled={busy || card.approvalUnavailable || !compatible || !Number.isInteger(value.count) || value.count < 1 || value.count > 16}
-            onClick={() => void act({ type: 'approve', projectId, operationId: card.id, parameters: value })}
+            onClick={() => void act({ type: 'approve', projectId, operationId: card.id, parameters: value,
+              deliverySectionId:deliverySectionId||undefined })}
           >
             生成
           </button>

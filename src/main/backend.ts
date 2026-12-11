@@ -128,8 +128,8 @@ export class Backend extends EventEmitter {
     if (this.stopping || this.state.status !== 'ready' || !this.child) return Promise.reject(new Error('Backend unavailable'));
     const id = randomUUID();
     const projectType = method==='project' ? (input as ProjectRequest).type : undefined;
-    const wait = projectType==='polishEvolution' ? 55_000 :
-      method==='asset'||method==='image'||method==='session'||(projectType&&['close','remove','sample','list','setCover','placeEvolution'].includes(projectType)) ? 300_000 :
+    const wait = projectType==='polishEvolution'||projectType==='suggestPresentation' ? 55_000 :
+      method==='asset'||method==='image'||method==='session'||(projectType&&['close','remove','sample','list','setCover','placeEvolution','joinDelivery','adoptDelivery','deliveryVersion'].includes(projectType)) ? 300_000 :
       method==='manageSkill'||method==='model'&&['listModels','testSearch','checkImageRecovery'].includes((input as ModelRequest).type) ? 30_000 : 5_000;
     return new Promise((resolve, reject) => {
       const timer = method === 'export' || method === 'backup' || method === 'prepareShutdown' ? undefined : setTimeout(() => {

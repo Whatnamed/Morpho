@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { DocumentExcerpt, DocumentMime, DocumentScope, DocumentVersion } from './documents';
 import { ImageRevisionEdit } from './image-edit';
+import { UsageReport } from './model-config';
 
 export const Id = z.uuid();
 const Version = z.number().int().positive();
@@ -69,9 +70,29 @@ const layoutFields = {
 };
 export const CanvasGroup = z.strictObject({
   id: Id, kind: z.enum(['section','stack']), title: z.string().max(200), geometry: Geometry,
-  locked:z.boolean().optional(),coverId:Id.nullable().optional(),rowVersion: Version, removed: z.boolean()
+  delivery:z.literal(true).optional(),locked:z.boolean().optional(),coverId:Id.nullable().optional(),rowVersion: Version, removed: z.boolean()
 });
 export type CanvasGroup = z.infer<typeof CanvasGroup>;
+export const DeliverySource = z.strictObject({
+  objectId: Id, revisionId: Id, instanceId: Id.optional(), title: z.string(), sha256: z.hash('sha256').optional()
+});
+export type DeliverySource = z.infer<typeof DeliverySource>;
+const DeliveryIdentity = z.strictObject({
+  objectId: Id, revisionId: Id, instanceId: Id.optional(), instanceVersion: Version.optional(), historical: z.literal(true).optional()
+});
+export type DeliveryIdentity = z.infer<typeof DeliveryIdentity>;
+const DeliveryTarget = z.union([
+  z.strictObject({id: Id, rowVersion: Version}),
+  z.strictObject({geometry: Geometry})
+]);
+export type DeliveryTarget = z.infer<typeof DeliveryTarget>;
+export const PresentationTarget = z.strictObject({kind:z.enum(['instance','section']),id:Id});
+export type PresentationTarget = z.infer<typeof PresentationTarget>;
+export const PresentationSteps = z.array(z.strictObject({
+  id:Id, target:PresentationTarget, cue:z.string().max(240)
+})).max(256).refine(steps => new Set(steps.map(step=>step.id)).size===steps.length &&
+  new Set(steps.map(step=>step.target.kind+step.target.id)).size===steps.length, '演示步骤重复。');
+export type PresentationSteps = z.infer<typeof PresentationSteps>;
 export const CanvasInstance = z.strictObject({ id: Id, objectId: Id, fixedRevisionId: Id.nullable(), geometry: Geometry, ...layoutFields, rowVersion: Version, removed: z.boolean() });
 export const Workspace = z.strictObject({ groups: z.array(CanvasGroup).optional(), objects: z.array(WorkspaceObject), revisions: z.array(Revision), assets: z.array(Asset), instances: z.array(CanvasInstance) });
 export const Viewport = z.strictObject({ x: z.number().finite(), y: z.number().finite(), zoom: z.number().positive().finite() });
@@ -134,7 +155,8 @@ export const CanvasNodeProjection = z.strictObject({
   inputs: z.array(SourceRef),
   files: z.array(FileRef),
   primaryAsset: CanvasAssetSummary.nullable(),
-  primaryFile: CanvasFileSummary.nullable()
+  primaryFile: CanvasFileSummary.nullable(),
+  deliverySource: DeliverySource.optional()
 });
 export const WorkspaceContentSummary = z.strictObject({
   objectId: Id,
@@ -233,21 +255,23 @@ const Refs = {
   files: z.array(FileRef).max(100).refine(refs => new Set(refs.map(ref => `${ref.fileId}:${ref.role}`)).size === refs.length, 'Duplicate file reference').optional()
 };
 export const MAX_BATCH_ACTIONS = 2048;
+const LayoutAction=z.strictObject({ type: z.literal('layout'), instanceId: Id, expectedRowVersion: Version, geometry: Geometry });
 export const WorkspaceAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('create'), objectId: Id, revisionId: Id, kind: ObjectKind, content: Content, ...Refs, memoryRef: MemoryProvenance.optional(),
     excerpt: DocumentExcerpt.optional(), origin:z.enum(['import','ai','manual']).optional(), attributes:DesignAttributes.optional() }),
-  z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs, memoryRef: MemoryProvenance.optional() }),
+  z.strictObject({ type: z.literal('edit'), objectId: Id, revisionId: Id, expectedRowVersion: Version, content: Content, ...Refs,
+    memoryRef: MemoryProvenance.optional(), excerpt:DocumentExcerpt.nullable().optional() }),
   z.strictObject({ type: z.literal('editText'), objectId: Id, revisionId: Id, expectedRowVersion: Version, title: Content.shape.title, text: Content.shape.text.optional() }),
   z.strictObject({ type: z.literal('copy'), sourceRevisionId: Id, fixedSource:z.boolean().optional(), objectId: Id, revisionId: Id }),
   z.strictObject({ type: z.literal('asset'), asset: Asset }),
   z.strictObject({ type: z.literal('place'), instanceId: Id, objectId: Id, fixedRevisionId: Id.optional(), geometry: Geometry }),
   z.strictObject({ type: z.literal('rebindImage'), instanceId: Id, expectedRowVersion: Version, objectId: Id }),
-  z.strictObject({ type: z.literal('group'), groupId: Id, kind: CanvasGroup.shape.kind, title: CanvasGroup.shape.title, geometry: Geometry }),
+  z.strictObject({ type: z.literal('group'), groupId: Id, kind: CanvasGroup.shape.kind, title: CanvasGroup.shape.title, geometry: Geometry, delivery:CanvasGroup.shape.delivery }),
   z.strictObject({ type: z.literal('updateGroup'), groupId: Id, locked:z.boolean().optional(),coverId:Id.nullable().optional(), expectedRowVersion: Version, title: CanvasGroup.shape.title.optional(), geometry: Geometry.optional(), removed: z.boolean().optional() }),
   z.strictObject({ type: z.literal('organize'), instanceId: Id, expectedRowVersion: Version, ...layoutFields, order: z.number().int().optional() }),
   z.strictObject({ type: z.literal('carry'), groupId: Id, instanceId: Id, expectedRowVersion: Version, delta: CanvasPoint }),
   z.strictObject({ type: z.literal('attributes'), objectId: Id, expectedRowVersion: Version, attributes: AttributePatch }),
-  z.strictObject({ type: z.literal('layout'), instanceId: Id, expectedRowVersion: Version, geometry: Geometry }),
+  LayoutAction,
   z.strictObject({ type: z.literal('remove'), instanceId: Id, expectedRowVersion: Version })
 ]);
 export const WorkspaceCommand = z.discriminatedUnion('type', [
@@ -292,7 +316,10 @@ export const ObjectDetails = z.strictObject({
   downstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
   generation:z.strictObject({prompt:z.string(),ratio:z.string(),resolution:z.string(),model:z.string().optional(),authorizedAt:z.number().nullable()}).nullable(),
   provenanceRevisionId: Id, memorySourceRevisionId:Id.optional(), memoryRef: MemoryProvenance.nullable(),
-  memoryContent:z.string().nullable(), bytes:z.number().nullable()
+  memoryContent:z.string().nullable(), bytes:z.number().nullable(),
+  deliverySource:DeliverySource.optional(),
+  deliveryUses:z.array(z.strictObject({sectionId:Id,instanceId:Id,title:z.string(),hidden:z.boolean()})).optional(),
+  presentationUses:z.array(z.strictObject({stepId:Id,number:z.number(),title:z.string(),available:z.boolean()})).optional()
 });
 export type ObjectDetails=z.infer<typeof ObjectDetails>;
 const EvolutionMedia = z.strictObject({kind:z.enum(['file','asset']),id:Id});
@@ -349,6 +376,15 @@ export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('workspace'), projectId: Id }),
   SelectionIdentity.extend({type:z.literal('details'),includeMemoryContent:z.boolean().optional(), current:z.literal(true).optional()}),
   z.strictObject({ type: z.literal('canvas'), projectId: Id }),
+  z.strictObject({ type:z.literal('joinDelivery'), projectId:Id, joins:z.array(z.strictObject({
+    target:DeliveryTarget, items:z.array(DeliveryIdentity).max(256)
+  })).min(1).max(64), moves:z.array(LayoutAction).max(MAX_BATCH_ACTIONS).optional() }),
+  z.strictObject({ type:z.literal('deliveryVersion'), projectId:Id, objectId:Id, revisionId:Id }),
+  z.strictObject({ type:z.literal('adoptDelivery'), projectId:Id, objectId:Id, expectedRowVersion:Version,
+    sourceRevisionId:Id, sha256:z.hash('sha256').optional() }),
+  z.strictObject({ type:z.literal('presentation'), projectId:Id, steps:PresentationSteps.optional() }),
+  z.strictObject({ type:z.literal('suggestPresentation'), projectId:Id, operationId:Id }),
+  z.strictObject({ type:z.literal('cancelPresentationSuggestion'), projectId:Id, operationId:Id }),
   z.strictObject({ type: z.literal('evolution'), projectId: Id }),
   z.strictObject({ type: z.literal('saveEvolutionView'), projectId: Id, viewState: EvolutionViewState }),
   z.strictObject({ type:z.literal('matrix'),projectId:Id }),
@@ -370,6 +406,8 @@ export const ProjectValue = z.strictObject({
   catalogError: z.string().optional(), failedCommands: z.array(FailedCommand).optional(),
   workspace: Workspace.optional(), canvas: CanvasProjection.optional(), viewState: CanvasViewState.nullable().optional(),
   revision: Revision.optional(), change: Change.optional(), undoToken: Id.optional(), exportPath: z.string().optional(),
+  deliveryVersion:z.strictObject({state:z.enum(['current','newer','unavailable']),revisionId:Id.optional(),sha256:z.hash('sha256').optional()}).optional(),
+  presentation:PresentationSteps.optional(), presentationUsage:UsageReport.nullable().optional(),
   details:ObjectDetails.optional(), evolution:EvolutionProjection.optional(), evolutionView:EvolutionViewState.nullable().optional(),
   evolutionLabels:EvolutionLabels.optional(),
   matrix:MatrixProjection.optional(),matrixView:MatrixViewState.nullable().optional(),

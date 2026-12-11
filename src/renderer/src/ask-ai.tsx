@@ -43,7 +43,7 @@ const labels = {
 const purposeOptions = ['', '主体', '参考材质', '参考结构', '参考局部', '参考风格', '参考环境'];
 
 export function AskAiPanel({
-  open,imageCards,inputRef,explorationByOperation,onOpenExploration,
+  open,imageCards,inputRef,explorationByOperation,onOpenExploration,deliverySections,
   chat,
   settings,
   shortcut,
@@ -59,6 +59,7 @@ export function AskAiPanel({
   attachments, attachmentSource, mediaNonce, onAttach, onImport, onDrop, onPreviewRef, onSource, onPlaceReply, onSaveConflict, onLocateObject
 }: {
   imageCards:ImageCard[];
+  deliverySections:import('../../shared/projects').CanvasGroup[];
   explorationByOperation:Map<string,string>;
   onOpenExploration:(id:string)=>void;
   activeProject: boolean;
@@ -457,7 +458,7 @@ export function AskAiPanel({
               <summary>执行过程 · {process.filter(e => e.role === 'toolResult').length} 项工具结果</summary>
               {process.map(e => renderEntry(e, true))}
             </details>}
-            {cards.map(card => <ImageOperationCard key={card.id} projectId={projectId} card={card} settings={settings}
+            {cards.map(card => <ImageOperationCard key={card.id} projectId={projectId} card={card} settings={settings} deliverySections={deliverySections}
               onOpenExploration={explorationByOperation.has(card.id) ? ()=>onOpenExploration(explorationByOperation.get(card.id)!) : undefined}
               getWorkPoint={getWorkPoint} onSettings={onSettings} onLocate={onLocateObject} onExport={onExport} parameters={reviewParams[card.id]}
               onParameters={value => setReviewParams(prev => ({ ...prev, [card.id]: value }))} />)}

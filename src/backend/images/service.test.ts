@@ -100,6 +100,50 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+it('PM-26 publishes successful slots in the authorized delivery section and keeps late results on the canvas after dissolution', async()=>{
+  const {workspace}=p(), section=randomUUID(), operationId=randomUUID();
+  const geometry={x:300,y:320,width:600,height:470,order:1};
+  workspace.execute({type:'batch',actions:[{type:'group',groupId:section,kind:'section',delivery:true,title:'Review',geometry}]});
+  fixture.setNext('running');
+  const generate=(id:string,count:number)=>request({type:'direct',projectId,operationId:id,prompt:'Presentation board',
+    output:'deliverable',deliverySectionId:section,parameters:{...params,count}});
+  await generate(operationId,2);
+  await expect.poll(()=>fixture.posts.length).toBe(2);
+  const [good,bad]=[...fixture.outcomes.keys()];
+  fixture.outcomes.set(good,'succeeded');
+  fixture.outcomes.set(bad,'failed');
+  let group=workspace.group(section);
+  workspace.execute({type:'batch',actions:[{type:'updateGroup',groupId:section,expectedRowVersion:group.rowVersion,title:'Renamed review'}]});
+  await results(1);
+  await expect.poll(()=>rows('image_attempts').some(row=>row.remote==='failed')).toBe(true);
+  const first=workspace.canvas().nodes[0];
+  expect(first.sectionId).toBe(section);
+  expect(first.primaryAsset?.path).toMatch(/^deliverables\//);
+  expect(await readFile(join(p().info.path,first.primaryAsset!.path))).toEqual(fixture.bytes);
+  expect(workspace.group(section).title).toBe('Renamed review');
+  const share=await new ExportService(projects,assets).request({type:'write',projectId,format:'directory',destination:root,
+    selection:{kind:'share',scope:{deliverySections:[section],outputs:true,topics:false,images:'visible',sources:'none',memory:false,conversations:false}}});
+  if(share.status!=='complete')throw new Error(JSON.stringify(share));
+  const areaFolder='交付区 - Renamed review - '+section.slice(0,8);
+  expect(await readdir(share.path)).toEqual([areaFolder]);
+  expect(await readFile(join(share.path,areaFolder,'Presentation board.png'))).toEqual(fixture.bytes);
+  const late=randomUUID();
+  await generate(late,1);
+  await expect.poll(()=>fixture.posts.length).toBe(3);
+  group=workspace.group(section);
+  workspace.execute({type:'batch',actions:[
+    {type:'organize',instanceId:first.instanceId,expectedRowVersion:first.instanceRowVersion,sectionId:null},
+    {type:'updateGroup',groupId:section,expectedRowVersion:group.rowVersion,removed:true}
+  ]});
+  fixture.outcomes.set([...fixture.outcomes.keys()][2],'succeeded');
+  await results(2);
+  const second=workspace.canvas().nodes.find(node=>node.objectId!==first.objectId)!;
+  expect(second.sectionId).toBeNull();
+  expect(second.primaryAsset?.path).toMatch(/^deliverables\//);
+  expect(rows('image_attempts').find(row=>row.objectId===second.objectId)?.error).toContain('目标交付区已解散');
+  expect(fixture.posts).toHaveLength(3);
+},20_000);
+
 it('PM-25 freezes the reference for each gap and preserves matrix targets through retry, reopen, and backup', async () => {
   const seed = async (route:string,color:string,live=false) => {
     const path = join(root,color+'.png');
@@ -220,7 +264,7 @@ it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
   old.close();
   expect(await projects.request({ type: 'open', path, expectedId: projectId })).toMatchObject({
     ok: true,
-    value: { project: { schemaVersion: 15 } }
+    value: { project: { schemaVersion: 16 } }
   });
   expect(rows('image_operations')).toEqual([]);
   expect(
@@ -243,7 +287,7 @@ it('PM-18 migrates Schema 12 without rewriting ordinary generation plans', async
     .run(randomUUID(), projectId, JSON.stringify(oldPlan));
   old.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=12');
   old.close();
-  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 15 } } });
+  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 16 } } });
   expect(await request({ type: 'list', projectId })).toMatchObject({ kind: 'images', cards: [{ plan: oldPlan }] });
   expect(rows('image_edit_assets')).toEqual([]);
   expect(rows('image_draft_materials')).toEqual([]);
@@ -300,7 +344,7 @@ it('P19-01 migrates Schema 13 result, source, pending slot and placement identit
   const previous=old.prepare('SELECT * FROM image_operations ORDER BY rowid').all();
   old.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=13; COMMIT`);
   old.close();
-  expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:15}}});
+  expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:16}}});
   expect(rows('image_operations')).toEqual(previous.map(row => ({ ...row, archived:0 })));
   expect(p().db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(rows('exploration_batches').map(b=>b.id)).toEqual([many,edit]);
