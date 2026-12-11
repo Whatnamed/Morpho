@@ -60,8 +60,6 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
     (typeof scope.sources === 'string' ? scope.sources !== 'none' : scope.sources.length > 0);
   const checklist = (key: 'images' | 'sources' | 'deliverySections', items: { id: string; title: string; candidate?: boolean }[], ids: string[]) =>
     <div className="m-export-choices">
-      {choicesError && <p role="alert">{choicesError}</p>}
-      {!choices && !choicesError && <p role="status">正在读取范围…</p>}
       {choices && !items.length && <p>此范围没有可选内容。</p>}
       {items.map(item => <label key={item.id}><input type="checkbox" checked={ids.includes(item.id)}
         onChange={() => setScope({ ...scope, [key]: ids.includes(item.id) ? ids.filter(id => id !== item.id) : [...ids, item.id] })} />
@@ -74,7 +72,6 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
       <legend>分享范围</legend>
       <p>导出可在外部打开的普通文件，用于分享和交接。</p>
       {choicesError && <p role="alert">{choicesError}</p>}
-      {!choices && !choicesError && <p role="status">正在读取交付区…</p>}
       {!!choices?.deliverySections?.length && <fieldset><legend>交付区选用内容（含隐藏成员）</legend>
         {checklist('deliverySections',choices.deliverySections,scope.deliverySections??[])}
       </fieldset>}
@@ -85,7 +82,7 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
       <label className="m-export-option">高清图 <select value={Array.isArray(scope.images) ? 'selected' : scope.images}
         onChange={event => {
           const value = event.currentTarget.value as 'none' | 'visible' | 'all' | 'selected';
-          setChoicesError(''); setScope({ ...scope, images: value === 'selected' ? [] : value });
+          setScope({ ...scope, images: value === 'selected' ? [] : value });
         }}>
         <option value="none">不包含</option><option value="visible">可见内容的有效版本</option>
         <option value="all">全部生成图的有效版本（含候选）</option><option value="selected">选择生成图</option>
@@ -94,7 +91,7 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
       <label className="m-export-option">原始资料 <select value={Array.isArray(scope.sources) ? 'selected' : scope.sources}
         onChange={event => {
           const value = event.currentTarget.value as 'none' | 'all' | 'selected';
-          setChoicesError(''); setScope({ ...scope, sources: value === 'selected' ? [] : value });
+          setScope({ ...scope, sources: value === 'selected' ? [] : value });
         }}>
         <option value="none">不包含</option><option value="all">全部原始资料</option><option value="selected">选择原始资料</option>
       </select></label>
@@ -104,7 +101,7 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
       setFormat(event.currentTarget.value === 'zip' ? 'zip' : 'directory')}>
       <option value="directory">普通文件夹</option><option value="zip">ZIP</option>
     </select></label>}
-    {busy && <p role="status">正在导出…</p>}
+    {busy ? <p role="status">正在导出…</p> : share && !result && !choices && !choicesError && <p role="status">正在读取可选范围…</p>}
     {result?.status === 'failed' && <p role="alert" style={{ whiteSpace: 'pre-wrap' }}>{result.message}</p>}
     {result?.status === 'cancelled' && <p role="status">已取消导出。</p>}
     {(result?.status === 'complete' || result?.status === 'partial') && <>
