@@ -83,14 +83,14 @@ export class ResourceFiles {
       SELECT objectId,assetId,operationId FROM image_operation_refs UNION ALL
       SELECT direction_id,NULL,operation_id FROM exploration_images WHERE direction_id IS NOT NULL
     ) r
-      JOIN image_operations o ON o.id=r.operationId WHERE o.status='pending' OR
+      JOIN image_operations o ON o.id=r.operationId WHERE o.archived=0 AND (o.status='pending' OR
         (o.status='approved' AND EXISTS (
           SELECT 1 FROM image_slots s WHERE s.operationId=o.id AND s.cancelled=0 AND
             (NOT EXISTS(SELECT 1 FROM image_attempts a WHERE a.slotId=s.id) OR EXISTS(
               SELECT 1 FROM image_attempts a LEFT JOIN image_results done ON done.attemptId=a.id
               WHERE a.slotId=s.id AND a.remote!='failed' AND done.attemptId IS NULL
             ))
-        ))`).all();
+        )))`).all();
     const protectedRef = refs.find(row => row.objectId===object || assetIds.includes(String(row.assetId)));
     if (protectedRef) throw new Error('图像计划 '+protectedRef.operationId+' 正在使用此资料，请先处理该计划。');
   }

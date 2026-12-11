@@ -19,7 +19,10 @@ import { ImageRequest, type ImageEvent, type ImageParameters } from '../../share
 import type { ExportSelection } from '../../shared/exports';
 import { PREVIOUS_REVISION_PURPOSE, type CanvasPoint } from '../../shared/projects';
 import { applicationId, initialSchema, projectMigrations } from '../storage/database';
-import { insertPlan } from './store';
+import { connectionRecovery, imageRecoveryPending, insertPlan, sessionImageStatus } from './store';
+import { ProjectBackupService } from '../projects/backup';
+import { AgentRuntime } from '../agent/runtime';
+import { append, createSession } from '../agent/store';
 import { freezeInputs, imagePart } from '../agent/context';
 import { identityTransform, type MaskStroke } from '../../shared/image-edit';
 
@@ -106,7 +109,7 @@ it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
   old.close();
   expect(await projects.request({ type: 'open', path, expectedId: projectId })).toMatchObject({
     ok: true,
-    value: { project: { schemaVersion: 14 } }
+    value: { project: { schemaVersion: 15 } }
   });
   expect(rows('image_operations')).toEqual([]);
   expect(
@@ -129,7 +132,7 @@ it('PM-18 migrates Schema 12 without rewriting ordinary generation plans', async
     .run(randomUUID(), projectId, JSON.stringify(oldPlan));
   old.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=12');
   old.close();
-  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 14 } } });
+  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 15 } } });
   expect(await request({ type: 'list', projectId })).toMatchObject({ kind: 'images', cards: [{ plan: oldPlan }] });
   expect(rows('image_edit_assets')).toEqual([]);
   expect(rows('image_draft_materials')).toEqual([]);
@@ -187,8 +190,8 @@ it('P19-01 migrates Schema 13 result, source, pending slot and placement identit
   const previous=old.prepare('SELECT * FROM image_operations ORDER BY rowid').all();
   old.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=13`);
   old.close();
-  expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:14}}});
-  expect(rows('image_operations')).toEqual(previous);
+  expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:15}}});
+  expect(rows('image_operations')).toEqual(previous.map(row => ({ ...row, archived:0 })));
   expect(p().db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(rows('exploration_batches').map(b=>b.id)).toEqual([many,edit]);
   const canvas=()=>p().workspace.canvas();
@@ -1092,4 +1095,95 @@ it('P19-03 uses the original image rescue when exploration registration rolls ba
   await results(1);
   expect(rows('exploration_items')).toMatchObject([{attempt_id:id,object_id:rows('image_results')[0].objectId}]);
   expect(fixture.posts).toHaveLength(1);
+});
+
+
+it('P22-04 keeps inherited image and review history static through copy, restore and reopen', async () => {
+  const savedId = randomUUID();
+  await request({type:'direct',projectId,operationId:savedId,parameters:params,prompt:'Saved exploration',destination:'exploration'});
+  await results(1);
+  fixture.setNext('running');
+  const pendingId = randomUUID();
+  await direct(2, pendingId);
+  await expect.poll(() => fixture.posts.length).toBe(3);
+  await expect.poll(() => rows('image_attempts').filter(row => row.remote === 'submitted').length).toBe(2);
+  await images.pause(p());
+  const db = p().db;
+  const pendingAttempts = rows('image_attempts').filter(row => row.remote === 'submitted');
+  const sourceTask = String(pendingAttempts[0].taskId);
+  // Preserve the original billable state of both an observed delivery and an unobserved submission.
+  db.prepare("UPDATE image_attempts SET remote='succeeded',locator=?,credits=600 WHERE id=?").run(fixture.origin+'/image.png?v=0',pendingAttempts[1].id);
+  const plan = { prompt:'Archived plan', refs:[], parameters:params, review:true };
+  const sessionId = createSession(db, projectId), runId = randomUUID(), running = randomUUID();
+  db.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,1,'awaiting_approval')").run(runId, sessionId);
+  db.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,2,'running')").run(running, sessionId);
+  const proposal = randomUUID();
+  insertPlan(db, proposal, projectId, plan, sessionId, runId);
+  append(db,sessionId,runId,{message:{role:'toolResult',toolName:'propose_image',toolCallId:'proposal',content:[],details:{operationId:proposal},isError:false,timestamp:1}});
+  const unsubmitted = randomUUID(), unknownSlot = randomUUID(), unknownAttempt = randomUUID(), failedAttempt = randomUUID();
+  db.prepare('INSERT INTO image_slots(id,operationId,position) VALUES(?,?,?)').run(unsubmitted,pendingId,2);
+  db.prepare('INSERT INTO image_slots(id,operationId,position) VALUES(?,?,?)').run(unknownSlot,pendingId,3);
+  const add = db.prepare('INSERT INTO image_attempts(id,slotId,identity,remote,assetId,objectId,revisionId,instanceId) VALUES(?,?,?,?,?,?,?,?)');
+  for (const [id, remote] of [[unknownAttempt,'intent'],[failedAttempt,'failed']])
+    add.run(id,unknownSlot,pendingAttempts[0].identity,remote,randomUUID(),randomUUID(),randomUUID(),randomUUID());
+
+  const backup = new ProjectBackupService(projects,assets,(path,expectedId)=>projects.request({type:'open',path,expectedId}));
+  const snapshot = await backup.request({type:'backup',projectId,includesChat:true,destination:join(root,'paid.zip'),appData:join(root,'host')});
+  if(snapshot.status!=='complete') throw Error(JSON.stringify(snapshot));
+  const copy = await backup.request({type:'copy',projectId,includesChat:true,parent:root,name:'Independent',appData:join(root,'host')});
+  const restored = await backup.request({type:'restore',source:snapshot.path,parent:root,name:'Restored',appData:join(root,'host')});
+  if (copy.status!=='complete'||restored.status!=='complete') throw Error(JSON.stringify([copy,restored]));
+  const captured = () => [fixture.posts.length,fixture.queries.length,fixture.downloads.length];
+  const baseline = captured();
+  const agent = new AgentRuntime(projects,assets,models,()=>{}, { images });
+  const saved = rows('image_results')[0];
+  for (const result of [copy,restored]) {
+    const duplicate = result.project!;
+    let p = projects.context(duplicate.id);
+    expect(p.db.prepare('SELECT id,status,archived FROM image_operations ORDER BY rowid').all()).toMatchObject([
+      {id:savedId,status:'approved',archived:1},{id:pendingId,status:'approved',archived:1},{id:proposal,status:'pending',archived:1}
+    ]);
+    expect(p.db.prepare('SELECT remote,credits,locator,identity FROM image_attempts WHERE id=?').get(pendingAttempts[1].id))
+      .toMatchObject({remote:'succeeded',credits:600,locator:null,identity:JSON.stringify([null,null,null,'gpt-image-2.6'])});
+    expect(p.db.prepare('SELECT status FROM runs').all()).toEqual([{status:'interrupted'},{status:'interrupted'}]);
+    expect(p.db.prepare('SELECT id FROM exploration_batches WHERE id=?').get(savedId)).toMatchObject({id:savedId});
+    expect(p.db.prepare('SELECT batch_id,object_id FROM exploration_items WHERE object_id=?').get(saved.objectId))
+      .toMatchObject({batch_id:savedId,object_id:saved.objectId});
+    expect(imageRecoveryPending(p.db,duplicate.id)).toBe(false);
+    expect(sessionImageStatus(p.db,sessionId)).toMatchObject({approval:false,pending:false,attention:false});
+    expect(connectionRecovery(p.db,duplicate.id,config.read().providers[0]).count).toBe(0);
+    await projects.request({type:'close',projectId:duplicate.id});
+    expect(await projects.openPendingImages()).not.toContain(duplicate.id);
+    expect(await projects.request({type:'open',path:duplicate.path})).toMatchObject({ok:true});
+    p = projects.context(duplicate.id);
+    images.resume(p);
+    expect(images.activity(p)).toBe('idle');
+    for (const action of [
+      {type:'recover',attemptId:pendingAttempts[0].id}, {type:'recover',attemptId:pendingAttempts[1].id},
+      {type:'regenerate',attemptId:failedAttempt}, {type:'continue',slotId:unsubmitted},
+      {type:'approve',operationId:proposal,parameters:params}, {type:'direct',operationId:savedId,prompt:'repeat',parameters:params}
+    ]) expect(await images.request(ImageRequest.parse({...action,projectId:duplicate.id})))
+      .toMatchObject({kind:'imageError',message:expect.stringContaining('只读历史')});
+    expect(await agent.request({type:'reviewImages',operationId:proposal,projectId:duplicate.id,sessionId}))
+      .toMatchObject({kind:'sessionError',message:expect.stringContaining('只读历史')});
+    expect(await images.request({type:'place',projectId:duplicate.id,attemptId:String(saved.attemptId)})).toMatchObject({kind:'images'});
+    const current = await assets.source(duplicate.id,{kind:'asset',id:String(saved.assetId)});
+    expect(await readFile(current.path)).toEqual(fixture.bytes);
+  }
+  await delay(80);
+  expect(captured()).toEqual(baseline);
+  expect(p().db.prepare('SELECT archived FROM image_operations WHERE id=?').get(pendingId)?.archived).toBe(0);
+
+  const newProject = copy.project!.id;
+  fixture.setNext('succeeded');
+  await request({type:'direct',projectId:newProject,operationId:randomUUID(),parameters:params,prompt:'Explicit new task'});
+  await expect.poll(()=>projects.context(newProject).db.prepare('SELECT count(*) AS n FROM image_results').get()?.n).toBe(2);
+  expect(fixture.posts.slice(baseline[0])).toMatchObject([{prompt:'Explicit new task'}]);
+  expect(fixture.queries.slice(baseline[1])).not.toContain(sourceTask);
+  fixture.outcomes.set(sourceTask,'succeeded');
+  const beforeRecovery = fixture.queries.length;
+  images.resume(p());
+  await results(3);
+  expect(fixture.queries.slice(beforeRecovery)).toContain(sourceTask);
+  expect(fixture.posts).toHaveLength(baseline[0]+1);
 });

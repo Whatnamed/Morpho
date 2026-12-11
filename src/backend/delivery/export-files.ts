@@ -43,12 +43,13 @@ async function syncFile(path: string) {
   try { await file.sync(); } finally { await file.close(); }
 }
 
-export async function writeZip(root: string, paths: string[], destination: string) {
+export async function writeZip(root: string, paths: string[], destination: string, directories: string[] = [], validate = archivePath) {
   const zip = new ZipFile();
   const writing = pipeline(zip.outputStream, createWriteStream(destination, { flags: 'wx' }));
   zip.on('error', error => zip.outputStream.emit('error', error));
   try {
-    for (const path of paths) zip.addFile(join(root, archivePath(path)), path);
+    for (const path of paths) zip.addFile(join(root, validate(path)), path);
+    for (const path of directories) zip.addEmptyDirectory(validate(path));
     zip.end();
   } catch (error) {
     zip.emit('error', error);

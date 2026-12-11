@@ -11,6 +11,7 @@ import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, t
 import { ProjectError, transaction } from '../storage/database';
 import { Asset, type WorkspaceAction } from '../../shared/projects';
 import { AssetRequest, AssetResult, ProjectFile, type Source, AssetValue, type FileVersion, Metadata } from '../../shared/assets';
+import { stableCopy } from './stable-copy';
 import { ResourceFiles, resourceFile } from './resource-files';
 import { DocumentMime, documentMime, documentMimes, documentUnit, locatorUnit, ReadingPosition, type DocumentSelection, type PdfRegion } from '../../shared/documents';
 import { clearPlacement, collapsedCanvasCards, nextOrder } from '../../shared/canvas-placement';
@@ -67,22 +68,7 @@ export async function metadata(path: string, name: string) {
   const rotated = [5,6,7,8].includes(image.orientation ?? 1);
   return { mime: `image/${image.format}`, width: rotated ? image.height! : image.width!, height: rotated ? image.width! : image.height! };
 }
-// Copies from one handle and rejects a source changed during the copy.
-export async function stableCopy(source: string, destination: string, expectedSha256?: string) {
-  const input = await open(source, 'r');
-  let output: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    output = await open(destination, 'wx');
-    const before = await input.stat(); if (!before.isFile()) throw new Error('Not a regular file');
-    const hash = createHash('sha256'), buffer = Buffer.alloc(1024 * 1024); let bytes = 0;
-    for (;;) { const { bytesRead } = await input.read(buffer, 0, buffer.length, null); if (!bytesRead) break; hash.update(buffer.subarray(0, bytesRead)); let written = 0; while (written < bytesRead) written += (await output.write(buffer, written, bytesRead - written)).bytesWritten; bytes += bytesRead; }
-    const after = await input.stat(), current = await stat(source);
-    if (before.size !== bytes || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || current.ino !== before.ino || current.mtimeMs !== before.mtimeMs) throw new Error('Source changed while freezing');
-    const sha256 = hash.digest('hex');
-    if (expectedSha256 && sha256 !== expectedSha256) throw new Error('Asset changed; copied bytes do not match fixed version');
-    await output.sync(); return { bytes, sha256 };
-  } finally { await input.close(); await output?.close(); }
-}
+export { stableCopy } from './stable-copy';
 class AssetSaveError extends Error { constructor(message: string, readonly publishedPath: string) { super(message); } }
 const statIfPresent = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
   if (error.code !== 'ENOENT') throw error;
@@ -124,12 +110,18 @@ export class AssetService {
     state.tail = task.catch(()=>{});
     return task;
   }
-  async readForExport<T>(projectId: string, allowClosed: boolean, work: (p: ReadableProject) => Promise<T>) {
+  async readForExport<T>(projectId: string, allowClosed: boolean, work: (p: ReadableProject) => Promise<T>, snapshot = false) {
     return this.projects.readProject(projectId, allowClosed, async (p, connected) => {
       const state = connected && this.state(connected);
       if (state?.closing) throw new Error('项目正在关闭。');
       this.exportReads.set(projectId, (this.exportReads.get(projectId) ?? 0) + 1);
-      const read = Promise.resolve(state?.tail).then(() => work(p));
+      const read = Promise.resolve(state?.tail).then(() => {
+        if (snapshot && connected && (p.info.saveError || connected.sessionRescue.size || connected.memoryRescue.length || connected.imageRescue.size))
+          throw new Error('项目仍有未保存数据。请先重试保存或使用抢救导出。');
+        return work(p);
+      });
+      // Queue file publication behind the copy. ZIP compression runs after this read ends.
+      if (snapshot && state) state.tail = read.catch(() => {});
       state?.reads.add(read);
       try { return await read; }
       finally {
@@ -137,7 +129,7 @@ export class AssetService {
         const remaining = this.exportReads.get(projectId)! - 1;
         if (remaining) this.exportReads.set(projectId, remaining); else this.exportReads.delete(projectId);
       }
-    });
+    }, snapshot);
   }
   trackProject(p: Project) {
     const state = this.state(p);

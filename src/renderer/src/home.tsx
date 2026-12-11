@@ -1,4 +1,5 @@
 import { useEffect, useState, type MouseEvent } from 'react';
+import type { BackupDialog } from './project-backup';
 import { DeliveryExportDialog } from './delivery-export';
 import type { CatalogItem, ProjectRequest } from '../../shared/projects';
 import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
@@ -7,6 +8,7 @@ import { SkillsPanel } from './skills-panel';
 interface HomeViewProps {
   skillsVisit: number;
   ready: boolean; busy: boolean; catalog?: CatalogItem[]; catalogError?: string; sampleError: string; problem: string;
+  onBackup: (action: BackupDialog) => void;
   onRun: (request: ProjectRequest) => Promise<boolean>;
   onRemove: (item: CatalogItem, trash: boolean) => Promise<boolean>;
   onRefresh: () => Promise<void>;
@@ -27,7 +29,7 @@ function Cover({ item }: { item: CatalogItem }) {
 }
 
 export function HomeView({ ready, busy, catalog, catalogError, sampleError, problem, onRun, onRemove, onRefresh, onChooseDirectory,
-  onNew, onSettings, onSample, onMessage, skillsVisit }: HomeViewProps) {
+  onNew, onSettings, onSample, onMessage, skillsVisit, onBackup }: HomeViewProps) {
   const [section, setSection] = useState<'projects' | 'archived' | 'skills'>('projects');
   useEffect(() => { if (skillsVisit) setSection('skills'); }, [skillsVisit]);
   const [query, setQuery] = useState('');
@@ -103,6 +105,8 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
       ...(item.manualCover ? [{ label: '恢复自动预览', disabled: !available,
         run: () => { void onRun({ type: 'setCover', projectId: item.id, source: null }); } }] : []),
       { label: '打开所在文件夹', run: () => hostAction('folder', item), disabled: !available },
+      { label: '复制项目', disabled: !available, run: () => onBackup({ type: 'copy', projectId: item.id, name: item.name }) },
+      { label: '项目备份', disabled: !available, run: () => onBackup({ type: 'backup', projectId: item.id, name: item.name }) },
       { label: '打包导出', run: () => setShareProject(item.id) },
       { label: item.archived ? '取消归档' : '归档', run: () => flags(item, { archived: !item.archived }) },
       { label: '从列表移除', run: () => showDialog({ type: 'remove', item, trash: false }) },
@@ -144,7 +148,7 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
               <button type="button" disabled={disabled} aria-expanded={importMenu} onClick={() => setImportMenu(value => !value)}>导入</button>
               {importMenu && <div className="m-import-list">
                 <button type="button" disabled={disabled} onClick={() => { setImportMenu(false); void onChooseDirectory(importDirectory); }}>本地文件夹</button>
-                <button type="button" disabled>项目备份</button>
+                <button type="button" disabled={disabled} onClick={() => { setImportMenu(false); onBackup({ type: 'restore' }); }}>项目备份</button>
               </div>}
             </div>
             <button type="button" className="m-btn-primary" disabled={disabled} onClick={onNew}>＋ 新建项目</button>

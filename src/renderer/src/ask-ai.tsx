@@ -144,7 +144,7 @@ export function AskAiPanel({
   const currentHit = hits[hit % hits.length];
   const runs = view?.runs ?? [];
   const neededRuns = new Set(imageCards.filter(card => card.sessionId === session?.id && (
-    card.status === 'pending' || card.slots.some(slot => !slot.cancelled && (!slot.attempts.length || !slot.attempts.at(-1)?.saved))
+    !card.archived && (card.status === 'pending' || card.slots.some(slot => !slot.cancelled && (!slot.attempts.length || !slot.attempts.at(-1)?.saved)))
   )).map(card => card.runId));
   const { firstRun } = history;
   const visibleRuns = runs.filter((run, index) => index >= firstRun || neededRuns.has(run.id) || currentHit?.runId === run.id);
@@ -455,9 +455,9 @@ export function AskAiPanel({
               onOpenExploration={explorationByOperation.has(card.id) ? ()=>onOpenExploration(explorationByOperation.get(card.id)!) : undefined}
               getWorkPoint={getWorkPoint} onSettings={onSettings} onLocate={onLocateObject} onExport={onExport} parameters={reviewParams[card.id]}
               onParameters={value => setReviewParams(prev => ({ ...prev, [card.id]: value }))} />)}
-            {item.status === 'awaiting_approval' && cards.some(c => c.plan.review && c.reviewState === 'available') &&
+            {item.status === 'awaiting_approval' && cards.some(c => !c.archived && c.plan.review && c.reviewState === 'available') &&
               <button onClick={() => void action({ ...id, type: 'stop', runId: item.id })}>停止后续评阅</button>}
-            {cards.filter(c => c.plan.review && c.reviewState !== 'started' && c.slots.some(s => s.attempts.some(a => a.saved))).map(c =>
+            {cards.filter(c => !c.archived && c.plan.review && c.reviewState !== 'started' && c.slots.some(s => s.attempts.some(a => a.saved))).map(c =>
               <button key={c.id} disabled={busy || active} onClick={() => void action({ ...id, type: 'reviewImages', operationId: c.id })}>继续评阅结果</button>)}
             <small>{labels[item.status]} {item.reason}</small>
           </section>;

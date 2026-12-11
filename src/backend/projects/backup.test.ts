@@ -1,0 +1,242 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createHash, randomUUID } from 'node:crypto';
+import { link, mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { ZipFile } from 'yazl';
+import { DatabaseSync } from 'node:sqlite';
+import sharp from 'sharp';
+import { AssetService } from '../assets/service';
+import { createSession, append, entries } from '../agent/store';
+import { MemoryService } from '../memory/service';
+import { check } from '../storage/database';
+import { writeText, writeZip } from '../delivery/export-files';
+import { backupPath, databasePath, manifestPath, readBackupArchive, type BackupManifest } from './backup-archive';
+import { ProjectBackupService } from './backup';
+import { ProjectService } from './service';
+import type { ProjectInfo, ProjectRequest } from '../../shared/projects';
+import type { BackupHostResult } from '../../shared/backup';
+import * as copy from '../assets/stable-copy';
+
+let root: string, projects: ProjectService, assets: AssetService, backups: ProjectBackupService, source: ProjectInfo;
+const active = () => projects.context(source.id);
+const appData = () => join(root, 'host');
+const exportTo = (name: string, includesChat = true) => backups.request({
+  type: 'backup', projectId: source.id, destination: join(root, name), includesChat, appData: appData()
+});
+async function project(request: ProjectRequest) {
+  const result = await projects.request(request);
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
+}
+function completed(result: BackupHostResult) {
+  if (result.status !== 'complete') throw new Error(JSON.stringify(result));
+  return result;
+}
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'morpho-pm22-'));
+  projects = new ProjectService(join(root, 'catalog'));
+  assets = new AssetService(projects);
+  backups = new ProjectBackupService(projects, assets, (path, expectedId) => projects.request({ type: 'open', path, expectedId }, true));
+  source = (await project({ type: 'create', parent: root, name: 'Studio' })).project!;
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await projects.shutdown();
+  await rm(root, { recursive: true, force: true });
+});
+
+it('P22-01/02/03 round trips live WAL, real files, historical versions, trash and optional transcript', async () => {
+  const { id, path } = source;
+  const material = join(path, 'User materials');
+  await mkdir(join(material, 'Empty'), { recursive: true });
+  await writeFile(join(material, 'brief.md'), 'Original brief');
+  await writeFile(join(path, 'to restore.txt'), 'Recoverable');
+  const jpeg = await sharp({ create: { width: 48, height: 32, channels: 3, background: 'red' } }).jpeg().toBuffer();
+  const png = await sharp({ create: { width: 32, height: 48, channels: 3, background: 'blue' } }).png().toBuffer();
+  const image = join(root, 'original.jpg');
+  await writeFile(image, jpeg);
+  const imported = (await assets.publish(id, image, 'original.jpg', 'sources')).asset;
+  const frozen = (await assets.publish(id, image, 'original.jpg', '.morpho/snapshots')).asset;
+  const editedPath = join(root, 'edited.png');
+  await writeFile(editedPath, png);
+  const edited = (await assets.publish(id, editedPath, 'Edited.png', 'generated')).asset;
+  const htmlPath = join(root, 'slides.html'), cssPath = join(root,'slides.css');
+  await writeFile(htmlPath, '<link rel="stylesheet" href="style.css"><p>Design</p>');
+  await writeFile(cssPath, 'p{color:navy}');
+  const html = (await assets.publish(id, htmlPath, 'slides.html', 'deliverables')).asset;
+  const css = (await assets.publish(id, cssPath, 'slides.css', 'deliverables')).asset;
+  const objectId = randomUUID(), old = randomUUID(), head = randomUUID(), instanceId = randomUUID();
+  const workspace = active().workspace;
+  workspace.execute({type:'batch',actions:[{
+    type:'create', kind:'image', objectId, revisionId:old, assets:[{assetId: imported.id,role:'original'}],
+    inputs:[],content:{version:1,title:'Historical JPEG',text:''}
+  },{
+    type:'place', instanceId, objectId, fixedRevisionId:old, geometry:{x:20,y:30,width:100,height:80,order:0}
+  },{
+    type:'create', kind:'deliverable', objectId:randomUUID(), revisionId:randomUUID(),
+    assets:[{assetId:html.id,role:'entry'},{assetId:css.id,role:'attachment:style.css'}],
+    inputs:[],content:{version:1,title:'HTML',text:''}
+  }]});
+  workspace.execute({type:'batch',actions:[{
+    type:'edit', objectId, revisionId:head, expectedRowVersion:workspace.object(objectId).rowVersion,
+    assets:[{assetId:edited.id,role:'entry'},{assetId:frozen.id,role:'edit-root'}],
+    inputs:[{revisionId:old,purpose:'history',intent:'derived_from'}],content:{version:1,title:'Edited PNG',text:''}
+  }]});
+  await writeFile(join(path, imported.path), await sharp(jpeg).flop().resize(25).jpeg().toBuffer());
+  await assets.scan(id);
+  const trashed = await assets.request({ type:'trashFiles', projectId:id, targets:[{kind:'file',
+    id:String(active().db.prepare("SELECT id FROM project_files WHERE path='to restore.txt'").get()?.id)}] });
+  if (!trashed.ok) throw new Error(trashed.error);
+  const trashId = trashed.value.trash![0].id;
+  for (const [file, content] of [
+    ['.morpho/skills/design/SKILL.md','---\nname: design\ndescription: Fixture\n---\nDesign'],
+    ['.morpho/skills/design/references/palette.md','palette'],
+    ['.morpho/cache/index.txt','global-canary'],
+    ['.morpho/tmp/input','global-canary'],
+    ['Nested/.morpho/project.sqlite','global-canary']
+  ]) {
+    await mkdir(join(path, file, '..'), { recursive:true });
+    await writeFile(join(path, file), content);
+  }
+  await mkdir(appData());
+  await writeFile(join(appData(),'credentials.json'),'global-canary');
+  const db = active().db, sessionId = createSession(db,id), runId = randomUUID();
+  db.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,1,'completed')").run(runId,sessionId);
+  const seq = append(db,sessionId,runId,{message:{role:'user',content:'transcript-canary',timestamp:1}});
+  db.prepare('INSERT INTO compaction_checkpoints VALUES(?,?,?,?)').run(sessionId,seq,'compaction-canary',randomUUID());
+  db.prepare('UPDATE sessions SET draft=? WHERE id=?').run(JSON.stringify({text:'draft-canary',refs:[]}),sessionId);
+  const memory = new MemoryService(projects);
+  expect(memory.request({ type:'save', projectId:id, expectedVersion:0, content:'A preserved memory' }).ok).toBe(true);
+  expect(db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
+  const full = completed(await exportTo('Studio.zip'));
+  const manifest = await readBackupArchive(full.path);
+  expect(manifest).toMatchObject({ projectId:id, schema:15, includesChat:true });
+  expect(manifest.directories).toContain('User materials/Empty');
+  expect(manifest.files.map(file=>file.path)).toEqual(expect.arrayContaining([databasePath,
+    'User materials/brief.md', imported.path, frozen.path, edited.path, html.path, css.path, '.morpho/trash/'+trashId,
+    '.morpho/skills/design/references/palette.md']));
+  expect(manifest.files.map(file=>file.path).join()).not.toMatch(/cache|tmp|Nested|credentials/);
+  const moved = completed(await backups.request({type:'restore',source:full.path,parent:root,name:'Restored',appData:appData()})).project!;
+  const duplicate = completed(await backups.request({type:'copy',projectId:id,parent:root,name:'Copy',includesChat:false,appData:appData()})).project!;
+  expect(new Set([id,moved.id,duplicate.id]).size).toBe(3);
+  expect((await project({type:'list'})).opened).toHaveLength(3);
+  expect(projects.context(moved.id).workspace.revision(head).inputs[0].revisionId).toBe(old);
+  expect((await assets.source(moved.id,{kind:'asset',id:imported.id})).path).toBe(join(moved.path,frozen.path));
+  expect(await readFile(join(duplicate.path,edited.path))).toEqual(png);
+  expect(await readFile(join(moved.path,'.morpho/skills/design/references/palette.md'),'utf8')).toBe('palette');
+  expect(entries(projects.context(moved.id).db,sessionId)[0].message.content).toBe('transcript-canary');
+  expect(entries(projects.context(duplicate.id).db,sessionId)).toEqual([]);
+  expect(projects.context(duplicate.id).db.prepare('SELECT content,project_id FROM memory_revisions').get()).toMatchObject({
+    content:'A preserved memory', project_id:duplicate.id });
+  const restoredTrash = await assets.request({type:'restoreTrash',projectId:duplicate.id,id:trashId});
+  expect(restoredTrash).toMatchObject({ok:true});
+  expect(await readFile(join(duplicate.path,'to restore.txt'),'utf8')).toBe('Recoverable');
+  expect(await readFile(join(path,'.morpho/trash',trashId),'utf8')).toBe('Recoverable');
+  await writeFile(join(duplicate.path,'User materials','brief.md'),'Changed copy');
+  expect(await readFile(join(path,'User materials','brief.md'),'utf8')).toBe('Original brief');
+  check(projects.context(moved.id).db); check(projects.context(duplicate.id).db);
+  expect(createSession(projects.context(duplicate.id).db,duplicate.id)).not.toBe(sessionId);
+  expect(entries(db,sessionId)[0].message.content).toBe('transcript-canary');
+});
+
+it('P22-03 removes transcript content from a closed project ZIP and preserves its registration', async () => {
+  const id = source.id, db = active().db, sessionId = createSession(db,id), runId = randomUUID();
+  const draftFile = join(root,'draft.png');
+  await sharp({create:{width:12,height:12,channels:3,background:'purple'}}).png().toFile(draftFile);
+  const draftAsset=(await assets.publish(id,draftFile,'Draft.png','.morpho/snapshots')).asset;
+  const draftId=randomUUID(), objectId=randomUUID(), revisionId=randomUUID();
+  active().workspace.execute({type:'batch',actions:[{type:'create',kind:'image',objectId,revisionId,assets:[],inputs:[],
+    content:{version:1,title:'Draft-only result',text:''}}]});
+  db.prepare('INSERT INTO image_draft_materials VALUES(?,?,?,?)').run(draftId,draftAsset.id,objectId,revisionId);
+  db.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,1,'completed')").run(runId,sessionId);
+  const seq = append(db,sessionId,runId,{message:{role:'user',content:'transcript-canary',timestamp:1}});
+  db.prepare('INSERT INTO compaction_checkpoints VALUES(?,?,?,?)').run(sessionId,seq,'compaction-canary',randomUUID());
+  db.prepare('UPDATE sessions SET draft=? WHERE id=?').run(JSON.stringify({text:'draft-canary',refs:[]}),sessionId);
+  await project({type:'close',projectId:id});
+  const before=(await project({type:'list'})).catalog!.find(p=>p.id===id)?.lastOpened;
+  const closed = completed(await exportTo('No chat.zip',false));
+  expect((await project({type:'list'})).catalog!.find(p=>p.id===id)?.lastOpened).toBe(before);
+  expect((await project({type:'list'})).opened?.some(p=>p.id===id)).toBe(false);
+  const unpacked=join(root,'unpacked'); await mkdir(unpacked);
+  expect((await readBackupArchive(closed.path,unpacked)).files.some(file=>file.path===draftAsset.path)).toBe(false);
+  const snapshot=await readFile(join(unpacked,databasePath));
+  for (const marker of ['transcript-canary','compaction-canary','draft-canary','global-canary'])
+    expect(snapshot.includes(marker)).toBe(false);
+  const copy=new DatabaseSync(join(unpacked,databasePath),{readOnly:true});
+  try { check(copy); } finally { copy.close(); }
+});
+
+it('P22-05 rejects broken archives and unsafe or changing project bytes without publishing', async () => {
+  const valid=completed(await exportTo('Studio.zip'));
+  const expand=join(root,'expand'); await mkdir(expand);
+  const manifest=await readBackupArchive(valid.path,expand);
+  const bad=(name:string) => backups.request({type:'restore',source:join(root,name),parent:root,name:'Unpublished',appData:appData()});
+  const zip = async (name: string, patch: Partial<BackupManifest> = {}, extra: string[] = []) => {
+    const disk = join(expand,manifestPath);
+    await rm(disk,{force:true}); await writeText(disk,JSON.stringify({...manifest,...patch}));
+    await writeZip(expand,[manifestPath,...manifest.files.map(x=>x.path),...extra],join(root,name),manifest.directories,backupPath);
+  };
+  await zip('foreign.zip',{projectId:randomUUID()});
+  expect(await bad('foreign.zip')).toMatchObject({ status:'failed',message:expect.stringContaining('身份') });
+  await zip('hash.zip',{files:manifest.files.map(p=>({...p,sha256:'0'.repeat(64)}))});
+  expect(await bad('hash.zip')).toMatchObject({ status:'failed',message:expect.stringContaining('SHA-256') });
+  await zip('large.zip',{files:manifest.files.map(p=>({...p,bytes:32*1024**3+1}))});
+  expect(await bad('large.zip')).toMatchObject({status:'failed'});
+  await zip('schema.zip',{schema:100});
+  expect(await bad('schema.zip')).toMatchObject({ status:'failed' });
+  const archive=await readFile(valid.path);
+  const linkZip = new ZipFile();
+  linkZip.addBuffer(Buffer.from('target'), 'link.txt', { mode:0o120777 });
+  linkZip.end();
+  await pipeline(linkZip.outputStream,createWriteStream(join(root,'link.zip')));
+  expect(await bad('link.zip')).toMatchObject({status:'failed',message:expect.stringContaining('条目类型')});
+  const plain=new ZipFile();
+  plain.addBuffer(Buffer.from('ordinary'),'safe.txt');
+  plain.end();
+  await pipeline(plain.outputStream,createWriteStream(join(root,'share.zip')));
+  expect(await bad('share.zip')).toMatchObject({status:'failed',message:expect.stringContaining('清单')});
+  const zipName=(await readFile(join(root,'share.zip'))).toString('latin1');
+  for (const [name,path] of [['outside.zip','../x.txt'],['device.zip','CON .txt']]) {
+    await writeFile(join(root,name),Buffer.from(zipName.replaceAll('safe.txt',path),'latin1'));
+    expect(await bad(name)).toMatchObject({status:'failed',message:expect.stringMatching(/invalid relative|保留名称/i)});
+  }
+  await writeFile(join(root,'truncated.zip'),archive.subarray(0,archive.length-14));
+  expect(await bad('truncated.zip')).toMatchObject({ status:'failed' });
+  await link(join(source.path,databasePath),join(source.path,'alias.sqlite'));
+  expect(await exportTo('unsafe.zip')).toMatchObject({ status:'failed' });
+  await unlink(join(source.path,'alias.sqlite'));
+  const note=join(source.path,'changed.md');
+  await writeFile(note,'first');
+  const stable=copy.stableCopy;
+  const spy=vi.spyOn(copy,'stableCopy').mockImplementationOnce(async (...args) => {
+    const result=await stable(...args);
+    await writeFile(note,'different bytes');
+    return result;
+  });
+  expect(await exportTo('unsafe.zip')).toMatchObject({ status:'failed', message:expect.stringContaining('变化') });
+  spy.mockRestore();
+  expect(await exportTo('unsafe.zip')).toMatchObject({ status:'complete' });
+  expect((await readdir(root)).filter(path=>path==='Unpublished'||path.startsWith('.morpho-backup-'))).toEqual([]);
+  expect(await exportTo('Studio.zip')).toMatchObject({ status:'failed' });
+  expect(createHash('sha256').update(await readFile(valid.path)).digest()).toEqual(createHash('sha256').update(archive).digest());
+  const fixed=await assets.publish(source.id,note,'fixed.md','.morpho/snapshots');
+  await unlink(join(source.path,fixed.asset.path));
+  expect(await exportTo('fixed.zip')).toMatchObject({status:'failed',message:expect.stringContaining('固定资产')});
+});
+
+it('P22-06 keeps committed files and flags unavailable bytes in save rescue', async () => {
+  await writeFile(join(source.path,'Keep.md'),'committed');
+  await writeFile(join(source.path,'Lost.md'),'gone');
+  await assets.scan(source.id);
+  await unlink(join(source.path,'Lost.md'));
+  projects.recordAssetFailure(source.id,'.morpho/internal/missing.png','unregistered path');
+  const value=await project({type:'rescue',projectId:source.id,directory:root,uncommitted:{draft:{version:1,title:'Unsaved',text:'text'},commands:[]}});
+  expect(await readFile(join(value.exportPath!,'files','Keep.md'),'utf8')).toBe('committed');
+  const missing=JSON.parse(await readFile(join(value.exportPath!,'report.json'),'utf8')).missing;
+  expect(missing).toEqual(expect.arrayContaining([expect.stringContaining('Lost.md'),expect.stringContaining('missing.png')]));
+  expect(active().info.saveError).toBe('unregistered path');
+  expect(await exportTo('no.zip')).toMatchObject({status:'failed',message:expect.stringContaining('未保存')});
+});

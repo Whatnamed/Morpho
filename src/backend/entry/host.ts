@@ -4,6 +4,7 @@ import { AssetService } from '../assets/service';
 import { AppPreferencesService } from '../config/app-preferences';
 import { MemoryService } from '../memory/service';
 import { ExportService } from '../delivery/service';
+import { ProjectBackupService } from '../projects/backup';
 import { SkillService } from '../skills/service';
 import { HostMessage, HostRequest } from '../../shared/contracts';
 import { getRuntime } from '../runtime';
@@ -27,6 +28,7 @@ const projects = new ProjectService(process.env.MORPHO_DATA_DIRECTORY, async pat
 });
 const assets: AssetService = new AssetService(projects, p => agent.hasRunningProject(p));
 const delivery = new ExportService(projects, assets);
+const backups = new ProjectBackupService(projects, assets, (path, expectedId) => projectRequest({ type: 'open', path, expectedId }, true));
 const activeExports = new Set<Promise<unknown>>();
 const preferences = new AppPreferencesService(projects.dataDirectory, projects);
 const memory = new MemoryService(projects, (value) => send({ type: 'memoryEvent', value }));
@@ -82,8 +84,11 @@ async function pauseImages(connections: Project[]) {
   const blocked = connections.filter((_p, i) => results[i].status === 'rejected');
   if (blocked.length) throw await imageCloseError(blocked);
 }
-function projectRequest(input: ProjectRequest) {
+function projectRequest(input: ProjectRequest, requireCatalog = false) {
   if (input.type === 'activity') return activity(input.projectId);
+  if (input.type === 'rescue') {
+    return assets.readForExport(input.projectId, false, () => projects.request(input)).catch(closeFailure);
+  }
   if(!['open','create','initialize','relocate','close','remove'].includes(input.type))return projects.request(input);
   const run=lifecycle.then(async ()=>{
     if (input.type === 'close') return closeProject(input.projectId, input.discard);
@@ -99,7 +104,7 @@ function projectRequest(input: ProjectRequest) {
       return projects.request(input);
     }
     const foreground = new Set(projects.connections().filter(p => !p.background).map(p => p.info.id));
-    const result=await projects.request(input);
+    const result=await projects.request(input, requireCatalog);
     if (result.ok && result.value.project && !foreground.has(result.value.project.id)) {
       const p=projects.context(result.value.project.id);
       assets.trackProject(p);
@@ -198,8 +203,8 @@ async function start() {
       port!.removeAllListeners();
       process.exit(0);
     }
-    if (request.method === 'export') {
-      const exporting = delivery.request(request.input);
+    if (request.method === 'export' || request.method === 'backup') {
+      const exporting = request.method === 'export' ? delivery.request(request.input) : backups.request(request.input);
       activeExports.add(exporting);
       try { send({ type: 'result', id: request.id, value: await exporting }); }
       finally { activeExports.delete(exporting); }

@@ -206,12 +206,16 @@ it.each([9,10])('P13-04 / P14-01 migrate populated Schema %i without changing pr
     db.exec('COMMIT');
     before=all(db);
   } finally {db.close();}
-  expect(await projects.request({type:'open',path:legacy})).toMatchObject({ok:true,value:{project:{id,schemaVersion:14}}});
+  expect(await projects.request({type:'open',path:legacy})).toMatchObject({ok:true,value:{project:{id,schemaVersion:15}}});
   const migrated=projects.context(id).db;
   const migratedFacts = all(migrated);
   const sessionRows = migratedFacts[tables.indexOf('sessions')];
   expect(sessionRows).toMatchObject([{ named: 1, deleted: 0 }]);
   for (const row of sessionRows) { delete row.named; delete row.deleted; }
+  for (const row of migratedFacts[tables.indexOf('image_operations')]) {
+    expect(row.archived).toBe(0);
+    delete row.archived;
+  }
   expect(migratedFacts).toEqual(before);
   expect(migrated.prepare('PRAGMA quick_check').get()).toMatchObject({quick_check:'ok'});
   expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

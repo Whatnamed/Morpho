@@ -266,7 +266,7 @@ it('PM-15 migrates a populated Schema 11 database and retains only referenced se
       .map(table => db.prepare('SELECT * FROM ' + table).all());
     const before = snapshot(), history = entries(db,old);
     await migrate(db,projectMigrations,path + '.backup');
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(15);
     expect(snapshot()).toEqual(before);
     expect(entries(db,old)).toEqual(history);
     expect(db.prepare('SELECT named FROM sessions WHERE id=?').get(old)?.named).toBe(1);
@@ -961,7 +961,7 @@ it('migrates a populated schema 3 fixture and recovers a real unpaired call with
   db.exec('COMMIT');
   db.close();
   const opened = await projects.request({ type: 'open', path: old });
-  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 14 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 15 } } });
   const migrated = projects.context(id);
   expect(migrated.workspace.revision(rev)).toMatchObject({
     assets: [{ assetId: asset }],

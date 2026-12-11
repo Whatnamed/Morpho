@@ -15,9 +15,11 @@ import { AppPreferencesService } from '../config/app-preferences';
 import { connectionRecovery, imageRecoveryPending } from '../images/store';
 import type { Provider } from '../../shared/model-config';
 import { manualCover, presentation, refreshPreview } from './presentation';
+import { rescueFiles } from './rescue-files';
+import { externalDirectory } from '../delivery/export-files';
 import { createCanvas } from '@napi-rs/canvas';
 
-type OpenProject = { background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: Map<string, string> };
+type OpenProject = { databaseIdentity: { dev: bigint; ino: bigint }; background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: Map<string, string> };
 export type ReadableProject = Pick<OpenProject, 'info' | 'db' | 'workspace'>;
 const Catalog = z.array(CatalogRecord);
 type Record = z.infer<typeof CatalogRecord>;
@@ -29,18 +31,19 @@ function safeName(name: string) {
 export class ProjectService {
   private opened = new Map<string, OpenProject>();
   private closedReads = new Map<string, number>();
+  private snapshotRoots = new Map<string, number>();
   private listeners = new Set<(change: Change) => void>();
   private tail: Promise<unknown> = Promise.resolve();
   private stopped = false;
   constructor(readonly dataDirectory = join(homedir(), '.morpho'), private trashDirectory?: (root: string) => Promise<void>) {}
   subscribe(listener: (change: Change) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
-  request(raw: ProjectRequest): Promise<ProjectResult> {
+  request(raw: ProjectRequest, requireCatalog = false): Promise<ProjectResult> {
     const run = this.tail.then(async (): Promise<ProjectResult> => {
       let request: ProjectRequest | undefined;
       try {
         request = ProjectRequest.parse(raw);
         if (this.stopped) throw new ProjectError('closed', 'Project service has stopped');
-        return ProjectResult.parse({ ok: true, value: await this.dispatch(request) });
+        return ProjectResult.parse({ ok: true, value: await this.dispatch(request, requireCatalog) });
       } catch (error) {
         const failure = error instanceof ProjectError ? error : error instanceof z.ZodError ? new ProjectError('invalid', error.message) : new ProjectError('storage', error instanceof Error ? error.message : String(error));
         if (failure.code === 'storage' && request && (request.type === 'command' || request.type === 'saveViewState')) {
@@ -206,10 +209,10 @@ export class ProjectService {
       return db;
     } catch (error) { db.close(); throw error; }
   }
-  private async open(path: string, expectedId?: string, background=false): Promise<ProjectInfo> {
+  private async open(path: string, expectedId?: string, background=false, requireCatalog=false): Promise<ProjectInfo> {
     let catalog: Record[] | undefined;
     try { catalog = this.catalog(); }
-    catch (error) { if (!(error instanceof ProjectError) || background) throw error; }
+    catch (error) { if (!(error instanceof ProjectError) || background || requireCatalog) throw error; }
     const root = this.resolveEntry(path), file = projectDatabase(root);
     for (const project of this.opened.values()) if (key(project.info.path) === key(root)) {
       this.get(project.info.id);
@@ -217,6 +220,8 @@ export class ProjectService {
       if (!background) { if (catalog) this.register(project.info, project.db); project.background=false; }
       return { ...project.info };
     }
+    if (this.snapshotRoots.has(root))
+      throw new ProjectError('invalid', '项目正在采集备份，请稍后打开。');
     const { id, name } = this.inspect(file, expectedId);
     if (this.opened.has(id)) throw new ProjectError('identity', 'Same projectId is already open in another directory');
     const registered = catalog?.find(item => item.id === id);
@@ -237,7 +242,7 @@ export class ProjectService {
       if (!background && catalog) this.register(info, db);
       const workspace = new WorkspaceService(db, id, root);
       const unsubscribe = workspace.subscribe(change => { for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error(error); } } });
-      this.opened.set(id, { background,imageRescue:new Map(),info, file, db, workspace, unsubscribe, sessionRescue: new Map(), memoryRescue: [], failures: new Map() });
+      this.opened.set(id, { databaseIdentity: statSync(file, { bigint: true }), background,imageRescue:new Map(),info, file, db, workspace, unsubscribe, sessionRescue: new Map(), memoryRescue: [], failures: new Map() });
       return { ...info };
     } catch (error) { db.close(); throw error; }
   }
@@ -302,20 +307,23 @@ export class ProjectService {
     p.info.saveError = message;
   }
   context(id: string) { return this.get(id); }
-  async readProject<T>(id: string, allowClosed: boolean, read: (p: ReadableProject, open?: OpenProject) => Promise<T>) {
+  async readProject<T>(id: string, allowClosed: boolean, read: (p: ReadableProject, open?: OpenProject) => Promise<T>, snapshot = false) {
     await this.tail;
     if (this.stopped) throw new ProjectError('closed', '项目服务已停止。');
     if (this.opened.has(id) || !allowClosed) {
       const p = this.get(id);
+      if (snapshot) this.assertSnapshotSource(this.record(id).path, p.info.path, id, p.databaseIdentity);
       return read(p, p);
     }
     const item = this.record(id), root = this.resolveEntry(item.path), file = projectDatabase(root);
     if (key(root) !== key(item.path)) throw new ProjectError('identity', '登记的项目路径已变化。');
+    if (snapshot) this.assertSnapshotSource(item.path, root, id);
     const { name, version } = this.inspect(file, id);
     if (version !== schemaVersion) throw new ProjectError('invalid', '请打开项目以完成数据升级，再导出。');
     const db = new DatabaseSync(file, { readOnly: true });
     const workspace = new WorkspaceService(db, id, root);
     this.closedReads.set(id, (this.closedReads.get(id) ?? 0) + 1);
+    if (snapshot) this.snapshotRoots.set(root, (this.snapshotRoots.get(root) ?? 0) + 1);
     try {
       db.exec('BEGIN');
       if (db.prepare('SELECT id FROM project').get()?.id !== id) throw new ProjectError('identity', '项目身份已变化。');
@@ -323,9 +331,34 @@ export class ProjectService {
     } finally {
       const remaining = this.closedReads.get(id)! - 1;
       if (remaining) this.closedReads.set(id, remaining); else this.closedReads.delete(id);
+      if (snapshot) {
+        const reads = this.snapshotRoots.get(root)! - 1;
+        if (reads) this.snapshotRoots.set(root, reads); else this.snapshotRoots.delete(root);
+      }
       workspace.close();
       db.close();
     }
+  }
+  private assertSnapshotSource(registered: string, root: string, id: string, expected?: OpenProject['databaseIdentity']) {
+    if (key(registered) !== key(root)) throw new ProjectError('identity', '项目目录与登记位置不符。');
+    if (!lstatSync(join(root, '.morpho'), { throwIfNoEntry: false })?.isDirectory())
+      throw new ProjectError('invalid', '项目数据库目录不是普通目录。');
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      const info = lstatSync(join(root, '.morpho', 'project.sqlite' + suffix), { throwIfNoEntry: false });
+      if (info && (!info.isFile() || info.nlink !== 1)) throw new ProjectError('invalid', '项目数据库包含链接或特殊文件。');
+    }
+    const db = projectDatabase(root);
+    if (expected) {
+      const actual = statSync(db, { bigint: true });
+      if (actual.dev !== expected.dev || actual.ino !== expected.ino)
+        throw new ProjectError('identity', '项目数据库文件已替换，请关闭后重新打开。');
+    }
+    this.inspect(db, id, false);
+  }
+  prepareIndependentProject(root: string, name: string) {
+    safeName(name);
+    for (const path of ['sources', 'generated', 'deliverables']) mkdirSync(join(root, path), { recursive: true });
+    this.entry(root, name);
   }
   exportRoots() {
     let registered: string[] = [];
@@ -506,7 +539,7 @@ export class ProjectService {
       return {};
     } finally { workspace.close(); db.close(); }
   }
-  private async dispatch(request: ProjectRequest): Promise<ProjectValue> {
+  private async dispatch(request: ProjectRequest, requireCatalog: boolean): Promise<ProjectValue> {
     switch (request.type) {
       case 'list': return this.list();
       case 'create': {
@@ -522,7 +555,7 @@ export class ProjectService {
         return { project: await this.open(root) };
       }
       case 'initialize': { this.catalog(); const root = realpathSync(request.path); this.initialize(root, request.name); return { project: await this.open(root) }; }
-      case 'open': return { project: await this.open(request.path, request.expectedId) };
+      case 'open': return { project: await this.open(request.path, request.expectedId, false, requireCatalog) };
       case 'classify': {
         const root = realpathSync(request.path);
         if (!statSync(root).isDirectory()) throw new ProjectError('invalid', '请选择项目或素材文件夹。');
@@ -633,7 +666,7 @@ export class ProjectService {
       case 'rescue': {
         const p = this.opened.get(request.projectId);
         if (!p) throw new ProjectError('closed', 'Project is not open');
-        const destination = join(realpathSync(request.directory), `morpho-rescue-${randomUUID()}`); mkdirSync(destination);
+        const destination = join(await externalDirectory(request.directory, this.exportRoots()), `morpho-rescue-${randomUUID()}`); mkdirSync(destination);
         const missing: string[] = [];
         if (p.imageRescue.size) {
           const facts=[];
@@ -650,7 +683,8 @@ export class ProjectService {
         if (request.uncommitted || commands.size) writeFileSync(join(destination, 'uncommitted.json'), JSON.stringify({ status: 'uncommitted', ...request.uncommitted, commands: [...commands.values()] }, null, 2), { flag: 'wx' });
         try { writeFileSync(join(destination, 'workspace.json'), JSON.stringify(this.get(request.projectId).workspace.state(), null, 2), { flag: 'wx' }); } catch (error) { missing.push(`Workspace unreadable: ${String(error)}`); }
         try { await consistentBackup(this.get(request.projectId).db, join(destination, 'project.sqlite')); } catch (error) { missing.push(`SQLite backup failed: ${String(error)}`); }
-        writeFileSync(join(destination, 'report.json'), JSON.stringify({ project: p.info, missing, saveFailures: [...p.failures.values()], assets: 'Asset files remain in the original project; this is a data rescue export, not a complete project backup.' }, null, 2));
+        await rescueFiles(p, destination, this.exportRoots().filter(root => key(root) !== key(p.info.path)), missing);
+        writeFileSync(join(destination, 'report.json'), JSON.stringify({ project: p.info, missing, saveFailures: [...p.failures.values()], assets: '可读取资料在 files/。这是保存失败抢救，无法作为完整项目备份恢复。' }, null, 2));
         return { exportPath: destination };
       }
       case 'rescueRaw': {

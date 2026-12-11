@@ -31,6 +31,7 @@ import type { EditorTarget } from '../../shared/images';
 import type { ChatEntry } from './chat-history';
 import { AskAiPanel } from './ask-ai';
 import type { MemoryMatch, UnsavedMemoryDraft } from './memory-panel';
+import type { BackupDialog } from './project-backup';
 import { ProjectSettingsPanel } from './project-settings-panel';
 import { DeliveryExportDialog, type ExportDialogSelection, type ExportItems } from './delivery-export';
 import { CanvasView, type CanvasTool, type EditingTopic, type ViewportBridge } from './canvas/CanvasView';
@@ -97,13 +98,14 @@ interface ProjectWorkbenchProps {
   extraFailure?: string;
   onExecuteCommand: (projectId: string, command: WorkspaceCommand, retry?: boolean) => Promise<boolean>;
   onDiscardFailed: (projectId: string, command: WorkspaceCommand) => Promise<void>;
+  onBackup: (action: BackupDialog) => void;
   onRescue: (projectId: string) => Promise<void>;
   onSaveFailure: (projectId: string, message: string) => void;
   onRename: (name: string) => Promise<boolean>;
   onCloseProject: (projectId: string) => Promise<void>;
   onGoHome: () => Promise<void>;
   onMessage: (message: string) => void;
-  registerBeforeLeave: (projectId: string, fn: () => Promise<void>) => () => void;
+  registerBeforeLeave: (projectId: string, fn: (strict?: boolean) => Promise<void>) => () => void;
   modelSettings: ModelSettings|null;
   navigation: CanvasNavigation;
   shortcuts: ShortcutOverrides;
@@ -413,8 +415,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     lastChatWindow.current = chatWindowKey;
     void viewportBridgeRef.current.flush();
   }, [ready, active, chatWindowKey]);
-  const flushBeforeLeave = useCallback(async () => {
-    await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush(),readerFlush.current(), chatScrollFlush.current()]);
+  const flushBeforeLeave = useCallback(async (strict = false) => {
+    const results = await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush(),readerFlush.current(), chatScrollFlush.current()]);
+    if (strict) for (const result of results) if (result.status === 'rejected') throw result.reason;
   }, [flushChat]);
 
   useEffect(() => registerBeforeLeave(project.id, flushBeforeLeave), [project.id, registerBeforeLeave, flushBeforeLeave]);
@@ -1515,6 +1518,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           project={project}
           onRename={props.onRename}
           onShare={() => setExportSelection('share')}
+          onBackup={type => props.onBackup({ type, projectId: project.id, name: project.name })}
           ready={ready}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onClose={() => updateUi(prev => ({ ...prev, settingsOpen: false }))}

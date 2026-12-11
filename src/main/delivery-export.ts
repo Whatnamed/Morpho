@@ -8,6 +8,13 @@ import type { Backend } from './backend';
 type Completed = Extract<DesktopExportResult, { locationId: string }>;
 const locations = new Map<string, string>();
 
+export function rememberExport(path: string) {
+  const locationId = randomUUID();
+  locations.set(locationId, path);
+  if (locations.size > 32) locations.delete(locations.keys().next().value!);
+  return locationId;
+}
+
 export function showExport(locationId: string) {
   const path = locations.get(locationId);
   if (path) shell.showItemInFolder(path);
@@ -35,9 +42,6 @@ export async function desktopExport(backend: Backend, window: BrowserWindow, req
     const result = await backend.exportFiles({ ...request, type: 'write', destination });
     if (result.status === 'failed') return result;
     if (result.status !== 'complete' && result.status !== 'partial') throw new Error('未收到导出结果。');
-    const locationId = randomUUID();
-    locations.set(locationId, result.path);
-    if (locations.size > 32) locations.delete(locations.keys().next().value!);
-    return { ...result, locationId };
+    return { ...result, locationId: rememberExport(result.path) };
   } catch (error) { return { status: 'failed', message: error instanceof Error ? error.message : String(error) }; }
 }

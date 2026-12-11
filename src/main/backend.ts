@@ -2,6 +2,7 @@ import { ImageRequest, ImageResult } from '../shared/images';
 import { SessionRequest, SessionResult } from '../shared/sessions';
 import { AssetRequest, AssetResult } from '../shared/assets';
 import { SearchRequest, SearchResponse } from '../shared/search';
+import { BackupHostRequest, BackupHostResult } from '../shared/backup';
 import { ExportHostRequest, ExportHostResult } from '../shared/exports';
 import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryRequest, MemoryResult } from '../shared/memory';
@@ -113,6 +114,7 @@ export class Backend extends EventEmitter {
   session(input:SessionRequest) { return this.request('session',SessionRequest.parse(input)).then(value=>SessionResult.parse(value)); }
   preferences(input: PreferencesRequest) { return this.request('preferences', PreferencesRequest.parse(input)).then(value => PreferencesResult.parse(value)); }
   memory(input: MemoryRequest) { return this.request('memory', MemoryRequest.parse(input)).then(value => MemoryResult.parse(value)); }
+  backup(input: BackupHostRequest) { return this.request('backup', BackupHostRequest.parse(input)).then(value => BackupHostResult.parse(value)); }
   exportFiles(input: ExportHostRequest) { return this.request('export', ExportHostRequest.parse(input)).then(value => ExportHostResult.parse(value)); }
   skills(input: SkillRequest) { return this.request('skills', SkillRequest.parse(input)).then(value => SkillResult.parse(value)); }
   manageSkill(input: SkillManagementRequest) { return this.request('manageSkill', SkillManagementRequest.parse(input)).then(value => SkillManagementResult.parse(value)); }
@@ -126,10 +128,10 @@ export class Backend extends EventEmitter {
     if (this.stopping || this.state.status !== 'ready' || !this.child) return Promise.reject(new Error('Backend unavailable'));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
-      const timer = method === 'export' ? undefined : setTimeout(() => {
+      const timer = method === 'export' || method === 'backup' || method === 'prepareShutdown' ? undefined : setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Backend request timed out'));
-      }, method === 'prepareShutdown' || method === 'asset' || method==='image' || method === 'session' || method === 'project' && ['close','remove','sample','list','setCover'].includes((input as ProjectRequest).type) ? 300_000 : method === 'manageSkill' || method === 'model' && ['listModels', 'testSearch', 'checkImageRecovery'].includes((input as ModelRequest).type) ? 30_000 : 5_000);
+      }, method === 'asset' || method==='image' || method === 'session' || method === 'project' && ['close','remove','sample','list','setCover'].includes((input as ProjectRequest).type) ? 300_000 : method === 'manageSkill' || method === 'model' && ['listModels', 'testSearch', 'checkImageRecovery'].includes((input as ModelRequest).type) ? 30_000 : 5_000);
       this.pending.set(id, { resolve, reject, timer });
       try { this.child!.postMessage(HostRequest.parse({ type: 'request', id, method, input })); }
       catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }

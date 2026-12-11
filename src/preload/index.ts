@@ -2,6 +2,7 @@ import { ImageRequest,ImageResult,ImageEvent } from '../shared/images';
 import { SessionRequest, SessionResult, SessionEvent } from '../shared/sessions';
 import { AssetRequest, AssetResult } from '../shared/assets';
 import { SearchRequest, SearchResponse } from '../shared/search';
+import { BackupAction, BackupResult } from '../shared/backup';
 import { DesktopExport, DesktopExportResult, ExportHostResult } from '../shared/exports';
 import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
@@ -65,6 +66,7 @@ const api: DesktopApi = {
   },
   asset: async input => AssetResult.parse(await ipcRenderer.invoke(channels.asset, AssetRequest.parse(input))),
   search: async input => SearchResponse.parse(await ipcRenderer.invoke(channels.search, SearchRequest.parse(input))),
+  backup: async input => BackupResult.parse(await ipcRenderer.invoke(channels.backup, BackupAction.parse(input))),
   exportFiles: async input => DesktopExportResult.parse(await ipcRenderer.invoke(channels.exportFiles, DesktopExport.parse(input))),
   exportChoices: async projectId => {
     const result = ExportHostResult.parse(await ipcRenderer.invoke(channels.exportChoices, z.uuid().parse(projectId)));

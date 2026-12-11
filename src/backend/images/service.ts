@@ -61,7 +61,7 @@ export class ImageService {
   }
   activity(p: Project) {
     if (this.jobs.get(p)?.size) return 'running';
-    if (p.imageRescue.size || imageRecoveryPending(p.db, p.info.id) || p.db.prepare("SELECT 1 FROM image_operations WHERE status='pending' LIMIT 1").get()) return 'attention';
+    if (p.imageRescue.size || imageRecoveryPending(p.db, p.info.id) || p.db.prepare("SELECT 1 FROM image_operations WHERE status='pending' AND archived=0 LIMIT 1").get()) return 'attention';
     return 'idle';
   }
   private guard(p: Project) {
@@ -131,6 +131,9 @@ export class ImageService {
       db = p.db;
     if (p.background) throw new Error('请先打开原项目。');
     if (this.closing.has(r.projectId)) throw new Error('项目正在关闭。');
+    if ('operationId' in r && r.type !== 'editPlace' &&
+        db.prepare('SELECT archived FROM image_operations WHERE id=?').get(r.operationId)?.archived === 1)
+      throw new Error('原项目的图像任务为只读历史。');
     if (r.type === 'editOpen') {
       return { kind: 'editor', editor: await this.editor.open(p, r.target) };
     } else if (r.type === 'editRelease') {
@@ -219,7 +222,7 @@ export class ImageService {
       });
       this.notify(p, r.operationId);
     } else if (r.type === 'continue') {
-      slot(db, r.slotId);
+      this.executable(operation(db, r.projectId, slot(db, r.slotId).operationId));
       this.retryWrite(p, r.slotId);
       this.guard(p);
       this.submit(p, r.slotId);
@@ -227,6 +230,7 @@ export class ImageService {
       const a = attempt(db, r.attemptId),
         s = slot(db, a.slotId),
         op = operation(db, r.projectId, s.operationId);
+      if (r.type === 'recover' || r.type === 'regenerate') this.executable(op);
       if (r.type === 'recover') {
         this.track(p, a.id, op.id, async (signal) => {
           const bytes = p.imageRescue.get(a.id)?.bytes;
@@ -415,9 +419,13 @@ export class ImageService {
     this.notify(p, opId);
     return job;
   }
+  private executable(op: ReturnType<typeof operation>) {
+    if (op.archived) throw new Error('原项目的图像任务为只读历史。');
+  }
   private submit(p: Project, slotId: string, previous?: string) {
     const s = slot(p.db, slotId),
       op = operation(p.db, p.info.id, s.operationId);
+    this.executable(op);
     const prior = this.submissions.get(p);
     const work = this.track(p, slotId, op.id, async (signal) => {
       await prior;
@@ -525,6 +533,7 @@ export class ImageService {
     let a = attempt(p.db, id);
     const s = slot(p.db, a.slotId),
       op = operation(p.db, p.info.id, s.operationId);
+    this.executable(op);
     if (a.saved || a.remote === 'failed') {
       await this.onSettled?.(p, op);
       return;
@@ -642,7 +651,7 @@ export class ImageService {
       .prepare(
         `SELECT a.*,s.operationId FROM image_attempts a JOIN image_slots s ON a.slotId=s.id
       JOIN image_operations o ON o.id=s.operationId LEFT JOIN image_results r ON r.attemptId=a.id
-      WHERE o.projectId=? AND r.attemptId IS NULL AND a.remote!='failed'`
+      WHERE o.projectId=? AND o.archived=0 AND r.attemptId IS NULL AND a.remote!='failed'`
       )
       .all(p.info.id)) {
       const id = String(row.id);

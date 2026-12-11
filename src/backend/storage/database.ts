@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 14;
+export const schemaVersion = 15;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -381,7 +381,8 @@ export const projectMigrations: Migration[] = [
     CREATE TRIGGER immutable_draft_materials_update BEFORE UPDATE ON image_draft_materials
       BEGIN SELECT RAISE(ABORT,'Immutable image attachment'); END;
   ` },
-  { version: 14, irreversible: false, sql: explorationSchema }
+  { version: 14, irreversible: false, sql: explorationSchema },
+  { version: 15, irreversible: false, sql: `ALTER TABLE image_operations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1));` }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

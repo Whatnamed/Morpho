@@ -240,7 +240,8 @@ export function SlotActions({
     <>
       <div>
         第 {s.position + 1} 张 {s.cancelled ? '已取消' : ''}
-        {!s.cancelled && !s.attempts.length && (
+        {card.archived && !s.cancelled && !s.attempts.length && <small>未提交</small>}
+        {!card.archived && !s.cancelled && !s.attempts.length && (
           <>
             {s.error ?? '等待提交'}
             <button disabled={busy} onClick={() => void act({ type: 'continue', projectId, slotId: s.id })}>
@@ -255,16 +256,17 @@ export function SlotActions({
           <div key={a.id}>
             {i < s.attempts.length - 1 ? '先前提交 · ' : ''}
             {a.saved ? '已保存' : states[a.remote]}
+            {card.archived && !a.saved && <small> · 原项目历史，副本无法取回</small>}
             {a.assetId && (
               <img alt={'生成结果 ' + (s.position + 1)} src={'morpho-asset://thumb/' + projectId + '/' + a.assetId} />
             )}
             {a.error && <small>{a.error}</small>}
-            {!a.saved && a.remote !== 'failed' && (
+            {!card.archived && !a.saved && a.remote !== 'failed' && (
               <button disabled={busy} onClick={() => void act({ type: 'recover', projectId, attemptId: a.id })}>
                 {a.remote === 'submitted' ? '继续查询原任务' : '查询 / 恢复保存'}
               </button>
             )}
-            {i === s.attempts.length - 1 && ['failed', 'unknown'].includes(a.remote) && (
+            {!card.archived && i === s.attempts.length - 1 && ['failed', 'unknown'].includes(a.remote) && (
               <button disabled={busy} onClick={() => void act({ type: 'regenerate', projectId, attemptId: a.id })}>
                 {a.remote === 'unknown' ? '确认重新生成（可能重复扣费）' : '重新生成此张'}
               </button>
@@ -325,7 +327,8 @@ export function ImageOperationCard({
           <small>{r.title} · {r.purpose} · {r.revisionId.slice(0, 8)}</small>
         </div>
       ))}
-      {card.status === 'pending' && (
+      {card.archived && <small>原项目历史 · {card.status === 'pending' ? '未确认' : '只读任务'}</small>}
+      {!card.archived && card.status === 'pending' && (
         <>
           {card.approvalUnavailable ? <small>确认所需的会话记录尚未完整保存。可以取消此方案。</small> :
             <ImageParams settings={settings} value={value} change={onParameters ?? change} />}

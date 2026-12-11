@@ -1,14 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { ImageCard, ImagePlan } from '../../shared/images';
 
-const unresolvedAttempts = `FROM image_attempts a JOIN image_slots s ON s.id=a.slotId
+const unresolvedAttempts = (db: DatabaseSync) => `FROM image_attempts a JOIN image_slots s ON s.id=a.slotId
     JOIN image_operations o ON o.id=s.operationId LEFT JOIN image_results r ON r.attemptId=a.id
-    WHERE o.projectId=? AND r.attemptId IS NULL AND a.remote!='failed'`;
+    WHERE o.projectId=? AND r.attemptId IS NULL AND a.remote!='failed'
+    ${Number(db.prepare('PRAGMA user_version').get()?.user_version) >= 15 ? 'AND o.archived=0' : ''}`;
 
 export function imageRecoveryPending(db: DatabaseSync, id: string, recoverableOnly = false) {
   if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < 6) return false;
   return !!db.prepare(
-    `SELECT 1 ${unresolvedAttempts}
+    `SELECT 1 ${unresolvedAttempts(db)}
     AND (?=0 OR a.taskId IS NOT NULL OR (a.remote='succeeded' AND (a.locator IS NOT NULL OR a.digest IS NOT NULL))) LIMIT 1`
   ).get(id, Number(recoverableOnly));
 }
@@ -21,7 +22,7 @@ export function connectionRecovery(db: DatabaseSync, id: string, connection: { i
     count(*) FILTER (WHERE a.remote IN ('intent','unknown') AND json_extract(a.identity,'$[0]')=?
       AND json_extract(a.identity,'$[2]')=? AND json_extract(a.identity,'$[4]')=?
       AND (? IS NULL OR json_extract(a.identity,'$[3]')=?)) AS uncertain
-    ${unresolvedAttempts}`).get(connection.id, connection.baseUrl, connection.credentialRef, modelId ?? null, modelId ?? null,
+    ${unresolvedAttempts(db)}`).get(connection.id, connection.baseUrl, connection.credentialRef, modelId ?? null, modelId ?? null,
     connection.id, connection.baseUrl, connection.credentialRef, modelId ?? null, modelId ?? null, id);
   return { count: Number(row?.count), uncertain: Number(row?.uncertain) };
 }
@@ -34,7 +35,7 @@ export function sessionImageStatus(db: DatabaseSync, sessionId: string) {
       max(CASE WHEN r.attemptId IS NOT NULL THEN 1 ELSE 0 END) AS ready
     FROM image_operations o LEFT JOIN image_slots s ON s.operationId=o.id
     LEFT JOIN image_attempts a ON a.id=(SELECT id FROM image_attempts WHERE slotId=s.id ORDER BY rowid DESC LIMIT 1)
-    LEFT JOIN image_results r ON r.attemptId=a.id WHERE o.sessionId=? GROUP BY o.id
+    LEFT JOIN image_results r ON r.attemptId=a.id WHERE o.sessionId=? AND o.archived=0 GROUP BY o.id
   `).all(sessionId);
   return {
     approval: operations.some(op => op.status === 'pending'),
@@ -89,7 +90,7 @@ export function settledResults(db: DatabaseSync, operationId: string) {
 export function unresolvedImageReferences(db: DatabaseSync, sessionId: string, through: number) {
   return db.prepare(`
     SELECT o.id AS operationId, o.status FROM image_operations o
-    WHERE o.sessionId=? AND EXISTS (
+    WHERE o.sessionId=? AND o.archived=0 AND EXISTS (
       SELECT 1 FROM session_entries e WHERE e.sessionId=o.sessionId AND e.runId=o.runId AND e.seq<=?
         AND json_extract(e.payload,'$.message.role')='toolResult'
         AND json_extract(e.payload,'$.message.toolName')='propose_image'
@@ -117,6 +118,7 @@ export function operation(db: DatabaseSync, projectId: string, id: string) {
         : 'available') as ImageCard['reviewState'],
     status: row.status as ImageCard['status'],
     identity: row.identity as string | null,
+    archived: row.archived === 1,
     plan: ImagePlan.parse(JSON.parse(String(row.approved ?? row.plan)))
   };
 }
@@ -167,7 +169,7 @@ export function cards(db: DatabaseSync, projectId: string): ImageCard[] {
     )
     .all(projectId)
     .map((row) => {
-      const { id, sessionId, runId, status, plan, reviewState } = operation(db, projectId, String(row.id));
+      const { id, sessionId, runId, status, plan, reviewState, archived } = operation(db, projectId, String(row.id));
       const slots = db
         .prepare('SELECT * FROM image_slots WHERE operationId=? ORDER BY position')
         .all(id)
@@ -201,7 +203,7 @@ export function cards(db: DatabaseSync, projectId: string): ImageCard[] {
             attempts
           };
         });
-      return { id, sessionId, runId, status, plan, reviewState, slots,
+      return { id, sessionId, runId, status, plan, reviewState, slots, ...(archived && { archived }),
         ...(row.deleted === 1 && { sessionDeleted: true }),
         ...(status === 'pending' && sessionId && !canApprovePlan(db, runId, id) && { approvalUnavailable: true }) };
     });

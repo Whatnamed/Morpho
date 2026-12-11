@@ -1,5 +1,7 @@
 import { closePreviews, selectionAction } from './delivery-preview';
-import { desktopExport, showExport } from './delivery-export';
+import { BackupAction, type BackupResult } from '../shared/backup';
+import { exportName } from '../backend/delivery/export-files';
+import { desktopExport, rememberExport, showExport } from './delivery-export';
 import { DesktopExport } from '../shared/exports';
 import { createHash, randomUUID } from 'node:crypto';
 import { ImageRequest, type ImageEvent } from '../shared/images';
@@ -608,6 +610,61 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle(channels.memory, (event, input: unknown) => {
       trusted(event);
       return backend.memory(MemoryRequest.parse(input));
+    });
+    const backupSources = new Map<string, string>();
+    ipcMain.handle(channels.backup, async (event, raw: unknown): Promise<BackupResult> => {
+      trusted(event);
+      const action = BackupAction.parse(raw);
+      try {
+        if (action.type === 'inspect') {
+          const choice = await dialog.showOpenDialog(window!, { title: '选择项目备份', properties: ['openFile'], filters: [{ name: '项目备份 ZIP', extensions: ['zip'] }] });
+          if (choice.canceled || !choice.filePaths[0]) return { status: 'cancelled' };
+          const source = choice.filePaths[0];
+          const result = await backend.backup({ type: 'inspect', source });
+          if (result.status !== 'inspected') return { status: 'failed', message: result.status === 'failed' ? result.message : '无法读取项目备份。' };
+          const token = randomUUID();
+          backupSources.set(token, source);
+          if (backupSources.size > 16) backupSources.delete(backupSources.keys().next().value!);
+          return { ...result, token };
+        }
+        if (action.type === 'location') {
+          const location = await projectLocation();
+          let parent = location.parent;
+          if (action.choose) {
+            const choice = await dialog.showOpenDialog(window!, { title: '选择保存位置', properties: ['openDirectory', 'createDirectory'] });
+            if (choice.canceled || !choice.filePaths[0]) return { status: 'cancelled' };
+            parent = await realpath(choice.filePaths[0]);
+            directories.add(parent);
+          }
+          const stem = exportName(action.name);
+          let name = stem;
+          for (let suffix = 2; (await lstat(join(parent, name)).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+          })); suffix++) name = `${stem} (${suffix})`;
+          return { status: 'location', parent, name };
+        }
+        const appData = app.getPath('userData');
+        let result;
+        if (action.type === 'backup') {
+          const choice = await dialog.showSaveDialog(window!, { title: '保存项目备份', defaultPath: exportName(action.name + ' - 项目备份', '.zip'),
+            filters: [{ name: '项目备份 ZIP', extensions: ['zip'] }] });
+          if (choice.canceled || !choice.filePath) return { status: 'cancelled' };
+          const { projectId, includesChat } = action;
+          result = await backend.backup({ type: 'backup', projectId, includesChat, destination: choice.filePath, appData });
+        } else {
+          const source = action.type === 'restore' ? backupSources.get(action.token) : undefined;
+          if (action.type === 'restore' && !source) throw new Error('请重新选择项目备份。');
+          await ensureProjectParent(action.parent);
+          const { parent, name } = action;
+          result = await backend.backup(action.type === 'copy' ? { ...action, appData } : { type: 'restore', source: source!, parent, name, appData });
+          if (result.status === 'complete' && action.type === 'restore') backupSources.delete(action.token);
+        }
+        if (result.status === 'failed') return result;
+        if (result.status !== 'complete') throw new Error('未收到项目备份结果。');
+        const { path, project, ...complete } = result;
+        if (project) directories.add(project.path);
+        return { ...complete, project, locationId: rememberExport(path) };
+      } catch (error) { return { status: 'failed', message: error instanceof Error ? error.message : String(error) }; }
     });
     ipcMain.handle(channels.exportFiles, async (event, input: unknown) => {
       trusted(event);

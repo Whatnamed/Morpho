@@ -5,6 +5,7 @@ import { PreferencesRequest, PreferencesResult } from './preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from './memory';
 import { SkillChangeEvent, SkillManagementRequest, SkillManagementResult, SkillOpenRequest, SkillOpenTarget, SkillRequest, SkillResult, type SkillOpenResult } from './skills';
 import { SearchRequest, SearchResponse } from './search';
+import { BackupHostRequest, BackupHostResult, type BackupAction, type BackupResult } from './backup';
 import { DesktopExport, DesktopExportResult, ExportHostRequest, ExportHostResult, type ExportChoices } from './exports';
 import { z } from 'zod';
 import { Change, CommandDiscards, SelectionIdentity, Geometry, MAX_BATCH_ACTIONS, Id, ProjectRequest, ProjectResult } from './projects';
@@ -42,6 +43,7 @@ export const HostRequest = z.union([
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('session'), input: SessionRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('preferences'), input: PreferencesRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('memory'), input: MemoryRequest }),
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('backup'), input: BackupHostRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('export'), input: ExportHostRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('skills'), input: SkillRequest }),
   z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('manageSkill'), input: SkillManagementRequest }),
@@ -56,7 +58,7 @@ export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('result'),
     id: z.string(),
-    value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult, ImageResult, SessionResult, PreferencesResult, MemoryResult, SkillResult, SkillManagementResult, SkillOpenTarget, SearchResponse, ExportHostResult])
+    value: z.union([RuntimeInfo, ProjectResult, AssetResult, ModelResult, ImageResult, SessionResult, PreferencesResult, MemoryResult, SkillResult, SkillManagementResult, SkillOpenTarget, SearchResponse, ExportHostResult, BackupHostResult])
   }),
   z.strictObject({ type: z.literal('capability'), id: z.uuid(), input: HostCapability }),
   z.strictObject({ type:z.literal('imageEvent'), value:ImageEvent }),
@@ -115,6 +117,7 @@ export const channels = {
   model: 'model:request', credential: 'model:credential', diagnostic: 'model:diagnostic',
   preferences: 'preferences:request', settingsWindow: 'settings:window', settingsSection: 'settings:section', settingsNotice: 'settings:notice',
   memory: 'memory:request', memoryChanged: 'memory:changed', exportMemoryMarkdown: 'memory:export-markdown',
+  backup: 'project:backup',
   exportFiles: 'delivery:export', exportChoices: 'delivery:choices', showExport: 'delivery:locate',
   skills: 'skills:request', mountSkillDir: 'skills:mount-directory',
   manageSkill: 'skills:manage', openSkill: 'skills:open', skillChanged: 'skills:changed'
@@ -128,6 +131,7 @@ export interface DesktopApi {
   preferences(request: PreferencesRequest): Promise<PreferencesResult>;
   memory(request: MemoryRequest): Promise<MemoryResult>;
   exportMemoryMarkdown(projectId: string): Promise<MemoryResult | null>;
+  backup(request: BackupAction): Promise<BackupResult>;
   exportFiles(request: DesktopExport): Promise<DesktopExportResult>;
   exportChoices(projectId: string): Promise<ExportChoices>;
   showExport(locationId: string): Promise<void>;

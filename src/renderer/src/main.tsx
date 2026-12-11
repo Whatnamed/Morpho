@@ -5,6 +5,7 @@ import type { ModelSettings as Settings } from '../../shared/model-config';
 import { defaultNavigation, type CanvasNavigation, type SendShortcut } from '../../shared/preferences';
 import { matchesShortcut, type ShortcutOverrides } from '../../shared/shortcuts';
 import { WorkspaceCommand, type CatalogItem, type Content, type FailedCommand, type ProjectActivity, type ProjectInfo, type ProjectRequest, type ProjectValue } from '../../shared/projects';
+import { ProjectBackupDialog, type BackupDialog } from './project-backup';
 import { HomeView } from './home';
 import { ModelSettings } from './model-settings';
 import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
@@ -25,6 +26,7 @@ function App() {
   const [catalog, setCatalog] = useState<CatalogItem[]>();
   const [catalogError, setCatalogError] = useState<string>();
   const [opened, setOpened] = useState<ProjectInfo[]>([]);
+  const [backupDialog, setBackupDialog] = useState<BackupDialog>();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -39,7 +41,7 @@ function App() {
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; actions: MenuAction[] }>();
   const [activity, setActivity] = useState<Partial<Record<string, ProjectActivity>>>({});
 
-  const beforeLeaveRef = useRef(new Map<string, () => Promise<void>>());
+  const beforeLeaveRef = useRef(new Map<string, (strict?: boolean) => Promise<void>>());
   const openedRef = useRef(opened);
   const activeRef = useRef(activeId);
   const dragId = useRef<string | null>(null);
@@ -358,7 +360,7 @@ function App() {
 
   const handleGoHome = useCallback(() => switchProject(null), [switchProject]);
 
-  const registerBeforeLeave = useCallback((projectId: string, flush: () => Promise<void>) => {
+  const registerBeforeLeave = useCallback((projectId: string, flush: (strict?: boolean) => Promise<void>) => {
     const entries = beforeLeaveRef.current;
     entries.set(projectId, flush);
     return () => { if (entries.get(projectId) === flush) entries.delete(projectId); };
@@ -566,6 +568,7 @@ function App() {
             onExecuteCommand={executeCommand}
             onDiscardFailed={discardFailed}
             onRescue={rescueProject}
+            onBackup={setBackupDialog}
             onSaveFailure={handleSaveFailure}
             onRename={name => runHomeRequest({ type: 'rename', projectId: project.id, name })}
             onCloseProject={closeProject}
@@ -587,6 +590,7 @@ function App() {
             problem={message}
             skillsVisit={skillsVisit}
             onRun={runHomeRequest}
+            onBackup={setBackupDialog}
             onRemove={removeProject}
             onNew={openCreate}
             onSettings={() => void window.morpho.settingsWindow({ type: 'open', section: 'general' }).catch(error => setMessage(String(error)))}
@@ -597,6 +601,17 @@ function App() {
           />
         </div>
       </main>
+      {backupDialog && <ProjectBackupDialog action={backupDialog} onClose={() => setBackupDialog(undefined)}
+        beforeCapture={async id => {
+          await beforeLeaveRef.current.get(id)?.(true);
+          const report = closeReport(id);
+          if (report.risks.length) throw new Error(report.risks.join('。') + '。请先保存或使用抢救导出。');
+        }}
+        onOpen={async project => {
+          updateOpened([...openedRef.current.filter(item => item.id !== project.id), project]);
+          await switchProject(project.id);
+          await refreshList();
+        }} />}
       {tabMenu && <ProjectMenu menu={tabMenu} onClose={() => setTabMenu(undefined)} />}
       {newOpen && <ProjectNameDialog title="新建项目" initial="" location={location} onChoose={chooseLocation} busy={busy || choosingLocation} error={message}
         onCancel={() => { if (!busy && !choosingLocation) setNewOpen(false); }} onSave={name => {

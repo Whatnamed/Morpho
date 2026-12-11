@@ -134,9 +134,9 @@ export function finish(db: DatabaseSync, sessionId: string, runId: string, statu
   )
     throw new Error('运行状态已改变');
 }
-export function recover(db: DatabaseSync) {
+export function recover(db: DatabaseSync, inherited = false) {
   transaction(db, () => {
-    for (const row of db.prepare("SELECT id,sessionId FROM runs WHERE status='running'").all()) {
+    for (const row of db.prepare("SELECT id,sessionId,status FROM runs WHERE status='running' OR (?=1 AND status='awaiting_approval')").all(Number(inherited))) {
       const sessionId = String(row.sessionId),
         runId = String(row.id);
       const calls = new Map<string, string>();
@@ -147,7 +147,7 @@ export function recover(db: DatabaseSync) {
           }
         if (message.role === 'toolResult') calls.delete(message.toolCallId);
       }
-      const reason = '运行中断。写入可能已提交，继续前请核对工作台。';
+      const reason = inherited ? '原项目运行已中断，保留为历史记录。' : '运行中断。写入可能已提交，继续前请核对工作台。';
       for (const [toolCallId, toolName] of calls)
         append(db, sessionId, runId, {
           message: {
@@ -159,7 +159,9 @@ export function recover(db: DatabaseSync) {
             content: [{ type: 'text', text: reason }]
           }
         });
-      finish(db, sessionId, runId, 'interrupted', reason);
+      if (row.status === 'awaiting_approval')
+        db.prepare("UPDATE runs SET status='interrupted',reason=?,ended=coalesce(ended,?) WHERE id=?").run(reason, Date.now(), runId);
+      else finish(db, sessionId, runId, 'interrupted', reason);
     }
   });
 }

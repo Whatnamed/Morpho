@@ -124,6 +124,7 @@ export class AgentRuntime {
     this.skills = options.skills ?? new SkillService(projects.dataDirectory, projects, this.preferences);
   }
   private async reviewImages(p:Project,op:ReturnType<typeof operation>,sessionId:string,manual:boolean):Promise<SessionResult> {
+    if (op.archived) throw new ModelError('inactive', '原项目的图像任务为只读历史。');
     if(op.sessionId!==sessionId || p.background || this.closing.has(p.info.id))throw new ModelError('inactive','请打开原项目与会话。');
     if (!p.db.prepare('SELECT 1 FROM sessions WHERE id=? AND deleted=0').get(sessionId)) return { kind: 'saved' };
     const results=settledResults(p.db,op.id);

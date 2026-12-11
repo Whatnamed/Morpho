@@ -8,7 +8,7 @@ export function ProjectSettingsPanel({
   project,
   onRename,
   ready,
-  onShare,
+  onShare, onBackup,
   onSaveFailure,
   onClose
 }: {
@@ -17,6 +17,7 @@ export function ProjectSettingsPanel({
   onRename: (name: string) => Promise<boolean>;
   ready: boolean;
   onShare: () => void;
+  onBackup: (type: 'backup' | 'copy') => void;
   onSaveFailure: (message: string) => void;
   onClose: () => void;
 }) {
@@ -159,7 +160,8 @@ export function ProjectSettingsPanel({
         <strong>导出与备份</strong>
         <div className="actions">
           <button type="button" disabled={!ready} onClick={onShare}>打包导出</button>
-          <button type="button" disabled>项目备份（待实现）</button>
+          <button type="button" disabled={!ready} onClick={() => onBackup('backup')}>项目备份</button>
+          <button type="button" disabled={!ready} onClick={() => onBackup('copy')}>复制项目</button>
         </div>
       </section>
       </>}

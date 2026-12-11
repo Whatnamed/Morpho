@@ -211,7 +211,7 @@ it('P10: migrates an old index and schema 6, keeps closed-project facts and pres
   legacyDb.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=6'); legacyDb.close();
   writeFileSync(join(root, 'app', 'projects.json'), JSON.stringify([{ id: oldId, name: 'Legacy', path: oldRoot, lastOpened }]));
   expect((await ok({ type: 'list' })).catalog![0]).toMatchObject({ id: oldId, lastOpened, overview: 'Old portable overview', updatedAt: Date.parse(lastOpened), pinned: false, archived: false, cover: null });
-  expect((await ok({ type: 'open', path: oldRoot, expectedId: oldId })).project).toMatchObject({ id: oldId, schemaVersion: 14 });
+  expect((await ok({ type: 'open', path: oldRoot, expectedId: oldId })).project).toMatchObject({ id: oldId, schemaVersion: 15 });
   expect((await ok({ type: 'list' })).catalog![0].updatedAt).toBe(Date.parse(lastOpened));
   const prefs = new AppPreferencesService(service.dataDirectory, service);
   expect(prefs.setProjectInstructions(oldId, 1, 'Portable overview', 'Current instructions').rowVersion).toBe(2);
@@ -484,7 +484,8 @@ it.runIf(process.platform === 'win32')('an open project rejects internal junctio
     const uncommitted = { commands: [], draft: content('recoverable draft') };
     const rescued = await ok({ type: 'rescue', projectId: id, directory: root, uncommitted });
     expect(JSON.parse(readFileSync(join(rescued.exportPath!, 'uncommitted.json'), 'utf8'))).toEqual({ status: 'uncommitted', ...uncommitted });
-    expect(JSON.parse(readFileSync(join(rescued.exportPath!, 'report.json'), 'utf8')).missing).toHaveLength(2);
+    expect(JSON.parse(readFileSync(join(rescued.exportPath!, 'report.json'), 'utf8')).missing)
+      .toEqual(expect.arrayContaining([expect.stringContaining('Workspace unreadable'), expect.stringContaining('SQLite backup failed')]));
     expect(readFileSync(join(outside, 'project.sqlite'))).toEqual(bytes);
   } finally { rmdirSync(internal); symlinkSync(store, internal, 'junction'); }
   expect((await state()).objects).toHaveLength(0);
@@ -606,12 +607,16 @@ it('P12-01 migrates populated Schema 8 and preserves fixed links, hidden groups,
   const rows=tables.map(table=>db.prepare('SELECT * FROM '+table).all());
   db.exec('PRAGMA user_version=8; PRAGMA application_id='+applicationId);
   db.close();
-  expect((await ok({type:'open',path:location})).project?.schemaVersion).toBe(14);
+  expect((await ok({type:'open',path:location})).project?.schemaVersion).toBe(15);
   const opened=service.context(projectId);
   const migrated = tables.map(table=>opened.db.prepare('SELECT * FROM '+table).all());
   const sessionRows = migrated[tables.indexOf('sessions')];
   expect(sessionRows).toMatchObject([{ named: 1, deleted: 0 }]);
   for (const row of sessionRows) { delete row.named; delete row.deleted; }
+  for (const row of migrated[tables.indexOf('image_operations')]) {
+    expect(row.archived).toBe(0);
+    delete row.archived;
+  }
   expect(migrated).toEqual(rows);
   expect(opened.db.prepare('PRAGMA quick_check').get()).toMatchObject({quick_check:'ok'});
   expect(opened.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
