@@ -89,6 +89,22 @@ test('PM-26 joins through real canvas and matrix, exports the area, and plays a 
     expect(first.deliverySource).toMatchObject({objectId,revisionId,instanceId});
     expect((await canvas()).nodes.find(node=>node.instanceId===instanceId)?.geometry).toEqual(geometry);
     expect(first.objectId).not.toBe(objectId);
+    const originalBounds=await app.evaluate(({BrowserWindow})=>{
+      const window=BrowserWindow.getAllWindows()[0], bounds=window.getBounds();
+      window.setSize(900,700);
+      return bounds;
+    });
+    await card(instanceId).click();
+    await card(first.instanceId).click({modifiers:['Shift']});
+    await bench.getByRole('button',{name:/^资料/}).click();
+    const resources=bench.getByTestId('resources-panel'), selection=bench.getByTestId('selection-bar');
+    await expect(selection.getByRole('button',{name:'加入交付区'})).toBeVisible();
+    await expect.poll(async()=>{
+      const [bar,panel]=await Promise.all([selection.boundingBox(),resources.boundingBox()]);
+      return !!bar&&!!panel&&bar.x>=panel.x+panel.width;
+    }).toBe(true);
+    await resources.getByRole('button',{name:'收起',exact:true}).click();
+    await app.evaluate(({BrowserWindow},bounds)=>BrowserWindow.getAllWindows()[0].setBounds(bounds),originalBounds);
     await section.getByRole('button',{name:'问 AI',exact:true}).click();
     const ai=bench.getByTestId('ask-ai-panel');
     await expect(ai).toBeVisible();
