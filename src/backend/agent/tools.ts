@@ -1,4 +1,5 @@
 import type { ImageService } from '../images/service';
+import { generationClassification } from '../images/classification';
 import { ImagePlan, ImagePrompt, ImageReference } from '../../shared/images';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -270,6 +271,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
     ...(defaults && host.images ? [tool('propose_image','提出待用户确认的图像生成计划。仅当原任务要求生成后评阅或比较才设 review。引用须为本轮已读取的图片，保留用户指定用途。',
       z.strictObject({prompt:ImagePrompt,refs:z.array(ImageReference).max(8),count:z.number().int().min(1).max(16),review:z.boolean(),
         destination:ImagePlan.shape.destination.describe('仅在用户明确指定主画布或样品盘时设置。'),
+        classification:ImagePlan.shape.classification.describe('按用户或任务明确给出的路线、视角、CMF 和设计轮次填写。不要从 Prompt 猜测分类，也不要把 Revision 当作设计轮次。'),
         output:ImagePlan.shape.output.describe('用户明确要求成品图、展板图或作品集视觉时设为 deliverable，落到主画布。')}),host,async args=>{
         const refs:import('../../shared/images').FrozenReference[]=[];
         for(const ref of args.refs) {
@@ -287,8 +289,10 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         }
         const canvas = ws.canvas();
         const source = explorationAnchor(canvas,refs.map(ref=>ref.revisionId),host.inputs.flatMap(input=>input.instanceId ?? []));
+        const subjects = [...new Set(refs.map(ref=>ref.objectId))];
         const operationId=await host.images!.propose(p,{
           prompt:args.prompt,refs,parameters:{...defaults,count:args.count},review:args.review,memory:host.currentMemoryDelivery(),
+          classification:generationClassification(args.classification,subjects.length===1 ? ws.object(subjects[0]) : undefined),
           sourceInstanceId:source?.kind==='instance' ? source.id : undefined,
           sourceSectionId:source?.kind==='section' ? source.id : undefined,workPoint:host.workPoint,destination:args.destination,output:args.output
         },host.sessionId,host.runId,host.guard);

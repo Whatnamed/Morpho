@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Id, Geometry, MemoryProvenance, CanvasPoint, ExplicitAiRef, type CanvasProjection } from './projects';
+import { Id, Geometry, MemoryProvenance, CanvasPoint, ExplicitAiRef, DesignClassification, MatrixTarget, type CanvasProjection } from './projects';
 import { Expansion, ImageNotes, MaskStrokes, PixelBox, PixelSize, PixelTransform } from './image-edit';
 import { Source } from './assets';
 import { collapsedCanvasCards, canvasWorkPoint, clearPlacement, nextOrder } from './canvas-placement';
@@ -82,6 +82,8 @@ export const ImagePlan = z.strictObject({
   destination: z.enum(['canvas','exploration']).optional(),
   output: z.literal('deliverable').optional(),
   direction: z.strictObject({batchId:Id,objectId:Id,revisionId:Id}).optional(),
+  classification: DesignClassification.optional(),
+  matrix: MatrixTarget.optional(),
   review: z.boolean()
 }).refine(plan => !plan.output || !plan.editor && !plan.direction && plan.destination !== 'exploration',
   '成品生成须使用主画布落点。');
@@ -121,7 +123,7 @@ export const ImageRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('editApply'), projectId: Id, ...editorEdits, independent: z.boolean().optional() }),
   z.strictObject({ type: z.literal('editExtract'), projectId: Id, ...editorEdits }),
   z.strictObject({ type: z.literal('editGenerate'), projectId: Id, operationId: Id, ...editorPrompt,
-    parameters: ImageParameters, optimize: z.union([z.literal(false), z.literal('auxiliary'), Id]) }),
+    parameters: ImageParameters, optimize: z.union([z.literal(false), z.literal('auxiliary'), Id]), classification:ImagePlan.shape.classification }),
   z.strictObject({ type: z.literal('editCancel'), projectId: Id, operationId: Id }),
   z.strictObject({ type: z.literal('editAsk'), projectId: Id, ...editorPrompt }),
   z.strictObject({ type: z.literal('editBlend'), projectId: Id, attemptId: Id, action: z.enum(['preview','apply','restore']),
@@ -140,8 +142,15 @@ export const ImageRequest = z.discriminatedUnion('type', [
     destination: ImagePlan.shape.destination,
     output: ImagePlan.shape.output,
     direction: ImagePlan.shape.direction,
+    classification: ImagePlan.shape.classification,
     parameters: ImageParameters
   }),
+  z.strictObject({type:z.literal('fillMatrix'),projectId:Id,parameters:ImageParameters,prompt:z.string().trim().max(8000),
+    workPoint:CanvasPoint.optional(),entries:z.array(z.strictObject({
+      operationId:Id,target:MatrixTarget,reference:EditorTarget.omit({instanceId:true,historical:true}).extend({
+        fileSha256:z.string().regex(/^[a-f0-9]{64}$/).optional()
+      })
+    })).min(1).max(2048)}),
   z.strictObject({ type: z.literal('approve'), projectId: Id, operationId: Id, parameters: ImageParameters }),
   z.strictObject({ type: z.literal('cancel'), projectId: Id, operationId: Id, slotId: Id.optional() }),
   z.strictObject({ type: z.literal('continue'), projectId: Id, slotId: Id }),
@@ -184,6 +193,7 @@ export const ImageCard = z.strictObject({
 });
 export type ImageCard = z.infer<typeof ImageCard>;
 export const ImageResult = z.discriminatedUnion('kind', [
+  z.strictObject({kind:z.literal('matrixSubmitted'),entries:z.array(z.strictObject({operationId:Id,error:z.string().nullable()}))}),
   z.strictObject({ kind: z.literal('editor'), editor: EditorSource }),
   z.strictObject({ kind: z.literal('editApplied'), target: EditorTarget.optional(), source: Source.optional() }),
   z.strictObject({ kind: z.literal('editDraft'), text: z.string(), refs: z.array(ExplicitAiRef) }),

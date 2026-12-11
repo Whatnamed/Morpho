@@ -14,6 +14,7 @@ import { assetRequest, estimate, MAX_STEP_IMAGE_BYTES, renderImageObservation, m
 import { ProjectError } from '../storage/database';
 import { compileEdit, editorMask, extractSelection, normalizeEditorImage, transformImage, validateEditorGeometry } from './edit';
 import { namespace, parameters, referenceCapacity } from './provider';
+import { generationClassification } from './classification';
 
 type EditWork = Extract<ImageRequest, { type: 'editApply' | 'editExtract' | 'editGenerate' | 'editAsk' }>;
 type EditPrompt = Extract<EditWork, { type: 'editGenerate' | 'editAsk' }>;
@@ -346,6 +347,7 @@ export class ImageEditor {
     const prompt = ImagePrompt.parse([r.prompt, optimized && '优化指令：' + optimized, constraints].filter(Boolean).join('\n\n'));
     guard();
     await authorize({ refs, prompt, parameters: r.parameters, review: false, memory,
+      classification:generationClassification(r.classification,p.workspace.object(view.target.objectId)),
       sourceInstanceId: view.target.instanceId, workPoint: r.workPoint,
       editor: { source: view.target, rootAssetId: assets[slots.root].id, cleanAssetId: assets[slots.clean].id,
         maskAssetId: assets[slots.mask]?.id, rootMaskAssetId: assets[slots.rootMask]?.id,

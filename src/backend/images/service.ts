@@ -9,7 +9,8 @@ import {
   type ImageEvent,
   type ImageParameters,
   type ImageResult,
-  type FrozenReference
+  type FrozenReference,
+  type EditorTarget
 } from '../../shared/images';
 import { canvasWorkPoint, collapsedCanvasCards } from '../../shared/canvas-placement';
 import type { CanvasPoint, Revision, WorkspaceAction } from '../../shared/projects';
@@ -23,6 +24,9 @@ import { ImageEditor, targetImage } from './editor';
 import { MemoryService } from '../memory/service';
 import { normalizeEditorImage, preserveOutside } from './edit';
 import { addExplorationSources, explorationAnchor, insertExploration } from '../workspace/exploration';
+import { assertMatrixGap, matrixResultClassification } from '../workspace/matrix';
+import { dimensionLabel } from '../../shared/matrix';
+import { generationClassification } from './classification';
 
 type Project = ReturnType<ProjectService['context']>;
 type Op = ReturnType<typeof operation>;
@@ -108,6 +112,64 @@ export class ImageService {
     }
     return id;
   }
+  private async freezeReference(p: Project, selected: EditorTarget, fileSha256?:string): Promise<FrozenReference> {
+    const {source,revision} = targetImage(p,selected);
+    const projectId = p.info.id;
+    if (fileSha256 && source.kind!=='file') throw new Error('参考图来源已变化，请重新选择。');
+    const frozen = fileSha256 ?
+      await this.assets.request({type:'freeze',projectId,source,version:fileSha256}) : undefined;
+    if (frozen && (!frozen.ok || !frozen.value.source)) throw new Error('参考文件已变化或缺失，请重新选择。');
+    const input = frozen?.ok ? frozen.value.source! : source;
+    try {
+      const result = await this.assets.request({type:'persist',reason:'paid-input',projectId,source:input});
+      if (!result.ok || !result.value.asset) throw new Error('无法冻结参考图片。');
+      const current = targetImage(p,selected).source;
+      if (source.kind!==current.kind || source.id!==current.id) throw new Error('参考图来源已变化，请重新选择。');
+      return {objectId:revision.objectId,revisionId:revision.id,assetId:result.value.asset.id,
+        purpose:'主体',title:revision.content.title};
+    } finally {
+      if (input.kind==='frozen') await this.assets.request({type:'release',projectId,source:input});
+    }
+  }
+  private async fillMatrix(p: Project, request: Extract<ImageRequest,{type:'fillMatrix'}>): Promise<ImageResult> {
+    const receipts: {operationId:string;error:string|null}[] = [];
+    for (const {operationId,target,reference} of request.entries) {
+      try {
+        this.guard(p);
+        const existing = p.db.prepare('SELECT approved,archived FROM image_operations WHERE id=?').get(operationId);
+        if (existing) {
+          if (existing.archived) throw new Error('原项目的图像任务为只读历史。');
+          const saved = existing.approved ? ImagePlan.parse(JSON.parse(String(existing.approved))).matrix : undefined;
+          if (!saved || JSON.stringify(saved)!==JSON.stringify(target))
+            throw new Error('已有不同的图像操作使用此标识。');
+        } else {
+          const check = () => {
+            assertMatrixGap(p,target);
+            if (p.db.prepare(`SELECT 1 FROM image_operations o JOIN image_slots s ON s.operationId=o.id
+              WHERE o.archived=0 AND s.cancelled=0 AND o.id!=?
+              AND NOT EXISTS(SELECT 1 FROM image_attempts a JOIN image_results r ON r.attemptId=a.id WHERE a.slotId=s.id)
+              AND json_extract(o.approved,'$.matrix.routeId')=? AND json_extract(o.approved,'$.matrix.columnId')=? LIMIT 1`)
+              .get(operationId,target.routeId,target.columnId))
+              throw new Error('该格已有补图任务，请查看原任务。');
+            targetImage(p,reference);
+          };
+          check();
+          if (targetImage(p,reference).source.kind==='file' && !reference.fileSha256)
+            throw new Error('参考文件没有可确认的版本，请重新选择。');
+          const refs = [await this.freezeReference(p,reference,reference.fileSha256)];
+          const classification = {route:target.route,[target.dimension]:target.column};
+          const prompt = [`以参考图的设计为主体，生成「${target.route}」路线的${dimensionLabel[target.dimension]}「${target.column}」。`,
+            request.prompt].filter(Boolean).join('\n\n');
+          await this.authorize(p,operationId,{prompt,refs,classification,matrix:target,parameters:request.parameters,
+            destination:'canvas',workPoint:request.workPoint ?? canvasWorkPoint(p.workspace.viewState()?.viewport),review:false},true,check);
+        }
+        receipts.push({operationId,error:null});
+      } catch (error) {
+        receipts.push({operationId,error:error instanceof Error ? error.message : String(error)});
+      }
+    }
+    return {kind:'matrixSubmitted',entries:receipts};
+  }
   request(raw: ImageRequest): Promise<ImageResult> {
     const requests = this.requests.get(raw.projectId) ?? new Set<Promise<ImageResult>>();
     this.requests.set(raw.projectId, requests);
@@ -131,6 +193,7 @@ export class ImageService {
       db = p.db;
     if (p.background) throw new Error('请先打开原项目。');
     if (this.closing.has(r.projectId)) throw new Error('项目正在关闭。');
+    if (r.type === 'fillMatrix') return this.fillMatrix(p,r);
     if ('operationId' in r && r.type !== 'editPlace' &&
         db.prepare('SELECT archived FROM image_operations WHERE id=?').get(r.operationId)?.archived === 1)
       throw new Error('原项目的图像任务为只读历史。');
@@ -180,27 +243,11 @@ export class ImageService {
           if (r.instanceId || r.sourceTarget) {
             if (!r.sourceTarget && (node?.kind !== 'image' || (r.revisionId && node.revisionId !== r.revisionId)))
               throw new Error('请选择画布上可用的图片。');
-            const target = targetImage(p,r.sourceTarget ?? node!);
-            const {source,revision} = target;
-            if (!source) throw new Error('图片没有可读取的来源。');
-            const result = await this.assets.request({
-              type: 'persist',
-              reason: 'paid-input',
-              projectId: r.projectId,
-              source
-            });
-            if (!result.ok || !result.value.asset) throw new Error('无法冻结参考图片。');
-            if (r.sourceTarget) targetImage(p,r.sourceTarget);
-            refs.push({
-              objectId: revision.objectId,
-              revisionId: revision.id,
-              assetId: result.value.asset.id,
-              purpose: '主体',
-              title: revision.content.title
-            });
+            refs.push(await this.freezeReference(p,r.sourceTarget ?? node!));
           }
           const prompt = directionText ? `${r.prompt}\n\n方向：${directionText.title}\n${directionText.text}`.slice(0, 8000) : r.prompt;
-          plan = { prompt, parameters: r.parameters, refs, sourceInstanceId: node?.instanceId, destination:r.destination,direction,output:r.output,
+          const classification = generationClassification(r.classification,refs[0] && p.workspace.object(refs[0].objectId));
+          plan = { prompt, parameters: r.parameters, refs, classification, sourceInstanceId: node?.instanceId, destination:r.destination,direction,output:r.output,
             workPoint: r.workPoint ?? canvasWorkPoint(p.workspace.viewState()?.viewport), review: false };
         } else {
           const op = operation(db, r.projectId, r.operationId);
@@ -360,6 +407,7 @@ export class ImageService {
     if (plan.direction) this.direction(p,plan.direction);
     const saveApproval = () => {
       const ids=transaction(db, () => {
+        if (direct && db.prepare('SELECT 1 FROM image_operations WHERE id=?').get(operationId)) return [];
         if (direct) insertPlan(db, operationId, p.info.id, plan);
         const update = db
           .prepare(
@@ -626,6 +674,9 @@ export class ImageService {
     try {
       return await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! },
         op.plan.output === 'deliverable' ? 'deliverables' : 'generated', bytes, size => {
+        const result = actions[0];
+        if (result.type==='create')
+          result.attributes = op.plan.matrix ? matrixResultClassification(p,op.plan.matrix) : op.plan.classification;
         const current = p.db.prepare('SELECT id FROM image_attempts WHERE slotId=? ORDER BY rowid DESC LIMIT 1').get(s.id)?.id;
         const retained = p.db.prepare(`SELECT b.retained_at FROM exploration_batches b JOIN image_attempts a ON a.id=?
           WHERE b.id=? AND (a.rowid<=b.retained_attempt OR

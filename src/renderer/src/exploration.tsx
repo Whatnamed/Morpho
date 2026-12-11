@@ -63,8 +63,9 @@ function CleanExploration({id,clean}:{id:string;clean:ExplorationActions['clean'
   </div>;
 }
 
-export function ExplorationHistory({batches,contents,projectId,actions}:{
+export function ExplorationHistory({batches,contents,projectId,actions,matrixExcluded,onJoinMatrix}:{
   batches:ExplorationBatch[];contents:WorkspaceContentSummary[];projectId:string;actions:ExplorationActions;
+  matrixExcluded?:string[];onJoinMatrix:(id:string)=>void;
 }) {
   const [query,setQuery] = useState('');
   const [rename,setRename] = useState<{id:string;title:string}>();
@@ -97,6 +98,11 @@ export function ExplorationHistory({batches,contents,projectId,actions}:{
               <button type="submit">保存</button><button type="button" onClick={()=>setRename(undefined)}>取消</button>
             </form> : <button onClick={()=>setRename({id:b.id,title:b.title})}>重命名</button>}
             <CleanExploration id={b.id} clean={actions.clean} />
+            {b.items.flatMap(item=>{
+              const image = map.get(item.objectId);
+              return item.promotedAt===null && image?.kind==='image' && matrixExcluded?.includes(item.objectId) ?
+                [<div key={item.objectId}>{image.title} <button onClick={()=>onJoinMatrix(item.objectId)}>加入矩阵</button></div>] : [];
+            })}
           </details>
         </div>
       </article>;

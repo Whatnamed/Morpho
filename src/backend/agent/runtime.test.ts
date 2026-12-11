@@ -363,14 +363,15 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
     const file=join(p().info.path,'mutable.png');await writeFile(file,grs.bytes);
     const item=(await assets.scan(projectId))[0],objectId=randomUUID(),revisionId=randomUUID(),instanceId=randomUUID();
     p().workspace.execute({type:'batch',actions:[
-      {type:'create',objectId,revisionId,kind:'image',content:{version:1,title:'水壶',text:''},assets:[],inputs:[],files:[{fileId:item.id,role:'original'}]},
+      {type:'create',objectId,revisionId,kind:'image',content:{version:1,title:'水壶',text:''},assets:[],inputs:[],
+        files:[{fileId:item.id,role:'original'}],attributes:{route:'轻便',starred:true}},
       {type:'place',instanceId:randomUUID(),objectId,geometry},
       {type:'place',instanceId,objectId,geometry:sourceGeometry}
     ]});
     explicit.push({key:objectId,objectId,revisionId,instanceId,kind:'image',title:'水壶',purpose:'主体',fileId:item.id,isFixedRevision:false});
   }
   const imageArgs={prompt:'检查生成外壳',refs:explicit.map(({objectId,revisionId})=>({objectId,revisionId,purpose:'主体'})),count:1,
-    review:mode!=='generate-only', ...(mode==='generate-only' && {output:'deliverable'})};
+    review:mode!=='generate-only', ...(mode==='generate-only' && {output:'deliverable',classification:{role:'使用场景',round:'V2'}})};
   wire({images,streamFn:scripted(ctx=>{
     steps++;
     if(steps===1)return [call('propose_image',imageArgs),call('create_topic',create)];
@@ -402,6 +403,7 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
       expect(grs.posts[0].images).toEqual(['data:image/png;base64,'+grs.bytes.toString('base64')]);
       const nodes=p().workspace.canvas().nodes;
       expect(nodes.find(n=>n.objectId!==explicit[0].objectId)?.primaryAsset?.path).toMatch(/^deliverables\//);
+      expect(nodes.find(n=>n.objectId!==explicit[0].objectId)?.attributes).toEqual({route:'轻便',role:'使用场景',round:'V2'});
       expect(nodes.find(n=>n.instanceId===explicit[0].instanceId)?.geometry).toEqual(sourceGeometry);
       expect(nodes.find(n=>n.objectId!==explicit[0].objectId)?.geometry).toMatchObject({
         x:sourceGeometry.x+sourceGeometry.width+32,y:sourceGeometry.y

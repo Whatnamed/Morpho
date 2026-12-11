@@ -14,6 +14,7 @@ import type {
   FailedCommand,
   ExplorationCommand,
   EvolutionRevision,
+  MatrixImage,
   ProjectInfo,
   WorkLocation,
   WorkspaceAction,
@@ -60,9 +61,11 @@ import { ExplorationHistory, traySize, type ExplorationActions, type Tray } from
 import { EvolutionView, evolutionPlacement, useEvolution, type EvolutionBridge, type EvolutionFocus } from './evolution-view';
 import { ObjectDetails } from './canvas/ObjectDetails';
 import { EvolutionMemory } from './evolution-memory';
+import { MatrixView, type MatrixBridge, type MatrixFocus } from './matrix-view';
+import { useMatrix } from './use-matrix';
 
 export interface ProjectUiState {
-  view?: 'canvas'|'evolution';
+  view?: WorkLocation['view'];
   editing: EditingTopic | null;
   unsavedChat: { sessionId: string; draft: ChatDraft } | null;
   unsavedMemory: UnsavedMemoryDraft | null;
@@ -127,7 +130,16 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   } = props;
 
   const { editing, aiOpen, chatWindow, settingsOpen, resourcesOpen, resourcesTouched, tool, imports, unsavedMemory } = uiState;
-  const inEvolution = uiState.view==='evolution';
+  const view = uiState.view ?? 'canvas';
+  const inEvolution = view==='evolution', inMatrix = view==='matrix', inCanvas = view==='canvas';
+  const workSelector = inMatrix ? '.m-matrix' : inEvolution ? '.m-evolution' : '.m-canvas-host';
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const matrix = useMatrix(project.id,ready,active&&(inMatrix||resourcesOpen),onMessage);
+  const matrixBridge = useRef<MatrixBridge|null>(null);
+  const registerMatrix = useCallback((bridge:MatrixBridge|null)=>{matrixBridge.current=bridge;},[]);
+  const [matrixFocus,setMatrixFocus] = useState<MatrixFocus>();
+  const [matrixDetails,setMatrixDetails] = useState<string>();
   const evolution = useEvolution(project.id,active&&ready&&inEvolution,onMessage);
   const evolutionBridge = useRef<EvolutionBridge|null>(null);
   const registerEvolution = useCallback((bridge:EvolutionBridge|null)=>{evolutionBridge.current=bridge;},[]);
@@ -285,6 +297,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         initializedRef.current = targetId;
         const saved = initialUnsavedView.current ?? canvas.viewState;
         setProjection({ ...canvas, viewState: saved });
+        if (saved?.activeView) updateUi(prev=>({...prev,view:prev.view ?? saved.activeView}));
         if (saved && !resourcesTouchedRef.current) {
           const layout = saved.chatWindow ?? { mode: 'float' as const };
           lastChatWindow.current = JSON.stringify([saved.aiOpen ?? false, layout]);
@@ -402,7 +415,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         const moved=!!center && !!batch.workPoint && Math.hypot(center.x-batch.workPoint.x,center.y-batch.workPoint.y)>180;
         const local=bridge?.inView({x:position.x+60,y:position.y+30}) &&
           (batch.anchor ? !!explorationAnchorGeometry(projection,batch.anchor) : !moved);
-        if (active && !inEvolution && !trayRef.current && !imageSurface && !sourcePreview && !viewer && !reader && !searching.current &&
+        if (active && inCanvas && !trayRef.current && !imageSurface && !sourcePreview && !viewer && !reader && !searching.current &&
           (!batch.sessionId || batch.sessionId===activeSessionId) && local) openTray(batch.id,'inline');
         else awaitingExploration.current.set(batch.id,0);
       } else if (firstSeen && (!batch.closed || (batch.images.length && !batch.items.length))) {
@@ -413,11 +426,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         setExplorationReady(batch.id);
       }
     }
-  },[active,activeSessionId,projection,openTray,imageSurface,sourcePreview,viewer,reader,changeTray,inEvolution]);
+  },[active,activeSessionId,projection,openTray,imageSurface,sourcePreview,viewer,reader,changeTray,inCanvas]);
 
   const saveViewState = useCallback(async (viewState: CanvasViewState) => {
     if (!ready || activeProjectIdRef.current !== project.id) return;
-    viewState = { ...viewState, aiOpen, chatWindow, settingsOpen };
+    viewState = { ...viewState, aiOpen, chatWindow, settingsOpen, activeView:viewRef.current };
     updateUi(prev => ({ ...prev, unsavedView: viewState }));
     try {
       const res = await window.morpho.project({ type: 'saveViewState', projectId: project.id, viewState });
@@ -430,16 +443,18 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   useEffect(() => {
     if (!ready || !active || !viewportBridgeRef.current) return;
-    if (lastChatWindow.current === chatWindowKey) return;
+    if (lastChatWindow.current === chatWindowKey && view===projection?.viewState?.activeView) return;
     lastChatWindow.current = chatWindowKey;
     void viewportBridgeRef.current.flush();
-  }, [ready, active, chatWindowKey]);
+  }, [ready, active, chatWindowKey, view, projection?.viewState?.activeView]);
   const flushEvolution = evolution.flush;
+  const flushMatrix = matrix.flush;
   const flushBeforeLeave = useCallback(async (strict = false) => {
-    const results = await Promise.allSettled([flushChat(), inEvolution ? flushEvolution() : viewportBridgeRef.current?.flush(),
+    const results = await Promise.allSettled([flushChat(), viewportBridgeRef.current?.flush(),
+      inEvolution ? flushEvolution() : inMatrix ? flushMatrix() : undefined,
       readerFlush.current(), chatScrollFlush.current()]);
     if (strict) for (const result of results) if (result.status === 'rejected') throw result.reason;
-  }, [flushChat,inEvolution,flushEvolution]);
+  }, [flushChat,inEvolution,inMatrix,flushEvolution,flushMatrix]);
 
   useEffect(() => registerBeforeLeave(project.id, flushBeforeLeave), [project.id, registerBeforeLeave, flushBeforeLeave]);
 
@@ -494,10 +509,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       ? '.m-exploration-tray'
       : pending.origin === 'resources'
         ? '.m-resources-panel'
-        : inEvolution ? '.m-evolution' : '.m-canvas-host';
+        : workSelector;
     (root.current?.querySelector<HTMLElement>(fallbackSelector)
       ?? root.current?.querySelector<HTMLElement>('.m-canvas-host'))?.focus({ preventScroll: true });
-  }, [viewer,inEvolution]);
+  }, [viewer,workSelector]);
 
   const removeViewerItem = useCallback((key: string) => {
     const current = viewerRef.current;
@@ -987,7 +1002,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }, [onMessage]);
 
   const focusCanvas=()=>requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>('.m-canvas-host')?.focus({preventScroll:true}));
-  const focusWork=()=>requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>(inEvolution?'.m-evolution':'.m-canvas-host')?.focus({preventScroll:true}));
+  const focusWork=(selector=workSelector)=>requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>(selector)?.focus({preventScroll:true}));
   const capturePanels=()=>{
     const target=reader && (readerLocation.current?.()??reader.target);
     const savedTray=trayRef.current;
@@ -998,7 +1013,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if(target)openReader(target,false);else {readerLocation.current=null;setReader(null);}
       setResourceLocation(resourceLocation);setMemoryView(memoryView);
       changeTray(savedTray);
-      updateUi(prev=>({...prev,resourcesOpen,aiOpen,chatWindow,settingsOpen,view:inEvolution?'evolution':'canvas'}));
+      updateUi(prev=>({...prev,resourcesOpen,aiOpen,chatWindow,settingsOpen,view}));
       requestAnimationFrame(()=>{
         if(panel&&scroll!==undefined)panel.scrollTop=scroll;
         if(focused instanceof HTMLElement&&focused.isConnected)focused.focus({preventScroll:true});
@@ -1007,9 +1022,15 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     };
   };
 
-  const workLocation = () => inEvolution ? evolutionBridge.current?.location() : viewportBridgeRef.current?.workLocation();
+  const workLocation = () => inMatrix ? matrixBridge.current?.location() :
+    inEvolution ? evolutionBridge.current?.location() : viewportBridgeRef.current?.workLocation();
   function rememberLocation() {
-    if (!inEvolution) {viewportBridgeRef.current?.remember();return;}
+    if (inCanvas) {viewportBridgeRef.current?.remember();return;}
+    if (inMatrix) {
+      const restore = capturePanels(), location = matrixBridge.current?.location();
+      pushBack(()=>{restore();setMatrixFocus({location});setMatrixDetails(matrixDetails);});
+      return;
+    }
     const restore = capturePanels(), location = evolutionBridge.current?.location();
     const snapshot = evolution.stateRef.current;
     pushBack(()=>{
@@ -1018,11 +1039,13 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       setEvolutionDetails(evolutionDetails);setEvolutionMemory(evolutionMemory);
     });
   }
-  function switchView(view:'canvas'|'evolution') {
-    if ((view==='evolution')===inEvolution) return;
+  function switchView(next:WorkLocation['view']) {
+    if (next===view) return;
     if (inEvolution) {setEvolutionFocus(undefined);void evolution.flush().catch(error=>onMessage(String(error)));}
-    else changeTray(null);
-    updateUi(prev=>({...prev,view}));
+    if (inMatrix) void matrix.flush().catch(error=>onMessage(String(error)));
+    if (inCanvas) changeTray(null);
+    updateUi(prev=>({...prev,view:next}));
+    focusWork(next==='matrix'?'.m-matrix':next==='evolution'?'.m-evolution':'.m-canvas-host');
   }
   function enterEvolution(revisionId?:string,memoryId?:string) {
     rememberLocation();
@@ -1036,13 +1059,16 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }
   function goToWork(location:WorkLocation) {
     if (location.view==='canvas') {
-      if (inEvolution) rememberLocation();
+      if (!inCanvas) rememberLocation();
       switchView('canvas');
-      viewportBridgeRef.current?.goToWork(location,!inEvolution);revealCanvas();
-    } else {
+      viewportBridgeRef.current?.goToWork(location,inCanvas);revealCanvas();
+    } else if (location.view==='evolution') {
       rememberLocation();switchView('evolution');setReader(null);
       if (location.revisionId) evolution.patch({mode:'detail',selection:[location.revisionId]});
       setEvolutionFocus({revisionId:location.revisionId??undefined,viewport:location.viewport});
+    } else {
+      rememberLocation();switchView('matrix');setReader(null);
+      setMatrixFocus({location});
     }
   }
 
@@ -1053,10 +1079,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }
   function locateResult(instanceId: string) {
     const node = projection?.nodes.find(item => item.instanceId === instanceId);
-    if (node?.hidden) { showResource({ tab: 'hidden', focus: instanceId }); revealCanvas(); }
+    if (node?.hidden) { showResource({ tab: 'hidden', focus: instanceId }); }
     else if (node) {
-      if (inEvolution) {rememberLocation();switchView('canvas');}
-      viewportBridgeRef.current?.locate(instanceId,!inEvolution); revealCanvas();
+      if (!inCanvas) {rememberLocation();switchView('canvas');}
+      viewportBridgeRef.current?.locate(instanceId,inCanvas); revealCanvas();
     }
     else onMessage('该摆放已移出画布，请在项目资料中查看原对象。');
   }
@@ -1084,12 +1110,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       }
     }
     if (node && !preview) locateResult(node.instanceId);
-    else if (batch) openTray(batch.id,'float',objectId);
+    else if (batch) openEvolutionTray(batch.id,objectId);
     else {
       const available = projection?.contents.some(item => item.objectId === objectId);
       if (!available && !assetId) { onMessage('原对象已移出项目资料。'); return; }
       showResource({ tab: available ? 'contents' : 'trash', focus: objectId });
-      revealCanvas();
     }
   }
   function readChatDocument(target: DocumentTarget) {
@@ -1258,8 +1283,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const latest=reply.value.canvas;
     if(target.kind==='section') {
       if(!latest.groups?.some(g=>g.id===target.sectionId&&g.kind==='section'&&!g.removed))return false;
-      if(inEvolution){rememberLocation();switchView('canvas');}
-      bridge?.locateSection(target.sectionId,!inEvolution);showCanvas();return true;
+      if(!inCanvas){rememberLocation();switchView('canvas');}
+      bridge?.locateSection(target.sectionId,inCanvas);showCanvas();return true;
     }
     if(target.kind==='exploration') {
       if(!latest.exploration?.some(b=>b.id===target.batchId))return false;
@@ -1281,8 +1306,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if(node?.hidden){showResource({tab:'hidden',focus:node.instanceId});return true;}
     if(action==='locate' || node && hit.category==='canvas' && !hit.document) {
       if(!node)return false;
-      if(inEvolution){rememberLocation();switchView('canvas');}
-      bridge?.locate(node.instanceId,!inEvolution);showCanvas();return true;
+      if(!inCanvas){rememberLocation();switchView('canvas');}
+      bridge?.locate(node.instanceId,inCanvas);showCanvas();return true;
     }
     if(target.batchId && hit.category==='exploration') {
       if (!latest.exploration?.some(b=>b.id===target.batchId && b.items.some(item=>item.objectId===target.objectId)))return false;
@@ -1302,7 +1327,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       return current();
     }
     if(target.objectKind==='image' && node && hit.category==='exploration') {
-      bridge?.locate(node.instanceId);showCanvas();
+      locateResult(node.instanceId);showCanvas();
     } else if(target.objectKind==='link' && (node?.content.url||content?.url)) {
       await window.morpho.openExternal((node?.content.url??content?.url)!);
     } else if(target.objectKind==='image') {
@@ -1330,9 +1355,15 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       return;
     }
     if(reader){rememberLocation();setReader(null);}
-    if(command==='fit') {if(inEvolution)evolutionBridge.current?.fit();else void viewportBridgeRef.current?.fit();}
-    else updateUi(prev=>({...prev,tool:'section'}));
-    focusCanvas();
+    if(command==='fit') {
+      if(inMatrix) matrixBridge.current?.fit();
+      else if(inEvolution) evolutionBridge.current?.fit();
+      else void viewportBridgeRef.current?.fit();
+      focusWork();
+    } else {
+      if(!inCanvas){rememberLocation();switchView('canvas');}
+      updateUi(prev=>({...prev,tool:'section'}));focusCanvas();
+    }
   }
 
   const images=useImages(project.id,ready);
@@ -1347,6 +1378,38 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     return { objectId: id, revisionId: content.headRevisionId, instanceId: node?.instanceId };
   };
   const openImageEditor = (target: EditorTarget, resetCrop?: boolean) => setImageSurface({ target, resetCrop });
+  const matrixTarget = (image:MatrixImage):EditorTarget =>
+    ({objectId:image.objectId,revisionId:image.headRevisionId,instanceId:image.instanceId});
+  function matrixReference(image:MatrixImage):ExplicitAiRef {
+    const source = projectedMaterial(image);
+    return {...matrixTarget(image),key:`matrix:${image.objectId}:${image.headRevisionId}`,kind:'image',
+      title:image.title || '图片',isFixedRevision:false,
+      assetId:source?.kind==='asset'?source.id:undefined,fileId:source?.kind==='file'?source.id:undefined};
+  }
+  function previewMatrix(items:MatrixImage[]) {
+    if (items.some(item=>!projectedMaterial(item) || item.primaryFile?.status==='missing')) {
+      onMessage('选区中有不可读取的图像版本。');return;
+    }
+    openImageViewer(items.map(image=>({...matrixTarget(image),key:image.objectId,title:image.title || '图片',
+      source:projectedMaterial(image),fixed:false,batchId:image.batchId})));
+  }
+  function locateMatrixImage(image:MatrixImage) {
+    if (image.instanceId) locateResult(image.instanceId);
+    else if (image.batchId) openEvolutionTray(image.batchId,image.objectId);
+    else {
+      const hidden = projection?.nodes.find(node=>node.objectId===image.objectId && node.hidden && !node.fixedRevisionId);
+      showResource(hidden ? {tab:'hidden',focus:hidden.instanceId} : {tab:'contents',focus:image.objectId});
+    }
+  }
+  async function resourceMatrix(objectId:string,include?:boolean) {
+    try {
+      if (include!==undefined) await matrix.command({type:'participation',objectIds:[objectId],include});
+      if (include===false) {onMessage('图片已移出矩阵。');return;}
+      rememberLocation();switchView('matrix');setReader(null);setMatrixDetails(undefined);
+      updateUi(prev=>({...prev,resourcesOpen:false}));
+      setMatrixFocus({objectId});
+    } catch (error) {onMessage(error instanceof Error ? error.message : String(error));}
+  }
   const evolutionTarget = (node:EvolutionRevision):EditorTarget => ({
     objectId:node.objectId,revisionId:node.id,...(node.fixed?{historical:true} as const:{})
   });
@@ -1378,9 +1441,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     openImageViewer(nodes.map(evolutionViewerItem));
   }
   function openEvolutionTray(batchId:string,focus?:string) {
-    if (inEvolution) {rememberLocation();switchView('canvas');setReader(null);}
+    if (!inCanvas) {rememberLocation();switchView('canvas');setReader(null);}
     openTray(batchId,'float',focus);
-    if (inEvolution) focusCanvas();
+    if (!inCanvas) focusCanvas();
   }
   async function placeEvolutionNode(node:EvolutionRevision) {
     const canvas=projectionRef.current;
@@ -1469,12 +1532,13 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const resultCard = imageSurface && 'operationId' in imageSurface ? images.cards.find(card => card.id === imageSurface.operationId) : undefined;
   const detailNode=evolution.data?.nodes.find(node=>node.id===evolutionDetails);
   const detailRevision=detailNode && evolution.mediaFor(detailNode);
+  const matrixDetail = matrix.data?.images.find(image=>image.objectId===matrixDetails);
   const alertMessage = images.warning || chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
 
   return (
     <section ref={root} className="m-workbench" onKeyDown={e=>{
       if(!active||imageSurface||viewer||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
-      if(e.key==='Escape'&&tray&&!inEvolution){e.preventDefault();closeTray();return;}
+      if(e.key==='Escape'&&tray&&inCanvas){e.preventDefault();closeTray();return;}
       if(matchesShortcut(e.nativeEvent, 'back', shortcuts)){e.preventDefault();back();return;}
       const el=e.target as HTMLElement;
       if(el.closest('[data-focus-panel],.m-menu,.m-quick-image')||(e.key!=='Escape'&&el.closest('textarea,input,select,[contenteditable="true"]')))return;
@@ -1490,8 +1554,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         <div className="m-workbench-title">
           <button onClick={()=>updateUi(prev=>({...prev,settingsOpen:true}))}>{project.name}</button>
           <nav aria-label="工作台视图">
-            <button aria-pressed={!inEvolution} onClick={()=>switchView('canvas')}>主画布</button>
+            <button aria-pressed={inCanvas} onClick={()=>switchView('canvas')}>主画布</button>
             <button aria-pressed={inEvolution} onClick={()=>switchView('evolution')}>演进</button>
+            <button aria-pressed={inMatrix} onClick={()=>switchView('matrix')}>矩阵</button>
           </nav><small title={project.path}>{project.path} · Schema {project.schemaVersion}</small>
         </div>
         <div className="actions">
@@ -1560,7 +1625,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           directories={directories}
           imports={imports}
           contents={(projection?.contents ?? []).filter(item=>!item.explorationOnly)}
-          exploration={<ExplorationHistory projectId={project.id} batches={projection?.exploration ?? []} contents={projection?.contents ?? []} actions={explorationActions}/>}
+          exploration={<ExplorationHistory projectId={project.id} batches={projection?.exploration ?? []} contents={projection?.contents ?? []}
+            actions={explorationActions} matrixExcluded={matrix.data?.config.excluded} onJoinMatrix={id=>void resourceMatrix(id,true)}/>}
           mediaNonce={mediaNonce}
           busy={busy || fileBusy}
           error={fileError}
@@ -1576,15 +1642,17 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onReadDocument={openReader}
           onPreviewImages={items => openImageViewer(items, 'resources')}
+          matrixExcluded={matrix.loaded?matrix.data?.config.excluded:undefined}
+          onMatrix={(id,include)=>void resourceMatrix(id,include)}
           onExport={exportItems}
           onEditImage={(item, resetCrop) => openImageEditor({ objectId: item.objectId, revisionId: item.headRevisionId }, resetCrop)}
           onClose={() => updateUi(prev => ({ ...prev, resourcesOpen: false, resourcesTouched: true }))}
         />
 
         <div className="m-canvas-area">
-          {explorationReady && (!tray||inEvolution) && <button className="m-exploration-ready" onClick={()=>openEvolutionTray(explorationReady)}>
+          {explorationReady && (!tray||!inCanvas) && <button className="m-exploration-ready" onClick={()=>openEvolutionTray(explorationReady)}>
             探索结果已就绪 · 打开样品盘</button>}
-          <div className={'m-canvas-layer'+(inEvolution?' is-background':'')} inert={inEvolution}>
+          <div className={'m-canvas-layer'+(!inCanvas?' is-background':'')} inert={!inCanvas}>
           {projection ? (
             <ReactFlowProvider key={project.id}>
               <CanvasView
@@ -1604,7 +1672,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 }}
                 projectId={project.id}
                 projection={projection}
-                disabled={inEvolution || !active || !ready || busy || !!imageSurface || !!viewer}
+                disabled={!inCanvas || !active || !ready || busy || !!imageSurface || !!viewer}
                 showEmptyHint={!aiOpen && !chat.draft.text && !chat.view?.entries.length}
                 mediaNonce={mediaNonce}
                 readingObjectIds={chat.view?.live?.readingObjectIds}
@@ -1671,6 +1739,27 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               onClose={()=>{setEvolutionMemory(undefined);focusWork();}} onSource={info=>void openEvolutionMemorySource(info)}
               onEdit={()=>{rememberLocation();setEvolutionMemory(undefined);setMemoryView({});updateUi(prev=>({...prev,aiOpen:true}));}}/>}
           </EvolutionView>}
+          {(inMatrix||matrix.loaded)&&<MatrixView projectId={project.id} matrix={matrix} request={matrixFocus} active={inMatrix}
+            interactive={active&&ready&&!reader&&!settingsOpen&&!viewer&&!imageSurface&&!exportSelection}
+            navigation={props.navigation} shortcuts={shortcuts} mediaNonce={mediaNonce} cards={images.cards} settings={props.modelSettings}
+            onRegister={registerMatrix} onPreview={previewMatrix} onCompare={items=>{
+              const result = validateCompareSelection(items.length,items.length);
+              if (result.ok) previewMatrix(items);else onMessage(result.message);
+            }}
+            onAsk={items=>handleAskAi(items.map(matrixReference))} onDetails={item=>setMatrixDetails(item.objectId)}
+            onCloseDetails={matrixDetail ? ()=>setMatrixDetails(undefined) : undefined}
+            onEdit={item=>openImageEditor(matrixTarget(item))} onLocate={locateMatrixImage}
+            onExport={items=>exportItems(items.map(image=>({kind:'object',objectId:image.objectId,revisionId:image.headRevisionId,current:true})),items.length>1)}
+            onToggle={(item,key)=>void toggleObjectAttribute(item.objectId,key,!item.attributes?.[key])}
+            onPlaceCandidate={item=>{if(item.batchId)void placeViewerCandidate(item.batchId,item.objectId,item.rowVersion);}}
+            message={onMessage} onSettings={props.onModelSettings} workPoint={workPoint} onLocateResult={locateResultObject}>
+            {inMatrix&&matrixDetail&&<ObjectDetails key={matrixDetail.objectId} projectId={project.id} selected={[]} nodes={projection?.nodes??[]}
+              currentImage={{objectId:matrixDetail.objectId,revisionId:matrixDetail.headRevisionId}} relations setRelations={()=>{}}
+              commit={actions=>runCommand({type:'batch',actions})} locate={locateResult} close={()=>{setMatrixDetails(undefined);focusWork();}}
+              message={onMessage} onReadDocument={openReader} onViewOriginal={excerpt=>openReader(originalDocument(excerpt))}
+              onEditImage={openImageEditor} onExport={exportItems} onToggleAttribute={toggleObjectAttribute}
+              pendingAttributes={pendingAttributes} onEvolution={enterEvolution}/>}
+          </MatrixView>}
           {inEvolution&&evolutionGenerate&&<dialog aria-label="从所选修订生图" ref={el=>{if(el&&!el.open)el.showModal();}}
             onClose={()=>{setEvolutionGenerate(undefined);focusWork();}}>
             <QuickImage projectId={project.id} sourceTarget={evolutionTarget(evolutionGenerate)}
@@ -1702,9 +1791,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           }; }}
           getWorkLocation={workLocation}
           onWorkLocation={goToWork}
+          selectionLabel={inMatrix?'当前矩阵选区':inEvolution?'当前演进选区':'当前画布选区'}
           attachments={chatAttachments}
           attachmentSource={refSource} mediaNonce={mediaNonce}
-          onAttach={refs => void attachToChat(refs ?? (inEvolution ? evolutionBridge.current?.selection().map(evolutionRef) :
+          onAttach={refs => void attachToChat(refs ?? (inMatrix ? matrixBridge.current?.selection().map(matrixReference) :
+            inEvolution ? evolutionBridge.current?.selection().map(evolutionRef) :
             viewportBridgeRef.current?.selection().map(toExplicitAiRef)) ?? [])}
           onImport={() => void importChatFiles()}
           onDrop={dropInChat}
@@ -1765,6 +1856,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         key={imageSurface.target.revisionId + ':' + (imageSurface.target.instanceId ?? '') + ':' + !!imageSurface.target.historical + ':' + !!imageSurface.resetCrop}
         projectId={project.id} target={imageSurface.target} resetCrop={imageSurface.resetCrop} cards={images.cards} settings={props.modelSettings}
         options={imageOptions} navigation={props.navigation} getWorkPoint={workPoint} openSettings={props.onModelSettings}
+        returnLabel={inMatrix?'返回矩阵':inEvolution?'返回演进':undefined}
         close={closeImageSurface} edit={openImageEditor} targetForObject={imageTarget} dirty={imageDirty}
         importFiles={async () => {
           const imported = await window.morpho.importFiles(project.id);

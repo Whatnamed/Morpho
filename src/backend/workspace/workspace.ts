@@ -19,6 +19,7 @@ import {
   WorkspaceObject,
   type Change,
   type Geometry,
+  type MatrixConfig,
   type WorkspaceAction,
   type Workspace as WorkspaceState
 } from '../../shared/projects';
@@ -55,6 +56,15 @@ export class WorkspaceService {
   }
   explorationChanged() {
     this.notify({projectId:this.projectId,objects:[],instances:[],assets:[],exploration:true});
+  }
+  saveMatrix(config: MatrixConfig, actions: WorkspaceAction[]) {
+    const register = () => this.db.prepare("INSERT INTO view_settings VALUES ('matrix',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at")
+      .run(JSON.stringify(config),Date.now());
+    if (actions.length) this.execute({type:'batch',actions},undefined,{register,outsideUndo:true,matrix:true});
+    else {
+      register();
+      this.notify({projectId:this.projectId,objects:[],instances:[],assets:[]});
+    }
   }
   close() { this.closed = true; this.listeners.clear(); this.undo = []; this.redo = []; }
   private assertOpen() { if (this.closed) throw new ProjectError('closed', 'Project is closed'); }
@@ -434,7 +444,7 @@ export class WorkspaceService {
     if (result.changes !== 1) this.expect(this.get(table, entity.id), expected);
   }
   private get(table: Saved['table'], id: string): Entity { return table === 'objects' ? this.object(id) : table === 'canvas_groups' ? this.group(id) : this.instance(id); }
-  private apply(action: WorkspaceAction, changes: Saved[], assetIds: string[]) {
+  private apply(action: WorkspaceAction, changes: Saved[], assetIds: string[], matrix = false) {
     if (action.type === 'group') {
       this.db.prepare('INSERT INTO canvas_groups(id,kind,title,geometry,row_version,removed) VALUES(?,?,?,?,1,0)').run(action.groupId,action.kind,action.title,JSON.stringify(action.geometry));
       const after = this.group(action.groupId);
@@ -461,8 +471,10 @@ export class WorkspaceService {
     if (action.type === 'attributes') {
       const before = this.object(action.objectId);
       this.expect(before,action.expectedRowVersion);
-      if (!before.active) throw new ProjectError('invalid','对象已移出');
-      this.write({...before,attributes:{...before.attributes,...action.attributes}},'objects',before.rowVersion);
+      if (!before.active && !matrix) throw new ProjectError('invalid','对象已移出');
+      const attributes = {...before.attributes,...action.attributes};
+      for (const key of ['route','role','cmf','round'] as const) if (attributes[key]===null) delete attributes[key];
+      this.write({...before,attributes:WorkspaceObject.shape.attributes.parse(attributes)},'objects',before.rowVersion);
       changes.push({table:'objects',before,after:this.object(before.id),expected:before.rowVersion+1});
       return;
     }
@@ -497,7 +509,8 @@ export class WorkspaceService {
       if (kind === 'link' && !content.url) throw new ProjectError('invalid', 'Link requires URL');
       this.addRevision(action.revisionId, action.objectId, content, assets, inputs, files ?? [],
         action.type === 'create' ? action.memoryRef : undefined, action.type === 'create' ? action.excerpt : source?.excerpt);
-      this.db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active,attributes) VALUES (?,?,?,1,1,?)').run(action.objectId, kind, action.revisionId, JSON.stringify(source ? this.object(source.objectId).attributes : {}));
+      const attributes = action.type==='create' ? action.attributes : this.object(source!.objectId).attributes;
+      this.db.prepare('INSERT INTO objects(id,kind,head_revision_id,row_version,active,attributes) VALUES (?,?,?,1,1,?)').run(action.objectId, kind, action.revisionId, JSON.stringify(attributes ?? {}));
       const origin=action.type==='create'?(action.origin??(draft.files?.length?'import':undefined)):this.contentOrigin(source!.objectId);
       if (origin && origin!=='unknown') this.db.prepare('INSERT INTO resource_origins VALUES (?,?)').run(action.objectId,origin);
       const after = this.object(action.objectId);
@@ -561,7 +574,7 @@ export class WorkspaceService {
     this.write(updated,'instances',before.rowVersion);
     changes.push({ table: 'instances', before, after: this.instance(before.id), expected: before.rowVersion + 1 });
   }
-  execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown; file?: ProjectFile }>(), generated?: { objectId?:string; register:()=>void; outsideUndo?: boolean }): { change: Change; undoToken?: string } {
+  execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown; file?: ProjectFile }>(), generated?: { objectId?:string; register:()=>void; outsideUndo?: boolean; matrix?:boolean }): { change: Change; undoToken?: string } {
     this.assertOpen();
     const command = WorkspaceCommand.parse(raw);
     const assets: string[] = [];
@@ -579,7 +592,7 @@ export class WorkspaceService {
     }
     try { transaction(this.db, () => {
       if (command.type === 'batch') {
-        for (const action of command.actions) this.apply(action, changes, assets);
+        for (const action of command.actions) this.apply(action, changes, assets, generated?.matrix);
         const memberships = new Set<string>();
         for (const change of changes) if (change.table==='instances') {
           const before=change.before as CanvasInstance, after=change.after as CanvasInstance;

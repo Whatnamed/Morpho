@@ -39,6 +39,8 @@ interface Props {
   onPreviewImages:(items:ImageViewerItem[])=>void;
   onExport:ExportItems;
   onEditImage:(item:WorkspaceContentSummary,resetCrop?:boolean)=>void;
+  matrixExcluded?:string[];
+  onMatrix:(objectId:string,include?:boolean)=>void;
   onClose:()=>void;
 }
 
@@ -150,6 +152,11 @@ export function ResourcesPanel(props:Props) {
   }
   const dialogLabel=dialog&&({rename:'重命名内容',trash:'移入回收站',restore:'还原回收项',purge:'永久删除',empty:'清空回收站'})[dialog.type];
   const disabled=busy||actionBusy;
+  const matrixActions = (id:string) => props.matrixExcluded && (props.matrixExcluded.includes(id) ?
+    <button onClick={()=>props.onMatrix(id,true)}>加入矩阵</button> : <>
+      <button onClick={()=>props.onMatrix(id)}>在矩阵定位</button>
+      <button onClick={()=>props.onMatrix(id,false)}>移出矩阵</button>
+    </>);
   return <aside hidden={!open} ref={root} className="m-side-panel m-resources-panel" aria-label="项目资料" data-testid="resources-panel">
     <div className="m-panel-header"><strong>资源</strong><button onClick={onClose}>收起</button></div>
     <div className="m-tabs" role="tablist">
@@ -206,6 +213,7 @@ export function ResourcesPanel(props:Props) {
               <button disabled={disabled} onClick={()=>void onPlaceContents([item])}>{item.placedCount?'放置独立副本':'重新放上画布'}</button>
               <button disabled={disabled} onClick={()=>void onCopyContent(item)}>独立复制</button>
               {item.kind!=='deliverable'&&<button onClick={()=>onAskAi([toExplicitAiRef(item)])}>问 AI</button>}
+              {item.kind==='image' && matrixActions(item.objectId)}
               {(item.kind==='deliverable'||media)&&<button onClick={()=>preview(item,media)}>{item.kind==='document'?'阅读':'预览'}</button>}
               {item.kind==='image' && media && <button onClick={()=>props.onEditImage(item)}>编辑图像</button>}
               {item.excerpt&&<button onClick={()=>onReadDocument(originalDocument(item.excerpt!))}>查看原文</button>}
@@ -228,6 +236,7 @@ export function ResourcesPanel(props:Props) {
           <div className="actions"><button disabled={disabled} onClick={()=>void props.onRestore([node],false)}>原位恢复</button>
             <button disabled={disabled} onClick={()=>void props.onRestore([node],true)}>恢复并定位</button>
             {node.kind!=='deliverable'&&<button onClick={()=>onAskAi([toExplicitAiRef(node)])}>问 AI</button>}
+            {node.kind==='image' && matrixActions(node.objectId)}
           </div></li>)}</ul>
       </>}
       {tab==='trash'&&<>

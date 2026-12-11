@@ -17,7 +17,7 @@ export function ObjectDetails({
   locate,
   close,
   message, onReadDocument, onViewOriginal, onEditImage, onToggleAttribute, pendingAttributes, onExport,
-  onEvolution, evolution, onMemory
+  onEvolution, evolution, currentImage, onMemory
 }: {
   projectId: string;
   selected: Node[];
@@ -36,15 +36,18 @@ export function ObjectDetails({
   onExport: ExportItems;
   onEvolution: (revisionId:string)=>void;
   evolution?: EvolutionRevision;
+  currentImage?: Omit<EditorTarget,'instanceId'|'historical'>;
   onMemory?: (revisionId:string)=>void;
 }) {
   const n = selected[0],
-    single = !!evolution || selected.length === 1;
-  const identity = evolution ? {objectId:evolution.objectId,revisionId:evolution.id,instanceId:undefined} : n;
+    single = !!evolution || !!currentImage || selected.length === 1;
+  const identity = currentImage ? {...currentImage,instanceId:undefined} :
+    evolution ? {objectId:evolution.objectId,revisionId:evolution.id,instanceId:undefined} : n;
   const [loaded, setData] = useState<Details | null>(null),
     [historical, setHistorical] = useState<string | null>(null);
   const data = loaded?.revision.id === (historical ?? identity.revisionId) ? loaded : null;
-  const readOnly = !!(historical || evolution);
+  const readOnly = !!(historical || evolution || currentImage);
+  const current = !historical && (!!currentImage || evolution && !evolution.fixed);
   const [error, setError] = useState(''),
     [readMemory, setReadMemory] = useState(false);
   const [draft, setDraft] = useState<{ field: string; value: string; original: string } | null>(null);
@@ -66,7 +69,7 @@ export function ObjectDetails({
         revisionId: id,
         objectId,
         instanceId: historical ? undefined : identity.instanceId,
-        current: !historical && evolution && !evolution.fixed ? true : undefined
+        current: current ? true : undefined
       });
       if (!r.ok) throw new Error(r.error.message);
       if (live) setData(r.value.details ?? null);
@@ -78,7 +81,7 @@ export function ObjectDetails({
     return () => {
       live = false;
     };
-  }, [single, projectId, identity.objectId, identity.revisionId, identity.instanceId, evolution?.fixed, historical, readMemory]);
+  }, [single, projectId, identity.objectId, identity.revisionId, identity.instanceId, current, historical, readMemory]);
   const baseline = useRef<Node[]>([]);
   const objects = [...new Map(selected.map((item) => [item.objectId, item])).values()];
   function field(key: 'route' | 'role' | 'cmf' | 'round', label: string) {
@@ -104,7 +107,7 @@ export function ObjectDetails({
                 type: 'attributes' as const,
                 objectId: i.objectId,
                 expectedRowVersion: i.objectRowVersion,
-                attributes: { [key]: value }
+                attributes: { [key]: value.trim() || null }
               }));
             if (actions.length) void commit(actions);
           }}
@@ -141,6 +144,7 @@ export function ObjectDetails({
       </header>
       {error && <p role="alert">{error}</p>}
       {single&&<button onClick={()=>onEvolution(historical ?? identity.revisionId)}>在演进视图查看完整脉络 ↗</button>}
+      {currentImage && !historical && <button onClick={()=>onEditImage(currentImage)}>编辑图像与批注</button>}
       {single && !readOnly && n.kind === 'image' && <>
         <button onClick={() => onEditImage(n)}>编辑图像与批注</button>
         {n.content.imageEdit?.transform.crop && <button onClick={() => onEditImage(n, true)}>重置裁剪</button>}
@@ -163,7 +167,7 @@ export function ObjectDetails({
           <h3>{data?.revision.content.title}</h3>
           <p>{data?.fixed?'固定修订':'当前修订'} {historical ?? identity.revisionId}</p>
           {data && <button onClick={() => onExport([{ kind: 'object', objectId: data.revision.objectId,
-            revisionId: data.revision.id, ...(evolution&&!data.fixed?{current:true}:{}) }], data.kind === 'deliverable')}>导出此版本</button>}
+            revisionId: data.revision.id, ...(current&&!data.fixed?{current:true}:{}) }], data.kind === 'deliverable')}>导出此版本</button>}
           <p>{data?.revision.content.text}</p>
         </>
       ) : (
@@ -291,7 +295,7 @@ export function ObjectDetails({
           <p>此修订的摆放</p>
           {nodes
             .filter((i) => i.revisionId === data.revision.id &&
-              (!evolution?.fixedMedia || historical || !!i.fixedRevisionId===data.fixed))
+              (!currentImage && !evolution?.fixedMedia || historical || !!i.fixedRevisionId===data.fixed))
             .map((i) => (
               <button key={i.instanceId} disabled={i.hidden} onClick={() => locate(i.instanceId)}>
                 {i.hidden ? '已隐藏' : evolution ? (i.fixedRevisionId?'定位固定摆放':'定位当前摆放') : '定位摆放'}

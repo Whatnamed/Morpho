@@ -55,7 +55,7 @@ export function AskAiPanel({
   onClose,
   onSettings,
   onLocate, onExport,
-  getWorkPoint, activeProject, layout, onLayout, onBeforeLeave, getWorkLocation, onWorkLocation,
+  getWorkPoint, activeProject, layout, onLayout, onBeforeLeave, getWorkLocation, onWorkLocation, selectionLabel,
   attachments, attachmentSource, mediaNonce, onAttach, onImport, onDrop, onPreviewRef, onSource, onPlaceReply, onSaveConflict, onLocateObject
 }: {
   imageCards:ImageCard[];
@@ -67,6 +67,7 @@ export function AskAiPanel({
   onBeforeLeave: (flush: () => Promise<void>) => void;
   getWorkLocation: () => WorkLocation | undefined;
   onWorkLocation: (location: WorkLocation) => void;
+  selectionLabel: string;
   attachments: { ref: ExplicitAiRef; available: boolean }[];
   attachmentSource: (ref: ExplicitAiRef) => Exclude<Source, { kind: 'frozen' }> | null;
   mediaNonce: number;
@@ -649,7 +650,7 @@ export function AskAiPanel({
         </div>
         {menu === 'add' && <div className="m-chat-local-menu m-chat-add">
           <div className="actions">
-            <button disabled={busy} onClick={() => { onAttach(); setMenu(null); }}>当前画布选区</button>
+            <button disabled={busy} onClick={() => { onAttach(); setMenu(null); }}>{selectionLabel}</button>
             <button disabled={busy} onClick={() => { onImport(); setMenu(null); }}>本地文件</button>
             <label>显式选用 Skill <select aria-label="显式选用 Skill" value="" disabled={busy || selectedSkills.length >= 8}
               onChange={e => { if (e.target.value && change({ ...draft, skills: [...selectedSkills, e.target.value] })) setMenu(null); }}>

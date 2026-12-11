@@ -9,6 +9,7 @@ import { CatalogRecord, PREVIOUS_REVISION_PURPOSE, ProjectRequest, ProjectResult
 import { applicationId, check, consistentBackup, initialSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { explore } from '../workspace/exploration';
 import { cachedEvolutionLabels, evolutionView, readEvolution } from '../workspace/evolution';
+import { changeMatrix, matrixView, readMatrix } from '../workspace/matrix';
 import { WorkspaceService } from '../workspace/workspace';
 import { pathKey as key, projectDatabase, projectPath, within } from '../storage/project-paths';
 import { writeAtomicJson } from '../config/atomic-json';
@@ -671,6 +672,16 @@ export class ProjectService {
         return {evolution,evolutionView:evolutionView(p),evolutionLabels:cachedEvolutionLabels(p,evolution)};
       }
       case 'saveEvolutionView': return {evolutionView:evolutionView(this.get(request.projectId),request.viewState)};
+      case 'matrix': {
+        const p = this.get(request.projectId);
+        return {matrix:readMatrix(p),matrixView:matrixView(p)};
+      }
+      case 'matrixCommand': {
+        const p = this.get(request.projectId);
+        changeMatrix(p,request.command);
+        return {matrix:readMatrix(p)};
+      }
+      case 'saveMatrixView': return {matrixView:matrixView(this.get(request.projectId),request.viewState)};
       case 'polishEvolution':
       case 'cancelEvolutionPolish':
       case 'placeEvolution': throw new ProjectError('invalid','此操作须由工作台服务执行。');

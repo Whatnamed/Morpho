@@ -2,7 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import type { ExportItems } from './delivery-export';
 import type { ImageCard, ImageParameters, ImageRequest } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
-import type { CanvasPoint } from '../../shared/projects';
+import type { CanvasPoint, DesignClassification } from '../../shared/projects';
+import { dimensionLabel, matrixAxes } from '../../shared/matrix';
+
+export function ImageClassificationFields({value,change}:{
+  value:DesignClassification;change:(classification:DesignClassification)=>void;
+}) {
+  return <details>
+    <summary>设计分类</summary>
+    <div className="m-image-params">
+      {matrixAxes.map(axis=><label key={axis}>{axis==='route'?'路线':dimensionLabel[axis]}
+        <input maxLength={200} value={value[axis] ?? ''}
+          onChange={event=>change({...value,[axis]:event.target.value || undefined})}/>
+      </label>)}
+    </div>
+  </details>;
+}
 
 export function useImages(projectId: string, ready: boolean) {
   const [cards, setCards] = useState<ImageCard[]>([]);
@@ -144,6 +159,7 @@ export function QuickImage({
   const [operationId] = useState(() => crypto.randomUUID());
   const [destination,setDestination]=useState<'canvas'|'exploration'>();
   const [deliverable, setDeliverable] = useState(false);
+  const [classification,setClassification] = useState<DesignClassification>({});
   const model = settings?.config.models.find(profile => profile.id === value.profileId && profile.kind === 'image');
   const credential = model && settings?.credentials[model.providerId];
   const compatible = model?.kind === 'image' && (credential === 'saved' || credential === 'temporary') &&
@@ -159,6 +175,7 @@ export function QuickImage({
         setError('');
         try {
           await requestImage({ type: 'direct', projectId, instanceId, revisionId, sourceTarget, operationId, prompt, parameters: value,
+            classification,
             output: deliverable ? 'deliverable' : undefined, destination: deliverable ? undefined : destination, workPoint: getWorkPoint() });
           close();
         } catch (e) {
@@ -181,6 +198,7 @@ export function QuickImage({
       <details>
         <summary>生成参数</summary>
         <ImageParams settings={settings} value={value} change={change} />
+        <ImageClassificationFields value={classification} change={setClassification}/>
         {!deliverable && <label>结果位置 <select value={destination??''} onChange={e=>setDestination(e.target.value==='canvas'?'canvas':e.target.value==='exploration'?'exploration':undefined)}>
           <option value="">按张数自动选择</option><option value="canvas">主画布</option><option value="exploration">样品盘</option>
         </select></label>}
@@ -320,6 +338,10 @@ export function ImageOperationCard({
   return (
     <article className="m-image-card" aria-label="图像任务">
       <strong>{card.plan.prompt}</strong>
+      {card.plan.classification && <small>{matrixAxes.flatMap(axis=>{
+        const value = card.plan.classification?.[axis];
+        return value ? [(axis==='route'?'路线':dimensionLabel[axis])+' '+value] : [];
+      }).join(' · ')}</small>}
       {card.plan.output === 'deliverable' && <small>成品图 · 主画布 · 原格式保存</small>}
       {onEditResults && <button onClick={onEditResults}>查看编辑结果</button>}
       {onOpenExploration && <button onClick={onOpenExploration}>打开样品盘</button>}

@@ -4,9 +4,9 @@ import { effectiveSize, identityTransform, ImageNotes, MaskStrokes, noExpansion,
 import type { EditorReference, EditorSource, EditorTarget, ImageCard, ImageRequest } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
 import type { CanvasNavigation } from '../../shared/preferences';
-import type { CanvasPoint, ExplicitAiRef } from '../../shared/projects';
+import type { CanvasPoint, DesignClassification, ExplicitAiRef } from '../../shared/projects';
 import { isEditableTarget } from './canvas/placement';
-import { imageDefaults, ImageParams, requestImage } from './image-generation';
+import { ImageClassificationFields, imageDefaults, ImageParams, requestImage } from './image-generation';
 import { ImageEditorStage, type EditTool } from './image-editor-stage';
 import { ImageEditResults } from './image-edit-results';
 
@@ -15,6 +15,7 @@ type Props = {
   projectId: string; target: EditorTarget; resetCrop?: boolean; cards: ImageCard[]; options: EditorReferenceOption[];
   settings: ModelSettings | null; navigation: CanvasNavigation; getWorkPoint: () => CanvasPoint | undefined;
   close: () => void; edit: (target: EditorTarget) => void; openSettings: () => void;
+  returnLabel?: string;
   targetForObject: (id: string) => EditorTarget | undefined;
   importFiles: () => Promise<EditorReferenceOption[]>; currentSession: () => string | undefined;
   ask: (sessionId: string, refs: ExplicitAiRef[], text: string) => boolean;
@@ -47,6 +48,7 @@ export function ImageEditor(props: Props) {
   const [extra, setExtra] = useState<EditorReferenceOption[]>([]);
   const [referenceKey, setReferenceKey] = useState('');
   const [optimize, setOptimize] = useState<false | 'auxiliary' | string>(false);
+  const [classification,setClassification] = useState<DesignClassification>({});
   const [error, setError] = useState(''), [busy, setBusy] = useState<string>();
   const [closeConfirm, setCloseConfirm] = useState(false), [reload, setReload] = useState(0);
   const [operationId, setOperationId] = useState<string>(), [results, setResults] = useState(false);
@@ -209,7 +211,7 @@ export function ImageEditor(props: Props) {
         } else {
           const id = crypto.randomUUID();
           setOperationId(id);
-          const request: ImageRequest = { type: 'editGenerate', ...input, operationId: id, parameters: params, optimize };
+          const request: ImageRequest = { type: 'editGenerate', ...input, operationId: id, parameters: params, optimize, classification };
           await requestImage(request);
           if (isMounted.current) setResults(true);
         }
@@ -251,7 +253,7 @@ export function ImageEditor(props: Props) {
     tabIndex={-1} ref={panel} onKeyDown={key} onKeyUp={event => { if (event.code === 'Space') setSpace(false); }}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setSpace(false); }}>
     <header>
-      <button onClick={close}>返回画布</button>
+      <button onClick={close}>{props.returnLabel ?? '返回画布'}</button>
       <strong title={view?.name}>{view?.name ?? '图像编辑器'}</strong>
       {effective && <small>{effective.width} × {effective.height} px{view?.fixed ? ' · 固定版本' : ''}</small>}
       <span className="m-edit-spacer" />
@@ -351,6 +353,7 @@ export function ImageEditor(props: Props) {
           </details>
           <details><summary>生成参数</summary>
             <ImageParams settings={props.settings} value={params} change={setParams} />
+            <ImageClassificationFields value={classification} change={setClassification}/>
             {[1, 2, 4].map(count => <button key={count} onClick={() => setParams(old => ({ ...old, count }))}>{count} 张</button>)}
           </details>
           <label><input type="checkbox" checked={!!optimize} disabled={!!busy}

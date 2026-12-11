@@ -25,6 +25,8 @@ import { AgentRuntime } from '../agent/runtime';
 import { append, createSession } from '../agent/store';
 import { freezeInputs, imagePart } from '../agent/context';
 import { identityTransform, type MaskStroke } from '../../shared/image-edit';
+import { initialMatrixView, matrixKey, matrixMembership } from '../../shared/matrix';
+import type { MatrixCommand } from '../../shared/projects';
 
 let root: string,
   projects: ProjectService,
@@ -96,6 +98,115 @@ afterEach(async () => {
   await projects.shutdown();
   await fixture.close();
   await rm(root, { recursive: true, force: true });
+});
+
+it('PM-25 freezes the reference for each gap and preserves matrix targets through retry, reopen, and backup', async () => {
+  const seed = async (route:string,color:string,live=false) => {
+    const path = join(root,color+'.png');
+    const bytes = await sharp({create:{width:32,height:24,channels:3,background:color}}).png().toBuffer();
+    await writeFile(path,bytes);
+    const {asset,file} = await assets.publish(projectId,path,color+'.png',live?'sources':'.morpho/snapshots');
+    const objectId = randomUUID(), revisionId = randomUUID();
+    p().workspace.execute({type:'batch',actions:[{type:'create',kind:'image',objectId,revisionId,assets:[{assetId:asset.id,role:'entry'}],
+      files:file?[{fileId:file.id,role:'entry'}]:undefined,
+      content:{version:1,title:route,text:''},inputs:[],attributes:{route,role:'主视图',cmf:'木材',benchmark:true}}]});
+    return {reference:{objectId,revisionId,fileSha256:file?asset.sha256:undefined},bytes};
+  };
+  const read = async (id=projectId) => {
+    const result = await projects.request({type:'matrix',projectId:id});
+    if (!result.ok) throw new Error(result.error.message);
+    return result.value;
+  };
+  const change = async (command:MatrixCommand) => {
+    const result = await projects.request({type:'matrixCommand',projectId,command});
+    if (!result.ok) throw new Error(result.error.message);
+  };
+  const alpha = await seed('Alpha','red'), beta = await seed('Beta','green',true);
+  const initial = (await read()).matrix!;
+  const column = initial.config.axes.role.find(item=>item.name==='背面')!;
+  const occupied = initial.config.axes.role.find(item=>item.name==='主视图')!;
+  const targets = ['Alpha','Beta','Alpha','Beta'].map((name,index)=>({
+    operationId:randomUUID(),
+    target:{dimension:'role' as const,route:name,column:index===2 ? occupied.name : column.name,
+      routeId:initial.config.axes.route.find(route=>route.name===name)!.id,columnId:index===2 ? occupied.id : column.id},
+    reference:index===3 ? {objectId:beta.reference.objectId,revisionId:randomUUID()} : name==='Alpha' ? alpha.reference : beta.reference
+  }));
+  // A hidden placement still occupies the main-view cell.
+  p().workspace.execute({type:'batch',actions:[{type:'place',objectId:alpha.reference.objectId,instanceId:randomUUID(),
+    geometry:{x:0,y:0,width:200,height:150,order:0}}]});
+  const node = p().workspace.canvas().nodes[0];
+  p().workspace.execute({type:'batch',actions:[{type:'organize',instanceId:node.instanceId,expectedRowVersion:node.instanceRowVersion,hidden:true}]});
+  const fill = (entries:typeof targets) => request({type:'fillMatrix',projectId,entries,prompt:'保持外壳比例',parameters:params});
+  fixture.setNext('running');
+  expect(await fill([targets[2],targets[3]])).toMatchObject({kind:'matrixSubmitted',entries:[
+    {operationId:targets[2].operationId,error:'目标格已有图片。'},{operationId:targets[3].operationId,error:expect.any(String)}
+  ]});
+  expect(await fill([{...targets[1],reference:{...beta.reference,fileSha256:'0'.repeat(64)}}]))
+    .toMatchObject({kind:'matrixSubmitted',entries:[{error:'参考文件已变化或缺失，请重新选择。'}]});
+  expect(fixture.posts).toHaveLength(0);
+  expect(await fill(targets.slice(0,2))).toMatchObject({kind:'matrixSubmitted',entries:targets.slice(0,2).map(item=>({operationId:item.operationId,error:null}))});
+  await expect.poll(()=>fixture.posts.length).toBe(2);
+  expect(fixture.posts).toMatchObject([alpha,beta].map((source,index)=>({
+    prompt:expect.stringContaining(`「${targets[index].target.route}」路线的视角「背面」`),
+    images:['data:image/png;base64,'+source.bytes.toString('base64')],aspectRatio:'1024x1024'
+  })));
+  await change({type:'rename',axis:'route',id:targets[0].target.routeId,name:'Alpha 2'});
+  const [firstTask,secondTask] = fixture.outcomes.keys();
+  fixture.outcomes.set(firstTask,'succeeded');fixture.outcomes.set(secondTask,'failed');
+  await results(1);
+  await expect.poll(()=>rows('image_attempts').find(row=>row.taskId===secondTask)?.remote).toBe('failed');
+  const failed = rows('image_attempts').find(row=>row.taskId===secondTask)!;
+  const state = {...initialMatrixView,dimension:'cmf' as const,displays:{...initialMatrixView.displays,
+    cmf:{...initialMatrixView.displays.cmf,transpose:true,viewport:{x:60,y:24,zoom:.8}}}};
+  await projects.request({type:'saveMatrixView',projectId,viewState:state});
+  const path = p().info.path;
+  await images.pause(p());
+  await projects.request({type:'close',projectId});
+  expect(await projects.request({type:'open',path})).toMatchObject({ok:true});
+  images.resume(p());
+  expect((await read()).matrixView).toEqual(state);
+  expect(fixture.posts).toHaveLength(2);
+  await change({type:'remove',axis:'route',id:targets[1].target.routeId});
+  fixture.setNext('succeeded');
+  await request({type:'regenerate',projectId,attemptId:String(failed.id)});
+  await results(2);
+  expect(fixture.posts).toHaveLength(3);
+  expect(fixture.posts[2].images).toEqual(fixture.posts[1].images);
+  expect(await fill(targets.slice(0,2))).toMatchObject({kind:'matrixSubmitted',entries:targets.slice(0,2).map(item=>({operationId:item.operationId,error:null}))});
+  expect(fixture.posts).toHaveLength(3);
+  const placed = p().workspace.canvas(), generated = placed.nodes.filter(node=>node.content.text.includes('保持外壳比例'));
+  expect(generated).toHaveLength(2);
+  const current = (await read()).matrix!;
+  expect(current.config.axes.route).toEqual([{id:targets[0].target.routeId,name:'Alpha 2'}]);
+  const members = matrixMembership(current.config,current.images,'role');
+  const saved = members.cells.get(matrixKey(targets[0].target))![0];
+  expect(saved.attributes).toEqual({route:'Alpha 2',role:'背面'});
+  expect(generated.find(node=>node.objectId===saved.objectId)?.inputs[0].revisionId).toBe(alpha.reference.revisionId);
+  expect(members.unassigned.find(image=>generated.some(node=>node.objectId===image.objectId))?.attributes).toEqual({role:'背面'});
+  await request({type:'direct',projectId,operationId:randomUUID(),prompt:'木材新版',parameters:params,
+    sourceTarget:{objectId:alpha.reference.objectId,revisionId:alpha.reference.revisionId},classification:{cmf:'冷金属',round:'V2'}});
+  await results(3);
+  expect(p().workspace.canvas().contents.find(item=>item.title==='木材新版')?.attributes)
+    .toEqual({route:'Alpha 2',cmf:'冷金属',round:'V2'});
+
+  const backup = new ProjectBackupService(projects,assets,(path,expectedId)=>projects.request({type:'open',path,expectedId}));
+  const appData = join(root,'host');
+  const snapshot = await backup.request({type:'backup',projectId,includesChat:true,destination:join(root,'matrix.zip'),appData});
+  if (snapshot.status!=='complete') throw new Error(JSON.stringify(snapshot));
+  const copy = await backup.request({type:'copy',projectId,includesChat:false,parent:root,name:'Matrix copy',appData});
+  const restored = await backup.request({type:'restore',source:snapshot.path,parent:root,name:'Matrix restored',appData});
+  for (const result of [copy,restored]) {
+    if (result.status!=='complete') throw new Error(JSON.stringify(result));
+    const id = result.project!.id;
+    expect((await read(id)).matrixView).toEqual(state);
+    expect((await read(id)).matrix?.images.find(image=>image.objectId===saved.objectId)?.attributes).toEqual(saved.attributes);
+    images.resume(projects.context(id));
+    expect(await request({type:'list',projectId:id})).toMatchObject({kind:'images',cards:expect.arrayContaining([
+      expect.objectContaining({archived:true,plan:expect.objectContaining({matrix:targets[0].target})})
+    ])});
+    expect(await images.request({type:'regenerate',projectId:id,attemptId:String(failed.id)})).toMatchObject({kind:'imageError',message:'原项目的图像任务为只读历史。'});
+  }
+  expect(fixture.posts).toHaveLength(4);
 });
 it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
   const path = p().info.path;
@@ -515,10 +626,12 @@ it('P24-04 sends and edits the explicitly selected revision without a placement 
   const submitted=fixture.posts[0] as Record<string,unknown>;
   expect(JSON.stringify(submitted)).toContain(jpeg.toString('base64'));
   expect(workspace.revision(String(rows('image_results')[0].revisionId)).inputs).toMatchObject([{revisionId,purpose:'主体'}]);
-  await request({...region,type:'editGenerate',extra:[],prompt:'旧版上调整外壳',parameters:params,optimize:false,operationId:randomUUID()});
+  await request({...region,type:'editGenerate',extra:[],prompt:'旧版上调整外壳',parameters:params,
+    classification:{role:'局部结构'},optimize:false,operationId:randomUUID()});
   await results(2);
   const generated=workspace.revision(String(rows('image_results')[1].revisionId)).inputs;
   expect(generated.map(edge=>edge.revisionId)).toEqual([revisionId,revisionId]);
+  expect(workspace.object(String(rows('image_results')[1].objectId)).attributes).toMatchObject({role:'局部结构'});
   expect(workspace.object(objectId).headRevisionId).toBe(head);
   await request({type:'editRelease',projectId,editorId:opened.editor.id});
   await unlink(join(p().info.path,old.path));
