@@ -489,6 +489,16 @@ export async function imageDesktop(
     await expect(tray).toHaveCount(0);
     expect((await state()).nodes.map(n=>n.instanceId)).toEqual(beforePick);
     await page.getByRole('button',{name:/^问 AI \(/}).click();
+    await page.getByRole('button',{name:'演进',exact:true}).click();
+    const evolution=page.getByTestId('evolution-view');
+    await expect(evolution).toBeVisible();
+    await receipt.click();
+    await expect(canvas).toBeVisible();
+    await expect(tray).toHaveAttribute('data-mode','float');
+    await expect(tray).toContainText('真实方向样品盘');
+    await canvas.press('Alt+ArrowLeft');
+    await expect(evolution).toBeVisible();
+    await expect(tray).toHaveCount(0);
     await receipt.click();
     await expect(tray).toHaveAttribute('data-mode','float');
     await panel.getByRole('button',{name:'收起',exact:true}).click();

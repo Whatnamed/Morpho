@@ -1518,7 +1518,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               {images.cards.filter(c=>!c.sessionId || c.sessionDeleted || chat.items.length && !chat.items.some(item=>item.id===c.sessionId))
                 .map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings}
                   onSettings={props.onModelSettings} onLocate={locateResultObject} onExport={exportItems} getWorkPoint={workPoint}
-                  onOpenExploration={explorationByOperation.has(card.id) ? ()=>openTray(explorationByOperation.get(card.id)!) : undefined}
+                  onOpenExploration={explorationByOperation.has(card.id) ? ()=>openEvolutionTray(explorationByOperation.get(card.id)!) : undefined}
                   onEditResults={card.plan.editor ? () => setImageSurface({ operationId: card.id }) : undefined}/>)}
             </div></details>}
           <button type="button" disabled={busy} onClick={() => void onGoHome()}>主页</button>
@@ -1715,7 +1715,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onLocateObject={locateResultObject}
           onExport={exportItems}
           imageCards={images.cards}
-          explorationByOperation={explorationByOperation} onOpenExploration={openTray}
+          explorationByOperation={explorationByOperation} onOpenExploration={openEvolutionTray}
           open={aiOpen}
           inputRef={aiInput}
           chat={chat}
