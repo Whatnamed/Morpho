@@ -16,5 +16,5 @@
 
 - 领域用例覆盖同对象新修订、旧稿及字体之外的附件保真、冲突与取消、保存失败、撤销／重做、资料变更、三种导出范围、含／不含对话的 ZIP 恢复及独立复制。
 - Electron 组合用例通过真实工作台、Backend 和回环 Responses 运行制作与重修，检查回执、封面、预览、轻改、实际 PNG/CSS/TTF、旧稿浏览器入口和导出。在断网 Electron 窗口分别打开新稿目录和解压后的旧稿 ZIP，检查实际字体加载和翻页。PM-11 原有隔离用例继续执行。
-- 本地定向验证已确认按需工具声明和预算边界。Windows Quality 完整结果待补。
+- 本地定向验证已确认按需工具声明和预算边界。最终受测实现 [`1d5a6f059d0c6941570b0729ef53b5782dfdf19f`](https://github.com/Whatnamed/Morpho/commit/1d5a6f059d0c6941570b0729ef53b5782dfdf19f) 的 [Windows Quality 48888896034](https://github.com/Whatnamed/Morpho/actions/runs/48888896034) 一次完整通过：`npm ci`、`lint`、`typecheck`、Vitest **222/222**（24 个文件）、Electron dev **1/1**、build、built E2E **37/37**、package 及 packaged E2E **37/37**。[测试产物](https://github.com/Whatnamed/Morpho/actions/runs/48888896034/artifacts/16579720032)
 - 真实付费 Provider 调用 0 次，费用 0。组合用例每次使用 8 次回环 Responses 请求。正式视觉、真实模型成稿质量和 macOS 留待后续验收。
