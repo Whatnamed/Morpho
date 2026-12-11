@@ -24,6 +24,8 @@ npm.cmd run dev
 
 本批产物为本机测试用 unpacked 应用，未签名、未制作安装包、未安装到系统。不承诺 macOS/Linux 分发。
 
+主工作台的「演进」可离线查看派生、时间和历史记忆。只有明确确认「润色脉络标题」才调用文本模型，宿主最多等待 55 秒，模型调用限 45 秒，可从显示菜单取消。历史图像的编辑和生图沿用正常的模型配置和付费入口。参见 [PM-24 验证](pm-24-evolution-view-validation.md)。
+
 ## 宿主诊断与边界
 
 - `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange`、`skills/mountSkillDirectory/manageSkill/openSkill/onSkillChange`、`session/onSession`、`search` 及 `image/onImage`。主窗口通过 `settingsWindow` 打开或定位独立设置窗，设置窗使用[单独的 preload](../architecture/desktop.md)。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
