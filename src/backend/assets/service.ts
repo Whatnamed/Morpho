@@ -447,9 +447,11 @@ export class AssetService {
       try {
         const {actions,options}=await build(async (source,version)=>{
           const current=await this.projectSource(p,source);
-          const hash=version ?? current.asset?.sha256;
-          if (current.asset?.ownership==='snapshot' && (!version || current.asset.sha256===version)) return current.asset;
-          return (await this.publishFile(p,current.path,current.name,'.morpho/snapshots',hash,prepared)).asset;
+          if (current.asset && current.asset.ownership!=='user_file') {
+            if (version && current.asset.sha256!==version) throw new ProjectError('conflict','来源版本已变化，请重新检查。');
+            return current.asset;
+          }
+          return (await this.publishFile(p,current.path,current.name,'.morpho/snapshots',version ?? current.asset?.sha256,prepared)).asset;
         });
         const assets=[...prepared.values()].map(({asset}):WorkspaceAction=>({type:'asset',asset}));
         committing=true;

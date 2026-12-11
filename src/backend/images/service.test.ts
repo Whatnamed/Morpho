@@ -9,6 +9,7 @@ import sharp from 'sharp';
 import { ProjectService } from '../projects/service';
 import { AssetService } from '../assets/service';
 import { ExportService } from '../delivery/service';
+import { deliveryAction } from '../workspace/delivery';
 import { ModelConfigService } from '../config/model-config';
 import { ModelService } from '../models/service';
 import { ImageService } from './service';
@@ -98,6 +99,29 @@ afterEach(async () => {
   await projects.shutdown();
   await fixture.close();
   await rm(root, { recursive: true, force: true });
+});
+
+it('PM-26 joins a generated image by reference without creating a duplicate snapshot', async()=>{
+  const project=p(), {workspace}=project;
+  await direct();
+  await results(1);
+  const original=workspace.canvas().nodes[0];
+  expect(original.primaryAsset).toMatchObject({ownership:'morpho_output',path:expect.stringMatching(/^generated\//)});
+
+  const {objectId,revisionId,instanceId}=original;
+  await deliveryAction(project,assets,{type:'joinDelivery',projectId,joins:[{
+    target:{geometry:{x:600,y:100,width:420,height:360,order:1}},items:[{objectId,revisionId,instanceId}]
+  }]});
+  const copy=workspace.canvas().nodes.find(node=>node.deliverySource?.instanceId===instanceId)!;
+  expect(copy.objectId).not.toBe(objectId);
+  expect(await readdir(join(project.info.path,'.morpho'))).not.toContain('snapshots');
+  expect(workspace.revision(copy.revisionId).assets).toEqual(workspace.revision(revisionId).assets);
+  expect(copy.primaryAsset).toEqual(original.primaryAsset);
+
+  expect(await assets.request({type:'trashObject',projectId,objectId,expectedRowVersion:original.objectRowVersion})).toMatchObject({ok:true});
+  expect(workspace.object(copy.objectId).active).toBe(true);
+  const shared=await assets.source(projectId,{kind:'asset',id:copy.primaryAsset!.id});
+  expect(await readFile(shared.path)).toEqual(fixture.bytes);
 });
 
 it('PM-26 publishes successful slots in the authorized delivery section and keeps late results on the canvas after dissolution', async()=>{
