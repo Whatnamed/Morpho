@@ -108,9 +108,12 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   await writeFile(join(appData(),'credentials.json'),'global-canary');
   const db = active().db, sessionId = createSession(db,id), runId = randomUUID();
   db.prepare("INSERT INTO runs(id,sessionId,started,status) VALUES(?,?,1,'completed')").run(runId,sessionId);
-  const seq = append(db,sessionId,runId,{message:{role:'user',content:'transcript-canary',timestamp:1}});
+  const privateMessage = 'transcript-canary: a first user message that names the session';
+  const privateTitle = privateMessage.slice(0,40);
+  append(db,sessionId,runId,{message:{role:'user',content:privateMessage,timestamp:1}});
+  const seq = append(db,sessionId,runId,{message:{role:'user',content:'Intentionally kept memory source',timestamp:2}});
   db.prepare('INSERT INTO compaction_checkpoints VALUES(?,?,?,?)').run(sessionId,seq,'compaction-canary',randomUUID());
-  db.prepare('UPDATE sessions SET draft=? WHERE id=?').run(JSON.stringify({text:'draft-canary',refs:[]}),sessionId);
+  db.prepare('UPDATE sessions SET draft=?,name=?,named=1 WHERE id=?').run(JSON.stringify({text:'draft-canary',refs:[]}),privateTitle,sessionId);
   const memory = new MemoryService(projects);
   const memoryChange=memory.request({type:'recordExplicit',projectId:id,expectedVersion:0,sessionId,runId,seq,content:'A preserved memory'});
   if(!memoryChange.ok)throw new Error(memoryChange.error.message);
@@ -118,6 +121,19 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   const viewState={...initialEvolution,mode:'detail' as const,selection:[old],viewport:{x:120,y:140,zoom:.64},time:123,memoryId:memoryRevisionId};
   await project({type:'saveEvolutionView',projectId:id,viewState});
   expect(db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
+  const chatOmitted = completed(await exportTo('Without chat.zip',false));
+  const unpacked = join(root,'redacted'); await mkdir(unpacked);
+  await readBackupArchive(chatOmitted.path,unpacked);
+  const redactedPath = join(unpacked,databasePath);
+  expect((await readFile(redactedPath)).includes(privateTitle)).toBe(false);
+  const redacted = new DatabaseSync(redactedPath,{readOnly:true});
+  try {
+    expect(redacted.prepare('SELECT id,name,deleted FROM sessions WHERE id=?').get(sessionId)).toEqual({
+      id:sessionId,name:'已归档会话',deleted:1
+    });
+    expect(redacted.prepare('SELECT source_session_id,source_run_id,source_excerpt FROM memory_revisions').get())
+      .toEqual({source_session_id:sessionId,source_run_id:runId,source_excerpt:'Intentionally kept memory source'});
+  } finally { redacted.close(); }
   const full = completed(await exportTo('Studio.zip'));
   const manifest = await readBackupArchive(full.path);
   expect(manifest).toMatchObject({ projectId:id, schema:15, includesChat:true });
@@ -134,8 +150,10 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   expect((await assets.source(moved.id,{kind:'asset',id:imported.id})).path).toBe(join(moved.path,frozen.path));
   expect(await readFile(join(duplicate.path,edited.path))).toEqual(png);
   expect(await readFile(join(moved.path,'.morpho/skills/design/references/palette.md'),'utf8')).toBe('palette');
-  expect(entries(projects.context(moved.id).db,sessionId)[0].message.content).toBe('transcript-canary');
+  expect(entries(projects.context(moved.id).db,sessionId)[0].message.content).toBe(privateMessage);
+  expect(projects.context(moved.id).db.prepare('SELECT name FROM sessions WHERE id=?').get(sessionId)?.name).toBe(privateTitle);
   expect(entries(projects.context(duplicate.id).db,sessionId)).toEqual([]);
+  expect(projects.context(duplicate.id).db.prepare('SELECT name FROM sessions WHERE id=?').get(sessionId)?.name).toBe('已归档会话');
   expect(projects.context(duplicate.id).db.prepare('SELECT content,project_id FROM memory_revisions').get()).toMatchObject({
     content:'A preserved memory', project_id:duplicate.id });
   for(const copy of [moved,duplicate]){
@@ -154,7 +172,8 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   expect(await readFile(join(path,'User materials','brief.md'),'utf8')).toBe('Original brief');
   check(projects.context(moved.id).db); check(projects.context(duplicate.id).db);
   expect(createSession(projects.context(duplicate.id).db,duplicate.id)).not.toBe(sessionId);
-  expect(entries(db,sessionId)[0].message.content).toBe('transcript-canary');
+  expect(entries(db,sessionId)[0].message.content).toBe(privateMessage);
+  expect(db.prepare('SELECT name FROM sessions WHERE id=?').get(sessionId)?.name).toBe(privateTitle);
 });
 
 it('freezes a fixed evolution placement by hash before a mutable source changes and round trips backup', async () => {

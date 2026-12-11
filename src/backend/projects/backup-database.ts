@@ -87,7 +87,7 @@ export function neutralizeSnapshot(db: DatabaseSync, includesChat: boolean, targ
     db.exec("UPDATE image_operations SET archived=1,identity=NULL; UPDATE image_attempts SET locator=NULL, identity=json_array(NULL,NULL,NULL,CASE WHEN json_valid(identity) THEN json_extract(identity,'$[3]') END);");
     db.exec("DELETE FROM search_terms; INSERT INTO search_substrings(search_substrings) VALUES ('delete-all'); DELETE FROM search_fragments; DELETE FROM search_documents;");
     if (!includesChat) {
-      db.exec(`UPDATE sessions SET deleted=1,selected=0,draft='{"text":"","refs":[]}',modelId=NULL,thinking=NULL;
+      db.exec(`UPDATE sessions SET name='已归档会话',deleted=1,selected=0,draft='{"text":"","refs":[]}',modelId=NULL,thinking=NULL;
         DELETE FROM view_settings WHERE key LIKE 'chat:%';
         DELETE FROM compaction_checkpoints;
         DELETE FROM session_entries;
