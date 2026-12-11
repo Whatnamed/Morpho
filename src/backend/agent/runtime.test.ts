@@ -348,7 +348,7 @@ it('PM-15 captures first-step model and thinking together while preparation is a
 });
 
 
-it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable proposal and conditional Pi continuation: %s',async mode=>{
+it.each(['review','stop','new-task','generate-only','material-reference'] as const)('PM-08 durable proposal and conditional Pi continuation: %s',async mode=>{
   const grs=await imageFixture();
   const imageModel=config.change({type:'provider',provider:{protocol:'grsai',name:'Images',baseUrl:grs.origin}}).providers.at(-1)!;
   const id=randomUUID(),alt=randomUUID();
@@ -358,8 +358,11 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
   const images=new ImageService(projects,assets,service,()=>{},grs.origin,30);
   let steps=0;
   const explicit:import('../../shared/projects').ObjectAiRef[]=[];
+  const withReference = mode==='generate-only' || mode==='material-reference';
+  const purpose = mode==='material-reference' ? '参考材质' : '主体';
+  const classification = {role:'使用场景',round:'V2',...(mode==='generate-only' && {route:'模块化'})};
   const sourceGeometry={...geometry,x:6200,y:-900};
-  if(mode==='generate-only'){
+  if(withReference){
     const file=join(p().info.path,'mutable.png');await writeFile(file,grs.bytes);
     const item=(await assets.scan(projectId))[0],objectId=randomUUID(),revisionId=randomUUID(),instanceId=randomUUID();
     p().workspace.execute({type:'batch',actions:[
@@ -368,10 +371,10 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
       {type:'place',instanceId:randomUUID(),objectId,geometry},
       {type:'place',instanceId,objectId,geometry:sourceGeometry}
     ]});
-    explicit.push({key:objectId,objectId,revisionId,instanceId,kind:'image',title:'水壶',purpose:'主体',fileId:item.id,isFixedRevision:false});
+    explicit.push({key:objectId,objectId,revisionId,instanceId,kind:'image',title:'水壶',purpose,fileId:item.id,isFixedRevision:false});
   }
-  const imageArgs={prompt:'检查生成外壳',refs:explicit.map(({objectId,revisionId})=>({objectId,revisionId,purpose:'主体'})),count:1,
-    review:mode!=='generate-only', ...(mode==='generate-only' && {output:'deliverable',classification:{role:'使用场景',round:'V2'}})};
+  const imageArgs={prompt:'检查生成外壳',refs:explicit.map(({objectId,revisionId})=>({objectId,revisionId,purpose})),count:1,
+    review:!withReference, ...(withReference && {output:'deliverable',classification})};
   wire({images,streamFn:scripted(ctx=>{
     steps++;
     if(steps===1)return [call('propose_image',imageArgs),call('create_topic',create)];
@@ -388,7 +391,7 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
     const history=entries(p().db,sessionId);
     expect(history.some(e=>e.message.role==='toolResult'&&e.message.toolName==='propose_image'&&!e.message.isError)).toBe(true);
     expect(p().workspace.state().objects).toHaveLength(explicit.length);expect(grs.posts).toHaveLength(0);
-    if(mode==='generate-only'){
+    if(withReference){
       await writeFile(join(p().info.path,'mutable.png'),'changed');const path=p().info.path;
       await images.pause(p());await runtime.close(projectId);await projects.request({type:'open',path,expectedId:projectId});images.resume(p());
     }
@@ -399,11 +402,11 @@ it.each(['review','stop','new-task','generate-only'] as const)('PM-08 durable pr
     expect(responses.every(r=>r.kind==='images')).toBe(true);
     await expect.poll(()=>p().db.prepare('SELECT COUNT(*) AS n FROM image_results').get()?.n).toBe(1);
     expect(grs.posts).toHaveLength(1);expect(grs.posts[0]).toMatchObject({model:'nano-banana-2.1',aspectRatio:'16:9',imageSize:'2K'});
-    if(mode==='generate-only'){
+    if(withReference){
       expect(grs.posts[0].images).toEqual(['data:image/png;base64,'+grs.bytes.toString('base64')]);
       const nodes=p().workspace.canvas().nodes;
       expect(nodes.find(n=>n.objectId!==explicit[0].objectId)?.primaryAsset?.path).toMatch(/^deliverables\//);
-      expect(nodes.find(n=>n.objectId!==explicit[0].objectId)?.attributes).toEqual({route:'轻便',role:'使用场景',round:'V2'});
+      expect(nodes.find(n=>n.objectId!==explicit[0].objectId)?.attributes).toEqual(classification);
       expect(nodes.find(n=>n.instanceId===explicit[0].instanceId)?.geometry).toEqual(sourceGeometry);
       expect(nodes.find(n=>n.objectId!==explicit[0].objectId)?.geometry).toMatchObject({
         x:sourceGeometry.x+sourceGeometry.width+32,y:sourceGeometry.y

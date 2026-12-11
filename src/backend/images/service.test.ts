@@ -579,7 +579,8 @@ it('P24-04 sends and edits the explicitly selected revision without a placement 
   const {workspace}=p();
   const content={version:1 as const,title:'Historical JPEG',text:''};
   workspace.execute({type:'batch',actions:[
-    {type:'create',kind:'image',objectId,revisionId,content,assets:[{assetId:old.id,role:'entry'}],inputs:[]},
+    {type:'create',kind:'image',objectId,revisionId,content,assets:[{assetId:old.id,role:'entry'}],inputs:[],
+      attributes:{route:'轻便',round:'V1',starred:true}},
     {type:'create',kind:'document',objectId:docId,revisionId:docRev,content,assets:[{assetId:doc.id,role:'entry'}],inputs:[]}
   ]});
   const target={objectId,revisionId,historical:true as const};
@@ -631,7 +632,7 @@ it('P24-04 sends and edits the explicitly selected revision without a placement 
   await results(2);
   const generated=workspace.revision(String(rows('image_results')[1].revisionId)).inputs;
   expect(generated.map(edge=>edge.revisionId)).toEqual([revisionId,revisionId]);
-  expect(workspace.object(String(rows('image_results')[1].objectId)).attributes).toMatchObject({role:'局部结构'});
+  expect(workspace.object(String(rows('image_results')[1].objectId)).attributes).toEqual({route:'轻便',role:'局部结构'});
   expect(workspace.object(objectId).headRevisionId).toBe(head);
   await request({type:'editRelease',projectId,editorId:opened.editor.id});
   await unlink(join(p().info.path,old.path));
