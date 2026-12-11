@@ -76,7 +76,7 @@ Electron Main Process 注册特权自定义协议 **`morpho-asset://`**：
 
 - **分层按需读取**：Context 动态尾部从当前项目概况、同一份有效记忆文档和本轮冻结输入组织内容；其余通过有界查询发现。PDF 按真实页码读取，Markdown/Office 以实际段落或章节定位，扫描页按需栅格化；图片提供真实像素，不把摘录/缩略图冒充全文。
 - **中文友好本地全文检索（无向量库）**：
-  - PM-14 在项目 SQLite 内维护可重建的 `search_documents`、`search_fragments` 和两张 FTS5 虚表，覆盖项目文件、有效 Workspace 正文及固定摆放修订、分区、当前记忆、已有图像生成成果和交付物。命令结果由 UI 处理，不索引 Session 聊天全文或未实现的探索批次。
+  - PM-14 在项目 SQLite 内维护可重建的 `search_documents`、`search_fragments` 和两张 FTS5 虚表，覆盖项目文件、有效 Workspace 正文及固定摆放修订、分区、当前记忆、已有图像生成成果、探索批次及候选、交付物。探索命中携带批次身份以定位样品盘。命令结果由 UI 处理，不索引 Session 聊天全文。
   - `Intl.Segmenter("zh-CN", { granularity: "word" })` 配合 `unicode61` 与汉字短词项；原文子串由 `trigram` 和有界、转义的 `LIKE` 补充。查询参数化，原文与命中位置按 UTF-16 保留。
   - 文件名在资料扫描提交后即可找到，不依赖正文解析。正文复用 PM-13 worker；以文件观测或固定资产身份判断是否需要重新提取，写入前复核来源，普通检索不产生永久快照。索引失败不影响普通项目操作；可从项目搜索重新索引。
 
