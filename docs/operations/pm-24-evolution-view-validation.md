@@ -1,6 +1,6 @@
 # PM-24 独立演进视图与记忆关联
 
-实施提交 `62313c96b04e15efb585a84f5f7b15d35158b465`，基线为 `main` 的 `126a456f7716e9abe1c582a8331d9b886dfee82b`。实际受测候选为 `cd5ca195eec33464f367d6146ec6645781972302`。状态为 validating，等网页端复审。
+实施提交 `62313c96b04e15efb585a84f5f7b15d35158b465`，基线为 `main` 的 `126a456f7716e9abe1c582a8331d9b886dfee82b`。初版受测候选为 `cd5ca195eec33464f367d6146ec6645781972302`。2026-12-11 网页端最终复审通过，状态为 **accepted**。获准收尾的分支 HEAD 为 `031f54bde74b619ba928e233e353ad624b7465b3`，最终受测实现为 `fe0a64adccdf18054778aee5c0038d4618ff6bef`。
 
 ## P24-01 · 图谱真实性与规模
 
@@ -28,7 +28,7 @@ Electron 操作旧图预览退出、定位当前摆放、Alt+← 恢复演进、
 
 Electron 关闭重开恢复明细与旧修订选区。PM-22 ZIP（含聊天）与独立复制（不含聊天）的往返 fixture 校验独立项目 ID、原修订边、固定 JPEG、演进状态、记忆版本及会话来源有无。PM-22 既有图像回归继续校验往返后任务为只读历史。
 
-## Windows 质量门禁
+## 初版 Windows 质量门禁
 
 - 同一 SHA 的两次 Windows Quality 均通过 `npm ci`、lint 和 typecheck，每次 Vitest 通过 209/210。首轮在 PM-15 Schema 11 会话事实迁移用例超时，同 SHA 复跑通过该用例，PM-18 Schema 12 图像计划迁移用例触及 5 秒上限。两次都停在 Vitest，后续 Electron 步骤跳过。保留原工作流和测试门限。[首轮](https://github.com/Whatnamed/Morpho/actions/runs/48730184776/attempts/1) · [同 SHA 复跑](https://github.com/Whatnamed/Morpho/actions/runs/48730184776/attempts/2)
 - 本机 Windows 在同一 SHA 上通过 lint、typecheck、`git diff --check`、PM-15 迁移定向复核和 `npm test -- --maxWorkers=4`（210/210）。真实 dev Electron 1/1，生产构建和打包通过，built、packaged Electron 各 34/34，均包含 PM-24 与 PM-04 的实际宿主用例。后续仅提交此验证记录。
@@ -43,4 +43,4 @@ Electron 关闭重开恢复明细与旧修订选区。PM-22 ZIP（含聊天）�
 - 媒体身份。沿用 PM-18/21 的同修订 JPEG 普通与固定摆放回归。在 Electron 外部改写普通 JPEG 后，从单个演进节点分别选择 36×52 普通文件与 64×38 固定资产，核对预览像素尺寸、详情标识、图像编辑器源、实际高亮的摆放、返回演进后的版本选择，以及同一条真实回环 AI 请求中的两份图像观察。固定版本旋转后另存为 38×64 独立图片，新增「编辑来源」边，原对象的普通和固定摆放仍指向原修订。真实 Provider 请求 0，费用 0。
 - 首轮 Windows Quality 在 `2a11225` 上通过依赖安装、lint、typecheck、Vitest、dev Electron 和构建。built 通过 32/34，PM-24 的当前文档卡片被工具栏遮住点击位置，另有 PM-12 资料入口等待超时。随后固定 fixture 的组件顺序，在进入文档分量前及展开修订后使用实际「适应画面」操作，保留原点击、阅读与回退断言。[首轮运行](https://github.com/Whatnamed/Morpho/actions/runs/48735563038)
 - `4d1bcc6` 的 Windows Quality 通过前述阶段，built 通过 31/34。PM-24 的失败快照显示按返回快捷键后仍在主画布，返回记录仍有效。测试改为向画布发送相同的 Alt+←，并在凭证设置结束后显式切回工作台窗口。PM-20 的 AI 输入框焦点和 PM-04 的项目创建用例各有一次失败，两个用例在本机同 SHA 的 built 全套运行中通过。工作流与其余用例继续使用原有设置。[第二轮运行](https://github.com/Whatnamed/Morpho/actions/runs/48737514145)
-- 最终候选 `fe0a64adccdf18054778aee5c0038d4618ff6bef` 的 Windows Quality 全部通过，包含 built 与 packaged Electron。本机 Windows 同一 SHA 使用 `CI=true` 通过 `npm ci`、lint、typecheck、Vitest 212/212、dev Electron 1/1、构建、built 34/34、打包与 packaged 34/34。之后只提交此验收记录，等待网页端最终复审。[最终 Windows Quality](https://github.com/Whatnamed/Morpho/actions/runs/48739321824)
+- 最终有效证据：[Windows Quality 48739321824](https://github.com/Whatnamed/Morpho/actions/runs/48739321824) 对应受测实现 `fe0a64adccdf18054778aee5c0038d4618ff6bef`。依赖安装、lint、typecheck、Vitest、dev Electron、构建、built Electron、打包和 packaged Electron 均通过；[测试产物 16499655107](https://github.com/Whatnamed/Morpho/actions/runs/48739321824/artifacts/16499655107) 已归档。本机 Windows 同一 SHA 使用 `CI=true` 通过 `npm ci`、lint、typecheck、Vitest 212/212、dev Electron 1/1、构建、built 34/34、打包与 packaged 34/34。受测实现之后仅更新文档，正式收尾复用该运行，不重复验证。

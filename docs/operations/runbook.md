@@ -26,6 +26,10 @@ npm.cmd run dev
 
 主工作台的「演进」可离线查看派生、时间和历史记忆。只有明确确认「润色脉络标题」才调用文本模型，宿主最多等待 55 秒，模型调用限 45 秒，可从显示菜单取消。历史图像的编辑和生图沿用正常的模型配置和付费入口。参见 [PM-24 验证](pm-24-evolution-view-validation.md)。
 
+### 验证约定
+
+本地优先执行无界面的 lint、typecheck、Vitest 和定向测试；完整 Electron built / packaged 验证默认交由 GitHub Actions Windows Quality。同一 SHA 已有有效验证就不重复执行。仅在远端证据不足或排查实际问题需要时补充本地 Electron 验证，尽量避免真实窗口抢占负责人正在使用的桌面。现有 CI 门禁与测试框架不变。
+
 ## 宿主诊断与边界
 
 - `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange`、`skills/mountSkillDirectory/manageSkill/openSkill/onSkillChange`、`session/onSession`、`search` 及 `image/onImage`。主窗口通过 `settingsWindow` 打开或定位独立设置窗，设置窗使用[单独的 preload](../architecture/desktop.md)。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
