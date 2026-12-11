@@ -1,6 +1,6 @@
 # PM-22 项目备份、恢复与独立复制
 
-分支 `codex/pm-22-project-backup`，基线 `7a0dd93c266c5d273c192a0612551bc6a8bc3018`。当前为 **validating**，等待网页端复审。
+分支 `codex/pm-22-project-backup`，基线 `7a0dd93c266c5d273c192a0612551bc6a8bc3018`。2026-12-11 · **accepted**。网页端最终复审接受候选 [`54515be`](https://github.com/Whatnamed/Morpho/commit/54515bed193ada5e1881c421643f5787fc18a3c5)，以最终受测实现 [`205af6c`](https://github.com/Whatnamed/Morpho/commit/205af6cb9894b7b9b95fb2adb650975633a930b3) 的同 SHA 本地完整 Windows 验证与远端实际通过项作为联合验收依据，不将远端 CI 记为全绿。
 
 | 验收 | 自动验证 |
 | --- | --- |
