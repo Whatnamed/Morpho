@@ -210,10 +210,11 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：编排不移动内容，丢失步骤不替换引用；退出恢复现场；交付拖入保留原件、拖出/解散不删源，内容不随上游自动变；固定版本及演示记录可备份恢复。
 - **实施记录**：[PM-26 演示与交付区验证](pm-26-presentation-delivery-validation.md)。网页端最终复审接受 [`b09eaa8`](https://github.com/Whatnamed/Morpho/commit/b09eaa8fcf0a0472fc70aa25bd9bc2d8fccf4077)（不可变资产复用修正），保留基线 [`4e0d7eb`](https://github.com/Whatnamed/Morpho/commit/4e0d7ebb8f3815be5e90eb4855e91c79df5f0312) 的 [Windows Quality 48838740987](https://github.com/Whatnamed/Morpho/actions/runs/48838740987) 全绿证据；`b09eaa8` 的 [Windows Quality 48845720595](https://github.com/Whatnamed/Morpho/actions/runs/48845720595) 部分通过（Vitest 220/220、dev 1/1、built 36/36、packaged 35/36，仅既有 PM-20 `Ctrl+L` 焦点波动，同 SHA 本机 packaged 定向复测 1/1 通过）。真实付费调用 0 次；正式视觉、演示体感及 macOS 留待人工验收。
 
-### PM-27｜HTML 交付制作、修改与完整打包
+### PM-27｜HTML 交付制作、修改与完整打包 — validating
 - **目标/范围**：与 AI 确认框架/文案后生成独立翻页 HTML、封面与附件登记、已有交付物新修订；复用 PM-11 隔离预览，导出实际图片/字体等依赖；实测文字轻改的支持范围。
 - **主要依赖**：PM-07/11/21/22/26；全部调用现有读取、命令与导出边界。
 - **完成标准**：HTML 离开 Morpho 可独立使用，不依赖内部协议/绝对路径；生成内容不能读取其他项目或调用工具/网络；修改保留旧版本且不重复造卡；附件与源关系随备份恢复，不扩展通用排版编辑器/PPT。
+- **实施记录**：[PM-27 HTML 交付验证](pm-27-html-delivery-validation.md)。
 
 ### PM-28｜独立窗口与工作台迁移
 - **目标/范围**：标签拖出/移到新窗口、主页新窗口入口、窗口间聚焦与归属迁移、关闭运行任务提示；共用后端项目注册表及全局配置。

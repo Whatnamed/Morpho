@@ -44,6 +44,8 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 
 导入不强制创建对象或摆放。PM-04 可用既有 create/edit 命令，在修订 assets 中引用返回的 assetId；固定来源使用 revision_inputs，布局仍使用独立 place 命令。PM-08 的 generated/deliverables 产物 ownership=morpho_output，直接复用其资产，不再复制 snapshot。
 
+PM-27 在资源串行边界中准备 `deliverables/html/<标题>--<UUID>/`。后端将入口、实际选用的图片、CSS 和字体先写入暂存目录，按相对依赖和 SHA-256 核对后发布版本包，再通过同一 Workspace 事务登记 `morpho_output` 资产、修订和摆放。附件复制是独立包的文件，已有素材资产继续由其原对象持有。包目录由已登记入口识别，普通资料扫描跳过其子文件。
+
 ## 阅读与稳定输入（PM-06 / PM-07 / PM-13）
 
 - 普通文件直接按当前磁盘读取，不建立永久快照。有效 ProjectFile.assetId 绑定经真实路径及资产状态核验后可复用；未变化的 Morpho 产物经 file/asset 两种身份 freeze/persist 均直接返回该资产。外部改写后普通文件读取当前字节，固定资产拒绝错误版本。
