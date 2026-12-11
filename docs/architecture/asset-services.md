@@ -9,6 +9,7 @@ PM-03 已通过网页端最终复审（accepted，[`46761bd`](https://github.com
 - ProjectFile：稳定 `id`、POSIX `path`、`name/type/bytes/mtime/status/assetId`。`scan` 核对磁盘并发布 `available/changed/missing` 事实，`listFiles` 读取最近提交的索引和目录树。扫描保留缺失记录和绑定，权限异常保留上一次索引并返回实际原因。
 - Asset 沿用原合同 `{id,path,ownership,mime,bytes,sha256}`；尺寸、PDF 页数及登记时的文件状态在 `asset_metadata`，不可变资产、元数据与本次公开文件索引/assetId 绑定在同一领域事务提交；snapshot 不登记普通 ProjectFile。
 - 普通目录扫描与每次按 ID 读取均排除实际数据库/sidecar、入口及内部存储（包括 `.morpho` 或数据库合法项目内重定向后的实际路径别名）；旧索引中的受保护 ID 也拒读。冻结引用保存项目相对临时路径，读取、释放及关闭清理重新执行项目边界检查，越界不读取/删除。
+- PM-22 采集沿用资源读取保护与稳定文件复制。采集期间同项目资产发布进入现有文件队列，移动和清理受读取保护。发布 ZIP 使用独占暂存的字节，压缩时源项目资料可继续操作。
 - 普通目录扫描排除入口和内部文件；路径输入和 realpath 都核对项目边界。越界 symlink/junction 拒绝；不跟随目录链接递归，以免目录循环。合法根目录大小写别名仍由 ProjectService 处理。
 
 ## 正式调用入口

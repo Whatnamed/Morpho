@@ -178,10 +178,12 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：指定内容/版本/有效编辑像素准确，主题卡/记忆可 Markdown 导出；分享包按范围选成品、原图、资料及可选记忆/对话整理，无 DB/凭证；缺失明确列出，不把图片称作可编辑分层文件。
 - **实施与验证**：[PM-21 基本成果输出验证](pm-21-basic-delivery-validation.md)。网页端最终复审接受 [`4f8b36b`](https://github.com/Whatnamed/Morpho/commit/4f8b36b20feff4a8e7c74a7c01fad7008a183ce6)，最终受测实现 [`09e0054`](https://github.com/Whatnamed/Morpho/commit/09e0054f3e7c120304ac207b34f2f8c66b378a07) 的 [Windows Quality 48609754970（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/48609754970/attempts/2) 完整通过（Vitest 202/202、Electron dev 1/1、built 32/32、packaged 32/32）。真实付费调用为 0；正式视觉、真实工业设计产物主观质量及 macOS 仍留待人工验收。
 
-### PM-22｜项目备份、恢复与独立复制
+### PM-22｜项目备份、恢复与独立复制 — validating
 - **目标/范围**：一致 SQLite 快照、引用与普通材料/项目 Skills 收集、可选完整聊天、流式 ZIP/校验、导入临时验证与发布新目录；项目复制复用同一一致性/身份处理，完善保存失败抢救导出。
 - **主要依赖**：PM-02/03/08/12/21；接入 PM-10 首页及项目设置，V2 新记录/附件随所属任务扩展往返测试。
 - **完成标准**：含/不含聊天均可恢复独立可编辑项目且来源完整；路径/压缩预算/保留名/校验和/数据库检查有效；不完整包不报成功；复制/恢复换 projectId 并中和未决任务，绝不自动续跑/轮询/重扣；不实现旧 Web 导入。
+
+- **实施与验证**：[PM-22 项目备份、恢复与独立复制验证](pm-22-project-backup-validation.md)。等待网页端复审。
 
 ### PM-23｜专业设计能力与真实项目调试
 - **目标/范围**：以 PM-09 可用为起点，调 System Prompt、Skills、资料读取策略、Context 预算与设计方法；研究综合、方向差异、结构/人机/CMF 判断、局部迭代、比较和表达，跟随 V1 功能逐条实际使用。

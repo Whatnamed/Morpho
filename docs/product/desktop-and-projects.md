@@ -2,7 +2,7 @@
 
 > 桌面端目标规格已确认。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
 
-**当前实现**：项目主页、单窗口多项目标签、目录导入与项目入口见 [PM-10 验收](../operations/pm-10-desktop-projects-validation.md)；全局设置窗见 [PM-16 验收](../operations/pm-16-settings-and-network-validation.md)，不等于项目可独立开窗。`项目备份`目前为禁用入口，项目整包备份及恢复、复制项目、独立项目窗口与完整本地个人资料按 [Program Map](../operations/program-map.md) 的后续范围实施。以下保留这些功能的目标行为。Windows 默认应用选择和资源管理器双击仍需[人工验收](../operations/pm-10-desktop-projects-validation.md#windows-文件关联人工验收)。
+**当前实现**：项目主页、单窗口多项目标签、目录导入与项目入口见 [PM-10 验收](../operations/pm-10-desktop-projects-validation.md)；全局设置窗见 [PM-16 验收](../operations/pm-16-settings-and-network-validation.md)，不等于项目可独立开窗。项目备份、恢复和复制见 [PM-22 验收](../operations/pm-22-project-backup-validation.md)。独立项目窗口与完整本地个人资料按 [Program Map](../operations/program-map.md) 实施。Windows 默认应用选择和资源管理器双击仍需[人工验收](../operations/pm-10-desktop-projects-validation.md#windows-文件关联人工验收)。
 
 ## 应用与主页
 
@@ -66,3 +66,5 @@
 1. **`概况`**：项目名称、项目位置（路径可复制、一键打开目录，不作为可随意修改的输入框）、项目概况（可填写一小段背景）、**项目指令**（覆盖全局设置中的自定义指令）。
 2. **`Skills`**：搜索和预览当前项目可见的 Skill，设置全局来源的继承/启用/停用覆写。在 `<项目目录>/.morpho/skills/` 创建、管理并显式启用项目专属 Skill。外部目录的挂载与解除面向全局。[Skill 管理](settings-and-skills.md#独立-morpho-目录与-skill-管理主页左栏一级入口)
 3. **`管理`**：`导出与备份`（项目备份与按需打包导出）、`复制项目`（与主页同一操作）、`回收站`。
+
+备份保存为 ZIP，复制和恢复选择新项目名称及父目录，默认使用项目保存位置并建议可用名称。备份与复制默认包含完整对话。恢复或复制成功后在新标签打开独立项目。继承的图像任务保留为静态历史，已保存结果可继续使用。

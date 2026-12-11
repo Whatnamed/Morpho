@@ -1,6 +1,6 @@
 # 本地项目存储与文件管理
 
-当前宿主使用每项目独立的 SQLite，Schema 12。已实施的项目管理、资源与版本、文档阅读和项目检索分别见 [PM-10](../operations/pm-10-desktop-projects-validation.md)、[PM-12](../operations/pm-12-resources-validation.md)、[PM-13](../operations/pm-13-document-reader-validation.md) 与 [PM-14](../operations/pm-14-project-search-validation.md) 的验收记录；基础存储和资产接口见[当前项目服务](project-services.md)及[资产服务](asset-services.md)。项目复制与可编辑整包备份/恢复仍是目标，现有抢救导出和迁移前 SQLite 备份不是这两个产品入口。
+当前宿主使用每项目独立的 SQLite，Schema 15。已实施的项目管理、资源与版本、文档阅读和项目检索分别见 [PM-10](../operations/pm-10-desktop-projects-validation.md)、[PM-12](../operations/pm-12-resources-validation.md)、[PM-13](../operations/pm-13-document-reader-validation.md) 与 [PM-14](../operations/pm-14-project-search-validation.md) 的验收记录；基础存储和资产接口见[当前项目服务](project-services.md)及[资产服务](asset-services.md)。项目复制、可编辑备份及恢复见 [PM-22](../operations/pm-22-project-backup-validation.md)。
 
 > 以下描述已确认的桌面端架构，现有实现与后续能力按上方边界区分。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)；探针结论仅适用于原验证环境。
 
@@ -86,6 +86,8 @@ Electron Main Process 注册特权自定义协议 **`morpho-asset://`**：
 
 Schema 13 增加编辑计划保留材料与 AI 草稿冻结材料的外键表，继续读取 Schema 12 的既有图像计划。裁剪、镜像、旋转与回贴采用独立不可变有效像素资产，原图以 `revision_assets` 保留真实引用。编辑器原图预览使用受项目保护的临时正向 PNG，离开编辑器或关闭项目时释放。本地编辑仍由同一 Workspace 事务提交资产与内容变更，固定摆放更换所绑定的独立内容时保留同一摆放身份。
 
+Schema 15 为继承的图像操作增加持久化只读历史标记。原项目迁移时既有操作保持可按原规则恢复。
+
 Schema 14 从已授权图像计划、槽位、已保存结果和实例历史迁移探索批次。迁移沿用原结果、对象、修订、资产和会话身份，由正常项目迁移备份流程保护。探索清理使用项目回收站，并检查既有摆放、消费引用和图像任务。
 
 - **先写文件再提引用（绝对顺序）**：新增资产或固化快照时，先写入项目同卷 `.morpho/tmp/` 临时文件、完成格式/尺寸检查并 flush/close → 原子发布到唯一最终路径（`generated/`、`deliverables/`、`sources/`、`.morpho/snapshots/` 或 `.morpho/internal/`，绝不覆盖已有版本）→ 最后在短 SQLite 事务中完成 OCC 并提交 `Asset`、`Revision` 及引用关系。该顺序确保异常中断最多留下无害的未引用文件，绝不产生指向半成品或空路径的悬空 DB 引用（已在探针 #5 验证 [C-EV]）。
@@ -107,6 +109,12 @@ Schema 14 从已授权图像计划、槽位、已保存结果和实例历史迁�
 - **保存失败抢救导出**只在实际保存失败时提供：已提交内容及可取出的未落盘数据/生成图，附缺失清单。
 - **新版备份恢复与 Schema 升级**：先在临时目录做路径穿越、压缩预算、Windows 保留名、校验和及数据库完整性检查；通过后发布新目录、新 `projectId`，中和未决任务，不覆盖当前项目。仅支持新版自身备份；旧 Web v1–v18 无迁移或导入适配器。按顺序执行新版 Schema 迁移，较新 Schema 由旧应用只读拒写。
 
+#### PM-22 备份格式与发布
+
+`morpho-project-backup` v1 使用 `.morpho/backup.json` 和 `.morpho/project.sqlite`。清单记录原项目身份、名称、Schema、对话选项、时间、目录及文件大小和 SHA-256，以及已记录的资料缺失。备份用 SQLite Backup API 切出副本，从快照读取实际登记关系，按文件句柄稳定复制。项目磁盘的可变资料带当前字节，固定资产按原 SHA 核对，可复用现存同哈希快照。回收站文件装入独立目录并重新绑定文件身份。压缩前释放源项目读取保护。
+
+ZIP64 上限为压缩输入和解压内容各 128 GiB、单文件 32 GiB、100,000 个条目和 32 MiB 清单。项目相对路径最多 1,024 字符、32 层，单段最多 255 字符。恢复逐条流式核对清单、实际字节、SHA-256、CRC、路径和条目类型，随后复核数据库结构、版本、身份、引用与完整性。副本在同卷暂存分配新 projectId，重建项目入口，完整目录发布后登记并打开。若登记失败，保留可重新导入的完整目录并反馈其位置。
+
 #### PM-21 客户端与文件边界
 
 - Renderer 提交对象/修订/摆放、登记文件或项目范围，Main 从系统对话框取得目标。后端复核项目身份及导出位置，按 Workspace 的实际文件或固定资产解析。原始文件及有效编辑像素直接流式复制，固定资产核对 SHA-256。HTML 核对所选修订的登记类型、相对路径及静态本地依赖，外部依赖会在结果中说明。
@@ -120,7 +128,7 @@ Windows 现有实现与尚未覆盖的边界分开看：
 2. **缩略图和 PDF 栅格化**：Windows 已用 `sharp` 生成缩略图，PDF 按需栅格化使用 `pdfjs-dist` 和 `@napi-rs/canvas`，见[资产服务](asset-services.md)和 [PM-13 验收](../operations/pm-13-document-reader-validation.md)。未做其他平台、大批高清图的性能对比。
 3. **文件系统与持久性**：Windows 已覆盖项目资料扫描、版本一致性及保存失败抢救；跨平台批量导入、外部连续改名与 APFS 行为不由当前 Windows 验收保证。
 4. **真实规模项目性能与中文检索效果**：基于包含大量高清图片、长 PDF 与多条长会话的真实工业设计项目，实测启动扫描、`Intl.Segmenter` + `FTS5` 召回质量、在线流式备份耗时及 React Flow / 演进图渲染表现。
-5. **端到端恢复**：图像断线、重开续查及保存恢复看 [PM-08 验收](../operations/pm-08-image-validation.md)与 [PM-16 回归](../operations/pm-16-settings-and-network-validation.md)；项目复制与新版整包备份恢复随对应任务验证。
+5. **端到端恢复**：图像断线、重开续查及保存恢复看 [PM-08 验收](../operations/pm-08-image-validation.md)与 [PM-16 回归](../operations/pm-16-settings-and-network-validation.md)；项目复制与新版整包备份恢复见 [PM-22 验收](../operations/pm-22-project-backup-validation.md)。
 
 ## 引用依据
 

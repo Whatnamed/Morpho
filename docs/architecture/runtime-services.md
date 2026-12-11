@@ -6,7 +6,7 @@ PM-06（[`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe4
 
 ## 运行服务与存储所有权
 
-当前项目库为 Schema 12；其中 PM-07 的 Schema 5 通过加表迁移（4→5）在原项目 SQLite 中追加：`project_settings`（项目概况与项目指令，含 `row_version` OCC）、`project_skill_overrides`（项目级 Skill `inherit/enable/disable`）、`memory_revisions`（不可变记忆修订与来源存根）、`memory_state`（唯一当前指针与 OCC `row_version`）、`revision_memory_refs`（产物修订实际带入的记忆版本/覆盖范围，不可变触发器保护）、`run_deliveries`（单次 Run 实际送达模型的最大消息序号及记忆送达范围）。全局自定义指令与 Skill 全局配置/外部挂载目录存于应用数据目录 `preferences.json`，独立于 `model-config.json` 与安全凭证。
+当前项目库为 Schema 15。其中 PM-07 的 Schema 5 通过加表迁移（4→5）在原项目 SQLite 中追加：`project_settings`（项目概况与项目指令，含 `row_version` OCC）、`project_skill_overrides`（项目级 Skill `inherit/enable/disable`）、`memory_revisions`（不可变记忆修订与来源存根）、`memory_state`（唯一当前指针与 OCC `row_version`）、`revision_memory_refs`（产物修订实际带入的记忆版本/覆盖范围，不可变触发器保护）、`run_deliveries`（单次 Run 实际送达模型的最大消息序号及记忆送达范围）。全局自定义指令与 Skill 全局配置/外部挂载目录存于应用数据目录 `preferences.json`，独立于 `model-config.json` 与安全凭证。
 
 | 入口 | 行为与边界 |
 | --- | --- |
@@ -50,6 +50,8 @@ Tavily 已启用且应用能取得相应凭证时，Runtime 注册 Tier 0 的 `s
 ## PM-15 会话与消息
 
 `SessionRequest` 通过原会话 IPC 管理新建、选择、名称、删除和位置。轻量列表以最新活动排序，聚合实际运行、待确认和图像处理状态。Renderer 仅刷新当前会话的详细消息，切换前保存原草稿。首步使用准备阶段捕获的模型与思考档位，后续请求在 step 边界读取该会话配置。
+
+PM-22 在独立快照中把继承的活动与待审批 Run 记作中断，保留已提交历史，拒绝继续执行原任务。排除完整对话时，删除正文、工具消息、压缩摘要与草稿，保留项目记忆及必要来源身份。
 
 Schema 12 的删除事务清理草稿、正文、压缩摘要和会话恢复偏好。记忆已有不可变来源摘录和 Session/Run/seq。图像账本和修订记忆引用需要的 Session/Run 作为内部来源存根保留。活动、未保存、待确认及未决图像阻止删除。删除结束后仍可从工作台生图结果处理原任务，自动评阅只针对有效会话。
 
