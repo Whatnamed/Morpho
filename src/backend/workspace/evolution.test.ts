@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { PREVIOUS_REVISION_PURPOSE, initialEvolution, type EvolutionProjection, type WorkspaceAction } from '../../shared/projects';
+import { PREVIOUS_REVISION_PURPOSE, initialEvolution, type EvolutionProjection, type EvolutionRevision, type WorkspaceAction } from '../../shared/projects';
 import { evolutionLayout, evolutionPath, cardSize } from '../../renderer/src/evolution-layout';
 import { MemoryService } from '../memory/service';
 import { ProjectService } from '../projects/service';
@@ -104,4 +104,23 @@ it('P24-01/03 projects real history, auxiliary references, promotion state and e
     expect(new Set(rendered.nodes.map(n=>JSON.stringify(n.position))).size).toBe(rendered.nodes.length);
     console.info(`P24 larger Workspace: ${large.nodes.length} revisions / ${large.edges.length} edges, ${rendered.nodes.length} layout nodes / ${rendered.edges.length} displayed links, projection ${projectionMs.toFixed(1)} ms / layout ${renderMs.toFixed(1)} ms`);
   } finally {await projects.shutdown();await rm(root,{recursive:true,force:true});}
+});
+
+it.each([false,true])('keeps real paths between visible revisions in detail=%s',detail=>{
+  const node=(id:string,objectId:string,head:boolean):EvolutionRevision=>({id,objectId,head,fixed:!head,
+    kind:'topic',active:true,trashed:false,title:id,summary:'',createdAt:null,attributes:{},source:null,available:true,memory:null});
+  const link=(revisionId:string,targetId:string,purpose='source')=>({revisionId,targetId,purpose,intent:'derived_from' as const});
+  const nodes=[node('A','A',true),node('B0','B',false),node('B1','B',false),node('B2','B',false),node('B3','B',true),
+    node('Branch','Branch',true),node('Draft','C',false),node('Current','C',true)];
+  const edges=[link('A','B0'),link('B0','B1',PREVIOUS_REVISION_PURPOSE),link('B1','B2',PREVIOUS_REVISION_PURPOSE),
+    link('B2','B3',PREVIOUS_REVISION_PURPOSE),link('B1','Branch'),link('Draft','Current',PREVIOUS_REVISION_PURPOSE)];
+  const project={nodes,edges,placements:{},batches:[]};
+  const layout=evolutionLayout(project,initialEvolution,detail);
+  expect(layout.nodes.map(n=>n.id)).toEqual(['A','B0','B1','B2','B3','Branch','Current']);
+  expect(layout.edges.flatMap(edge=>edge.entries)).toEqual(edges.slice(0,-1));
+  expect(layout.edges.filter(edge=>edge.target==='B3').map(edge=>edge.source)).toEqual(['B2']);
+  expect(layout.edges.filter(edge=>edge.target==='Branch').map(edge=>edge.source)).toEqual(['B1']);
+  const folded=evolutionLayout({...project,edges:edges.filter(edge=>edge.revisionId!=='A'&&edge.targetId!=='Branch')},initialEvolution,detail);
+  expect(folded.nodes.map(n=>n.id)).toEqual(['A','B3','Branch','Current']);
+  expect(folded.edges).toEqual([]);
 });

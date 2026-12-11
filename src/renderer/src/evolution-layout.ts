@@ -89,7 +89,7 @@ export function evolutionLayout(projection: EvolutionProjection, state: State, d
   selected.filter(id=>revisions.has(id)).forEach(id=>wants.add(id));
   memoryIds.forEach(id=>wants.add(id));
   if (detail) for (const id of path) wants.add(id);
-  const {incoming} = network(projection.edges);
+  const {incoming,outgoing} = network(projection.edges);
   const traversed = new Set(wants), queue = [...wants];
   for (const id of queue) for (const edge of incoming.get(id) ?? []) {
     if (auxiliary(edge) || !revisions.has(edge.revisionId)) continue;
@@ -99,6 +99,19 @@ export function evolutionLayout(projection: EvolutionProjection, state: State, d
   for (const edge of projection.edges) if (auxiliary(edge)&&(path.has(edge.targetId)||path.has(edge.revisionId))) {
     if(revisions.has(edge.revisionId))wants.add(edge.revisionId);
     if(revisions.has(edge.targetId))wants.add(edge.targetId);
+  }
+  // Keep history between visible revisions without opening earlier edits before the first visible anchor.
+  const ancestors = new Set(wants), before = [...wants];
+  for (const id of before) for (const edge of incoming.get(id) ?? []) {
+    if (!history(edge) || ancestors.has(edge.revisionId) || !revisions.has(edge.revisionId)) continue;
+    ancestors.add(edge.revisionId);
+    before.push(edge.revisionId);
+  }
+  const between = [...wants];
+  for (const id of between) for (const edge of outgoing.get(id) ?? []) {
+    if (!history(edge) || !ancestors.has(edge.targetId) || wants.has(edge.targetId)) continue;
+    wants.add(edge.targetId);
+    between.push(edge.targetId);
   }
   const nodes = [...wants].flatMap(id => revisions.get(id) ?? []).sort(byAge);
   const actual = projection.edges.filter(edge => wants.has(edge.revisionId) && wants.has(edge.targetId) && !auxiliary(edge));
