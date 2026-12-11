@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-11 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24～PM-25 及[阶段复审整改](v1-stage-review-validation.md)已通过网页端最终复审（accepted）。
+> 2026-12-12 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24～PM-26 及[阶段复审整改](v1-stage-review-validation.md)已通过网页端最终复审（accepted）。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -204,11 +204,11 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：分类/主显不改画布布局和叠卡；补图用所属路线真实参考，明确目标与总数量，只补选中空位；结果入格并落主画布，部分失败独立重试；无参考不偷借其他路线，移出矩阵不删内容。
 - **实施记录**：[PM-25 矩阵验证](pm-25-matrix-validation.md) · [Windows Quality 48805163991](https://github.com/Whatnamed/Morpho/actions/runs/48805163991)。
 
-### PM-26｜画布演示与完整交付区 — validating
+### PM-26｜画布演示与完整交付区 — accepted
 - **目标/范围**：每项目一套演示步骤/提词、AI 建议顺序、镜头巡游/自由查看/恢复；多个交付区、固定版本副本、主动采用新版、问 AI 与导出此区，图片/文案/既有交付物制作留在画布。
 - **主要依赖**：PM-11/21/22；AI 演示建议消费 PM-24 的真实脉络，矩阵加入入口随 PM-25 接入。
 - **完成标准**：编排不移动内容，丢失步骤不替换引用；退出恢复现场；交付拖入保留原件、拖出/解散不删源，内容不随上游自动变；固定版本及演示记录可备份恢复。
-- **实施记录**：[PM-26 演示与交付区验证](pm-26-presentation-delivery-validation.md)。实现 `4e0d7eb` 的 [Windows Quality 48838740987](https://github.com/Whatnamed/Morpho/actions/runs/48838740987) 完整通过，等待网页端复审。
+- **实施记录**：[PM-26 演示与交付区验证](pm-26-presentation-delivery-validation.md)。网页端最终复审接受 [`b09eaa8`](https://github.com/Whatnamed/Morpho/commit/b09eaa8fcf0a0472fc70aa25bd9bc2d8fccf4077)（不可变资产复用修正），保留基线 [`4e0d7eb`](https://github.com/Whatnamed/Morpho/commit/4e0d7ebb8f3815be5e90eb4855e91c79df5f0312) 的 [Windows Quality 48838740987](https://github.com/Whatnamed/Morpho/actions/runs/48838740987) 全绿证据；`b09eaa8` 的 [Windows Quality 48845720595](https://github.com/Whatnamed/Morpho/actions/runs/48845720595) 部分通过（Vitest 220/220、dev 1/1、built 36/36、packaged 35/36，仅既有 PM-20 `Ctrl+L` 焦点波动，同 SHA 本机 packaged 定向复测 1/1 通过）。真实付费调用 0 次；正式视觉、演示体感及 macOS 留待人工验收。
 
 ### PM-27｜HTML 交付制作、修改与完整打包
 - **目标/范围**：与 AI 确认框架/文案后生成独立翻页 HTML、封面与附件登记、已有交付物新修订；复用 PM-11 隔离预览，导出实际图片/字体等依赖；实测文字轻改的支持范围。
@@ -273,6 +273,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-22、V2 的 PM-24～PM-25 已 accepted；[阶段复审整改](v1-stage-review-validation.md)已 accepted，联合验证中远端 CI 为部分通过。PM-23 按原安排后置，PM-26 处于 validating。
+**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-22、V2 的 PM-24～PM-26 已 accepted；[阶段复审整改](v1-stage-review-validation.md)已 accepted，联合验证中远端 CI 为部分通过。PM-23 按原安排后置。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立。负责人持续授权后续开发中合理必要的真实文本、图片及联网测试，按需使用隔离测试项目和已配置连接并记录用量。桌面产品继续使用原付费确认。PM-23 专业设计调优由负责人安排后置，可独立推进。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选。

@@ -1,6 +1,6 @@
 # PM-26 画布演示与交付区验证
 
-状态为 **validating**，等待网页端复审。任务分支为 `codex/pm-26-presentation-delivery`，起点为 main 的 `3cbc0622d987f12c5b636176c56078b6c39a32da`。
+状态为 **accepted**。任务分支为 `codex/pm-26-presentation-delivery`，起点为 main 的 `3cbc0622d987f12c5b636176c56078b6c39a32da`；网页端最终复审接受 [`b09eaa8`](https://github.com/Whatnamed/Morpho/commit/b09eaa8fcf0a0472fc70aa25bd9bc2d8fccf4077)（联合验证证据：基线 `4e0d7eb` 全绿 + 修正 `b09eaa8` 远端部分通过与同 SHA 本机定向复测）。
 
 最终受测实现提交为 `4e0d7ebb8f3815be5e90eb4855e91c79df5f0312`。自 `2f16ba7bec881223ba744c2c0a2ede19d969f6bf` 起，后续代码只调整选区工具条布局，并增加窄窗覆盖。
 
@@ -22,6 +22,12 @@
 ## 远端验证
 
 - 最终实现的 [Windows Quality 48838740987](https://github.com/Whatnamed/Morpho/actions/runs/48838740987) 完整通过。包含依赖安装、lint、typecheck、Vitest 219/219、Electron dev 1/1、生产构建、built 36/36、Windows 打包和 packaged 36/36。PM-26 组合用例在 built 与 packaged 均通过。
+
+## 网页端复审修正
+
+- 针对「Morpho 产出不二次复制」原则完成定点修正 [`b09eaa8fcf0a0472fc70aa25bd9bc2d8fccf4077`](https://github.com/Whatnamed/Morpho/commit/b09eaa8fcf0a0472fc70aa25bd9bc2d8fccf4077)：`AssetService.commitDelivery()` 直接复用已验证可用的不可变资产（`ownership !== 'user_file'`），保留 `version` 冲突校验与可变 `user_file` 字节固化及事务保护；新增 `images/service.test.ts` 回归验证已有生成图加入交付区共享资产 ID、无新增快照且回收源对象后仍可读。
+- 本机定向验证（`b09eaa8`）：PM-26 相关 3/3 用例、改动文件 ESLint、Windows 打包及同 SHA 打包产物 PM-20 `Ctrl+L` 定向复测 **1/1** 通过；真实付费调用 0 次。
+- 远端 [Windows Quality 48845720595](https://github.com/Whatnamed/Morpho/actions/runs/48845720595)（`b09eaa8`）部分通过：lint、typecheck、Vitest **220/220**、Electron dev **1/1**、生产构建、built **36/36**、打包通过；packaged **35/36**，PM-26 全部通过，唯一失败为既有 PM-20 `Ctrl+L` 焦点断言（同 SHA 本机 packaged 已复测 1/1 通过，网页端采用联合验证证据接受）。
 
 ### 前一候选的验证记录
 
