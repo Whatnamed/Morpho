@@ -26,10 +26,13 @@ test('P22-07 backs up, restores and copies real projects from the desktop', asyn
     await expect(page.getByRole('status')).toHaveAttribute('data-status', 'ready');
     await openPicker(root);
     await createProject(page, 'Backup Studio', true);
+    await expect(bench).toHaveAttribute('aria-label', '项目工作台：Backup Studio');
     const source=await page.evaluate(async () => {
       const result=await window.morpho.project({type:'list'});
       if (!result.ok) throw Error(result.error.message);
-      return result.value.opened!.find(p=>p.name==='Backup Studio')!;
+      const source = result.value.opened?.find(project => project.name === 'Backup Studio');
+      if (!source) throw Error('Backup Studio was not present in the opened project list');
+      return source;
     });
     await writeFile(join(source.path, 'Notes.md'), '# Backup notes');
     await bench.getByRole('button', { name:'新建主题卡', exact:true }).click();
