@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-10 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-20 已通过网页端最终复审（accepted）。
+> 2026-12-11 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-21 已通过网页端最终复审（accepted）。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -172,11 +172,11 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：不同分辨率按相对区域同步，超过四张明确收窄选择；移出比较不删素材/不改分类；Esc 恢复进入前视图、视口和选区，预览不进入编辑或建立持久对比组。
 - **实施与验证**：[PM-20 共享预览与同步看图验证](pm-20-shared-preview-validation.md)。网页端最终复审接受 [`9ad9349`](https://github.com/Whatnamed/Morpho/commit/9ad93499728eccfbdf26ae24211b6560e6a60829)，最终受测实现 [`65353a9`](https://github.com/Whatnamed/Morpho/commit/65353a967403cc174df90225d0a1f293ac6172a5) 的 [Windows Quality 48582107913](https://github.com/Whatnamed/Morpho/actions/runs/48582107913) 一次完整通过（Vitest 197/197、Electron dev 1/1、built 31/31、packaged 31/31）。真实付费调用为 0；正式视觉、大规模素材库下的看图手感与多代比对体验以及 macOS 仍留待人工验收。
 
-### PM-21｜V1 基本成果输出 · validating
+### PM-21｜V1 基本成果输出 — accepted
 - **目标/范围**：主题卡文案、基本成品图/展板生图、原分辨率图片与文本导出，对象/多选/项目范围的普通目录或 ZIP 打包；成品图归 `deliverables/`，复用 ImageService，完整交付区由 PM-26 添加。
 - **主要依赖**：PM-07/08/11/12；统一导出服务供 PM-22/26/27 使用。
 - **完成标准**：指定内容/版本/有效编辑像素准确，主题卡/记忆可 Markdown 导出；分享包按范围选成品、原图、资料及可选记忆/对话整理，无 DB/凭证；缺失明确列出，不把图片称作可编辑分层文件。
-- **实施与验证**：实现分支 `codex/pm-21-basic-delivery`，受测 SHA `db3fa05` 已完整通过 Windows Quality，等待网页端复审。[PM-21 基本成果输出验证](pm-21-basic-delivery-validation.md)
+- **实施与验证**：[PM-21 基本成果输出验证](pm-21-basic-delivery-validation.md)。网页端最终复审接受 [`4f8b36b`](https://github.com/Whatnamed/Morpho/commit/4f8b36b20feff4a8e7c74a7c01fad7008a183ce6)，最终受测实现 [`09e0054`](https://github.com/Whatnamed/Morpho/commit/09e0054f3e7c120304ac207b34f2f8c66b378a07) 的 [Windows Quality 48609754970（尝试 2）](https://github.com/Whatnamed/Morpho/actions/runs/48609754970/attempts/2) 完整通过（Vitest 202/202、Electron dev 1/1、built 32/32、packaged 32/32）。真实付费调用为 0；正式视觉、真实工业设计产物主观质量及 macOS 仍留待人工验收。
 
 ### PM-22｜项目备份、恢复与独立复制
 - **目标/范围**：一致 SQLite 快照、引用与普通材料/项目 Skills 收集、可选完整聊天、流式 ZIP/校验、导入临时验证与发布新目录；项目复制复用同一一致性/身份处理，完善保存失败抢救导出。
@@ -268,6 +268,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-20 已 accepted。
+**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-21 已 accepted。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立。负责人持续授权后续开发中合理必要的真实文本、图片及联网测试，按需使用隔离测试项目和已配置连接并记录用量。桌面产品继续使用原付费确认。PM-23 专业设计调优由负责人安排后置，可独立推进。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选。

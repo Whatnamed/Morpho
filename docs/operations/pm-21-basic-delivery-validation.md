@@ -1,6 +1,6 @@
 # PM-21 基本成果输出验证
 
-2026-12-11 · **validating**。基线为 PM-20 accepted 的 `62ae550c33fd60666c174b8313360e1fdc2e431b`。实现分支 `codex/pm-21-basic-delivery`，主体已通过网页端复审，导出去重修复待最终复审。
+2026-12-11 · **accepted**。基线为 PM-20 accepted 的 `62ae550c33fd60666c174b8313360e1fdc2e431b`。网页端最终复审已接受 [`4f8b36b`](https://github.com/Whatnamed/Morpho/commit/4f8b36b20feff4a8e7c74a7c01fad7008a183ce6)（最终受测修复实现 [`09e0054`](https://github.com/Whatnamed/Morpho/commit/09e0054f3e7c120304ac207b34f2f8c66b378a07)，[Windows Quality 48609754970 #2](https://github.com/Whatnamed/Morpho/actions/runs/48609754970/attempts/2) 完整通过）。
 
 | 验收组 | 实现与证据 |
 | --- | --- |
