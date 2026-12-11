@@ -82,7 +82,9 @@ export const PasteResult = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('text'), text: z.string() })
 ]);
 export type PasteResult = z.infer<typeof PasteResult>;
-export const SelectionAction=SelectionIdentity.extend({action:z.enum(['preview','browser','cover','folder','open'])});
+export const SelectionAction=SelectionIdentity.extend({action:z.enum(['preview','thumbnail','browser','cover','folder','open'])});
+export const DeliveryPreviewAction=SelectionIdentity.extend({action:z.enum(['ask','export','text','error']),message:z.string().optional()});
+export type DeliveryPreviewAction=z.infer<typeof DeliveryPreviewAction>;
 export const DesktopProjectAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('location') }),
   z.strictObject({ type: z.literal('chooseLocation') }),
@@ -106,7 +108,7 @@ export type SettingsNotice = z.infer<typeof SettingsNotice>;
 export const channels = {
   asset: 'asset:request', importFiles: 'asset:import-files', importDropped: 'asset:import-dropped',
   search: 'project:search',
-  selectionAction:'canvas:selection-action', copyCanvas: 'canvas:copy', pasteClipboard: 'asset:paste-clipboard', openExternal: 'shell:open-external',
+  selectionAction:'canvas:selection-action', deliveryPreviewAction:'delivery:preview-action', copyCanvas: 'canvas:copy', pasteClipboard: 'asset:paste-clipboard', openExternal: 'shell:open-external',
   state: 'backend:state', runtime: 'backend:runtime', reconnect: 'backend:reconnect', changed: 'backend:changed',
   project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory',
   desktopProject: 'project:desktop-action', droppedProject: 'project:dropped-directory',
@@ -146,6 +148,7 @@ export interface DesktopApi {
   importFiles(projectId: string): Promise<AssetResult[]>;
   importDroppedFiles(projectId: string, files: File[]): Promise<AssetResult[]>;
   selectionAction(value:z.infer<typeof SelectionAction>):Promise<string|undefined>;
+  onDeliveryPreviewAction(listener:(value:DeliveryPreviewAction)=>void):()=>void;
   copyCanvas(value:CanvasClipboard):Promise<void>;
   pasteClipboard(projectId: string): Promise<PasteResult>;
   openExternal(url: string): Promise<void>;

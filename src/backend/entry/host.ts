@@ -20,6 +20,7 @@ import type { CommandDiscards, ProjectRequest, ProjectResult } from '../../share
 import { EvolutionLabels } from '../../shared/projects';
 import { cachedEvolutionLabels, evolutionLabelInput, placeEvolution, readEvolution, saveEvolutionLabels } from '../workspace/evolution';
 import { deliveryAction } from '../workspace/delivery';
+import { htmlTextAction } from '../delivery/html-service';
 import { PresentationSuggestions } from '../workspace/presentation';
 
 const port = process.parentPort;
@@ -138,10 +139,12 @@ function projectRequest(input: ProjectRequest, requireCatalog = false) {
     presentationSuggestions.cancel(input.projectId,input.operationId);
     return Promise.resolve({ok:true,value:{}} satisfies ProjectResult);
   }
-  if(input.type==='suggestPresentation'||input.type==='joinDelivery'||input.type==='adoptDelivery'||input.type==='deliveryVersion') {
+  if(input.type==='suggestPresentation'||input.type==='joinDelivery'||input.type==='adoptDelivery'||input.type==='deliveryVersion'||
+      input.type==='htmlText'||input.type==='saveHtmlText') {
     return Promise.resolve().then(async ():Promise<ProjectResult>=>{
       const project=projects.context(input.projectId);
       return {ok:true,value:input.type==='suggestPresentation' ? await presentationSuggestions.suggest(project,input.operationId) :
+        input.type==='htmlText'||input.type==='saveHtmlText' ? await htmlTextAction(project,assets,input) :
         await deliveryAction(project,assets,input)};
     }).catch((error):ProjectResult=>({ok:false,error:{code:error instanceof ProjectError?error.code:'invalid',
       message:error instanceof SyntaxError?'模型未返回有效 JSON。': error instanceof Error?error.message:String(error)}}));

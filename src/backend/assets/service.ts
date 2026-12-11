@@ -1,13 +1,13 @@
-import { deliveryMime } from '../../shared/deliverables';
+import { deliveryMime, deliveryNames, HTML_DELIVERY_BYTES } from '../../shared/deliverables';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { createReadStream, watch, type FSWatcher } from 'node:fs';
-import { open, stat, lstat, mkdir, readdir, unlink, link, rename, writeFile, readFile } from 'node:fs/promises';
+import { open, stat, lstat, mkdir, mkdtemp, rm, readdir, unlink, link, rename, writeFile, readFile } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { ProjectService, type ReadableProject } from '../projects/service';
-import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath, pathKey, resourcePath, resourceName } from '../storage/project-paths';
+import { projectPath, materialPath, isInternalMaterial, internalMaterialPaths, temporaryPath, cacheDirectory, cachePath, pathKey, resourcePath, resourceName, within } from '../storage/project-paths';
 import { ProjectError, transaction } from '../storage/database';
 import { Asset, type WorkspaceAction } from '../../shared/projects';
 import { AssetRequest, AssetResult, ProjectFile, type Source, AssetValue, type FileVersion, Metadata } from '../../shared/assets';
@@ -16,6 +16,8 @@ import { ResourceFiles, resourceFile } from './resource-files';
 import { DocumentMime, documentMime, documentMimes, documentUnit, locatorUnit, ReadingPosition, type DocumentSelection, type PdfRegion } from '../../shared/documents';
 import { clearPlacement, collapsedCanvasCards, nextOrder } from '../../shared/canvas-placement';
 import type { DocumentIndex } from '../search/text';
+import { exportName } from '../delivery/export-files';
+import { verifyHtmlDependencies } from '../delivery/html-export';
 
 sharp.cache({files:0});
 const workerPath = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './reader-worker.ts' : './reader-worker.js', import.meta.url));
@@ -76,6 +78,7 @@ const statIfPresent = (path: string) => lstat(path).catch((error: NodeJS.ErrnoEx
 });
 type Project = ReturnType<ProjectService['context']>;
 type PreparedAssets = NonNullable<Parameters<Project['workspace']['execute']>[1]>;
+type PackageAttachment = { path: string; source: Source; sha256?: string };
 type FileState = {
   tail: Promise<unknown>; reads: Set<Promise<unknown>>; generation: number; ticket: number; committed: number;
   directories: string[]; watcher?: FSWatcher; timer?: ReturnType<typeof setTimeout>; watching: boolean; closing: boolean;
@@ -253,7 +256,9 @@ export class AssetService {
       if (ticket<state.committed) break;
       const pendingRecovery=this.resources.moveIssues(p);
       if(pendingRecovery) throw new Error(pendingRecovery);
-      const protectedPaths=[...internalMaterialPaths(root),...this.projects.nestedProjectRoots(root)];
+      const packages=p.db.prepare("SELECT path FROM assets WHERE ownership='morpho_output' AND path LIKE 'deliverables/html/%/index.html'").all();
+      const protectedPaths=[...internalMaterialPaths(root),...this.projects.nestedProjectRoots(root),
+        ...packages.map(row=>projectPath(root,dirname(String(row.path))))];
       let observed;
       try { observed=await this.walkFiles(root,protectedPaths); }
       catch (error) { if (['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException).code??'')) continue; throw error; }
@@ -438,7 +443,8 @@ export class AssetService {
       }
     });
   }
-  async commitDelivery(p: Project, build: (snapshot: (source: Source, version?: string) => Promise<Asset>) => Promise<
+  async commitDelivery(p: Project, build: (snapshot: (source: Source, version?: string) => Promise<Asset>,
+    publishHtml: (title:string, html:string, attachments:PackageAttachment[]) => Promise<Asset[]>) => Promise<
     {actions:WorkspaceAction[]; options:Parameters<Project['workspace']['execute']>[2]}
   >) {
     return this.mutate(p, async () => {
@@ -452,7 +458,7 @@ export class AssetService {
             return current.asset;
           }
           return (await this.publishFile(p,current.path,current.name,'.morpho/snapshots',version ?? current.asset?.sha256,prepared)).asset;
-        });
+        }, (title,html,attachments)=>this.publishHtmlPackage(p,title,html,attachments,prepared));
         const assets=[...prepared.values()].map(({asset}):WorkspaceAction=>({type:'asset',asset}));
         committing=true;
         return p.workspace.execute({type:'batch',actions:[...assets,...actions]},prepared,options);
@@ -469,6 +475,72 @@ export class AssetService {
         throw error;
       }
     });
+  }
+  private async publishHtmlPackage(p:Project, title:string, html:string, attachments:PackageAttachment[], prepared:PreparedAssets) {
+    deliveryNames(['index.html', ...attachments.map(item=>item.path)]);
+    const root = p.info.path;
+    const directory = `deliverables/html/${exportName(title).slice(0,48).replace(/[. ]+$/, '') || 'HTML'}--${randomUUID()}`;
+    const output = resourcePath(root,directory,this.projects.nestedProjectRoots(root));
+    const scratch = projectPath(root,'.morpho/tmp');
+    let staging:string|undefined;
+    try {
+      await mkdir(scratch,{recursive:true});
+      staging = await mkdtemp(join(scratch,'html-'));
+      const entry = Buffer.from(html);
+      await writeFile(join(staging,'index.html'),entry,{flag:'wx',flush:true});
+      const files = [{path:'index.html',disk:join(staging,'index.html'),metadata:{mime:'text/html'},
+        bytes:entry.length,sha256:createHash('sha256').update(entry).digest('hex')}];
+      const hashes = new Set<string>();
+      let total = entry.length;
+      for (const item of attachments) {
+        const source = await this.projectSource(p,item.source), disk=join(staging,item.path);
+        const mime = deliveryMime(item.path);
+        if (!['text/css','image/png','image/jpeg','image/webp','image/gif','font/woff','font/woff2','font/ttf'].includes(mime) ||
+            mime !== deliveryMime(source.name) || source.asset && mime !== source.asset.mime)
+          throw new ProjectError('invalid', '附件类型不支持或与实际文件不符：' + item.path);
+        await mkdir(dirname(disk),{recursive:true});
+        const proof = await stableCopy(source.path,disk,item.sha256 ?? source.asset?.sha256,info=>{
+          if (!info.size || info.size + total > HTML_DELIVERY_BYTES) throw new ProjectError('invalid','交付包为空或超过 64 MiB。');
+        });
+        if (hashes.has(proof.sha256)) throw new ProjectError('invalid','相同附件请使用同一相对路径。');
+        hashes.add(proof.sha256);
+        total += proof.bytes;
+        if (mime.startsWith('font/')) {
+          const handle=await open(disk,'r'), signature=Buffer.alloc(4);
+          try { await handle.read(signature); } finally { await handle.close(); }
+          const expected = mime==='font/woff' ? '774f4646' : mime==='font/woff2' ? '774f4632' : '00010000';
+          if (signature.toString('hex')!==expected && !(mime==='font/ttf' && signature.toString('ascii')==='true'))
+            throw new ProjectError('invalid','字体文件格式不符：' + item.path);
+        }
+        const meta=await metadata(disk,item.path);
+        if (meta.mime!==mime) throw new ProjectError('invalid','附件实际格式不符：' + item.path);
+        files.push({path:item.path,disk,metadata:meta,...proof});
+      }
+      await verifyHtmlDependencies(files,true);
+      if (this.projects.context(p.info.id)!==p) throw new ProjectError('closed','项目已关闭。');
+      const proofs = await Promise.all(files.map(async file=>{
+        const info=await stat(file.disk);
+        const asset:Asset={id:randomUUID(),path:directory+'/'+file.path,ownership:'morpho_output',
+          mime:file.metadata.mime,bytes:file.bytes,sha256:file.sha256};
+        return {asset,mtime:info.mtimeMs,ctime:info.ctimeMs,metadata:file.metadata};
+      }));
+      await mkdir(dirname(output),{recursive:true});
+      if (resourcePath(root,directory,this.projects.nestedProjectRoots(root))!==output)
+        throw new ProjectError('invalid','交付目录已变化。');
+      await rename(staging,output);
+      for (const proof of proofs) prepared.set(proof.asset.id,proof);
+      return proofs.map(proof=>proof.asset);
+    } catch (error) {
+      const failure=error as NodeJS.ErrnoException;
+      if (failure.code && failure.path && (within(failure.path,scratch) || pathKey(failure.path)===pathKey(dirname(output)))) {
+        const message='交付文件无法保存（'+failure.code+'）。';
+        this.projects.recordAssetFailure(p.info.id,directory+'/index.html',message);
+        throw new ProjectError('storage',message);
+      }
+      throw error;
+    } finally {
+      if (staging) await rm(staging,{recursive:true,force:true}).catch(()=>{});
+    }
   }
   private async publishFile(p: Project, source: string, name: string, folder: 'sources'|'generated'|'deliverables'|'.morpho/snapshots',
     expectedSha256?: string, prepared?: PreparedAssets) {

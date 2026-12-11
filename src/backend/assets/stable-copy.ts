@@ -1,6 +1,14 @@
-import type { Stats } from 'node:fs';
+import { createReadStream, type Stats } from 'node:fs';
 import { open, stat, unlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { buffer } from 'node:stream/consumers';
+
+export async function readFixedBytes(path:string, asset:{bytes:number;sha256:string}) {
+  const data=await buffer(createReadStream(path,{end:asset.bytes}));
+  if (data.length!==asset.bytes || createHash('sha256').update(data).digest('hex')!==asset.sha256)
+    throw new Error('已登记的文件内容发生变化。');
+  return data;
+}
 
 // Copies from one handle and rejects a source changed during the copy.
 export async function stableCopy(source: string, destination: string, expectedSha256?: string,

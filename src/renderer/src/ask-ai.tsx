@@ -306,7 +306,8 @@ export function AskAiPanel({
     return thumb && <img alt="" src={thumb} />;
   }
   function renderEntry(e: ChatEntry, process = false) {
-    const body = process && e.role === 'assistant' ? [e.reasoning, ...(e.calls ?? [])].filter(Boolean).join('\n') : e.text;
+    const body = e.htmlResult ? [e.htmlResult.title,e.htmlResult.placementNote].filter(Boolean).join(' · ') :
+      process && e.role === 'assistant' ? [e.reasoning, ...(e.calls ?? [])].filter(Boolean).join('\n') : e.text;
     const actions = !process && (e.role === 'user' || e.role === 'assistant') && Boolean(e.text.trim());
     const conflict = e.conflict;
     return <article key={e.seq} data-entry-seq={e.seq} data-entry-role={e.role} className={e.seq === currentHit?.seq ? 'm-chat-hit' : undefined}>
@@ -327,6 +328,8 @@ export function AskAiPanel({
       </div>)}
       {e.sources?.map((source, index) => <button key={index} onClick={() => onSource(source)}>查看来源 · {highlighted(source.title, needle)}{source.purpose ? ' · ' + source.purpose : ''}</button>)}
       <div className="actions">
+        {e.htmlResult && <button onClick={()=>void window.morpho.selectionAction({action:'preview',projectId,
+          objectId:e.htmlResult!.objectId,revisionId:e.htmlResult!.revisionId}).catch(error=>setFeedback(String(error)))}>预览交付稿</button>}
         {e.instanceId && <button onClick={() => onLocate(e.instanceId!)}>定位到画布</button>}
         {!e.instanceId && e.resultObjectId && <button onClick={() => onLocateObject(e.resultObjectId!)}>定位到项目</button>}
         {e.memoryUpdate && <button onClick={() => onMemoryView({})}>查看记忆 v{e.memoryUpdate.version}</button>}
@@ -446,10 +449,10 @@ export function AskAiPanel({
         {visibleRuns.map(item => {
           const entries = byRun.get(item.id) ?? [];
           const cards = imageCards.filter(c => c.runId === item.id && c.sessionId === session?.id);
-          const process = entries.filter(e => e.role === 'toolResult' || e.reasoning || e.calls?.length);
+          const process = entries.filter(e => !e.htmlResult && (e.role === 'toolResult' || e.reasoning || e.calls?.length));
           const processExpanded = processOpen[item.id] ?? (item.status === 'running' || process.some(e => e.isError));
           return <section key={item.id} data-chat-run={item.id}>
-            {entries.filter(e => e.role !== 'toolResult' && (e.role !== 'assistant' || e.text)).map(e => renderEntry(e))}
+            {entries.filter(e => e.htmlResult || e.role !== 'toolResult' && (e.role !== 'assistant' || e.text)).map(e => renderEntry(e))}
             {entries.flatMap(e=>e.explorationId ? [<button key={e.seq} onClick={()=>onOpenExploration(e.explorationId!)}>打开样品盘 · {e.text}</button>] : [])}
             {!!process.length && <details className="m-chat-process" open={processExpanded} onToggle={event => {
               const open = event.currentTarget.open;

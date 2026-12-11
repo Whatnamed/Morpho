@@ -17,7 +17,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
 export type MorphoFlowNode = Node<CanvasNodeData>;
 
 export interface CanvasNodeActions {
-  onPreview: (node:CanvasNodeProjection)=>Promise<string|undefined>;
+  onPreview: (node:Pick<CanvasNodeProjection,'objectId'|'instanceId'|'revisionId'>,thumbnail?:boolean)=>Promise<string|undefined>;
   onResizeStart: (projection: CanvasNodeProjection) => void;
   onResizeEnd: (projection: CanvasNodeProjection, params: ResizeParams) => void;
   onStartEdit: (projection: CanvasNodeProjection) => void;
@@ -305,16 +305,36 @@ const LinkNode = memo(function LinkNode({ data, selected }: NodeProps<MorphoFlow
 const DeliverableNode = memo(function DeliverableNode({ data, selected }: NodeProps<MorphoFlowNode>) {
   const actions=useNodeActions();
   const canvas=useRef<HTMLCanvasElement>(null);
-  const [hasCover,setHasCover]=useState(false);
-  async function preview(){
-    const png=await actions.onPreview(data.projection);
-    if(!png || !canvas.current)return;
+  const [cover,setCover]=useState<{revisionId:string;ready:boolean}>();
+  const { projection } = data;
+  const {revisionId,objectId,instanceId}=projection;
+  const generated=!!projection.content.htmlDelivery;
+  const onPreview=actions.onPreview;
+  async function draw(png:string|undefined,current:()=>boolean) {
+    if (!png || !canvas.current || !current()) return;
     const image=await createImageBitmap(new Blob([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],{type:'image/png'}));
-    if(canvas.current){canvas.current.width=image.width;canvas.current.height=image.height;canvas.current.getContext('2d')?.drawImage(image,0,0);setHasCover(true);}
+    if(canvas.current && current()){
+      canvas.current.width=image.width;
+      canvas.current.height=image.height;
+      canvas.current.getContext('2d')?.drawImage(image,0,0);
+      setCover({revisionId,ready:true});
+    }
     image.close();
   }
-  useEffect(()=>setHasCover(false),[data.projection.revisionId]);
-  const { projection } = data;
+  useEffect(()=>{
+    if (!generated) return;
+    let live=true;
+    void onPreview({objectId,instanceId,revisionId},true).then(png=>{
+      if (!live || !png) {if(live)setCover({revisionId,ready:false});return;}
+      return draw(png,()=>live);
+    }).catch(()=>{if(live)setCover({revisionId,ready:false});});
+    return ()=>{live=false;};
+  },[generated,objectId,instanceId,revisionId,onPreview]);
+  async function preview() {
+    const png=await onPreview({objectId,instanceId,revisionId});
+    await draw(png,()=>canvas.current?.closest('[data-revision-id]')?.getAttribute('data-revision-id')===revisionId);
+  }
+  const hasCover=cover?.revisionId===revisionId && cover.ready;
   return (
     <div
       onDoubleClick={()=>void preview()}
@@ -326,6 +346,7 @@ const DeliverableNode = memo(function DeliverableNode({ data, selected }: NodePr
       data-revision-id={projection.revisionId}
     >
       <canvas ref={canvas} hidden={!hasCover} style={{maxWidth:'100%',maxHeight:'55%'}}/>
+      {generated && !hasCover && <div className="m-doc-sub">{cover?.revisionId===revisionId?'封面不可用 · 可重试预览':'正在生成封面…'}</div>}
       <button className="nodrag" onClick={()=>void preview()}>安全预览</button>
       <div className="m-node-header"><span className="m-badge">交付物</span></div>
       <div className="m-topic-title">{projection.content.title || '交付物'}</div>

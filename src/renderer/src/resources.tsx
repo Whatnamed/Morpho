@@ -212,7 +212,7 @@ export function ResourcesPanel(props:Props) {
               {item.placedCount>0&&<button onClick={()=>props.onLocateObject(item.objectId)}>定位摆放</button>}
               <button disabled={disabled} onClick={()=>void onPlaceContents([item])}>{item.placedCount?'放置独立副本':'重新放上画布'}</button>
               <button disabled={disabled} onClick={()=>void onCopyContent(item)}>独立复制</button>
-              {item.kind!=='deliverable'&&<button onClick={()=>onAskAi([toExplicitAiRef(item)])}>问 AI</button>}
+              <button onClick={()=>onAskAi([toExplicitAiRef(item)])}>问 AI</button>
               {item.kind==='image' && matrixActions(item.objectId)}
               {(item.kind==='deliverable'||media)&&<button onClick={()=>preview(item,media)}>{item.kind==='document'?'阅读':'预览'}</button>}
               {item.kind==='image' && media && <button onClick={()=>props.onEditImage(item)}>编辑图像</button>}
@@ -235,7 +235,7 @@ export function ResourcesPanel(props:Props) {
           <input type="checkbox" checked={hidden.has(node.instanceId)} onChange={()=>setHidden(value=>toggle(value,node.instanceId))}/>{node.content.title}</label>
           <div className="actions"><button disabled={disabled} onClick={()=>void props.onRestore([node],false)}>原位恢复</button>
             <button disabled={disabled} onClick={()=>void props.onRestore([node],true)}>恢复并定位</button>
-            {node.kind!=='deliverable'&&<button onClick={()=>onAskAi([toExplicitAiRef(node)])}>问 AI</button>}
+            <button onClick={()=>onAskAi([toExplicitAiRef(node)])}>问 AI</button>
             {node.kind==='image' && matrixActions(node.objectId)}
           </div></li>)}</ul>
       </>}

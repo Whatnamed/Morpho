@@ -16,6 +16,7 @@ export function GroupFrame({
   select,
   commit,
   ask,
+  askDisabled,
   dissolve, exportSection, dropStack, presentation
 }: {
   group: CanvasGroup;
@@ -29,6 +30,7 @@ export function GroupFrame({
   select: () => void;
   commit: (actions: WorkspaceAction[]) => void;
   ask: (nodes: CanvasNodeProjection[]) => void;
+  askDisabled: boolean;
   dissolve: (remove: boolean) => void;
   exportSection?:()=>void;
   dropStack:(next:Geometry)=>boolean;
@@ -182,7 +184,7 @@ export function GroupFrame({
           </>
         )}
         {group.delivery && !presentation && <>
-          <button onClick={()=>ask(all)}>问 AI</button><button onClick={exportSection}>导出此区</button>
+          <button disabled={askDisabled} onClick={()=>ask(all)}>问 AI</button><button onClick={exportSection}>导出此区</button>
         </>}
         {selected && !presentation && (
           <>
@@ -225,7 +227,7 @@ export function GroupFrame({
             >
               {group.locked ? '解锁' : '锁定位置'}
             </button>
-            <button onClick={() => ask(visible)}>问 AI</button>
+            <button disabled={askDisabled} onClick={() => ask(visible)}>问 AI</button>
             <button onClick={() => dissolve(false)}>解散</button></>}
           </>
         )}

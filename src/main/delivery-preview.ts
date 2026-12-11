@@ -1,16 +1,20 @@
-import { BrowserWindow, dialog, session, shell } from 'electron';
-import { randomUUID, createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
+import { app, BrowserWindow, dialog, Menu, session, shell } from 'electron';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { dirname, extname, join, resolve as absolutePath } from 'node:path';
 import type { z } from 'zod';
 import type { SelectionAction } from '../shared/contracts';
-import { deliveryMime, deliveryPath } from '../shared/deliverables';
+import { deliveryMime, htmlGroup, HTML_DELIVERY_BYTES } from '../shared/deliverables';
+import { channels } from '../shared/contracts';
 import type { Backend } from './backend';
 import type { AssetResult, Source } from '../shared/assets';
 import { documentFormats } from '../shared/documents';
+import { readFixedBytes } from '../backend/assets/stable-copy';
 
 const previews = new Map<AbortController, { project: string; window?: BrowserWindow }>();
+const covers = new Map<string,string>();
 export function closePreviews(project?: string) {
+  for (const key of covers.keys()) if (!project || key.startsWith(project+':')) covers.delete(key);
   for (const [controller, view] of previews)
     if (!project || view.project === project) {
       controller.abort();
@@ -71,52 +75,64 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
       return;
     }
     if (kind !== 'deliverable' || !primary || primary.role !== 'entry') throw new Error('交付物缺少 HTML 入口');
-    const entry = await resolve({ kind: 'asset', id: primary.assetId });
-    if (entry.asset?.mime !== 'text/html' || deliveryMime(entry.path) !== 'text/html')
-      throw new Error('入口不是已登记的 HTML');
     if (action === 'browser') {
       const answer = await dialog.showMessageBox(parent, {
         type: 'question',
-        message: '外部浏览器打开此 HTML 后，不受 Morpho 预览沙盒限制。',
+        message: '将在外部浏览器打开所选修订及已登记附件。',
+        detail: '外部浏览器不使用 Morpho 预览沙盒。导入稿可能含外部依赖，也可能与最新原始文件不同。',
         buttons: ['取消', '浏览器打开'],
         cancelId: 0,
         defaultId: 0
       });
-      if (answer.response === 1) {
-        const original = revision.files.find((f) => f.role === 'entry' || f.role === 'source');
-        const verified = await resolve(
-          original ? { kind: 'file', id: original.fileId } : { kind: 'asset', id: primary.assetId }
-        );
-        if (deliveryMime(verified.path) !== 'text/html') throw new Error('请选择当前交付物的 HTML 入口');
-        if (
-          createHash('sha256')
-            .update(await readFile(verified.path))
-            .digest('hex') !== entry.asset.sha256
-        )
-          throw new Error('原文件已变更');
+      if (answer.response!==1) return;
+    }
+    const entry = await resolve({ kind: 'asset', id: primary.assetId });
+    if (entry.asset?.mime !== 'text/html' || deliveryMime(entry.path) !== 'text/html')
+      throw new Error('入口不是已登记的 HTML');
+    const manifest=htmlGroup(revision);
+    const cacheKey=input.projectId+':'+revision.id+':'+entry.asset.id;
+    if (action==='thumbnail' && covers.has(cacheKey)) return covers.get(cacheKey);
+    const packageFiles=[];
+    let bytes = 0;
+    for (const {path,assetId} of manifest) {
+      const mime=deliveryMime(path);
+      const file = path==='index.html' ? entry : await resolve({kind:'asset',id:assetId});
+      if (!file.asset || file.asset.mime!==mime || (bytes += file.asset.bytes) > HTML_DELIVERY_BYTES)
+        throw new Error('附件类型不符或交付物超过 64 MiB');
+      const data = await readFixedBytes(file.path,file.asset);
+      packageFiles.push({path,disk:file.path,mime,bytes:Uint8Array.from(data)});
+    }
+    controller.signal.throwIfAborted();
+    if (action === 'browser') {
+      let openPath=entry.path, staging:string|undefined;
+      try {
+        if (!revision.content.htmlDelivery || packageFiles.some(file=>file.disk!==absolutePath(dirname(entry.path),file.path))) {
+          staging=await mkdtemp(join(app.getPath('temp'),'morpho-delivery-'));
+          const result=await backend.exportFiles({type:'write',projectId:input.projectId,format:'directory',destination:staging,
+            selection:{kind:'selection',items:[{kind:'object',objectId:input.objectId,revisionId:input.revisionId}]}});
+          if (result.status!=='complete') throw new Error(result.status==='failed'?result.message:'无法准备所选修订的完整附件。');
+          const folder=(await readdir(result.path,{withFileTypes:true})).find(item=>item.isDirectory());
+          if (!folder) throw new Error('未找到交付包入口。');
+          openPath=join(result.path,folder.name,'index.html');
+        }
         controller.signal.throwIfAborted();
-        const error = await shell.openPath(verified.path);
+        const error = await shell.openPath(openPath);
         if (error) throw new Error(error);
+      } catch (error) {
+        if (staging) await rm(staging,{recursive:true,force:true}).catch(()=>{});
+        throw error;
       }
       return;
     }
     const origin = 'morpho-delivery://' + randomUUID(),
       index = origin + '/index.html';
-    const files = new Map<string, { bytes: Uint8Array<ArrayBuffer>; mime: string }>();
-    let bytes = 0;
-    for (const ref of revision.assets) {
-      if (ref.role !== 'entry' && !ref.role.startsWith('attachment:')) continue;
-      const name = ref.role === 'entry' ? 'index.html' : ref.role.slice(11),
-        mime = deliveryMime(name);
-      if (!deliveryPath(name) || !mime) throw new Error('附件路径或类型不可用');
-      const url = origin + '/' + name.split('/').map(encodeURIComponent).join('/');
-      if (files.has(url)) throw new Error('重复附件路径');
-      const file = ref === primary ? entry : await resolve({ kind: 'asset', id: ref.assetId });
-      if (!file.asset || (bytes += file.asset.bytes) > 64 * 1024 * 1024) throw new Error('交付物预览上限 64 MiB');
-      const data = await readFile(file.path);
-      if (createHash('sha256').update(data).digest('hex') !== file.asset.sha256)
-        throw new Error('已登记的文件内容发生变化');
-      files.set(url, { bytes: Uint8Array.from(data), mime });
+    const files = new Map(packageFiles.map(file=>[file.path,file]));
+    function registered(url:string) {
+      try {
+        const target=new URL(url);
+        if (target.protocol+'//'+target.host===origin) return files.get(decodeURIComponent(target.pathname.slice(1)));
+      } catch { /* Invalid URL or path. */ }
+      return undefined;
     }
     controller.signal.throwIfAborted();
     const isolated = session.fromPartition('preview-' + randomUUID());
@@ -133,9 +149,9 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
     isolated.setPermissionRequestHandler((_w, _p, reply) => reply(false));
     isolated.setPermissionCheckHandler(() => false);
     isolated.on('will-download', (e) => e.preventDefault());
-    isolated.webRequest.onBeforeRequest((request, reply) => reply({ cancel: !files.has(request.url) }));
+    isolated.webRequest.onBeforeRequest((request, reply) => reply({ cancel: !registered(request.url) }));
     isolated.protocol.handle('morpho-delivery', (request) => {
-      const file = files.get(request.url);
+      const file = registered(request.url);
       return file && request.method === 'GET'
         ? new Response(file.bytes, {
             headers: {
@@ -153,7 +169,7 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
       width: 960,
       height: 640,
       show: false,
-      title: '交付物预览',
+      title: '交付物预览 · '+revision.content.title,
       webPreferences: {
         session: isolated,
         sandbox: true,
@@ -167,13 +183,42 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
     win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     view.window = win;
     win.setMenu(null);
+    const previewCommands = action==='preview' ? [
+      {label:'问 AI', key:'Y', run:()=>emit('ask')},
+      {label:'修改文字', key:'T', run:()=>emit('text')},
+      {label:'浏览器打开', key:'B', run:()=>void selectionAction(backend,win,{...identity,instanceId:undefined,action:'browser'},openDocumentCopy)
+        .catch(error=>emit('error',String(error)))},
+      {label:'导出', key:'E', run:()=>emit('export')}
+    ] : [];
+    function emit(action:'ask'|'export'|'text'|'error', message?:string) {
+      if (parent.isDestroyed()) return;
+      if (action!=='error' && !win.isDestroyed()) win.close();
+      parent.webContents.send(channels.deliveryPreviewAction,{...identity,action,message});
+    }
+    if (previewCommands.length && process.platform!=='darwin') {
+      win.setMenu(Menu.buildFromTemplate([{label:'交付物',submenu:[
+        ...previewCommands.map(command=>({label:command.label,accelerator:'CmdOrCtrl+Shift+'+command.key,click:command.run})),
+        {label:'全屏 (F11)',click:()=>win.setFullScreen(!win.isFullScreen())},
+        {label:'退出 (Esc)',click:()=>win.close()}
+      ]}]));
+    }
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event) => event.preventDefault());
     win.webContents.on('will-frame-navigate', (event) => event.preventDefault());
     win.webContents.on('before-input-event', (event, key) => {
-      if (key.key === 'Escape') {
+      if (key.type!=='keyDown') return;
+      const command=key.shift && (process.platform==='darwin'?key.meta:key.control) && !key.alt &&
+        previewCommands.find(command=>command.key===key.key.toUpperCase());
+      if (command) {
         event.preventDefault();
-        win.close();
+        command.run();
+      } else if (key.key==='F11') {
+        event.preventDefault();
+        win.setFullScreen(!win.isFullScreen());
+      } else if (key.key === 'Escape') {
+        event.preventDefault();
+        if (win.isFullScreen()) win.setFullScreen(false);
+        else win.close();
       }
     });
     win.on('closed', () => {
@@ -183,9 +228,14 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
     });
     await win.loadURL(index);
     controller.signal.throwIfAborted();
-    win.show();
+    if (action==='preview') win.show();
     const capture = await win.webContents.capturePage().catch(() => null);
-    return capture && !capture.isEmpty() ? capture.resize({ width: 240 }).toPNG().toString('base64') : undefined;
+    if (action==='thumbnail') win.destroy();
+    if (!capture || capture.isEmpty() || controller.signal.aborted) return;
+    const cover=capture.resize({ width: 240 }).toPNG().toString('base64');
+    if (covers.size>=64) covers.delete(covers.keys().next().value!);
+    covers.set(cacheKey,cover);
+    return cover;
   } catch (error) {
     view.window?.destroy();
     throw error;

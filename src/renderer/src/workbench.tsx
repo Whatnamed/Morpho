@@ -20,6 +20,7 @@ import type {
   PresentationSteps,
   PresentationTarget,
   ProjectInfo,
+  SelectionIdentity,
   WorkLocation,
   WorkspaceAction,
   WorkspaceCommand,
@@ -70,6 +71,7 @@ import { ObjectDetails } from './canvas/ObjectDetails';
 import { EvolutionMemory } from './evolution-memory';
 import { MatrixView, type MatrixBridge, type MatrixFocus } from './matrix-view';
 import { useMatrix } from './use-matrix';
+import { HtmlTextEditor } from './html-text-editor';
 
 export interface ProjectUiState {
   view?: WorkLocation['view'];
@@ -176,6 +178,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const awaitingExploration = useRef(new Map<string,number>());
   const [imageSurface, setImageSurface] = useState<{ target: EditorTarget; resetCrop?: boolean } | { operationId: string }>();
   const [delivery,setDelivery]=useState<{entry:ProjectFile;anchor:{x:number;y:number};target?:CanvasGroup}|null>(null);
+  const [htmlText,setHtmlText]=useState<SelectionIdentity>();
   const [exportSelection, setExportSelection] = useState<ExportDialogSelection>();
   const exportItems: ExportItems = (items, multiple) => setExportSelection({ items, multiple });
   const [attachments,setAttachments]=useState<string[]>([]);
@@ -922,7 +925,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }, [updateUi]);
 
   function handleAskAi(incoming: ExplicitAiRef[], sessionId = chat.currentSession(), appendedText?: string) {
-    if (!incoming.length || incoming.some(ref => ref.kind === 'deliverable')) {
+    if (!incoming.length) {
       onMessage('请选择可读取的画布对象或项目资料。');
       return false;
     }
@@ -960,7 +963,22 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const kind = materialKind(file);
     return kind ? [{ key: 'file:' + file.id, fileId: file.id, kind, title: file.name, isFixedRevision: false }] : [];
   };
-  const contentRefs = (projection?.contents ?? []).filter(content => content.kind !== 'deliverable' && !content.explorationOnly).map(toExplicitAiRef);
+  function askHtml(target:SelectionIdentity) {
+    const placement=projection?.nodes.find(node=>node.instanceId===target.instanceId && node.revisionId===target.revisionId);
+    const object=projection?.contents.find(item=>item.objectId===target.objectId && item.headRevisionId===target.revisionId);
+    const reference=placement ?? (!target.instanceId ? object : undefined);
+    return handleAskAi([reference ? toExplicitAiRef(reference) : {key:'html:'+target.revisionId,kind:'deliverable',
+      title:'HTML 交付稿',objectId:target.objectId,revisionId:target.revisionId,isFixedRevision:true,historical:true}]);
+  }
+  useEffect(()=>window.morpho.onDeliveryPreviewAction(({action,message,...target})=>{
+    if (target.projectId!==project.id || !activeRef.current) return;
+    if (action==='error') onMessage(message ?? '交付物操作未完成。');
+    else if (action==='ask') askHtml(target);
+    else if (action==='text') setHtmlText(target);
+    else exportItems([{kind:'object',objectId:target.objectId,revisionId:target.revisionId}],true);
+  }));
+
+  const contentRefs = (projection?.contents ?? []).filter(content => !content.explorationOnly).map(toExplicitAiRef);
   const refProjection = (ref: ExplicitAiRef) => ref.instanceId
     ? projection?.nodes.find(node => node.instanceId === ref.instanceId && node.revisionId === ref.revisionId)
     : ref.objectId ? projection?.contents.find(content => content.objectId === ref.objectId && content.headRevisionId === ref.revisionId) : undefined;
@@ -1167,13 +1185,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const sessionId=chat.currentSession(), usable:ExplicitAiRef[]=[], omitted:string[]=[];
     if(!items.length){onMessage('此交付区还没有选用素材。');return;}
     // Match the composer limits before opening files.
-    const eligible=items.filter(node=>node.kind!=='deliverable' && node.content.text.length<=16000);
+    const eligible=items.filter(node=>node.kind==='deliverable' || node.content.text.length<=16000);
     if(eligible.length>24||eligible.filter(node=>node.kind==='image').length>8) {
       onMessage('问 AI 每条消息最多带入 24 项引用及 8 张图片。请选取部分区内素材。');return;
     }
     for(const node of items) {
       const title=node.content.title||'未命名';
-      if(!eligible.includes(node)){omitted.push(title+(node.kind==='deliverable'?'（暂不支持 HTML）':'（文字超出输入范围）'));continue;}
+      if(!eligible.includes(node)){omitted.push(title+'（文字超出输入范围）');continue;}
+      if (node.kind==='deliverable') {usable.push(toExplicitAiRef(node));continue;}
       const source=projectedMaterial(node);
       const ref={key:'delivery:'+node.instanceId+':'+node.revisionId,objectId:node.objectId,revisionId:node.revisionId,
         title,kind:node.kind,assetId:source?.kind==='asset'?source.id:undefined,isFixedRevision:true,historical:true as const};
@@ -1196,7 +1215,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       usable.push(ref);
     }
     if(!activeRef.current||presentationScene.current)return;
-    const accepted=usable.length>0&&handleAskAi(usable,sessionId);
+    const accepted=usable.length>0&&handleAskAi(usable,sessionId,`交付区「${group.title}」的目标 ID 为 ${group.id}。`);
     if(omitted.length)onMessage(`${group.title} · ${accepted?'已带入 '+usable.length+' 项。':'没有新增引用。'} 跳过 ${omitted.join('、')}。`);
     else if(accepted)onMessage(`已带入「${group.title}」的 ${usable.length} 项选用素材，包含 ${items.filter(node=>node.hidden).length} 项已隐藏成员。`);
   }
@@ -1300,6 +1319,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }
 
   function previewAttachment(ref: ExplicitAiRef) {
+    if (ref.kind==='deliverable' && ref.objectId && ref.revisionId) {
+      void window.morpho.selectionAction({action:'preview',projectId:project.id,objectId:ref.objectId,revisionId:ref.revisionId})
+        .catch(error=>onMessage(String(error)));
+      return;
+    }
     const source = refSource(ref);
     if ('editorMaterial' in ref && source) {
       const activeObj = projection?.contents.some(c => c.objectId === ref.objectId);
@@ -1857,6 +1881,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 onChooseDelivery={items=>chooseDelivery(items.map(deliveryIdentity))}
                 onJoinDelivery={joinDeliveries}
                 onAskSection={(group,items)=>void askDelivery(group,items)}
+                canAskAi={!!chat.view && !chat.busy}
+                onAskHtml={askHtml} onEditHtml={setHtmlText}
                 onExportSection={(group,items)=>{
                   if(!items.length){onMessage('此交付区还没有可导出的成员。');return;}
                   setExportSelection({section:{id:group.id,rowVersion:group.rowVersion,title:group.title,count:items.length,
@@ -1959,6 +1985,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               locate={locateResult} close={()=>{setEvolutionDetails(undefined);focusWork();}} message={onMessage}
               onReadDocument={openReader} onViewOriginal={excerpt=>openReader(originalDocument(excerpt))}
               onEditImage={openImageEditor} onExport={exportItems} onToggleAttribute={toggleObjectAttribute} pendingAttributes={pendingAttributes}
+              onAskHtml={askHtml} onEditHtml={setHtmlText}
               onEvolution={enterEvolution} onLocatePresentation={enterPresentation}
               onLocateSection={id=>{rememberLocation();revealCanvas();viewportBridgeRef.current?.locateSection(id,false);}}
               onMemory={id=>{evolution.patch({memoryId:id});setEvolutionMemory(id);}}/>}
@@ -2121,6 +2148,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         onLocateInstance={instanceId => { closeImageViewer(false); locateResult(instanceId); }}
       />}
       {exportSelection && <DeliveryExportDialog projectId={project.id} selection={exportSelection} close={() => setExportSelection(undefined)} />}
+      {htmlText && <HtmlTextEditor key={htmlText.revisionId} target={htmlText} close={()=>setHtmlText(undefined)}
+        ask={()=>{if(askHtml(htmlText))setHtmlText(undefined);}} saveError={message=>onSaveFailure(project.id,message)}
+        saved={()=>{setHtmlText(undefined);onMessage('已保存新修订，可撤销。');}}/>}
     </section>
   );
 }

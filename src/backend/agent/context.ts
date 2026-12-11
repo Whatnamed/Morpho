@@ -13,6 +13,7 @@ import type { ProjectService } from '../projects/service';
 import { hashFile, type AssetService } from '../assets/service';
 import { resourceFile } from '../assets/resource-files';
 import type { Entry, FrozenInput, FrozenSkill, Pixel, Stored } from './store';
+import { htmlGroup } from '../../shared/deliverables';
 
 export type Project = ReturnType<ProjectService['context']>;
 
@@ -399,7 +400,7 @@ export async function freezeInputs(
     ) {
       throw new ProjectError('invalid', '引用已变化，请重新带入该对象。');
     }
-    if (object.kind === 'deliverable' || rev.content.text.length > 16000)
+    if (object.kind !== 'deliverable' && rev.content.text.length > 16000)
       throw new ProjectError('invalid', '该引用的类型或长度超出当前输入范围。');
     const input: FrozenInput = {
       objectId: object.id,
@@ -415,6 +416,13 @@ export async function freezeInputs(
       if (!source) throw new ProjectError('invalid', '该修订没有可验证的资料。');
       if (source.kind==='file') input.fileId=resourceFile(p,source.id).id;
       await freezeMaterial(input,source);
+    } else if (object.kind === 'deliverable') {
+      const files=htmlGroup(rev);
+      for (const file of files) await assets.projectSource(p,{kind:'asset',id:file.assetId});
+      input.text='';
+      input.assetId=files.find(file=>file.path==='index.html')!.assetId;
+      input.htmlFiles=files;
+      guard();
     }
     if (historical) p.workspace.historicalRevision(ref);
     inputs.push(input);
@@ -451,7 +459,9 @@ export async function materialize(
     content.push({
       type: 'text',
       text: (scoped ? '发送时的冻结引用。documentRequest 是用户期望范围。文字选区正文在 text，其他文档正文尚未送达，用 read_material(refKey, start, count, offset) 补读。仅实际随附的像素已送达。\n'
-        : '发送时的冻结引用（文档正文须按范围读取，图片附实际像素与用途）：') + JSON.stringify(inputs)
+        : '发送时的冻结引用（文档用 read_material 补读）：') +
+        (inputs.some(input=>input.kind==='deliverable') ? '交付物正文用 read_html_delivery 按 objectId、revisionId 读取。\n' : '') +
+        JSON.stringify(inputs)
     });
   }
   if (skills?.length) {
@@ -510,6 +520,7 @@ export function projectFacts(p: Project, prefs?: AppPreferencesService) {
     )
     .all();
   const projSettings = prefs ? prefs.getProjectInstructions(p.info.id) : null;
+  const deliverySections=p.db.prepare('SELECT id,title FROM canvas_groups WHERE delivery=1 AND removed=0 ORDER BY rowid LIMIT 24').all();
   return {
     project: p.info.name,
     projectId: p.info.id,
@@ -517,6 +528,7 @@ export function projectFacts(p: Project, prefs?: AppPreferencesService) {
     totalObjects,
     totalPlacements,
     totalFiles,
+    ...(deliverySections.length ? {deliverySections} : {}),
     hasMoreObjects: totalObjects > 20,
     hasMorePlacements: totalPlacements > 20,
     objects,

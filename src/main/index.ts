@@ -32,7 +32,7 @@ import { defaultProjectLocation, entryArguments, registerProjectAssociation, saf
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'morpho-asset', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true
-} },{scheme:'morpho-delivery',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
+} },{scheme:'morpho-delivery',privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}}]);
 const dataDirectory = process.env.MORPHO_DATA_DIRECTORY ?? join(homedir(), '.morpho');
 const credentials = new Credentials(dataDirectory, {
   available: () => safeStorage.isEncryptionAvailable() &&

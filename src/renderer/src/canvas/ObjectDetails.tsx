@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { PREVIOUS_REVISION_PURPOSE, type CanvasNodeProjection as Node, type ObjectDetails as Details, type WorkspaceAction } from '../../../shared/projects';
+import { PREVIOUS_REVISION_PURPOSE, type CanvasNodeProjection as Node, type ObjectDetails as Details, type WorkspaceAction, type SelectionIdentity } from '../../../shared/projects';
 import type { SelectionAction } from '../../../shared/contracts';
 import type { z } from 'zod';
 import { scopeLabel, type DocumentExcerpt } from '../../../shared/documents';
@@ -18,7 +18,7 @@ export function ObjectDetails({
   locate,
   close,
   message, onReadDocument, onViewOriginal, onEditImage, onToggleAttribute, pendingAttributes, onExport,
-  onEvolution, evolution, currentImage, onMemory, onLocatePresentation, onLocateSection, mediaNonce, sourceHead
+  onEvolution, evolution, currentImage, onMemory, onLocatePresentation, onLocateSection, mediaNonce, sourceHead, onAskHtml, onEditHtml
 }: {
   projectId: string;
   selected: Node[];
@@ -35,6 +35,8 @@ export function ObjectDetails({
   onToggleAttribute: (objectId: string, key: 'starred' | 'benchmark', value: boolean) => Promise<boolean>;
   pendingAttributes: ReadonlySet<string>;
   onExport: ExportItems;
+  onAskHtml?:(target:SelectionIdentity)=>void;
+  onEditHtml?:(target:SelectionIdentity)=>void;
   onEvolution: (revisionId:string)=>void;
   evolution?: EvolutionRevision;
   currentImage?: Omit<EditorTarget,'instanceId'|'historical'>;
@@ -128,6 +130,8 @@ export function ObjectDetails({
       .selectionAction({ projectId, action, objectId: n.objectId, revisionId: n.revisionId, instanceId: n.instanceId })
       .catch((e) => message(String(e)));
   }
+  const htmlIdentity=data?.kind==='deliverable' ? {projectId,objectId:data.revision.objectId,revisionId:data.revision.id,
+    instanceId:historical?undefined:identity.instanceId} : undefined;
   function related(r: { revisionId: string; title: string; purpose: string }, downstream: boolean) {
     const exact = nodes.find((i) => !i.hidden && i.revisionId === r.revisionId);
     const label = r.purpose === PREVIOUS_REVISION_PURPOSE ? (downstream ? '后续修订' : '修改前修订') : r.purpose;
@@ -170,6 +174,13 @@ export function ObjectDetails({
         historicalObjectId:evolution?.active&&data.fixed?data.revision.objectId:undefined,
         identity:{revisionId:data.revision.id,instanceId:historical?undefined:identity.instanceId,
           fileId:evolution ? (data.mediaSource?.kind==='file'?data.mediaSource.id:undefined) : data.revision.files[0]?.fileId}})}>阅读此版本</button>}
+      {htmlIdentity && <div className="actions">
+        {(['preview','browser'] as const).map(action=><button key={action}
+          onClick={()=>void window.morpho.selectionAction({...htmlIdentity,action}).catch(e=>message(String(e)))}>
+          {action==='preview'?'安全预览':'浏览器打开'}</button>)}
+        {onAskHtml&&<button onClick={()=>onAskHtml(htmlIdentity)}>问 AI</button>}
+        {onEditHtml&&<button onClick={()=>onEditHtml(htmlIdentity)}>修改文字</button>}
+      </div>}
       {readOnly ? (
         <>
           {historical&&<button onClick={() => setHistorical(null)}>返回所选对象</button>}
@@ -251,12 +262,6 @@ export function ObjectDetails({
                         视觉基准
                       </label>
                       <button onClick={() => host('cover')}>设为项目封面</button>
-                    </>
-                  )}
-                  {n.kind === 'deliverable' && (
-                    <>
-                      <button onClick={() => host('preview')}>安全预览</button>
-                      <button onClick={() => host('browser')}>浏览器打开</button>
                     </>
                   )}
                   {(n.primaryAsset || n.primaryFile) && (

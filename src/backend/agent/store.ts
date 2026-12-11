@@ -26,6 +26,7 @@ export type Pixel = {
   purpose?: string;
 };
 export type FrozenInput = {
+  htmlFiles?: {path:string;assetId:string}[];
   documentRequest?: { key: string; mime: DocumentMime; version: string; scope: DocumentScope; total: number };
   objectId?: string;
   revisionId?: string;
@@ -312,13 +313,14 @@ export function entryView(
   const changed = details?.change && typeof details.change === 'object'
     ? details.change as { objects?: { id: string }[] } : undefined;
   const calls = message.role === 'assistant'
-    ? message.content.flatMap(part => part.type === 'toolCall' ? [part.name + ' ' + JSON.stringify(part.arguments)] : [])
+    ? message.content.flatMap(part => part.type === 'toolCall' ? [part.name + ' ' + JSON.stringify(
+      part.name==='save_html_delivery' ? {...part.arguments,html:'（交付稿正文）'} : part.arguments)] : [])
     : undefined;
   return {
     seq,
     runId,
     role: imageObservation ? 'observation' : queued ? 'queued' : message.role,
-    text,
+    text: isTool && message.toolName==='read_html_delivery' && !message.isError ? readingRange ?? '已读取 HTML' : text,
     ...(calls?.length && { calls }),
     ...(sources.length && { sources }),
     ...(selectedSkills?.length && { selectedSkills }),
@@ -334,6 +336,7 @@ export function entryView(
     isError: isTool && message.isError,
     instanceId: details && typeof details.instanceId === 'string' ? details.instanceId : undefined,
     resultObjectId: changed?.objects?.length === 1 ? changed.objects[0].id : undefined,
+    ...(isTool && message.toolName==='save_html_delivery' && !message.isError ? {htmlResult:details?.htmlResult as SessionView['entries'][number]['htmlResult']} : {}),
     usage,
     ...(deliveryStatus ? { deliveryStatus } : {}),
     ...(readingRange ? { readingRange } : {}),

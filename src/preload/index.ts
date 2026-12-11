@@ -10,6 +10,7 @@ import { SkillChangeEvent, SkillManagementRequest, SkillManagementResult, SkillO
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, SettingsAction, SettingsNotice, SettingsSection, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
+import { DeliveryPreviewAction } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, ProjectResult } from '../shared/projects';
 import { CredentialRequest, DiagnosticEvent, ModelRequest, ModelResult } from '../shared/model-config';
 
@@ -89,6 +90,11 @@ const api: DesktopApi = {
     return z.array(AssetResult).parse(await ipcRenderer.invoke(channels.importDropped, { projectId: id, paths }));
   },
   selectionAction: async value=>z.base64().optional().parse(await ipcRenderer.invoke(channels.selectionAction,SelectionAction.parse(value))),
+  onDeliveryPreviewAction(listener) {
+    const receive=(_event:unknown,value:unknown)=>listener(DeliveryPreviewAction.parse(value));
+    ipcRenderer.on(channels.deliveryPreviewAction,receive);
+    return ()=>{ipcRenderer.removeListener(channels.deliveryPreviewAction,receive);};
+  },
   copyCanvas: async value => { await ipcRenderer.invoke(channels.copyCanvas,CanvasClipboard.parse(value)); },
   pasteClipboard: async projectId => PasteResult.parse(await ipcRenderer.invoke(channels.pasteClipboard, z.uuid().parse(projectId))),
   openExternal: async url => { await ipcRenderer.invoke(channels.openExternal, z.url().parse(url)); },

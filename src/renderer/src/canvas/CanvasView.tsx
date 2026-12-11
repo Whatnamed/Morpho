@@ -95,6 +95,9 @@ interface CanvasViewProps {
   onDropResourceObject: (objectIds: string[], anchor: { x: number; y: number }) => Promise<void>;
   onPasteClipboard: (anchor: { x: number; y: number }) => Promise<void>;
   onAskAi: (refs: ExplicitAiRef[]) => void;
+  canAskAi:boolean;
+  onAskHtml: NonNullable<React.ComponentProps<typeof ObjectDetails>['onAskHtml']>;
+  onEditHtml: NonNullable<React.ComponentProps<typeof ObjectDetails>['onEditHtml']>;
   onEditImage: (projection: CanvasNodeProjection, resetCrop?: boolean) => void;
   onPreviewImages: (projections: CanvasNodeProjection[]) => void;
   onExport: ExportItems;
@@ -413,13 +416,14 @@ export function CanvasView(props: CanvasViewProps) {
     });
   }, [onCommand, projectId, mediaNonce]);
 
+  const onPreview=useCallback<CanvasNodeActions['onPreview']>(async (n,thumbnail)=>{
+    if (mode) return;
+    try {return await window.morpho.selectionAction({action:thumbnail?'thumbnail':'preview',projectId,objectId:n.objectId,
+      instanceId:n.instanceId,revisionId:n.revisionId});}
+    catch(error){if(!thumbnail)props.onMessage(String(error));return undefined;}
+  },[mode,projectId,props.onMessage]);
   const nodeActions = useMemo<CanvasNodeActions>(() => ({
-    onPreview: async n=>{
-      if(mode)return;
-      try {return await window.morpho.selectionAction({action:'preview',projectId,objectId:n.objectId,
-        instanceId:n.instanceId,revisionId:n.revisionId});}
-      catch(error){props.onMessage(String(error));return undefined;}
-    },
+    onPreview,
     onResizeStart: handleResizeStart,
     onResizeEnd: handleResizeEnd,
     onStartEdit:n=>{if(!mode)onStartEdit(n);},
@@ -428,7 +432,7 @@ export function CanvasView(props: CanvasViewProps) {
     onCancelEdit,
     onOpenDocument:n=>{if(!mode||mode==='free')onOpenDocument(n);},
     onOpenExternal:url=>{if(!mode)onOpenExternal(url);}
-  }), [mode,handleResizeStart, handleResizeEnd, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit, onOpenDocument, onOpenExternal]);
+  }), [mode,onPreview,handleResizeStart, handleResizeEnd, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit, onOpenDocument, onOpenExternal]);
 
   const visibleNodes=nodes.filter(n=>!n.data.projection.stackId || expanded.has(n.data.projection.stackId));
   const visibleMap=new Map(visibleNodes.map(n=>[n.id,n]));
@@ -917,7 +921,7 @@ export function CanvasView(props: CanvasViewProps) {
             selected={g.id===groupId} expanded={expanded.has(g.id)} toggle={()=>setExpanded(old=>{const next=new Set(old);if(next.has(g.id))next.delete(g.id);else next.add(g.id);return next;})}
             select={()=>{setGroupId(g.id);setNodes(prev=>prev.map(n=>({...n,selected:false})));selectedIdsRef.current.clear();}}
             commit={a=>void commit(a)} dissolve={remove=>dissolve(g,remove)}
-            ask={list=>g.delivery?props.onAskSection(g,list):onAskAi(list.map(toExplicitAiRef))}
+            askDisabled={!props.canAskAi} ask={list=>g.delivery?props.onAskSection(g,list):onAskAi(list.map(toExplicitAiRef))}
             exportSection={()=>props.onExportSection(g,members(g,projection.nodes))}
             dropStack={next=>{
               const list=members(g,projection.nodes), current=list[0]?.sectionId;
@@ -969,12 +973,13 @@ export function CanvasView(props: CanvasViewProps) {
         onEvolution={props.onEvolution}
         onLocatePresentation={props.onLocatePresentation} onLocateSection={locateSection} mediaNonce={mediaNonce}
         sourceHead={projection.contents.find(item=>item.objectId===selected[0].deliverySource?.objectId)?.headRevisionId}
-        onToggleAttribute={props.onToggleAttribute} pendingAttributes={props.pendingAttributes} onExport={props.onExport}/>}
+        onToggleAttribute={props.onToggleAttribute} pendingAttributes={props.pendingAttributes} onExport={props.onExport}
+        onAskHtml={props.onAskHtml} onEditHtml={props.onEditHtml}/>}
       {!mode&&menu&&<div className="m-menu" role="menu" style={{left:Math.min(menu.x,innerWidth-215),top:Math.max(4,Math.min(menu.y,innerHeight-425))}} onClick={()=>{setMenu(null);containerRef.current?.focus();}}>
         {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>粘贴</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>导入资料</button>
           <button onClick={()=>void createTopicAt(rf.screenToFlowPosition(menu))}>新建主题卡</button><button onClick={()=>onToolChange('section')}>绘制分区</button>
           <button onClick={()=>void fitAll()}>适应全画布</button><button onClick={selectAllVisible}>全选</button></>:<>
-          {!selected.some(n=>n.kind==='deliverable')&&<button onClick={()=>onAskAi(selected.map(toExplicitAiRef))}>问 AI</button>}
+          <button onClick={()=>onAskAi(selected.map(toExplicitAiRef))}>问 AI</button>
           {selected.length>0&&<button onClick={()=>props.onExport(selected.map(({instanceId,objectId,revisionId})=>
             ({kind:'object',instanceId,objectId,revisionId})),selected.some(n=>n.kind==='deliverable'))}>导出所选</button>}
           {selected.length>0&&<button onClick={()=>props.onChooseDelivery(selected)}>加入交付区</button>}
@@ -1017,12 +1022,12 @@ export function CanvasView(props: CanvasViewProps) {
             type="button"
             className="m-btn-sm m-btn-primary"
             title="拖到 AI 输入区"
-            draggable={!selected.some(n=>n.kind==='deliverable')}
+            draggable
             onDragStart={event => {
               event.dataTransfer.effectAllowed = 'copy';
               event.dataTransfer.setData('application/x-morpho-placement', selected.map(n => n.instanceId).join(','));
             }}
-            disabled={selected.some(n=>n.kind==='deliverable')} onClick={() => onAskAi(selected.map(toExplicitAiRef))}
+            onClick={() => onAskAi(selected.map(toExplicitAiRef))}
           >
             问 AI
           </button>

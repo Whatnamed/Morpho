@@ -556,6 +556,8 @@ export class ProjectService {
   }
   private async dispatch(request: ProjectRequest, requireCatalog: boolean): Promise<ProjectValue> {
     switch (request.type) {
+      case 'htmlText':
+      case 'saveHtmlText': throw new ProjectError('invalid','交付文字请求需通过桌面宿主。');
       case 'list': return this.list();
       case 'create': {
         this.catalog();

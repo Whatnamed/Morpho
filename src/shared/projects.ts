@@ -5,7 +5,7 @@ import { UsageReport } from './model-config';
 
 export const Id = z.uuid();
 const Version = z.number().int().positive();
-export const Content = z.strictObject({ version: z.literal(1), title: z.string().max(1000), text: z.string().max(1_000_000), url: z.url().optional(), imageEdit: ImageRevisionEdit.optional() });
+export const Content = z.strictObject({ version: z.literal(1), title: z.string().max(1000), text: z.string().max(1_000_000), url: z.url().optional(), imageEdit: ImageRevisionEdit.optional(), htmlDelivery: z.literal(1).optional() });
 export const ObjectKind = z.enum(['image', 'document', 'topic', 'link', 'deliverable']);
 const ObjectAiRef = z.strictObject({
   key: z.string().max(200),
@@ -310,6 +310,7 @@ export type ProjectActivity = z.infer<typeof ProjectActivity>;
 export const Change = z.strictObject({ groups: z.array(z.strictObject({ id: Id, rowVersion: Version })).optional(), projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id), exploration:z.boolean().optional(), resources: z.boolean().optional(), media: z.boolean().optional(), resourceError: z.string().optional(), resourceAdded:z.number().int().positive().optional() });
 export const SelectionIdentity = z.strictObject({projectId:Id,objectId:Id,revisionId:Id,instanceId:Id.optional()});
 export type SelectionIdentity = z.infer<typeof SelectionIdentity>;
+const HtmlTextBlock = z.strictObject({ id: z.string().min(1).max(80), page: z.number().int().positive(), text: z.string().max(4000) });
 export const ObjectDetails = z.strictObject({
   fixed:z.boolean(), revision:Revision, kind:ObjectKind, upstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
   mediaSource:z.strictObject({kind:z.enum(['file','asset']),id:Id}).nullable(),
@@ -375,6 +376,9 @@ export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('close'), projectId: Id, discard: z.array(WorkspaceCommand).optional() }),
   z.strictObject({ type: z.literal('workspace'), projectId: Id }),
   SelectionIdentity.extend({type:z.literal('details'),includeMemoryContent:z.boolean().optional(), current:z.literal(true).optional()}),
+  SelectionIdentity.extend({type:z.literal('htmlText')}),
+  SelectionIdentity.extend({type:z.literal('saveHtmlText'), expectedRowVersion:Version,
+    edits:z.array(HtmlTextBlock.omit({page:true})).min(1).max(100)}),
   z.strictObject({ type: z.literal('canvas'), projectId: Id }),
   z.strictObject({ type:z.literal('joinDelivery'), projectId:Id, joins:z.array(z.strictObject({
     target:DeliveryTarget, items:z.array(DeliveryIdentity).max(256)
@@ -406,6 +410,7 @@ export const ProjectValue = z.strictObject({
   catalogError: z.string().optional(), failedCommands: z.array(FailedCommand).optional(),
   workspace: Workspace.optional(), canvas: CanvasProjection.optional(), viewState: CanvasViewState.nullable().optional(),
   revision: Revision.optional(), change: Change.optional(), undoToken: Id.optional(), exportPath: z.string().optional(),
+  htmlText:z.strictObject({ rowVersion:Version, blocks:z.array(HtmlTextBlock).max(100) }).optional(),
   deliveryVersion:z.strictObject({state:z.enum(['current','newer','unavailable']),revisionId:Id.optional(),sha256:z.hash('sha256').optional()}).optional(),
   presentation:PresentationSteps.optional(), presentationUsage:UsageReport.nullable().optional(),
   details:ObjectDetails.optional(), evolution:EvolutionProjection.optional(), evolutionView:EvolutionViewState.nullable().optional(),

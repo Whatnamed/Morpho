@@ -671,6 +671,7 @@ export class AgentRuntime {
     let stepMaxSeq = 0;
     let stepImages = (): Array<{ seq?: number; pixels?: Entry['pixels']; bytes: number; includesPixels: boolean }> => [];
 
+    let htmlRequested=!!input.inputs?.some(ref=>ref.kind==='deliverable');
     const host: ToolHost = {
       project: p,
       assets: this.assets,
@@ -691,6 +692,7 @@ export class AgentRuntime {
       guard,
       observations: new Map(),
       onReading: (objectIds, label) => this.emitReading(j, objectIds, label),
+      onOpenHtmlTools: () => {htmlRequested=true;},
       onMemoryUpdated: (info) => this.emitMemory(j, info.version, info.summary, info.undoToken),
       storage: (_error, data) => {
         this.unsaved(p, j.sessionId, data);
@@ -700,7 +702,12 @@ export class AgentRuntime {
     const localTools = (this.options.tools ?? workspaceTools)(host);
     const onlineTools = webTools(host);
     let online = onlineTools.length > 0 && await this.models.webSearch.available();
-    let tools = online ? [...localTools, ...onlineTools] : localTools;
+    let htmlOpen=htmlRequested;
+    const availableTools=()=>[
+      ...localTools.filter(tool=>!tool.htmlDelivery || htmlOpen),
+      ...(online ? onlineTools : [])
+    ];
+    let tools = availableTools();
     let currentSystemPromptText = buildSystemPrompt(this.skills.effectiveSkills(p.info.id));
     const buildPrefix = (text: string) => createInitialSystemMessage(text, tools.map(toToolDeclaration))!;
     let prefix = buildPrefix(currentSystemPromptText);
@@ -832,9 +839,10 @@ export class AgentRuntime {
           const nextOnline = onlineTools.length > 0 && await this.models.webSearch.available();
           const nextSystemText = buildSystemPrompt(this.skills.effectiveSkills(p.info.id));
           let baseMessages = context.messages;
-          if (nextSystemText !== currentSystemPromptText || nextOnline !== online) {
+          if (nextSystemText !== currentSystemPromptText || nextOnline !== online || htmlRequested!==htmlOpen) {
             online = nextOnline;
-            tools = online ? [...localTools, ...onlineTools] : localTools;
+            htmlOpen=htmlRequested;
+            tools = availableTools();
             currentSystemPromptText = nextSystemText;
             prefix = buildPrefix(currentSystemPromptText);
             baseMessages =

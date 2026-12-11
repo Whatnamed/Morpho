@@ -2,9 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import sharp from 'sharp';
-import { deliveryMime, deliveryPath } from '../../shared/deliverables';
+import { deliveryMime, htmlGroup } from '../../shared/deliverables';
 import { ExportHostRequest, type ExportHostResult, type ExportSelection, type ExportScope } from '../../shared/exports';
-import type { Revision } from '../../shared/projects';
 import type { Source } from '../../shared/assets';
 import { entries, entryView, listSessions } from '../agent/store';
 import { resourceFile } from '../assets/resource-files';
@@ -16,7 +15,7 @@ import { archivePath, exportName, externalDirectory, publishExport, uniqueName, 
 import { verifyHtmlDependencies } from './html-export';
 
 type File = { source: Exclude<Source, { kind: 'frozen' }>; path?: string; image?: boolean };
-type Group = { title: string; key: string; mediaRevisionId?: string; lineage?:string; category?: string; folder?: boolean; files?: File[]; text?: string; session?: string; error?: string };
+type Group = { title: string; key: string; mediaRevisionId?: string; lineage?:string; category?: string; folder?: boolean; strictHtml?: boolean; files?: File[]; text?: string; session?: string; error?: string };
 type Manifest = { groups: Group[]; name: string };
 const issue = (error: unknown) => error instanceof Error ? error.message : String(error);
 const heading = (title: string) => title.replace(/[\r\n]+/g, ' ').trim() || '未命名';
@@ -45,22 +44,6 @@ function originalFiles(p: ReadableProject) {
     .map(row => ({ id: String(row.id), title: String(row.path) }));
 }
 
-function htmlGroup(rev: Revision) {
-  const files: File[] = [];
-  const paths = new Set<string>();
-  for (const ref of rev.assets) {
-    if (ref.role !== 'entry' && !ref.role.startsWith('attachment:')) continue;
-    const path = ref.role === 'entry' ? 'index.html' : ref.role.slice(11);
-    const key = path.toLowerCase();
-    if (!deliveryPath(path) || !deliveryMime(path) || [...paths].some(other =>
-      other === key || other.startsWith(key + '/') || key.startsWith(other + '/'))) throw new Error('附件路径、类型或名称冲突。');
-    paths.add(key);
-    files.push({ path, source: { kind: 'asset', id: ref.assetId } });
-  }
-  if (!rev.assets.some(ref => ref.role === 'entry')) throw new Error('交付物缺少 HTML 入口。');
-  return files;
-}
-
 function selected(p: ReadableProject, item: ExportSelection): Group {
   if (item.kind === 'file') {
     const file = resourceFile(p, item.fileId);
@@ -79,7 +62,8 @@ function selected(p: ReadableProject, item: ExportSelection): Group {
     if (!rev.content.url) throw new Error('所选链接没有登记 URL。');
     return { ...group, text: `# ${heading(group.title)}\n\n${rev.content.url}\n` };
   }
-  if (object.kind === 'deliverable') return { ...group, folder: true, files: htmlGroup(rev) };
+  if (object.kind === 'deliverable') return { ...group, folder: true, strictHtml: !!rev.content.htmlDelivery,
+    files: htmlGroup(rev).map(({path,assetId})=>({path,source:{kind:'asset',id:assetId}})) };
   const source = p.workspace.revisionMediaSource(rev, instance ? !!instance.fixedRevisionId : !item.current);
   if (!source) throw new Error('所选修订没有可用的文件。');
   return { ...group, key: `${group.key}:${source.kind}:${source.id}`, mediaRevisionId: rev.id,
@@ -324,7 +308,7 @@ export class ExportService {
           }
           staged.push({ disk, path: file.path ?? mainName });
         }
-        if (group.folder) for (const dependency of await verifyHtmlDependencies(staged))
+        if (group.folder) for (const dependency of await verifyHtmlDependencies(staged, group.strictHtml))
           dependencyWarnings.push(`${group.title} / ${dependency} 含外部依赖，外部资源未下载。`);
       } catch (error) {
         const failure = error as NodeJS.ErrnoException;
