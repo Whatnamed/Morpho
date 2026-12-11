@@ -624,9 +624,10 @@ export async function imageDesktop(
     await tray.getByRole('button',{name:'收起样品盘'}).click();
     if (await panel.isVisible()) await panel.getByRole('button',{name:'收起',exact:true}).click();
     const compareOpId=randomUUID();
+    const comparePoint=(await workLocation()).point;
     fixture.setNext('succeeded');
     const compareSubmit=await page.evaluate(input=>window.morpho.image({type:'direct',...input}),{
-      projectId,operationId:compareOpId,prompt:'同步看图探索批次',workPoint:scene.point,
+      projectId,operationId:compareOpId,prompt:'同步看图探索批次',workPoint:comparePoint,
       parameters:{profileId,ratio:'1:1',resolution:'1K',count:3}
     });
     expect(compareSubmit.kind).toBe('images');
@@ -647,9 +648,11 @@ export async function imageDesktop(
     expect((await state()).nodes.some(n=>candidateIds.includes(n.objectId))).toBe(false);
 
     // Multi-select compare (3 images): star/benchmark + remove pane + Esc keeps inline tray & zero retain.
-    await tray.locator(`[data-object-id="${candidateIds[0]}"] .m-exploration-candidate`).click();
-    await tray.locator(`[data-object-id="${candidateIds[1]}"] .m-exploration-candidate`).click({modifiers:['Shift']});
-    await tray.locator(`[data-object-id="${candidateIds[2]}"] .m-exploration-candidate`).click({modifiers:['Shift']});
+    for (const [index,id] of candidateIds.entries()) {
+      const choice=tray.locator(`[data-object-id="${id}"] .m-exploration-candidate`);
+      await choice.click({modifiers:index?['Shift']:[]});
+      await expect(choice).toHaveAttribute('aria-pressed','true');
+    }
     await tray.getByRole('button',{name:'对比',exact:true}).click();
     await expect(viewer).toHaveAttribute('data-mode','compare');
     await expect(viewer.getByTestId('image-viewer-pane')).toHaveCount(3);

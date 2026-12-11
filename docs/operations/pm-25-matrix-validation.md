@@ -1,6 +1,6 @@
 # PM-25 完整矩阵与单格 / 批量补图
 
-状态为已实施，待网页复审。制定和实际执行基线为 `65995f7183e0ff99230f8479a06b48083ad00f4f`，本地受测实现为 `49006fb065cf49ea60da9efc552649ea74f51e34`。任务分支为 `codex/pm-25-matrix`。
+状态为已实施，待网页复审。制定和实际执行基线为 `65995f7183e0ff99230f8479a06b48083ad00f4f`，主体实现为 `49006fb065cf49ea60da9efc552649ea74f51e34`，最终受测产品代码为 `0a5b5feec289b8000bb248b6f93e51fed40f1351`。任务分支为 `codex/pm-25-matrix`。
 
 ## 实施与验证范围
 
@@ -20,3 +20,8 @@
 - lint、typecheck、`git diff --check`、生产构建及 Windows built Electron 的 `tests/matrix-view.spec.ts` 通过。
 - Vitest 三 worker 全量前序运行通过 214/216，两项 F01 会话压缩触及原有 5 秒门限。随后同一工作树的定向串行运行通过 F01、PM-08 Agent 确认、PM-18 图像编辑和矩阵领域用例。矩阵 ImageService 与备份用例在收尾修正测试输入后单独通过。测试门限保持原值。
 - 真实 Provider 请求 0，验证使用已配置凭证流程的隔离回环服务。正式视觉、真实工业设计项目的矩阵密度与生成质量、macOS 待人工验证。
+
+## Windows Quality 与定向复核
+
+- `b0b44fcad00d14aed837674714bff9927c5904b0` 的 Windows Quality 通过依赖安装、lint、typecheck、Vitest 216/216、Electron dev 1/1 和生产构建。built 为 33/35，PM-25 通过。演进编辑器返回文案回归及探索 3 图对比只出现 2 张导致失败，远端跳过打包和 packaged。 [Windows Quality 48799863025](https://github.com/Whatnamed/Morpho/actions/runs/48799863025)
+- 本机恢复演进既有返回文案后成功生成 Windows 打包产物，PM-24 和 PM-25 定向用例在 built 和 packaged 均通过。共享图像宿主用例在 built 定向复测通过，packaged 首次复测未及时出现原位盘。测试改用提交当时的实际画布工作点并逐张检查选中状态，保留三图比较和退回后的断言，packaged 定向复测通过。
