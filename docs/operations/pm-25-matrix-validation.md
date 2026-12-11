@@ -1,6 +1,6 @@
 # PM-25 完整矩阵与单格 / 批量补图
 
-状态为已实施，复审修正待网页确认。制定和实际执行基线为 `65995f7183e0ff99230f8479a06b48083ad00f4f`，主体实现为 `49006fb065cf49ea60da9efc552649ea74f51e34`，网页复审基线为 `2b3a9e8436a87b95adc818595e94f94e02504744`。任务分支为 `codex/pm-25-matrix`。
+2026-12-11，两处定点修正通过网页端源码复审，最终 Windows Quality 通过，状态为 **accepted**。制定和实际执行基线为 `65995f7183e0ff99230f8479a06b48083ad00f4f`，主体实现为 `49006fb065cf49ea60da9efc552649ea74f51e34`，网页复审基线为 `2b3a9e8436a87b95adc818595e94f94e02504744`。任务分支为 `codex/pm-25-matrix`，最终候选及受测提交为 `21059e462e068e1b42c0d636d7485e9cbab7f50e`。
 
 ## 实施与验证范围
 
@@ -31,3 +31,8 @@
 - Agent 生图采用明确提交的 `classification`。回环测试验证指定路线写入结果，单张材质参考可保留明确的视角与轮次，路线留待归位。快速生图和编辑的主体路线继承由现有 ImageService 用例覆盖。
 - 矩阵直接调用 Workspace 撤销及重做。Windows built Electron 验证两图整批归位、撤销时返回待归位及重做后回到目标格，确认其他维度属性和输入框原生撤销均有效。
 - 本机 lint、typecheck、生产构建、8 项定向 Vitest 及 1 项矩阵 built Electron 通过。本轮真实 Provider 请求 0 次。
+
+## 最终验收证据
+
+- [Windows Quality 48805163991](https://github.com/Whatnamed/Morpho/actions/runs/48805163991) 对应最终受测 SHA：依赖安装、lint、typecheck、Vitest 217/217、Electron dev 1/1、生产构建、built 35/35、打包及 packaged 35/35 均通过。[远端测试产物 16535820091](https://github.com/Whatnamed/Morpho/actions/runs/48805163991/artifacts/16535820091) 与本机最终 built 测试结果留存于 `temp/pm25-final-evidence/`。
+- 最终代码之后仅更新验收与进度文档，复用上述检查，不重复执行门禁。原定人工验收范围不变。
