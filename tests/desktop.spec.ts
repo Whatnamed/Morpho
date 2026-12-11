@@ -30,9 +30,11 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
   await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toHaveCount(0);
   await rename(internal, store);
   await symlink(store, internal, 'junction');
+  const file = join(project.path, 'database.sqlite');
+  await rename(join(store, 'project.sqlite'), file);
+  await symlink(file, join(store, 'project.sqlite'), 'file');
   await page.getByRole('button', { name: 'Persisted', exact: true }).click();
   await expect(page.getByRole('button', { name: '关闭项目', exact: true })).toBeVisible();
-  const file = join(store, 'project.sqlite');
   const db = new DatabaseSync(file);
   try {
     expect(db.prepare('SELECT id FROM project').get()!.id).toBe(project.id);
@@ -99,6 +101,9 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
     await writeFile(join(store, 'private.bin'), 'original internal bytes');
     await writeFile(join(project.path, 'notes.md'), 'safe ordinary notes');
     await symlink(outside, join(project.path, 'outside-alias'), 'junction');
+    const journalTarget = join(project.path, 'journal-bytes.bin');
+    await writeFile(journalTarget, 'internal journal alias bytes');
+    await symlink(journalTarget, file + '-journal', 'file');
     await removeJunction();
     await symlink(outside, internal, 'junction');
     let partialResult;
@@ -112,11 +117,13 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
         type: 'rescue', projectId, directory, uncommitted: { draft, commands: [] }
       }), { projectId: project.id, directory, draft: rescued.draft });
     } finally {
+      await unlink(file + '-journal');
       await removeJunction();
       await symlink(store, internal, 'junction');
     }
     expect(await readFile(outsideDb, 'utf8')).toBe('external database bytes');
     expect(await readFile(join(store, 'private.bin'), 'utf8')).toBe('original internal bytes');
+    expect(await readFile(journalTarget, 'utf8')).toBe('internal journal alias bytes');
     expect(Number(db.prepare('SELECT count(*) AS n FROM revisions').get()!.n)).toBe(committedRevisions);
     await expect(page.getByTestId('save-failure')).toBeVisible();
     await page.getByRole('button', { name: '放弃此未保存操作', exact: true }).nth(1).click();
@@ -142,7 +149,7 @@ async function storageLifecycle(page: Page, app: ElectronApplication, profile: s
       expect.stringContaining('outside-alias')
     ]));
     expect(await readFile(join(partial, 'files', 'notes.md'), 'utf8')).toBe('safe ordinary notes');
-    for (const path of ['workspace.json', 'project.sqlite', 'files/store', 'files/outside-alias', 'files/.morpho'])
+    for (const path of ['workspace.json', 'project.sqlite', 'files/store', 'files/database.sqlite', 'files/journal-bytes.bin', 'files/outside-alias', 'files/.morpho'])
       await expect(lstat(join(partial, path))).rejects.toMatchObject({ code: 'ENOENT' });
   } finally { db.close(); }
   await page.getByRole('button', { name: '关闭项目', exact: true }).click();

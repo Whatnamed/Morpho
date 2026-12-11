@@ -19,9 +19,17 @@ export async function rescueFiles(project: ReturnType<ProjectService['context']>
   catch (error) {
     missing.push('项目内部路径无法解析：' + String(error));
     // One unsafe link must not conceal the other internal targets from the ordinary file scan.
-    for (const path of ['.morpho', ...databaseSuffixes.map(suffix => databasePath + suffix)]) {
-      try { protectedPaths.push(projectPath(root, path)); }
-      catch { /* The inventory rejects the unresolved link itself. */ }
+    const protect = (path: string) => {
+      try {
+        const resolved = projectPath(root, path);
+        protectedPaths.push(resolved);
+        return resolved;
+      } catch { /* The inventory rejects the unresolved link itself. */ }
+    };
+    protect('.morpho');
+    const currentDatabase = protect(databasePath);
+    for (const file of new Set([databasePath, project.file, currentDatabase])) {
+      if (file) for (const suffix of databaseSuffixes.slice(1)) protect(file + suffix);
     }
   }
   let db: DatabaseSync | undefined;
