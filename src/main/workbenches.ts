@@ -347,6 +347,7 @@ export class Workbenches {
 
   private async confirmClose(windows: BrowserWindow[], quit: boolean, extraRisks: () => string[] = () => [],
     onCheckpoint?: (snapshot: StartupTabs) => void) {
+    const primaryWindow = quit ? this.current() : undefined;
     const reports = await Promise.all(windows.map(window => this.flush(window, { type: 'close' })));
     const risks = [...reports.flatMap(report => report.risks), ...extraRisks()];
     const discard = reports.flatMap(report => report.discard);
@@ -372,9 +373,10 @@ export class Workbenches {
           ...reports[i].startupTabs,
           tabs: (reports[i].startupTabs?.tabs ?? []).filter(id => this.owns(window, id))
         }));
-        const tabs = [...new Set(owned.flatMap(report => report.tabs))];
-        if (windows.length && !this.disconnected.size && reports.every(report => report.startupTabs) && tabs.length === this.owners.size) {
-          const primary = owned[0];
+        if (windows.length && !this.disconnected.size && reports.every(report => report.startupTabs)) {
+          const primary = owned[primaryWindow ? Math.max(0, windows.indexOf(primaryWindow)) : 0];
+          const tabs = [...new Set([primary, ...owned].flatMap(report => report.tabs))];
+          if (tabs.length !== this.owners.size) return true;
           onCheckpoint?.({ tabs, activeId: primary.activeId && primary.tabs.includes(primary.activeId) ? primary.activeId : null });
         }
       }
@@ -395,14 +397,8 @@ export class Workbenches {
     if (this.preparingQuit) return;
     this.preparingQuit = true;
     void this.run(async () => {
-      const primary = this.current();
-      const ordered = [...this.windows];
-      if (primary) {
-        ordered.splice(ordered.indexOf(primary), 1);
-        ordered.unshift(primary);
-      }
       let snapshot: StartupTabs | undefined;
-      if (!await this.confirmClose(ordered, true, extraRisks, value => { snapshot = value; })) return;
+      if (!await this.confirmClose([...this.windows], true, extraRisks, value => { snapshot = value; })) return;
       const clean = await this.backend.stop();
       if (snapshot && !clean) dialog.showErrorBox(this.text('未保存启动恢复记录', 'Startup tabs were not saved'),
         this.text('后端未正常退出，已保留上次成功的启动恢复记录。', 'The backend did not exit cleanly. The previous startup record was kept.'));
