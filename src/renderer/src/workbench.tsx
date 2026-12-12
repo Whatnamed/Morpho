@@ -78,7 +78,7 @@ import { HtmlTextEditor } from './html-text-editor';
 
 export type FlushWorkbench = (reason?: 'switch' | 'close' | 'backup' | 'move') => Promise<WorkbenchSelection | undefined>;
 
-export type PendingCommand = FailedCommand & { unconfirmed?: boolean };
+export type PendingCommand = FailedCommand & { attemptId?: string; unconfirmed?: 'initial' | 'retry' };
 
 export interface ProjectUiState {
   initialSelection?: WorkbenchSelection;
@@ -125,11 +125,11 @@ interface ProjectWorkbenchProps {
   uiState: ProjectUiState;
   onUpdateUiState: (projectId: string, updater: (prev: ProjectUiState) => ProjectUiState) => void;
   unresolved: PendingCommand[];
-  onFailedCommands: (commands: FailedCommand[]) => void;
+  onFailedCommands: (commands: PendingCommand[]) => void;
   closeFailure?: string;
   dismissCloseFailure: () => void;
   onExecuteCommand: (projectId: string, command: WorkspaceCommand, retry?: boolean) => Promise<boolean>;
-  onDiscardFailed: (projectId: string, command: WorkspaceCommand) => Promise<void>;
+  onDiscardFailed: (item: PendingCommand) => Promise<void>;
   onBackup: (action: BackupDialog) => void;
   onRescue: (projectId: string) => Promise<void>;
   onRename: (name: string) => Promise<boolean>;
@@ -395,7 +395,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if (notice.type !== 'saveStatus' || notice.projectId !== project.id) return;
     ++saveStatusVersion.current;
     setSaveError(notice.saveError);
-  }), [project.id]);
+    if (notice.failedCommand && notice.saveError !== null) {
+      onFailedCommands([{ projectId: notice.projectId, command: notice.failedCommand, message: notice.saveError, attemptId: notice.attemptId }]);
+    }
+  }), [project.id, onFailedCommands]);
 
   // Project-scoped commit subscription: reflects changes from UI and any other domain caller (e.g. future Agent tools).
   useEffect(() => {
@@ -1869,7 +1872,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               <span key={index} className="m-failed-item">
                 {item.unconfirmed ? t("操作结果未确认，请核对项目后再操作。") : t("未保存操作")}{' '} {index + 1}
                 {!item.unconfirmed && <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onExecuteCommand(project.id, item.command, true)}>{t("重试保存")}</button>}
-                <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onDiscardFailed(project.id, item.command)}>
+                <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onDiscardFailed(item)}>
                   {item.unconfirmed ? t("已核对，移除提示") : t("放弃此未保存操作")}
                 </button>
               </span>

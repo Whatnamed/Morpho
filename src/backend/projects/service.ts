@@ -5,6 +5,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { basename, dirname, join, parse, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { z } from 'zod';
+import type { SaveStatus } from '../../shared/contracts';
 import { CatalogRecord, PREVIOUS_REVISION_PURPOSE, ProjectRequest, ProjectResult, WorkspaceCommand, type ProjectInfo, type CatalogItem, type Change, type ProjectValue, type FailedCommand } from '../../shared/projects';
 import { applicationId, check, consistentBackup, initialSchema, migrate, projectMigrations, ProjectError, schemaVersion, transaction } from '../storage/database';
 import { explore } from '../workspace/exploration';
@@ -22,7 +23,7 @@ import { rescueFiles } from './rescue-files';
 import { externalDirectory } from '../delivery/export-files';
 import { createCanvas } from '@napi-rs/canvas';
 
-type OpenProject = { databaseIdentity: { dev: bigint; ino: bigint }; internalDirectory: string; background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: ReadonlyMap<string, string>; setFailure: (key: string, message: string | null) => void };
+type OpenProject = { databaseIdentity: { dev: bigint; ino: bigint }; internalDirectory: string; background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: ReadonlyMap<string, string>; setFailure: (source: string | WorkspaceCommand, message: string | null, attemptId?: string) => void };
 export type ReadableProject = Pick<OpenProject, 'info' | 'db' | 'workspace'>;
 const Catalog = z.array(CatalogRecord);
 type Record = z.infer<typeof CatalogRecord>;
@@ -39,7 +40,7 @@ export class ProjectService {
   private tail: Promise<unknown> = Promise.resolve();
   private stopped = false;
   constructor(readonly dataDirectory = join(homedir(), '.morpho'), private trashDirectory?: (root: string) => Promise<void>,
-    private onSaveStatus?: (projectId: string, saveError: string | null) => void) {}
+    private onSaveStatus?: (notice: SaveStatus) => void) {}
   subscribe(listener: (change: Change) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   request(raw: ProjectRequest, requireCatalog = false): Promise<ProjectResult> {
     const run = this.tail.then(async (): Promise<ProjectResult> => {
@@ -57,7 +58,7 @@ export class ProjectService {
             if (request.type === 'saveViewState') project.setFailure('view:canvas', failure.message);
             else if (request.command.type === 'batch' || request.command.historyId) {
               failedCommand = request.command;
-              project.setFailure(JSON.stringify(failedCommand), failure.message);
+              project.setFailure(failedCommand, failure.message, request.attemptId);
             }
           }
         }
@@ -251,12 +252,14 @@ export class ProjectService {
       const workspace = new WorkspaceService(db, id, root);
       const unsubscribe = workspace.subscribe(change => { for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error(error); } } });
       const failures = new Map<string, string>();
-      const setFailure = (source: string, message: string | null) => {
-        if (message === null && !failures.has(source)) return;
-        failures.delete(source);
-        if (message !== null) failures.set(source, message);
+      const setFailure: OpenProject['setFailure'] = (source, message, attemptId) => {
+        const key = typeof source === 'string' ? source : JSON.stringify(source);
+        if (message === null && !failures.has(key)) return;
+        failures.delete(key);
+        if (message !== null) failures.set(key, message);
         info.saveError = [...failures.values()].at(-1) ?? null;
-        this.onSaveStatus?.(id, info.saveError);
+        this.onSaveStatus?.({ type: 'saveStatus', projectId: id, saveError: info.saveError,
+          ...(typeof source !== 'string' && message !== null ? { failedCommand: source, attemptId } : {}) });
       };
       this.opened.set(id, { databaseIdentity: statSync(file, { bigint: true }), internalDirectory: projectPath(root, '.morpho'), background,imageRescue:new Map(),info, file, db, workspace, unsubscribe, sessionRescue: new Map(), memoryRescue: [], failures, setFailure });
       return { ...info };
@@ -490,9 +493,6 @@ export class ProjectService {
         throw new ProjectError('invalid', 'SQLite 辅助文件包含链接或特殊文件：' + suffix);
     }
     return p.db;
-  }
-  private resolveFailure(project: OpenProject, command: unknown) {
-    project.setFailure(JSON.stringify(command), null);
   }
   private failedCommands(p: OpenProject): FailedCommand[] {
     return [...p.failures].filter(([key]) => key.startsWith('{')).map(([key, message]) => ({
@@ -744,10 +744,10 @@ export class ProjectService {
           request.command = p.workspace.bindHistory(request.command);
         }
         const result = p.workspace.execute(request.command);
-        if (request.retry) this.resolveFailure(p, request.command);
+        if (request.retry) p.setFailure(request.command, null);
         return { project: { ...p.info }, ...result };
       }
-      case 'discardFailedCommand': { const p = this.get(request.projectId); this.resolveFailure(p, request.command); return { project: { ...p.info } }; }
+      case 'discardFailedCommand': { const p = this.get(request.projectId); p.setFailure(request.command, null); return { project: { ...p.info } }; }
       case 'rescue': {
         const p = this.opened.get(request.projectId);
         if (!p) throw new ProjectError('closed', 'Project is not open');

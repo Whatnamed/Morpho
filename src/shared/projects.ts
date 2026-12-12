@@ -403,7 +403,7 @@ export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('explore'), projectId: Id, batchId: Id, command: ExplorationCommand }),
   z.strictObject({ type: z.literal('saveViewState'), projectId: Id, viewState: CanvasViewState }),
   z.strictObject({ type: z.literal('revision'), projectId: Id, revisionId: Id }),
-  z.strictObject({ type: z.literal('command'), projectId: Id, command: WorkspaceCommand, retry: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('command'), projectId: Id, command: WorkspaceCommand, retry: z.boolean().optional(), attemptId: Id.optional() }),
   z.strictObject({ type: z.literal('discardFailedCommand'), projectId: Id, command: WorkspaceCommand }),
   z.strictObject({ type: z.literal('rescue'), projectId: Id, directory: z.string().min(1), uncommitted: Uncommitted.optional() }),
   z.strictObject({ type: z.literal('rescueRaw'), path: z.string().min(1), directory: z.string().min(1) })

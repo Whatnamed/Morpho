@@ -94,7 +94,7 @@ Renderer 使用 `window.morpho.project/chooseDirectory/onProjectChange`。Main �
 
 打开的项目按 Workspace 命令、画布视口、已发布未登记路径、会话、记忆、项目设置和图像写入身份登记实际存储故障。各写入方保有待保存内容，通过 `setFailure` 更新或解除自己的记录。`ProjectInfo.saveError` 取最近一条未解决故障，全部解除后为 `null`。Host 通过所属窗口的 `onWorkbench` 发送 `saveStatus`，保存状态变化不触发内容提交事件。普通校验失败与 OCC 冲突不登记。
 
-命令写入失败返回 `error.failedCommand`。Renderer 原样传回该命令并标记 `retry:true`，成功后仅解除这一项。`discardFailedCommand` 只放弃对应失败记录，不撤回已提交数据。视口成功覆盖后只解除画布视口故障，Renderer 仅清除与该响应对应的本地输入。超时或断连保留未确认操作，重连后查询实际状态，不自动重放。
+命令写入失败时，`error.failedCommand` 与 `saveStatus.failedCommand` 携带同一条实际登记的命令。Renderer 每次发送命令生成的 `attemptId` 只用于把迟到失败通知与本项目对应的未确认提示配对，不进入命令或历史身份。重试原样传回失败命令并标记 `retry:true`，成功后仅解除这一项。`discardFailedCommand` 只放弃对应失败记录，不撤回已提交数据。移除未确认提示不放弃后端失败项。超时或断连不自动重放，重连后查询实际状态。视口成功覆盖后只解除画布视口故障，Renderer 仅清除与该响应对应的本地输入。
 
 rescue(projectId,directory,uncommitted?) 写入唯一新目录，包含可读 workspace.json、一致 SQLite 副本及 report.json；读取/备份失败列入 missing。可选 uncommitted 写入 uncommitted.json 并标记 `status:'uncommitted'`。其中 `commands` 保留已知失败命令，`unconfirmedCommands` 单列结果未确认的请求，`viewState` 保留未保存的画布视口，`draft` 保留主题卡编辑，`chatDraft` 保存 Renderer 仍持有的未落盘会话草稿（`{ sessionId, draft: { text, refs, skills? } }`），`memoryDraft` 保留未落盘的项目记忆编辑草稿（`{ expectedVersion, content }`）。即使草稿超出日常保存的字数或引用数量限制，也可导出。后端握有的未落盘 Session 与 Memory 数据分别写 `sessions.json` 与 `memory.json`。抢救导出只读取已有数据，不执行命令。PM-03 的发布后登记失败也进入同一进程内 saveError/failures；report.json.saveFailures 列出各项失败及已发布未登记路径，无关成功命令不会清除这些失败。内部路径拒绝访问时，仍可导出未提交数据并列出不可读内容。已提交的可读资料及可核对的已发布未登记产物收集至 `files/`。`report.json` 列出缺失或拒读项。该目录用于抢救工作与诊断。rescueRaw(path,directory) 仅对未打开目录导出原始 DB/WAL/SHM 与说明，先核对全部源路径，越界则拒绝，保留原库。备份、直接复制及恢复由 `ProjectBackupService` 处理。Main 取得 ZIP 与目标位置，后端读取 SQLite 一致快照与实际文件，复核后发布。复制及恢复通过 ProjectService 登记和打开，再进入常规资源、检索和图像初始化。详情见 [PM-22 格式与发布](project-storage.md#pm-22-备份格式与发布)。
 

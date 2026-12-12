@@ -15,6 +15,10 @@ import { ProjectWorkbench, defaultProjectUiState, type PendingCommand, type Flus
 import { isSkillDraftDirty, type SkillDraft, type SkillEditor } from './skill-file-editor';
 import './style.css';
 
+function pendingKey(item: Pick<PendingCommand, 'projectId' | 'command' | 'unconfirmed' | 'attemptId'>) {
+  return item.projectId + ':' + (item.unconfirmed ? item.attemptId : JSON.stringify(item.command));
+}
+
 function App() {
   const t = useText();
   const preferences = useAppPreferences();
@@ -84,8 +88,12 @@ function App() {
 
   const mergeFailedCommands = useCallback((commands: PendingCommand[]) => {
     updatePending(items => {
-      const merged = new Map(items.map(item => [`${item.projectId}:${JSON.stringify(item.command)}`, item]));
-      for (const item of commands) merged.set(`${item.projectId}:${JSON.stringify(item.command)}`, item);
+      const merged = new Map(items.map(item => [pendingKey(item), item]));
+      for (const item of commands) {
+        // Only the same attempt can turn an unbound undo/redo into a known failure.
+        if (item.attemptId) merged.delete(item.projectId + ':' + item.attemptId);
+        merged.set(pendingKey(item), item);
+      }
       return [...merged.values()];
     });
   }, [updatePending]);
@@ -126,7 +134,7 @@ function App() {
     const result = await window.morpho.project(request);
     if (!result.ok) {
       if (request.type === 'command' && result.error.failedCommand) {
-        mergeFailedCommands([{ projectId: request.projectId, command: result.error.failedCommand, message: result.error.message }]);
+        mergeFailedCommands([{ projectId: request.projectId, command: result.error.failedCommand, message: result.error.message, attemptId: request.attemptId }]);
       } else if (request.type === 'close') {
         const {projectId} = request;
         const current = await window.morpho.project({ type: 'canvas', projectId });
@@ -301,35 +309,43 @@ function App() {
   const executeCommand = useCallback(async (projectId: string, command: WorkspaceCommand, retry = false): Promise<boolean> => {
     setBusy(true);
     setMessage('');
+    const attemptId = crypto.randomUUID();
+    const retryKey = retry ? pendingKey({ projectId, command }) : undefined;
+    const withoutRetry = (items: PendingCommand[]) => retryKey ? items.filter(item => pendingKey(item) !== retryKey) : items;
     try {
-      const value = await callProject({ type: 'command', projectId, command, ...(retry ? { retry: true } : {}) });
+      const value = await callProject({ type: 'command', projectId, command, attemptId, retry });
       if (!value) return false;
-      if (retry) {
-        const serialized = JSON.stringify(command);
-        updatePending(items => items.filter(item => item.projectId !== projectId || JSON.stringify(item.command) !== serialized));
-      }
+      if (retry) updatePending(withoutRetry);
       if (value.project) {
         setOpened(items => items.map(item => (item.id === projectId ? value.project! : item)));
       }
       return true;
     } catch (error) {
       const message = t("请求未确认，请重新查询项目状态：{0}", String(error));
-      mergeFailedCommands([{projectId, command, message, unconfirmed: true}]);
-      setMessage(message);
+      updatePending(items => {
+        if (items.some(item => item.projectId === projectId && item.attemptId === attemptId)) return items;
+        return [...withoutRetry(items), { projectId, command, message, attemptId, unconfirmed: retry ? 'retry' : 'initial' }];
+      });
       return false;
     } finally {
       setBusy(false);
     }
-  }, [callProject, mergeFailedCommands, updatePending, t]);
+  }, [callProject, updatePending, t]);
 
-  const discardFailed = useCallback(async (projectId: string, command: WorkspaceCommand) => {
+  const discardFailed = useCallback(async (item: PendingCommand) => {
     setBusy(true);
     setMessage('');
+    const { projectId, command } = item;
     try {
-      const value = await callProject({ type: 'discardFailedCommand', projectId, command });
+      if (item.unconfirmed === 'initial') {
+        updatePending(items => items.filter(current => current !== item));
+        return;
+      }
+      // A timed-out retry may still have its original failure registered.
+      const value = await callProject(item.unconfirmed ? { type: 'canvas', projectId } : { type: 'discardFailedCommand', projectId, command });
       if (!value) return;
-      const serialized = JSON.stringify(command);
-      updatePending(items => items.filter(item => item.projectId !== projectId || JSON.stringify(item.command) !== serialized));
+      updatePending(items => items.filter(current => current !== item));
+      if (value.failedCommands?.length) mergeFailedCommands(value.failedCommands);
       if (value.project) {
         setOpened(items => items.map(item => (item.id === projectId ? value.project! : item)));
       }
@@ -338,7 +354,7 @@ function App() {
     } finally {
       setBusy(false);
     }
-  }, [callProject, updatePending, t]);
+  }, [callProject, mergeFailedCommands, updatePending, t]);
 
   const chooseDirectory = useCallback(async (action: (path: string) => Promise<void>) => {
     try {

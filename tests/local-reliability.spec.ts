@@ -125,12 +125,71 @@ test('GR-01 keeps the original undo target and clears only the retried save warn
     await expect(warning).toContainText('操作结果未确认');
     await expect(b).toBeVisible();
     await expect(retry).toHaveCount(0);
-    await warning.getByRole('button',{name:'已核对，移除提示'}).click();
-    await expect(warning).toHaveCount(0);
     await expect(redo).toBeDisabled();
+    // A new failure in the same direction cannot confirm the earlier attempt.
+    await undo.click();
+    await expect(b).toHaveCount(0);
+    db.exec(blockUndo);
+    await redo.click();
+    await expect(retry).toHaveCount(1);
+    await warning.getByRole('button',{name:'已核对，移除提示'}).click();
+    await expect(retry).toHaveCount(1);
+    expect(await page.evaluate(id => window.morpho.project({ type: 'canvas', projectId: id }), projectId))
+      .toMatchObject({ ok: true, value: { failedCommands: [{ command: { type: 'redo', historyId: expect.any(String) } }] } });
+    await warning.getByRole('button',{name:'放弃此未保存操作'}).click();
+    await expect(warning).toHaveCount(0);
+    await expect(redo).toBeEnabled();
+    await expect(b).toHaveCount(0);
   } finally {
     db.close();
     await cleanup(app,app?.process(),profile);
+  }
+});
+
+test('GR-01 exposes a late redo storage failure alongside an independent batch failure', async ({}, info) => {
+  test.skip(info.project.name === 'dev', 'Built and packaged workbench');
+  const profile = await mkdtemp(join(tmpdir(), 'morpho-late-failure-'));
+  const projects = new ProjectService(join(profile, 'catalog'));
+  const { id, path } = await seedProject(projects, profile, 'Late');
+  await projects.shutdown();
+  let app: ElectronApplication | undefined;
+  const db = new DatabaseSync(join(path, '.morpho', 'project.sqlite'), { timeout: 2000 });
+  try {
+    app = await launch(profile, info.project.name === 'packaged');
+    const page = await app.firstWindow(), bench = activeWorkbench(page);
+    await delayProjectWrite(page, app, 'redo');
+    await openProject(page, 'Late');
+    const button = (name: string) => bench.getByRole('button', { name, exact: true });
+    const warning = bench.getByTestId('save-failure');
+    const canvas = () => page.evaluate(projectId => window.morpho.project({ type: 'canvas', projectId }), id);
+    await button('新建主题卡').click();
+    await bench.getByLabel('主题卡正文').fill('redo target');
+    await button('保存修改').click();
+    await expect(bench.getByTestId('canvas-node')).toContainText('redo target');
+    await button('撤销').click();
+    await expect(button('重做')).toBeEnabled();
+    db.exec(`CREATE TRIGGER reject_batch BEFORE INSERT ON revisions BEGIN SELECT RAISE(FAIL,'batch blocked'); END;
+      CREATE TRIGGER reject_redo BEFORE UPDATE ON objects BEGIN SELECT RAISE(FAIL,'redo blocked'); END`);
+    await button('新建主题卡').click();
+    await expect(warning).toContainText('batch blocked');
+    await button('重做').click();
+    await expect(warning).toContainText('操作结果未确认');
+    await expect(warning).toContainText('redo blocked');
+    expect(await canvas()).toMatchObject({ ok: true, value: { failedCommands: [
+      { command: { type: 'batch' } }, { command: { type: 'redo', historyId: expect.any(String) } }
+    ] } });
+    await expect(button('重试保存')).toHaveCount(2);
+    await expect(button('已核对，移除提示')).toHaveCount(0);
+    db.exec('DROP TRIGGER reject_redo; DROP TRIGGER reject_batch');
+    await button('重试保存').last().click();
+    await expect(bench.getByTestId('canvas-node')).toContainText('redo target');
+    await expect(warning).toContainText('batch blocked');
+    await button('放弃此未保存操作').click();
+    await expect(warning).toHaveCount(0);
+    expect(await canvas()).toMatchObject({ ok: true, value: { failedCommands: [], project: { saveError: null } } });
+  } finally {
+    db.close();
+    await cleanup(app, app?.process(), profile);
   }
 });
 

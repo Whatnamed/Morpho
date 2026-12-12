@@ -8,7 +8,7 @@ import { SearchRequest, SearchResponse } from './search';
 import { BackupHostRequest, BackupHostResult, type BackupAction, type BackupResult } from './backup';
 import { DesktopExport, DesktopExportResult, ExportHostRequest, ExportHostResult, type ExportChoices } from './exports';
 import { z } from 'zod';
-import { Change, CommandDiscards, ProjectInfo, MatrixLocation, SelectionIdentity, Geometry, MAX_BATCH_ACTIONS, Id, ProjectRequest, ProjectResult } from './projects';
+import { Change, CommandDiscards, ProjectInfo, MatrixLocation, SelectionIdentity, Geometry, MAX_BATCH_ACTIONS, Id, ProjectRequest, ProjectResult, WorkspaceCommand } from './projects';
 import { type CredentialRequest, DiagnosticEvent, HostCapability, HostCapabilityResult, ModelRequest, ModelResult } from './model-config';
 
 export const ConnectionState = z.strictObject({
@@ -50,7 +50,10 @@ export const ProjectEntries = z.strictObject({
   warnings: z.array(z.string())
 });
 export type ProjectEntries = z.infer<typeof ProjectEntries>;
-const SaveStatus = z.strictObject({ type: z.literal('saveStatus'), projectId: Id, saveError: ProjectInfo.shape.saveError });
+const SaveStatus = z.strictObject({
+  type: z.literal('saveStatus'), projectId: Id, saveError: ProjectInfo.shape.saveError,
+  failedCommand: WorkspaceCommand.optional(), attemptId: Id.optional()
+});
 export type SaveStatus = z.infer<typeof SaveStatus>;
 export const WorkbenchNotice = z.discriminatedUnion('type', [
   SaveStatus,
