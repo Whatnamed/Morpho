@@ -1,6 +1,6 @@
-# PM-30 低频应用偏好与诊断管理验证
+# PM-30 低频应用偏好与诊断管理验收
 
-2026-12-12 · validating，待网页端复审。计划基线为 `3ffab43b36861550a85b84d6938646d5d59bf49d`。
+2026-12-12 · accepted。网页端最终复审接受 `9b43c71ce703134170dd91b0b8445a7f2f09433b` 及下述联合验证证据。计划基线为 `3ffab43b36861550a85b84d6938646d5d59bf49d`。
 
 ## 行为与边界
 
@@ -28,3 +28,9 @@
 `aebfd5f` 的 Windows Quality 通过 lint、typecheck、Vitest 228/228、Electron dev 及 build。built 43/44，PM-30 两条通过。唯一失败是 PM-28 多窗退出提示中的项目顺序。最终代码保留原退出提示顺序，最近聚焦的窗口只影响恢复清单顺序。[Windows Quality 48960577914](https://github.com/Whatnamed/Morpho/actions/runs/48960577914)
 
 最终受测代码为 `999b7b3854cf9717d50bf7cc97fe82fa4e22e9fb`。远端 lint、typecheck、build、Windows package 全部通过，Vitest 228/228、Electron dev 1/1、built 44/44、packaged 44/44。[Windows Quality 48961829742](https://github.com/Whatnamed/Morpho/actions/runs/48961829742)
+
+最终候选仅在上述代码基础上补齐记忆正文背景和标签栏活动文字两处深色 CSS。该候选本机 `npm run build` 通过。构建后的 Electron 通过 `nativeTheme` 切换明暗主题，计算样式确认浅色值维持原样，深色下记忆阅读正文、冲突正文及标签栏活动文字的对比度分别为 12.22:1、8.26:1、6.58:1。该 CSS 提交沿用上述 Windows Quality 证据。
+
+## 部署隔离
+
+合入前核对 GitHub 的 Production 和 Preview 最新部署仍为历史记录 `8170341193`、`8170329449`，均指向旧 Web 提交 `e1d989f`。当前提交树仅有 Windows Quality 工作流，PM-30 未改动部署配置。Vercel 的 Git 断连状态沿用[运行手册](runbook.md#旧-web-保留与隔离v01)中的负责人确认。
