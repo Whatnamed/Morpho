@@ -17,6 +17,8 @@
 - 首轮受测 [`cfd83f6`](https://github.com/Whatnamed/Morpho/commit/cfd83f61125c90a0bf56056234dfa451795ae5bf) 的 [Windows Quality 48951311267](https://github.com/Whatnamed/Morpho/actions/runs/48951311267) 部分通过：Vitest 225/225、dev 1/1、built 40/42，PM-17 及第一条 PM-29 通过。旧 M0-Fix-01 在 `tests/local-reliability.spec.ts:102` 的测试触发器创建时报 SQLite `database is locked`；PM-29 多窗用例中 Playwright 应答原生确认框时收到 `No dialog is showing`。远端 package 和 packaged 未执行。
 - 仅调整多窗测试的确认夹具：仍点击真的「收起」和按 Esc，断言两处调用确认且取消后草稿保留；单窗用例继续用真实 Electron 确认框。业务代码不变。修正后本机定向 built 多窗用例 1/1。真实付费调用 0。
 
+最终受测 [`2b65fe3`](https://github.com/Whatnamed/Morpho/commit/2b65fe382269f6ebb5556252a11498553a2ca8a4) 的 [Windows Quality 48952478813](https://github.com/Whatnamed/Morpho/actions/runs/48952478813) **完整通过**：依赖安装、lint、typecheck、Vitest 225/225、Electron dev 1/1、build、built 42/42、package、packaged 42/42。两条 PM-29、PM-17 及首轮出现锁错误的旧 M0-Fix-01 均在 built 和 packaged 通过。此后的记录补充仅涉及文档，不重复验证相同代码。
+
 ## 人工与后续边界
 
 沿用 Windows 自动化中的受控系统文件关联和退出确认夹具，桌面原生对话框体验、macOS 实机和正式视觉不在本轮工程验收范围。未增加通用文件编辑器、专业 Skill 调优或 MCP。
