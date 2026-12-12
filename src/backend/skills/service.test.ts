@@ -3,7 +3,7 @@ import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, sy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { SkillChangeEvent, SkillManagementRequest } from '../../shared/skills';
+import { MAX_SKILL_FILE_BYTES, type SkillChangeEvent, type SkillManagementRequest } from '../../shared/skills';
 import { AppPreferencesService } from '../config/app-preferences';
 import { ProjectService } from '../projects/service';
 import { SkillService } from './service';
@@ -32,6 +32,14 @@ function value(request: SkillManagementRequest) {
   const result = skills.manage(request);
   if (!result.ok) throw new Error(result.error.message);
   return result.value;
+}
+
+function editable(skillId: string, projectId?: string, file = 'SKILL.md') {
+  const detail = value({ type: 'detail', projectId, skillId, file });
+  if (detail.kind !== 'detail' || detail.preview.kind !== 'text' || !detail.preview.editVersion) {
+    throw new Error('Expected editable text');
+  }
+  return { type: 'save' as const, projectId, skillId, file, expectedVersion: detail.preview.editVersion, text: detail.preview.text };
 }
 
 function changed(request: SkillManagementRequest) {
@@ -225,6 +233,83 @@ it('rejects junctions and escaped targets, bounds preview and copy, and leaves o
   expect(skills.openTarget({ type: 'root' })).toMatchObject({ ok: false });
   expect(skills.manage({ type: 'create', name: 'New', description: 'Trigger' })).toMatchObject({ ok: false });
   expect(await readFile(join(outside, 'SKILL.md'), 'utf8')).toContain('name: secret');
+});
+
+it('saves self-managed text with scoped version checks and refreshes Agent eligibility without enabling copies', async () => {
+  const alpha = await startProject('Skill edit alpha');
+  const beta = await startProject('Skill edit beta');
+  await pack(join(builtin, 'original'));
+  const external = join(root, 'mounted');
+  await pack(external, 'Mounted source');
+  const mount = skills.mountDirectory(external).mountedDirs[0];
+  const user = changed({ type: 'copy', skillId: 'builtin:original', projectId: alpha.id });
+  const folder = join(data, 'skills', user.slice(5));
+  const globalEdit = editable(user, alpha.id);
+  for (const skillId of ['builtin:original', 'external:' + mount.id + ':.']) {
+    const view = value({ type: 'detail', skillId });
+    expect(view).toMatchObject({ preview: { kind: 'text' } });
+    if (view.kind !== 'detail' || view.preview.kind !== 'text') throw new Error('Expected read-only preview');
+    expect(view.preview.editVersion).toBeUndefined();
+    expect(skills.manage({ ...globalEdit, skillId })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  }
+
+  events.length = 0;
+  expect(skills.manage({ ...globalEdit, text: globalEdit.text.replace('Trigger source', 'Fresh trigger') })).toEqual({
+    ok: true, value: { kind: 'saved' }
+  });
+  expect(events).toEqual([{}]);
+  expect(skills.catalog(beta.id).skills.find(skill => skill.id === user)).toMatchObject({
+    description: 'Fresh trigger', globalEnabled: false, effectiveEnabled: false
+  });
+  expect(await readFile(join(builtin, 'original', 'SKILL.md'), 'utf8')).toContain('Trigger source');
+  expect(skills.manage({ ...globalEdit, text: 'Stale draft from the original window' }))
+    .toMatchObject({ ok: false, error: { code: 'conflict' } });
+
+  const own = changed({ type: 'create', projectId: alpha.id, name: 'Alpha editable', description: 'Local trigger' });
+  const edit = editable(own, alpha.id);
+  const valid = edit.text;
+  skills.setProjectOverride(alpha.id, own, 'enable');
+  expect(skills.effectiveSkills(alpha.id).some(skill => skill.id === own)).toBe(true);
+  expect(skills.manage({ ...edit, projectId: beta.id, text: '# Wrong scope' })).toMatchObject({ ok: false });
+  events.length = 0;
+  expect(skills.manage({ ...edit, text: '# Invalid but safe text' })).toMatchObject({ ok: true });
+  expect(events).toEqual([{ projectId: alpha.id }]);
+  expect(skills.effectiveSkills(alpha.id).some(skill => skill.id === own)).toBe(false);
+  expect(() => skills.readSkillFile(alpha.id, own)).toThrow();
+  const repair = editable(own, alpha.id);
+  expect(skills.manage({ ...repair, text: valid })).toMatchObject({ ok: true });
+  expect(skills.readSkillFile(alpha.id, own).text).toBe(valid);
+  expect(skills.effectiveSkills(beta.id).some(skill => skill.id === own)).toBe(false);
+  expect(await readFile(join(folder, 'SKILL.md'), 'utf8')).toContain('Fresh trigger');
+});
+
+it('rejects changed file contents and replacement identity, and preserves BOM and other on-disk bytes when rejecting a save', async () => {
+  const own = 'user:own';
+  const dir = join(data, 'skills', 'own');
+  await pack(dir);
+  const file = 'references/nested/notes.md';
+  const target = join(dir, file);
+  await writeFile(target, '\ufeffOld\r\n');
+  const base = editable(own, undefined, file);
+  expect(base.text).toBe('Old\r\n');
+  await writeFile(target, '\ufeffNew\r\n');
+  expect(skills.manage({ ...base, text: 'Mine' })).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  const sameBody = editable(own, undefined, file);
+  const replacement = join(dir, 'replacement.md');
+  await writeFile(replacement, '\ufeffNew\r\n');
+  await rename(replacement, target);
+  expect(skills.manage({ ...sameBody, text: 'Mine' })).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  const fresh = editable(own, undefined, file);
+  expect(fresh.expectedVersion).not.toBe(sameBody.expectedVersion);
+  for (const text of ['\0', '\ud800', '写'.repeat(MAX_SKILL_FILE_BYTES / 2)]) {
+    expect(skills.manage({ ...fresh, text })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  }
+  await writeFile(join(dir, 'image.png'), Buffer.from([0, 1]));
+  expect(skills.manage({ ...fresh, file: 'image.png' })).toMatchObject({ ok: false, error: { code: 'invalid' } });
+  expect(await readFile(target, 'utf8')).toBe('\ufeffNew\r\n');
+  expect(skills.manage({ ...fresh, text: 'Safe replacement\r\n' })).toMatchObject({ ok: true });
+  expect(await readFile(target, 'utf8')).toBe('\ufeffSafe replacement\r\n');
+  expect(await readdir(join(dir, 'references', 'nested'))).toEqual(['notes.md']);
 });
 
 it('mounts single packages and parent directories once, protects source roots, and reports redirect or disappearance', async () => {

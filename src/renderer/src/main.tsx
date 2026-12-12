@@ -10,6 +10,7 @@ import { HomeView } from './home';
 import { ModelSettings } from './model-settings';
 import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
 import { ProjectWorkbench, defaultProjectUiState, type FlushWorkbench, type ProjectUiState } from './workbench';
+import { isSkillDraftDirty, type SkillDraft, type SkillEditor } from './skill-file-editor';
 import './style.css';
 
 function App() {
@@ -42,6 +43,13 @@ function App() {
   const [activity, setActivity] = useState<Partial<Record<string, ProjectActivity>>>({});
 
   const beforeLeaveRef = useRef(new Map<string, FlushWorkbench>());
+  const homeSkillEditor = useRef<SkillEditor>(null);
+  const homeSkillDraftRef = useRef<SkillDraft | null>(null);
+  const [homeSkillDraft, setHomeSkillDraft] = useState<SkillDraft | null>(null);
+  const updateHomeSkillDraft = useCallback((draft: SkillDraft | null) => {
+    homeSkillDraftRef.current = draft;
+    setHomeSkillDraft(draft);
+  }, []);
   const openedRef = useRef(opened);
   const activeRef = useRef(activeId);
   const drag = useRef<{ id: string; pointer: number; x: number; y: number; moving: boolean } | null>(null);
@@ -177,6 +185,7 @@ function App() {
 
   const closeReport = useCallback((only?: string): FlushResult => {
     const report: FlushResult = { risks: [], discard: [] };
+    if (!only && isSkillDraftDirty(homeSkillDraftRef.current)) report.risks.push('主页有未保存的 Skill 编辑');
     const ids = only ? [only] : new Set([...Object.keys(sessionsRef.current), ...pendingRef.current.map(item => item.projectId)]);
     for (const id of ids) {
       const ui = sessionsRef.current[id];
@@ -188,6 +197,7 @@ function App() {
       if (ui?.unsavedMemory) reasons.push('项目记忆草稿');
       if (ui?.unsavedView) reasons.push('画布视口');
       if (ui?.instructionsDirty) reasons.push('项目设置');
+      if (isSkillDraftDirty(ui?.skillDraft)) reasons.push('Skill 编辑');
       if (ui?.htmlDirty) reasons.push('交付稿文字');
       if (ui?.imageDraftDirty) reasons.push('图像编辑');
       if (commands.length) {
@@ -205,6 +215,7 @@ function App() {
   const switchProject = useCallback(async (nextId: string | null) => {
     const previous = activeRef.current;
     if (nextId === previous || nextId && !openedRef.current.some(item => item.id === nextId)) return;
+    if (!previous && homeSkillEditor.current?.confirmLeave() === false) return;
     if (previous) await beforeLeaveRef.current.get(previous)?.();
     if (nextId && !openedRef.current.some(item => item.id === nextId)) return;
     activeRef.current = nextId;
@@ -385,7 +396,9 @@ function App() {
     const id = request.type === 'close' ? undefined : request.projectId;
     try {
       if (request.type === 'close') {
-        const results = await Promise.allSettled([...beforeLeaveRef.current.values()].map(flush => flush('close')));
+        const results = await Promise.allSettled([
+          homeSkillEditor.current?.flush(), ...[...beforeLeaveRef.current.values()].map(flush => flush('close'))
+        ]);
         const failure = results.find(result => result.status === 'rejected');
         if (failure) throw failure.reason;
         return closeReport();
@@ -665,6 +678,9 @@ function App() {
         </div>)}
         <div className="m-project-surface" data-active={!activeProject} inert={!!activeProject}>
           <HomeView
+            skillEditor={homeSkillEditor}
+            skillDraft={homeSkillDraft}
+            onSkillDraft={updateHomeSkillDraft}
             ready={ready}
             busy={busy}
             catalog={catalog}

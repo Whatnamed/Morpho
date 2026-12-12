@@ -1,12 +1,16 @@
-import { useEffect, useState, type MouseEvent } from 'react';
+import { useEffect, useState, type MouseEvent, type RefObject } from 'react';
 import type { BackupDialog } from './project-backup';
 import { DeliveryExportDialog } from './delivery-export';
 import type { CatalogItem, ProjectRequest } from '../../shared/projects';
 import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
 import { SkillsPanel } from './skills-panel';
+import type { SkillDraft, SkillEditor } from './skill-file-editor';
 
 interface HomeViewProps {
   skillsVisit: number;
+  skillEditor: RefObject<SkillEditor | null>;
+  skillDraft: SkillDraft | null;
+  onSkillDraft: (draft: SkillDraft | null) => void;
   ready: boolean; busy: boolean; catalog?: CatalogItem[]; catalogError?: string; sampleError: string; problem: string;
   onBackup: (action: BackupDialog) => void;
   onRun: (request: ProjectRequest) => Promise<boolean>;
@@ -29,7 +33,7 @@ function Cover({ item }: { item: CatalogItem }) {
 }
 
 export function HomeView({ ready, busy, catalog, catalogError, sampleError, problem, onRun, onRemove, onRefresh, onChooseDirectory,
-  onNew, onSettings, onSample, onMessage, skillsVisit, onBackup }: HomeViewProps) {
+  onNew, onSettings, onSample, onMessage, skillsVisit, onBackup, skillEditor, skillDraft, onSkillDraft }: HomeViewProps) {
   const [section, setSection] = useState<'projects' | 'archived' | 'skills'>('projects');
   useEffect(() => { if (skillsVisit) setSection('skills'); }, [skillsVisit]);
   const [query, setQuery] = useState('');
@@ -120,7 +124,10 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
     ] });
   }
   const cancel = () => { if (!disabled) setDialog(undefined); };
-  const nav = (next: typeof section) => { setSection(next); setQuery(''); setImportMenu(false); setMenu(undefined); };
+  const nav = (next: typeof section) => {
+    if (section === 'skills' && next !== 'skills' && skillEditor.current?.confirmLeave() === false) return;
+    setSection(next); setQuery(''); setImportMenu(false); setMenu(undefined);
+  };
   const title = section === 'archived' ? '已归档' : '项目';
 
   return <section className="m-home" aria-label="Morpho 主页" data-testid="home-view"
@@ -145,7 +152,7 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
       <footer><button type="button" onClick={onSettings}>设置</button><p><span aria-hidden="true">●</span> 本地用户</p></footer>
     </aside>
     <div className="m-home-content">
-      <section hidden={section !== 'skills'}><h1>Skills</h1><SkillsPanel ready={ready && section === 'skills'} /></section>
+      <section hidden={section !== 'skills'}><h1>Skills</h1><SkillsPanel ready={ready && section === 'skills'} editor={skillEditor} draft={skillDraft} onDraft={onSkillDraft} /></section>
       {section !== 'skills' && <>
         <header className="m-home-header">
           <h1>{title}</h1>

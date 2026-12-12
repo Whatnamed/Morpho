@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type Ref } from 'react';
 import type { ProjectInstructions } from '../../shared/preferences';
 import type { ProjectInfo } from '../../shared/projects';
 import { SkillsPanel } from './skills-panel';
+import type { SkillDraft, SkillEditor } from './skill-file-editor';
 
 export function ProjectSettingsPanel({
   open,
@@ -10,7 +11,7 @@ export function ProjectSettingsPanel({
   ready,
   onShare, onBackup,
   onSaveFailure, onDirty,
-  onClose
+  onClose, skillEditor, skillDraft, onSkillDraft
 }: {
   open: boolean;
   project: ProjectInfo;
@@ -21,6 +22,9 @@ export function ProjectSettingsPanel({
   onDirty: (dirty: boolean) => void;
   onSaveFailure: (message: string) => void;
   onClose: () => void;
+  skillEditor: Ref<SkillEditor>;
+  skillDraft: SkillDraft | null;
+  onSkillDraft: (draft: SkillDraft | null) => void;
 }) {
   const projectId = project.id;
   const [name, setName] = useState(project.name);
@@ -171,7 +175,7 @@ export function ProjectSettingsPanel({
       </section>
       </>}
       <div className="m-panel-section">
-        <SkillsPanel key={projectId} projectId={projectId} ready={ready && open} />
+        <SkillsPanel key={projectId} projectId={projectId} ready={ready && open} editor={skillEditor} draft={skillDraft} onDraft={onSkillDraft} />
       </div>
     </aside>
   );

@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from 'react';
+import { createSkillDraft, isSkillDraftDirty, SkillFileEditor, type SkillDraft, type SkillEditor, type SkillSelection } from './skill-file-editor';
 import type { SkillDetail, SkillManagementRequest, SkillOpenRequest, SkillProjectOverride, SkillRequest, SkillSummary } from '../../shared/skills';
 import { SkillPreview } from './skill-preview';
 import { useSkillCatalog } from './use-skill-catalog';
@@ -54,13 +55,22 @@ function ReferenceTree({ files, chosen, prefix = '', select }: {
   </ul>;
 }
 
-export function SkillsPanel({ projectId, ready }: { projectId?: string; ready: boolean }) {
+export function SkillsPanel({ projectId, ready, editor, draft, onDraft }: {
+  projectId?: string;
+  ready: boolean;
+  editor: Ref<SkillEditor>;
+  draft: SkillDraft | null;
+  onDraft: (draft: SkillDraft | null) => void;
+}) {
   const { catalog, error: catalogError, reload, adopt } = useSkillCatalog(projectId, ready);
   const [query, setQuery] = useState('');
-  const [selection, select] = useState<{ id: string; file: string } | null>(null);
+  const [selection, select] = useState<SkillSelection | null>(draft);
   const [detailState, setDetail] = useState<{ id: string; file: string; value?: SkillDetail; error?: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const operation = useRef<Promise<void> | null>(null);
   const [error, setError] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const dirty = isSkillDraftDirty(draft);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -74,16 +84,36 @@ export function SkillsPanel({ projectId, ready }: { projectId?: string; ready: b
   });
   const selected = catalog?.skills.find(skill => skill.id === selection?.id);
   const id = selected?.id;
-  const file = selection?.file ?? mainFile;
+  const file = draft?.file ?? selection?.file ?? mainFile;
   const first = (visible.find(skill => skill.status === 'valid') ?? visible[0])?.id;
   const detail = detailState?.id === id && detailState?.file === file ? detailState : null;
   const unavailable = !ready || busy;
   const own = projectId ? sourceLabels.project : sourceLabels.user;
 
+  function confirmLeave() {
+    if (operation.current) return false;
+    if (dirty && !window.confirm('此 Skill 文件有未保存的编辑。放弃修改并继续？')) return false;
+    if (draft) onDraft(null);
+    setSaveError('');
+    return true;
+  }
+
+  useImperativeHandle(editor, () => ({
+    confirmLeave,
+    flush: async () => { await operation.current; }
+  }));
+
+  const editing = !!draft;
+
+  function navigate(next: SkillSelection) {
+    if (next.id === selection?.id && next.file === selection.file) return;
+    if (confirmLeave()) select(next);
+  }
+
   useEffect(() => {
-    if (!catalog || id || (!selection && !first)) return;
+    if (editing || !catalog || id || (!selection && !first)) return;
     select(first ? { id: first, file: mainFile } : null);
-  }, [catalog, first, id, selection]);
+  }, [catalog, editing, first, id, selection]);
 
   useEffect(() => {
     if (!catalog || !id || !ready) return;
@@ -92,19 +122,42 @@ export function SkillsPanel({ projectId, ready }: { projectId?: string; ready: b
       if (!current) return;
       if (!result.ok) setDetail({ id, file, error: result.error.message });
       else if (result.value.kind === 'detail') {
-        if (file !== mainFile && !result.value.files.some(entry => entry.path === file)) select({ id, file: mainFile });
+        if (!editing && file !== mainFile && !result.value.files.some(entry => entry.path === file)) select({ id, file: mainFile });
         else setDetail({ id, file, value: result.value });
       }
     }).catch(err => { if (current) setDetail({ id, file, error: String(err) }); });
     return () => { current = false; };
-  }, [catalog, file, id, projectId, ready]);
+  }, [catalog, editing, file, id, projectId, ready]);
 
-  async function act(run: () => Promise<void>) {
+  function act(run: () => Promise<void>, report = setError) {
+    if (operation.current) return;
     setBusy(true);
     setError('');
-    try { await run(); }
-    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
-    finally { setBusy(false); }
+    operation.current = run().catch(err => { report(err instanceof Error ? err.message : String(err)); }).finally(() => {
+      operation.current = null;
+      setBusy(false);
+    });
+  }
+
+  function beginEdit(target: SkillSelection, preview: SkillDetail['preview']) {
+    if (preview.kind !== 'text' || !preview.editVersion) return;
+    setSaveError('');
+    onDraft(createSkillDraft(target, preview.editVersion, preview.text));
+  }
+
+  function save() {
+    if (!draft || !dirty || unavailable) return;
+    setSaveError('');
+    act(async () => {
+      const text = draft.crlf ? draft.text.replaceAll('\n', '\r\n') : draft.text;
+      const result = await window.morpho.manageSkill({
+        type: 'save', projectId, skillId: draft.id, file: draft.file, expectedVersion: draft.version, text
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      setDetail(null);
+      onDraft(null);
+      await reload();
+    }, setSaveError);
   }
 
   function change(request: SkillRequest) {
@@ -126,7 +179,14 @@ export function SkillsPanel({ projectId, ready }: { projectId?: string; ready: b
       adopt(result.value.catalog);
       if (request.type === 'delete') setDeleteId(null);
       if (request.type === 'create') { setName(''); setDescription(''); setCreating(false); }
-      if (request.type !== 'delete') select({ id: result.value.skillId, file: mainFile });
+      if (request.type !== 'delete') {
+        const skillId = result.value.skillId;
+        const target = { id: skillId, file: mainFile };
+        select(target);
+        const next = await window.morpho.manageSkill({ type: 'detail', projectId, skillId, file: mainFile });
+        if (!next.ok) throw new Error('Skill 包已创建，打开编辑失败。' + next.error.message);
+        if (next.value.kind === 'detail') beginEdit(target, next.value.preview);
+      }
     });
   }
 
@@ -146,7 +206,7 @@ export function SkillsPanel({ projectId, ready }: { projectId?: string; ready: b
     return <ul className="m-skill-list">
       {skills.map(skill => <li key={skill.id} data-testid="skill-item" data-skill-id={skill.id}>
         <button type="button" aria-pressed={id === skill.id} className="m-skill-select"
-          onClick={() => select({ id: skill.id, file: mainFile })}>
+          onClick={() => navigate({ id: skill.id, file: mainFile })}>
           <strong>{skill.name}</strong>
           <small>{skill.relativePath} · {skill.status === 'invalid' ? '无效' : skill.conflict ? '同名冲突' :
             skill.effectiveEnabled ? '已生效' : '未生效'}</small>
@@ -158,9 +218,18 @@ export function SkillsPanel({ projectId, ready }: { projectId?: string; ready: b
   }
 
   return <section className={'m-skills-section' + (projectId ? ' is-compact' : '')}
-    data-testid={projectId ? 'project-skills-panel' : 'global-skills-panel'}>
+    data-testid={projectId ? 'project-skills-panel' : 'global-skills-panel'} onKeyDown={event => {
+      if (draft && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey &&
+          !event.nativeEvent.isComposing && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        event.stopPropagation();
+        save();
+      }
+    }}>
     <div className="actions">
-      <button type="button" disabled={unavailable} onClick={() => { setCreating(true); setError(''); }}>新建</button>
+      <button type="button" disabled={unavailable} onClick={() => {
+        if (confirmLeave()) { setCreating(true); setError(''); }
+      }}>新建</button>
       <button type="button" disabled={unavailable} onClick={() => void act(async () => {
         const result = await window.morpho.mountSkillDirectory(projectId);
         if (!result) return;
@@ -187,8 +256,8 @@ export function SkillsPanel({ projectId, ready }: { projectId?: string; ready: b
       </div>
     </form>}
     {!catalog && ready && !catalogError && <p role="status">正在加载 Skills…</p>}
-    {catalog && <div className="m-skill-layout">
-      <div className="m-skill-sidebar">
+    {(catalog || draft) && <div className="m-skill-layout">
+      {catalog && <div className="m-skill-sidebar">
         <input type="search" aria-label="搜索 Skills" placeholder="搜索 Skill 名称或描述" value={query} onChange={event => setQuery(event.target.value)} />
         {!visible.length && <p>{query ? '没有匹配的 Skills。' : '暂无 Skills。'}</p>}
         {(['builtin', 'user', ...(projectId ? ['project'] as const : [])] as const).map(source => {
@@ -213,10 +282,10 @@ export function SkillsPanel({ projectId, ready }: { projectId?: string; ready: b
             </section>;
           })}
         </section>}
-      </div>
+      </div>}
       <div className="m-skill-detail" data-testid="skill-detail">
-        {!selected && <p>请选择 Skill。</p>}
-        {selected && <article>
+        {!selected && !draft && <p>请选择 Skill。</p>}
+        {selected && catalog && <article>
           <h2>{selected.name}</h2>
           <small>{sourceLabels[selected.source]}{selected.mountId ? ' · ' + catalog.mountedDirs.find(dir => dir.id === selected.mountId)?.label : ''}
             {' · ' + selected.relativePath}
@@ -234,37 +303,46 @@ export function SkillsPanel({ projectId, ready }: { projectId?: string; ready: b
                 onClick={() => open({ type: 'package', projectId, skillId: selected.id })}>打开包目录</button>}
               {selected.status === 'valid' && detail.value.canOpen && (!projectId || selected.source === 'project') &&
                 <button type="button" className="m-btn-sm" disabled={unavailable}
-                  onClick={() => void manage({ type: 'copy', projectId, skillId: selected.id })}>复制到我的 Skills</button>}
+                  onClick={() => { if (confirmLeave()) manage({ type: 'copy', projectId, skillId: selected.id }); }}>复制到我的 Skills</button>}
               {detail.value.canDelete && (!projectId || selected.source === 'project') &&
                 <button type="button" className="m-btn-sm" disabled={unavailable} onClick={() => setDeleteId(selected.id)}>删除 Skill</button>}
             </div>
             {deleteId === selected.id && <div role="group" aria-label="确认删除 Skill" className="m-skill-confirm">
               <p>删除「{selected.name}」（{sourceLabels[selected.source]}）及包目录 {selected.source === 'project' ? catalog.projectSkillsDir : catalog.userSkillsDir}/{selected.relativePath}。文件删除后无法恢复。</p>
               <div className="actions">
-                <button type="button" disabled={unavailable} onClick={() => void manage({ type: 'delete', projectId, skillId: selected.id })}>确认删除</button>
+                <button type="button" disabled={unavailable} onClick={() => {
+                  if (confirmLeave()) manage({ type: 'delete', projectId, skillId: selected.id });
+                }}>确认删除</button>
                 <button type="button" disabled={busy} onClick={() => setDeleteId(null)}>取消删除</button>
               </div>
             </div>}
             <h3>{file}</h3>
-            {detail.value.canLocate && <div className="actions">
+            <div className="actions">
+              {!draft && detail.value.preview.kind === 'text' && detail.value.preview.editVersion &&
+                <button type="button" className="m-btn-sm" disabled={unavailable}
+                  onClick={() => beginEdit({ id: selected.id, file }, detail.value!.preview)}>编辑</button>}
+              {detail.value.canLocate && <>
               <button type="button" className="m-btn-sm" disabled={unavailable}
                 onClick={() => open({ type: 'file', projectId, skillId: selected.id, file, action: 'locate' })}>定位文件</button>
               {(file === mainFile ? selected.source !== 'builtin' : detail.value.files.some(entry => entry.path === file && entry.openable)) &&
                 <button type="button" className="m-btn-sm" disabled={unavailable}
                   onClick={() => open({ type: 'file', projectId, skillId: selected.id, file, action: 'open' })}>外部打开</button>}
-            </div>}
-            <div className="m-skill-preview" data-testid="skill-preview">
-              {detail.value.preview.kind === 'text' ? <SkillPreview {...detail.value.preview} /> : <p>{detail.value.preview.message}</p>}
+              </>}
             </div>
-            {file !== mainFile && <button type="button" className="m-btn-sm" onClick={() => select({ id: selected.id, file: mainFile })}>返回 SKILL.md</button>}
+            {!draft && <div className="m-skill-preview" data-testid="skill-preview">
+              {detail.value.preview.kind === 'text' ? <SkillPreview {...detail.value.preview} /> : <p>{detail.value.preview.message}</p>}
+            </div>}
+            {file !== mainFile && <button type="button" className="m-btn-sm" onClick={() => navigate({ id: selected.id, file: mainFile })}>返回 SKILL.md</button>}
             <section aria-label="参考文件">
               <h3>参考文件</h3>
               {detail.value.files.length ? <ReferenceTree files={detail.value.files} chosen={file}
-                select={path => select({ id: selected.id, file: path })} /> : <small>暂无可访问的参考文件。</small>}
+                select={path => navigate({ id: selected.id, file: path })} /> : <small>暂无可访问的参考文件。</small>}
               {detail.value.omittedFiles && <p>文件列表已省略无法访问的路径或超出 2,000 项上限的条目。</p>}
             </section>
           </div>}
         </article>}
+        {draft && <SkillFileEditor draft={draft} ready={ready} busy={busy} error={saveError}
+          onChange={onDraft} save={save} cancel={confirmLeave} />}
       </div>
     </div>}
   </section>;

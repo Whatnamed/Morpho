@@ -43,6 +43,7 @@ import { AskAiPanel } from './ask-ai';
 import type { MemoryMatch, UnsavedMemoryDraft } from './memory-panel';
 import type { BackupDialog } from './project-backup';
 import { ProjectSettingsPanel } from './project-settings-panel';
+import { isSkillDraftDirty, type SkillDraft, type SkillEditor } from './skill-file-editor';
 import { DeliveryExportDialog, type ExportDialogSelection, type ExportItems } from './delivery-export';
 import { CanvasView, type CanvasTool, type EditingTopic, type ViewportBridge } from './canvas/CanvasView';
 import { deliveryIdentity, JoinDeliveryDialog, type DeliveryJoin, type DeliveryMove } from './canvas/delivery';
@@ -79,6 +80,7 @@ export type FlushWorkbench = (reason?: 'switch' | 'close' | 'backup' | 'move') =
 export interface ProjectUiState {
   initialSelection?: WorkbenchSelection;
   instructionsDirty?: boolean;
+  skillDraft?: SkillDraft | null;
   htmlDirty?: boolean;
   view?: WorkLocation['view'];
   editing: EditingTopic | null;
@@ -278,6 +280,13 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     onUpdateUiState(project.id, updater);
   }, [project.id, onUpdateUiState]);
 
+  const skillEditor = useRef<SkillEditor>(null);
+  const updateSkillDraft = useCallback((draft: SkillDraft | null) => updateUi(prev => ({ ...prev, skillDraft: draft })), [updateUi]);
+  const closeProjectSettings = () => {
+    if (skillEditor.current?.confirmLeave() === false) return false;
+    updateUi(prev => ({ ...prev, settingsOpen: false }));
+    return true;
+  };
   const instructionsDirty = useCallback((dirty: boolean) => updateUi(prev => ({ ...prev, instructionsDirty: dirty })), [updateUi]);
   const htmlDirty = useCallback((dirty: boolean) => updateUi(prev => ({ ...prev, htmlDirty: dirty })), [updateUi]);
   const rememberChat = useCallback((local:ProjectUiState['unsavedChat'])=>updateUi(prev=>({...prev,unsavedChat:local})),[updateUi]);
@@ -508,7 +517,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const results = await Promise.allSettled([
       flushPresentation(), reason === 'close' ? draft.catch(() => undefined) : draft, viewportBridgeRef.current?.flush(),
       inEvolution ? flushEvolution() : inMatrix ? flushMatrix() : undefined,
-      readerFlush.current(), chatScrollFlush.current()
+      readerFlush.current(), chatScrollFlush.current(), reason === 'switch' ? undefined : skillEditor.current?.flush()
     ]);
     if (presented && reason === 'switch') restorePresentation();
     const failure = results.find(result => result.status === 'rejected');
@@ -1128,7 +1137,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if(target)openReader(target,false);else {readerLocation.current=null;setReader(null);}
       setResourceLocation(resourceLocation);setMemoryView(memoryView);
       changeTray(savedTray);
-      updateUi(prev=>({...prev,resourcesOpen,aiOpen,chatWindow,settingsOpen,view}));
+      updateUi(prev=>({...prev,resourcesOpen,aiOpen,chatWindow,settingsOpen:settingsOpen || isSkillDraftDirty(prev.skillDraft),view}));
       requestAnimationFrame(()=>{
         if(panel&&scroll!==undefined)panel.scrollTop=scroll;
         if(focused instanceof HTMLElement&&focused.isConnected)focused.focus({preventScroll:true});
@@ -1476,7 +1485,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const current=()=>activeRef.current&&searching.current&&searchToken.current===token;
     const canvas=()=>window.morpho.project({type:'canvas',projectId:project.id});
     const showCanvas=()=>{
-      setReader(null);updateUi(prev=>({...prev,resourcesOpen:false,settingsOpen:false}));focusCanvas();
+      setReader(null);updateUi(prev=>({...prev,resourcesOpen:false}));
+      if (!settingsOpen || closeProjectSettings()) focusCanvas();
     };
     if(target.kind==='memory') {
       const reply=await window.morpho.memory({type:'get',projectId:project.id});
@@ -1789,7 +1799,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if(e.key==='Escape'&&el.closest('aside')){
         if(el.closest('.m-resources-panel'))updateUi(prev=>({...prev,resourcesOpen:false}));
         else if(el.closest('[data-testid="ask-ai-panel"]'))updateUi(prev=>({...prev,aiOpen:false}));
-        else if(settingsOpen)updateUi(prev=>({...prev,settingsOpen:false}));
+        else if(settingsOpen&&!closeProjectSettings()){e.preventDefault();return;}
         e.preventDefault();focusWork();
       }
     }} aria-label={`项目工作台：${project.name}`} data-testid="project-workbench" data-project-id={project.id}>
@@ -1820,7 +1830,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             type="button"
             className={settingsOpen ? 'is-active' : ''}
             aria-pressed={settingsOpen}
-            onClick={() => updateUi(prev => ({ ...prev, settingsOpen: !prev.settingsOpen }))}
+            onClick={() => {
+              if (settingsOpen) closeProjectSettings();
+              else updateUi(prev => ({ ...prev, settingsOpen: true }));
+            }}
           >
             项目设置
           </button>
@@ -2056,6 +2069,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
         <ProjectSettingsPanel
           onDirty={instructionsDirty}
+          skillEditor={skillEditor}
+          skillDraft={uiState.skillDraft ?? null}
+          onSkillDraft={updateSkillDraft}
           open={settingsOpen}
           project={project}
           onRename={props.onRename}
@@ -2063,7 +2079,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onBackup={type => props.onBackup({ type, projectId: project.id, name: project.name })}
           ready={ready}
           onSaveFailure={msg => onSaveFailure(project.id, msg)}
-          onClose={() => updateUi(prev => ({ ...prev, settingsOpen: false }))}
+          onClose={closeProjectSettings}
         />
 
         <button ref={windowToggle} className="m-ai-switch" type="button" hidden={!!presentationMode} aria-pressed={aiOpen}

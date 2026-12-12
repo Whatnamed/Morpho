@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { isNode, parseDocument, stringify, visit } from 'yaml';
 import { z } from 'zod';
 import {
+  MAX_SKILL_FILE_BYTES,
   SkillCatalog,
   SkillManagementRequest,
   SkillOpenRequest,
@@ -35,12 +36,12 @@ import {
 } from '../../shared/skills';
 import type { AppPreferencesService } from '../config/app-preferences';
 import type { ProjectService } from '../projects/service';
+import { replaceFileAtomically } from '../storage/atomic-file';
 import { ProjectError, transaction } from '../storage/database';
 import { pathKey, resourceName, within } from '../storage/project-paths';
 import { copyPackage, fileActions, ordinaryPath, packageEntries, skillFile } from './files';
 import { SkillWatch } from './watch';
 
-const MAX_SKILL_FILE_BYTES = 256 * 1024;
 const SKILL_FILE = 'SKILL.md';
 const STANDARD_YAML_TAGS = new Set([
   'tag:yaml.org,2002:str',
@@ -144,14 +145,15 @@ function parseSkillFrontmatter(raw: string): { ok: true; name: string; descripti
   return { ok: true, name: parsed.data.name, description: parsed.data.description };
 }
 
-function decodeUtf8Text(filePath: string): string {
+function readUtf8Text(filePath: string) {
   const file = openSync(filePath, 'r');
   try {
-    const info = fstatSync(file);
-    if (!info.isFile()) throw new ProjectError('invalid', '目标不是普通文件。');
+    const info = fstatSync(file, { bigint: true });
+    if (!info.isFile() || info.nlink !== 1n) throw new ProjectError('invalid', '目标不是独立的普通文件。');
     const tooLarge = () => new ProjectError('invalid', '文件体积超过 256 KB 上限。');
     if (info.size > MAX_SKILL_FILE_BYTES) throw tooLarge();
-    const raw = Buffer.allocUnsafe(info.size + 1);
+    const size = Number(info.size);
+    const raw = Buffer.allocUnsafe(size + 1);
     let length = 0;
     while (length < raw.length) {
       const count = readSync(file, raw, length, raw.length - length, null);
@@ -159,13 +161,27 @@ function decodeUtf8Text(filePath: string): string {
       length += count;
     }
     if (length > MAX_SKILL_FILE_BYTES) throw tooLarge();
-    if (length > info.size) throw new ProjectError('invalid', '读取时 Skill 文件发生变化，请刷新。');
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(raw.subarray(0, length));
+    const after = fstatSync(file, { bigint: true });
+    if (length !== size || after.size !== info.size || after.mtimeNs !== info.mtimeNs || after.ctimeNs !== info.ctimeNs) {
+      throw new ProjectError('conflict', '读取时 Skill 文件发生变化，请刷新。');
+    }
+    const bytes = raw.subarray(0, length);
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     if (text.includes('\0')) throw new ProjectError('invalid', 'Skill 文件包含非法空字节，拒绝作为文本读取。');
-    return text;
+    return { text, bytes, info };
   } finally {
     closeSync(file);
   }
+}
+
+function editVersion(path: string, snapshot: ReturnType<typeof readUtf8Text>) {
+  const { dev, ino, birthtimeNs } = snapshot.info;
+  return createHash('sha256').update(JSON.stringify([pathKey(path), String(dev), String(ino), String(birthtimeNs)]))
+    .update(snapshot.bytes).digest('hex');
+}
+
+function canEdit(skill: DiscoveredSkill) {
+  return skill.source === 'user' || skill.source === 'project';
 }
 
 function skillFailure(error: unknown): Extract<SkillResult, { ok: false }> {
@@ -245,7 +261,7 @@ export class SkillService {
         if (!ordinaryPath(skill.skillRoot).isDirectory()) return null;
         if (relativePath) resourceName(relativePath);
         if (!lstatSync(join(skill.skillRoot, SKILL_FILE), { throwIfNoEntry: false })) return null;
-        const parsed = parseSkillFrontmatter(decodeUtf8Text(skillFile(skill.skillRoot, SKILL_FILE)));
+        const parsed = parseSkillFrontmatter(readUtf8Text(skillFile(skill.skillRoot, SKILL_FILE)).text);
         return parsed.ok
           ? { ...skill, name: parsed.name, description: parsed.description, status: 'valid' }
           : { ...skill, error: parsed.error };
@@ -433,7 +449,7 @@ export class SkillService {
     const discovered = discoveredMap.get(skillId);
     if (!discovered) throw new ProjectError('invalid', `找不到 Skill 路径：${skillId}`);
 
-    const text = decodeUtf8Text(skillFile(this.packageRoot(discovered, projectId), relativePath));
+    const { text } = readUtf8Text(skillFile(this.packageRoot(discovered, projectId), relativePath));
     const boundedStart = Math.max(0, Math.min(startChar, text.length));
     const boundedMax = Math.max(1, Math.min(maxChars, 24_000));
     const slice = text.slice(boundedStart, boundedStart + boundedMax);
@@ -497,12 +513,49 @@ export class SkillService {
       canLocate = true;
       const { previewable, markdown } = fileActions(file);
       if (!previewable) throw new ProjectError('invalid', '此文件类型可在目录中定位。');
-      preview = { kind: 'text', text: decodeUtf8Text(target), markdown: markdown && (file !== SKILL_FILE || skill.status === 'valid') };
+      const snapshot = readUtf8Text(target);
+      preview = { kind: 'text', text: snapshot.text, markdown: markdown && (file !== SKILL_FILE || skill.status === 'valid'),
+        editVersion: canEdit(skill) ? editVersion(target, snapshot) : undefined };
     } catch (error) {
       preview = { kind: 'unavailable', message: skillFailure(error).error.message };
     }
     return { kind: 'detail', file, preview, files, omittedFiles: omitted, canOpen: true, canLocate,
       canDelete: skill.relativePath !== '.' && (skill.source === 'user' || skill.source === 'project') };
+  }
+
+  private saveFile(skill: DiscoveredSkill, request: Extract<SkillManagementRequest, { type: 'save' }>) {
+    if (!canEdit(skill) || !fileActions(request.file).previewable) {
+      throw new ProjectError('invalid', '只能就地保存自管 Skill 中可读取的文本文件。');
+    }
+    request.file.split('/').forEach(part => resourceName(part));
+    const current = () => {
+      let target: string;
+      let snapshot: ReturnType<typeof readUtf8Text>;
+      try {
+        target = skillFile(this.packageRoot(skill, request.projectId), request.file);
+        snapshot = readUtf8Text(target);
+      } catch { throw new ProjectError('conflict', 'Skill 文件已变化或无法读取。草稿仍保留，请核对磁盘版本。'); }
+      if (editVersion(target, snapshot) !== request.expectedVersion) {
+        throw new ProjectError('conflict', 'Skill 文件已在其他位置修改或替换。草稿仍保留，请核对磁盘版本。');
+      }
+      return { target, snapshot };
+    };
+    const { target, snapshot } = current();
+    const hasBom = snapshot.bytes[0] === 0xef && snapshot.bytes[1] === 0xbb && snapshot.bytes[2] === 0xbf;
+    const text = hasBom ? '\ufeff' + request.text : request.text;
+    const data = Buffer.from(text, 'utf8');
+    if (text.includes('\0') || data.toString('utf8') !== text) {
+      throw new ProjectError('invalid', 'Skill 文本包含无法保存为 UTF-8 的字符。');
+    }
+    if (data.length > MAX_SKILL_FILE_BYTES) throw new ProjectError('invalid', '文件体积超过 256 KB 上限。');
+    if (snapshot.bytes.equals(data)) return;
+    try {
+      replaceFileAtomically(target, data, { mode: Number(snapshot.info.mode), beforeReplace: current });
+    } catch (error) {
+      if (error instanceof ProjectError) throw error;
+      throw new ProjectError('storage', '无法写入 Skill 文件，请检查文件权限或占用情况。');
+    }
+    this.emit(skill.source === 'project' ? { projectId: request.projectId } : {});
   }
 
   private publish(name: string, projectId: string | undefined, populate: (path: string) => void) {
@@ -569,6 +622,10 @@ export class SkillService {
       }
       const skill = this.requireSkill(request.skillId, projectId, request.type === 'copy');
       if (request.type === 'detail') return { ok: true, value: this.detail(skill, request.file ?? SKILL_FILE, projectId) };
+      if (request.type === 'save') {
+        this.saveFile(skill, request);
+        return { ok: true, value: { kind: 'saved' } };
+      }
       if (request.type === 'delete') {
         this.deleteSkill(skill, projectId);
         return { ok: true, value: { kind: 'changed', skillId: skill.id, catalog: this.catalog(projectId) } };
@@ -577,7 +634,12 @@ export class SkillService {
       if (within(this.userSkillsDir, source)) throw new ProjectError('invalid', '用户 Skill 目录位于待复制的包内。');
       const id = this.publish(skill.name, undefined, path => copyPackage(source, path));
       return { ok: true, value: { kind: 'changed', skillId: id, catalog: this.catalog(projectId) } };
-    } catch (error) { return skillFailure(error); }
+    } catch (error) {
+      if (error instanceof ProjectError && error.code === 'conflict') {
+        return { ok: false, error: { code: 'conflict', message: error.message } };
+      }
+      return skillFailure(error);
+    }
   }
 
   openTarget(raw: SkillOpenRequest): SkillOpenTarget {

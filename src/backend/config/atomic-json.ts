@@ -1,16 +1,8 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { replaceFileAtomically } from '../storage/atomic-file';
 
 export function writeAtomicJson(path: string, value: unknown) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = path + '.' + randomUUID() + '.tmp';
-  try {
-    const fd = openSync(temporary, 'wx', 0o600);
-    try {
-      writeFileSync(fd, JSON.stringify(value, null, 2) + '\n');
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
-    renameSync(temporary, path);
-  } finally { rmSync(temporary, { force: true }); }
+  replaceFileAtomically(path, JSON.stringify(value, null, 2) + '\n');
 }

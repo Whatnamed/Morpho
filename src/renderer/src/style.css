@@ -362,6 +362,8 @@ textarea { display: block; width: 100%; resize: vertical; }
 .m-skill-detail .actions { margin: 6px 0; }
 .m-skill-preview { border: 1px solid #e5e5e0; border-radius: 4px; padding: 8px; max-height: 360px; overflow: auto; }
 .m-skill-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.m-skill-editor { margin-top: 8px; }
+.m-skill-editor textarea { display: block; width: 100%; margin: 4px 0 8px; resize: vertical; font-family: monospace; }
 .m-skill-markdown > :first-child { margin-top: 0; }
 .m-skill-markdown > :last-child { margin-bottom: 0; }
 .m-skill-references .m-skill-references { padding-left: 16px; }
