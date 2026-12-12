@@ -29,7 +29,7 @@
 
 | ID | 工作包 / 状态 | 主要依赖 | 建议宿主与模型 | 难度 |
 | --- | --- | --- | --- | --- |
-| GR-01 | 共享命令、保存故障、任务恢复 · 实施中 | 审查基线 | Codex · GPT-6.3 Astra XHigh | 高 |
+| GR-01 | 共享命令、保存故障、任务恢复 · 候选待网页端复审 | 审查基线 | Codex · GPT-6.3 Astra XHigh | 高 |
 | GR-02 | 媒体身份、Agent 引用、真实版本关系 · pending | GR-01 | Codex · Astra High/XHigh | 高 |
 | GR-03 | 编辑草稿与离开生命周期 · pending | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
 | GR-04 | 主流模型协议与图像 Provider 接入 · pending | GR-02、03 | Codex · Astra High/XHigh | 高 |
@@ -52,6 +52,16 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 - 对 HTML 轻改超时静态疑点做受控延迟验证：核对晚提交、实际 head、提示、OCC 与重试。确认存在问题才调整等待/重查机制；不统一加长超时或引入通用任务平台。空历史操作提供正确反馈，禁用态在能复用真实历史可用性时实现，视觉安排留 UI。
 
 **验收**：真实 SQLite 复现失败撤销 A→创建 B→重试、连续撤销/redo/重连，B 不被错误改动；归位→轴改名/删除→撤销无关操作，退役值不复活；视口与命令保存错误并存并分别恢复，备份/矩阵恢复可用；模拟丢回执→显式重新生成→重开→无关回收成功且被保护输入/结果仍保护、请求计数不增加；HTML 疑点给出有证据处置。保留原子事务、批次撤销、资产发布与付费恢复机制。
+
+**2026-12-13 候选**　`codex/gr-01-command-and-recovery`，基于 `dc45f82`，产品实现 [`cc7d64e`](https://github.com/Whatnamed/Morpho/commit/cc7d64e732b1ef2a5ff1244b2fb42804fd6d1d11)，含测试清理修正的受测提交 [`fd2f6c6`](https://github.com/Whatnamed/Morpho/commit/fd2f6c670953ff1979873f6b9df771fb2d91375b)。四条定向回归在修改前均失败，修改后通过。
+
+- SQLite 写入受限时分别触发撤销、重做和视口失败。旧撤销不能误撤 B，原目标仍合法时可重试，跨操作周期、重开及无身份的重试均被拒绝。矩阵改名、删除同时覆盖整组历史、只在快照中的退役值及无关操作，轴写入失败保留原历史。视口与命令按两个顺序恢复，备份与矩阵恢复可用，资产发布告警独立保留。
+- 回环 Provider 模拟丢回执，显式重发后关闭重开，累计 2 次 POST、1 个结果。旧 `unknown` 和连接提示保留，无关主题卡和文件可回收及清理。任务卡验证缺 ID、原连接不匹配、可查询、待保存四种状态，冻结输入及待发布结果继续受保护。真实付费请求 0 次。
+- 生产构建 Electron 将 Main 发往后端的请求延迟 5.5 秒。原 HTML 轻改在 5 秒时报超时，随后 head 已更新，重提被版本检查拒绝。修复后等待保存成功再关闭，原第 2 版只推进到第 3 版，文字为 `轻改 <元素> & 中文`，重提旧版本返回 conflict，修订和文字不再变化。普通重做在同样延迟下提示未确认，迟到提交生效且无重试入口。
+- 本机 Windows 通过 lint、typecheck、生产构建和定向 Electron 3/3。默认并发 Vitest 复测时 P12-03 超过 5 秒，保留原时限以 `npm test -- --maxWorkers=3` 完成 26 个文件、231/231。[首轮 Windows Quality](https://github.com/Whatnamed/Morpho/actions/runs/49016387743) 通过默认并发单测和 dev，built 41/45。修正关闭受阻时的抢救入口和跨项目空栈断言。PM-07 清理临时数据库遇到文件占用，PM-16 创建项目请求超时。四条失败用例本机 built 均复测通过。
+- [第二轮 Windows Quality](https://github.com/Whatnamed/Morpho/actions/runs/49018407517) 通过 built 45/45 和打包，packaged 43/45。PM-10 示例重建未出现项目卡，GR-01 清理 SQLite 共享内存文件遇到 EBUSY。只对隔离测试目录清理采用有限重试，本机重新打包复测两项均通过。
+- [第三轮 Windows Quality](https://github.com/Whatnamed/Morpho/actions/runs/49020020848) 通过 lint、typecheck、默认并发 Vitest、Electron dev 和生产构建。built 42/45，含 GR-01 和 HTML 轻改通过。PM-20 未聚焦输入框，PM-04 两例分别遇到新项目目录授权拒绝和创建请求超时。三项在本机 built 复测均通过，触发原因未确定。本轮远端打包和 packaged 跳过。
+- `cc7d64e..fd2f6c6` 只改了 `tests/local-reliability.spec.ts` 的临时目录清理。使用相同产品代码打包后，本机该文件 packaged 3/3 通过，涵盖延迟重做、断连、关闭抢救与后台图像恢复。各项已有通过证据，尚无单轮全绿的 Windows Quality。等待网页端复审。
 
 ### GR-02 · 媒体身份、Agent 引用、真实版本关系
 
