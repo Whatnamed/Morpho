@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Source } from '../../shared/assets';
 import type { CanvasNavigation } from '../../shared/preferences';
@@ -79,6 +80,7 @@ interface ViewerPaneProps {
 }
 
 function ViewerPane(props: ViewerPaneProps) {
+  const t = useText();
   const {
     projectId, item, resolved, mediaNonce, camera, offset, navigation, projection,
     pendingAttributes, canRemoveOnly, placing, onPanShared, onPanOffset, onZoomPointer,
@@ -228,9 +230,9 @@ function ViewerPane(props: ViewerPaneProps) {
       <header className="m-viewer-pane-header">
         <div className="m-viewer-pane-title">
           <strong title={item.title}>{item.title}</strong>
-          {item.fixed && <span className="m-badge">固定版本</span>}
+          {item.fixed && <span className="m-badge">{t("固定版本")}</span>}
           {natural && <small className="m-viewer-dim">{natural.width} × {natural.height}</small>}
-          {hasOffset && <span className="m-badge">已微调</span>}
+          {hasOffset && <span className="m-badge">{t("已微调")}</span>}
         </div>
         <div className="m-viewer-pane-actions">
           {canMark && liveContent && (
@@ -242,7 +244,7 @@ function ViewerPane(props: ViewerPaneProps) {
                 disabled={markPending}
                 onClick={() => void onToggleAttribute(liveContent.objectId, 'starred', !starred)}
               >
-                {starred ? '★ 已星标' : '☆ 星标'}
+                {starred ? t("★ 已星标") : t("☆ 星标")}
               </button>
               <button
                 type="button"
@@ -251,7 +253,7 @@ function ViewerPane(props: ViewerPaneProps) {
                 disabled={markPending}
                 onClick={() => void onToggleAttribute(liveContent.objectId, 'benchmark', !benchmark)}
               >
-                {benchmark ? '📌 已设基准' : '设为基准'}
+                {benchmark ? t("📌 已设基准") : t("设为基准")}
               </button>
             </>
           )}
@@ -261,7 +263,7 @@ function ViewerPane(props: ViewerPaneProps) {
                 type="button"
                 onClick={() => onLocateInstance(placedNode.instanceId)}
               >
-                {placedNode.hidden ? '已隐藏 · 查看' : '已在画布 · 定位'}
+                {placedNode.hidden ? t("已隐藏 · 查看") : t("已在画布 · 定位")}
               </button>
             ) : batch && inBatch && liveContent ? (
               <button
@@ -270,17 +272,17 @@ function ViewerPane(props: ViewerPaneProps) {
                 disabled={placing}
                 onClick={() => void onPlaceCandidate(batch.id, liveContent.objectId, liveContent.rowVersion)}
               >
-                {placing ? '放置中…' : '放上画布'}
+                {placing ? t("放置中…") : t("放上画布")}
               </button>
             ) : (
-              <span className="m-badge">已不可放置</span>
+              <span className="m-badge">{t("已不可放置")}</span>
             )
           )}
           <button
             type="button"
             className="m-viewer-remove"
-            aria-label={canRemoveOnly ? `移出比较：${item.title}` : `关闭预览：${item.title}`}
-            title={canRemoveOnly ? '移出当前比较' : '关闭查看器'}
+            aria-label={canRemoveOnly ? t("移出比较：{0}", (item.title)) : t("关闭预览：{0}", (item.title))}
+            title={canRemoveOnly ? t("移出当前比较") : t("关闭查看器")}
             onClick={() => (canRemoveOnly ? onRemove(item.key) : onClose())}
           >
             ×
@@ -310,7 +312,7 @@ function ViewerPane(props: ViewerPaneProps) {
         ) : (
           <>
             {(resolved?.loading || !transform) && (
-              <div className="m-viewer-loading" role="status">正在加载图片…</div>
+              <div className="m-viewer-loading" role="status">{t("正在加载图片…")}</div>
             )}
             {imageUrl && (
               <img
@@ -340,6 +342,7 @@ function ViewerPane(props: ViewerPaneProps) {
 }
 
 export function ImageViewer(props: ImageViewerProps) {
+  const t = useText();
   const {
     projectId, items, projection, navigation, mediaNonce, pendingAttributes,
     onRemoveItem, onClose, onToggleAttribute, onPlaceCandidate, onLocateInstance
@@ -517,7 +520,7 @@ export function ImageViewer(props: ImageViewerProps) {
       className="m-image-viewer"
       role="dialog"
       aria-modal="true"
-      aria-label={comparing ? '同步看图' : '图片预览'}
+      aria-label={comparing ? t("同步看图") : t("图片预览")}
       data-testid="image-viewer"
       data-mode={comparing ? 'compare' : 'single'}
       data-count={items.length}
@@ -525,21 +528,21 @@ export function ImageViewer(props: ImageViewerProps) {
     >
       <header className="m-viewer-bar">
         <div className="m-viewer-bar-info">
-          <strong>{comparing ? `同步看图 · ${items.length} 张` : items[0]?.title || '图片预览'}</strong>
+          <strong>{comparing ? t("同步看图 · {0} 张", (items.length)) : items[0]?.title || t("图片预览")}</strong>
           <span className="m-viewer-zoom" data-testid="viewer-zoom-readout">{Math.round(camera.zoom * 100)}%</span>
-          {comparing && <small className="m-viewer-hint">滚轮缩放 · 拖拽同步平移 · Alt+拖拽微调单图</small>}
+          {comparing && <small className="m-viewer-hint">{t("滚轮缩放 · 拖拽同步平移 · Alt+拖拽微调单图")}</small>}
         </div>
         <div className="actions">
           <button
             type="button"
-            aria-label="缩小"
+            aria-label={t("缩小")}
             onClick={() => setCamera(prev => ({ ...prev, zoom: Math.max(0.25, prev.zoom / 1.25) }))}
           >
             −
           </button>
           <button
             type="button"
-            aria-label="放大"
+            aria-label={t("放大")}
             onClick={() => setCamera(prev => ({ ...prev, zoom: Math.min(16, prev.zoom * 1.25) }))}
           >
             +
@@ -548,7 +551,7 @@ export function ImageViewer(props: ImageViewerProps) {
             type="button"
             onClick={() => setCamera(DEFAULT_CAMERA)}
           >
-            适应画面
+            {t("适应画面")}
           </button>
           {(comparing || hasAnyOffset) && (
             <button
@@ -556,10 +559,10 @@ export function ImageViewer(props: ImageViewerProps) {
               disabled={!hasAnyOffset}
               onClick={() => setOffsets({})}
             >
-              重置对齐
+              {t("重置对齐")}
             </button>
           )}
-          <button type="button" onClick={onClose}>关闭查看</button>
+          <button type="button" onClick={onClose}>{t("关闭查看")}</button>
         </div>
       </header>
       <div className="m-viewer-grid" data-count={items.length}>

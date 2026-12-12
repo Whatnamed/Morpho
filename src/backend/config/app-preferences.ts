@@ -4,6 +4,7 @@ import {
   AppPreferences,
   InstructionText,
   OverviewText,
+  sameProfile,
   PreferencesRequest,
   PreferencesResult,
   ProjectInstructions
@@ -147,6 +148,39 @@ export class AppPreferencesService {
   request(raw: PreferencesRequest, debugTraceError: string | null = null): PreferencesResult {
     try {
       const r = PreferencesRequest.parse(raw);
+      switch (r.type) {
+        case 'setProfile': {
+          const { profile } = this.updateGlobal(current => {
+            if (!sameProfile(current.profile, r.baselineProfile)) {
+              throw new ProjectError('conflict', '个人资料已在另一窗口更新，请重新读取后编辑。');
+            }
+            return { ...current, profile: r.profile };
+          });
+          return { ok: true, value: { profile } };
+        }
+        case 'setTheme':
+        case 'setLocale': {
+          const { appearance } = this.updateGlobal(current => ({
+            ...current, appearance: r.type === 'setTheme' ? { ...current.appearance, theme: r.theme } :
+              { ...current.appearance, locale: r.locale }
+          }));
+          return { ok: true, value: { appearance } };
+        }
+        case 'setStartup': {
+          const { startup } = this.updateGlobal(current => ({ ...current, startup: r.startup }));
+          return { ok: true, value: { startup } };
+        }
+        case 'setHomeOrder':
+        case 'setHomeLayout': {
+          const { homepage } = this.updateGlobal(current => ({
+            ...current, homepage: r.type === 'setHomeOrder' ? { ...current.homepage, order: r.order } :
+              { ...current.homepage, layout: r.layout }
+          }));
+          return { ok: true, value: { homepage } };
+        }
+        case 'pickAvatar': case 'getDiagnostics': case 'clearAppCache':
+          return { ok: false, error: { code: 'invalid', message: '此操作需要桌面宿主。' } };
+      }
       if (r.type === 'setProjectParent') {
         const saved = r.onlyIfUnset ? this.readGlobal().projectParent : undefined;
         if (saved) return { ok: true, value: { projectParent: saved } };
@@ -168,8 +202,10 @@ export class AppPreferencesService {
       if (r.type === 'getGlobal' || r.type === 'setDebugTraces') {
         const config = r.type === 'getGlobal' ? this.readGlobal() :
           this.updateGlobal(current => ({ ...current, debugTraces: r.enabled }));
-        const { globalInstructions, sendShortcut, canvasNavigation, shortcuts, debugTraces, projectParent, sampleCreated } = config;
-        return { ok: true, value: { globalInstructions, sendShortcut, canvasNavigation, shortcuts, debugTraces, debugTraceError, projectParent, sampleCreated } };
+        const { globalInstructions, sendShortcut, canvasNavigation, shortcuts, debugTraces, projectParent, sampleCreated,
+          profile, appearance, startup, homepage } = config;
+        return { ok: true, value: { globalInstructions, sendShortcut, canvasNavigation, shortcuts, debugTraces, debugTraceError,
+          projectParent, sampleCreated, profile, appearance, startup, homepage } };
       }
       if (r.type === 'openDebugTraces') return { ok: false, error: { code: 'invalid', message: '请从桌面设置打开调试目录。' } };
       if (r.type === 'setGlobalInstructions') {

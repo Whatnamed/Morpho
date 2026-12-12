@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { useEffect, useState, type Ref } from 'react';
 import type { ProjectInstructions } from '../../shared/preferences';
 import type { ProjectInfo } from '../../shared/projects';
@@ -26,6 +27,7 @@ export function ProjectSettingsPanel({
   skillDraft: SkillDraft | null;
   onSkillDraft: (draft: SkillDraft | null) => void;
 }) {
+  const t = useText();
   const projectId = project.id;
   const [name, setName] = useState(project.name);
   useEffect(() => { setName(project.name); }, [project.name, open]);
@@ -69,7 +71,7 @@ export function ProjectSettingsPanel({
         if (res.error.code === 'storage') onSaveFailure(res.error.message);
         if (res.error.code === 'conflict' && res.error.current) {
           setInfo(res.error.current);
-          setStatus('项目指令已有新版，请核对后再保存。');
+          setStatus(t("项目指令已有新版，请核对后再保存。"));
           return;
         }
         setStatus(res.error.message);
@@ -81,7 +83,7 @@ export function ProjectSettingsPanel({
         setInstructions(res.value.project.instructions);
       }
       onSaveFailure('');
-      setStatus('已保存项目指令。');
+      setStatus(t("已保存项目指令。"));
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err));
     } finally {
@@ -90,12 +92,12 @@ export function ProjectSettingsPanel({
   };
 
   return (
-    <aside hidden={!open} className="m-side-panel m-project-settings-panel" aria-label="项目设置" data-testid="project-settings-panel">
+    <aside hidden={!open} className="m-side-panel m-project-settings-panel" aria-label={t("项目设置")} data-testid="project-settings-panel">
       {open && <>
       <div className="m-panel-header">
-        <strong>项目设置</strong>
+        <strong>{t("项目设置")}</strong>
         <button type="button" onClick={onClose}>
-          收起
+          {t("收起")}
         </button>
       </div>
       <div className="m-panel-section">
@@ -103,23 +105,23 @@ export function ProjectSettingsPanel({
           event.preventDefault();
           if (name.trim() && name.trim() !== project.name) {
             setBusy(true);
-            void onRename(name.trim()).then(ok => { if (ok) setStatus('已更新项目名称。'); }).finally(() => setBusy(false));
+            void onRename(name.trim()).then(ok => { if (ok) setStatus(t("已更新项目名称。")); }).finally(() => setBusy(false));
           }
         }}>
-          <label>项目名称<input name="name" required maxLength={200} value={name} onChange={event => setName(event.target.value)} disabled={!ready || busy} /></label>
-          <button type="submit" className="m-btn-sm" disabled={!ready || busy}>保存名称</button>
+          <label>{t("项目名称")}<input name="name" required maxLength={200} value={name} onChange={event => setName(event.target.value)} disabled={!ready || busy} /></label>
+          <button type="submit" className="m-btn-sm" disabled={!ready || busy}>{t("保存名称")}</button>
         </form>
         <div className="m-label">
-          <span>项目位置</span><small>{project.path}</small>
+          <span>{t("项目位置")}</span><small>{project.path}</small>
           <div className="actions">
-            <button type="button" disabled={!ready} onClick={() => void window.morpho.desktopProject({ type: 'copyPath', projectId }).then(() => setStatus('已复制路径。')).catch(error => setStatus(String(error)))}>复制路径</button>
-            <button type="button" disabled={!ready} onClick={() => void window.morpho.desktopProject({ type: 'folder', projectId }).catch(error => setStatus(String(error)))}>打开所在文件夹</button>
+            <button type="button" disabled={!ready} onClick={() => void window.morpho.desktopProject({ type: 'copyPath', projectId }).then(() => setStatus(t("已复制路径。"))).catch(error => setStatus(String(error)))}>{t("复制路径")}</button>
+            <button type="button" disabled={!ready} onClick={() => void window.morpho.desktopProject({ type: 'folder', projectId }).catch(error => setStatus(String(error)))}>{t("打开所在文件夹")}</button>
           </div>
         </div>
         <label>
-          项目概况
+          {t("项目概况")}
           <textarea
-            aria-label="项目概况"
+            aria-label={t("项目概况")}
             rows={2}
             maxLength={8000}
             disabled={!ready || busy || !info}
@@ -128,9 +130,9 @@ export function ProjectSettingsPanel({
           />
         </label>
         <label>
-          项目指令（优先于全局自定义指令）
+          {t("项目指令（优先于全局自定义指令）")}
           <textarea
-            aria-label="项目指令"
+            aria-label={t("项目指令")}
             rows={4}
             maxLength={16000}
             disabled={!ready || busy || !info}
@@ -141,7 +143,7 @@ export function ProjectSettingsPanel({
         {status && <p role="status" data-testid="project-instructions-status">{status}</p>}
         <div className="actions">
           <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy || !info} onClick={() => void save()}>
-            保存项目指令
+            {t("保存项目指令")}
           </button>
           {info?.hasUnsavedFailure && (
             <button
@@ -155,22 +157,22 @@ export function ProjectSettingsPanel({
                   .then((res) => {
                     if (res.ok && res.value.project) setInfo(res.value.project);
                     onSaveFailure('');
-                    setStatus('已清除项目指令保存失败标记。');
+                    setStatus(t("已清除项目指令保存失败标记。"));
                   })
                   .finally(() => setBusy(false));
               }}
             >
-              放弃未保存失败
+              {t("放弃未保存失败")}
             </button>
           )}
         </div>
       </div>
-      <section className="m-panel-section" aria-label="管理 · 导出与备份">
-        <strong>导出与备份</strong>
+      <section className="m-panel-section" aria-label={t("管理 · 导出与备份")}>
+        <strong>{t("导出与备份")}</strong>
         <div className="actions">
-          <button type="button" disabled={!ready} onClick={onShare}>打包导出</button>
-          <button type="button" disabled={!ready} onClick={() => onBackup('backup')}>项目备份</button>
-          <button type="button" disabled={!ready} onClick={() => onBackup('copy')}>复制项目</button>
+          <button type="button" disabled={!ready} onClick={onShare}>{t("打包导出")}</button>
+          <button type="button" disabled={!ready} onClick={() => onBackup('backup')}>{t("项目备份")}</button>
+          <button type="button" disabled={!ready} onClick={() => onBackup('copy')}>{t("复制项目")}</button>
         </div>
       </section>
       </>}

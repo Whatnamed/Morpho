@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import type { DesktopExport, DesktopExportResult } from '../shared/exports';
+import type { AppLocale } from '../shared/preferences';
 import type { Backend } from './backend';
 
 type Completed = Extract<DesktopExportResult, { locationId: string }>;
@@ -20,7 +21,7 @@ export function showExport(locationId: string) {
   if (path) shell.showItemInFolder(path);
 }
 
-export async function desktopExport(backend: Backend, window: BrowserWindow, request: DesktopExport): Promise<
+export async function desktopExport(backend: Backend, window: BrowserWindow, request: DesktopExport, locale: AppLocale): Promise<
   DesktopExportResult | (Completed & { path: string })
 > {
   try {
@@ -28,11 +29,13 @@ export async function desktopExport(backend: Backend, window: BrowserWindow, req
     if (suggestion.status !== 'suggested') return { status: 'failed', message: suggestion.status === 'failed' ? suggestion.message : '导出范围不可用。' };
     let picked: string | undefined;
     if (request.format === 'directory') {
-      const choice = await dialog.showOpenDialog(window, { title: '选择导出目录', properties: ['openDirectory', 'createDirectory'] });
+      const choice = await dialog.showOpenDialog(window, {
+        title: locale === 'en' ? 'Choose export folder' : '选择导出目录', properties: ['openDirectory', 'createDirectory']
+      });
       if (!choice.canceled) picked = choice.filePaths[0];
     } else {
       const extension = extname(suggestion.name).slice(1);
-      const choice = await dialog.showSaveDialog(window, { title: '导出文件', defaultPath: suggestion.name,
+      const choice = await dialog.showSaveDialog(window, { title: locale === 'en' ? 'Export file' : '导出文件', defaultPath: suggestion.name,
         filters: extension ? [{ name: extension.toUpperCase(), extensions: [extension] }] : undefined });
       if (!choice.canceled) picked = choice.filePath;
     }

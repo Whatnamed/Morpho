@@ -8,7 +8,7 @@ import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
 import { SkillChangeEvent, SkillManagementRequest, SkillManagementResult, SkillOpenRequest, SkillOpenResult, SkillRequest, SkillResult } from '../shared/skills';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushRequest, FlushResult, WorkbenchNotice, PasteResult, RuntimeInfo, SettingsAction, SettingsNotice, SettingsSection, type DesktopApi } from '../shared/contracts';
+import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushRequest, FlushResult, WorkbenchNotice, PasteResult, ProjectEntries, RuntimeInfo, SettingsAction, SettingsNotice, SettingsLocation, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
 import { DeliveryPreviewAction } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, ProjectResult } from '../shared/projects';
@@ -114,7 +114,7 @@ const api: DesktopApi = {
     trustedDroppedPaths.delete(file);
     return z.string().parse(await ipcRenderer.invoke(channels.droppedProject, path));
   },
-  takeProjectEntries: async () => z.array(ProjectResult).parse(await ipcRenderer.invoke(channels.takeEntries)),
+  takeProjectEntries: async () => ProjectEntries.parse(await ipcRenderer.invoke(channels.takeEntries)),
   onProjectEntry(listener) {
     const receive = () => listener();
     ipcRenderer.on(channels.entryPending, receive);
@@ -122,9 +122,9 @@ const api: DesktopApi = {
   },
   chooseDirectory: async () => z.string().nullable().parse(await ipcRenderer.invoke(channels.directory, {})),
   model: async input => ModelResult.parse(await ipcRenderer.invoke(channels.model, ModelRequest.parse(input))),
-  settingsWindow: async input => SettingsSection.optional().parse(await ipcRenderer.invoke(channels.settingsWindow, SettingsAction.parse(input))),
+  settingsWindow: async input => SettingsLocation.optional().parse(await ipcRenderer.invoke(channels.settingsWindow, SettingsAction.parse(input))),
   onSettingsSection(listener) {
-    const receive = (_event: unknown, value: unknown) => listener(SettingsSection.parse(value));
+    const receive = (_event: unknown, value: unknown) => listener(SettingsLocation.parse(value));
     ipcRenderer.on(channels.settingsSection, receive);
     return () => { ipcRenderer.removeListener(channels.settingsSection, receive); };
   },

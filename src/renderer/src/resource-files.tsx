@@ -1,3 +1,4 @@
+import { useAppLocale, useText } from "./text";
 import { useEffect, useMemo, useState, type DragEvent } from 'react';
 import { ResourceTarget, type AssetRequest, type FileVersion, type ProjectFile } from '../../shared/assets';
 import { documentMime } from '../../shared/documents';
@@ -46,6 +47,8 @@ interface Props {
 }
 
 export function ResourceFilesPanel({projectId,files,directories,contents,busy,feedback,focus,onAction,onRefresh,onImport,onPlace,onReadDocument,onPreviewImages,onNotice,onAskAi,onExport}:Props) {
+  const t = useText();
+  const locale = useAppLocale();
   const [query,setQuery]=useState('');
   const [sort,setSort]=useState('name');
   const [closed,setClosed]=useState<Set<string>>(new Set());
@@ -179,28 +182,28 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
   const selectedFiles=targetsFiles(selectedTargets);
   return <>
     <div className="actions">
-      <input aria-label="搜索文件" placeholder="搜索文件名或路径" value={query} onChange={event=>setQuery(event.target.value)}/>
-      <select aria-label="文件排序" value={sort} onChange={event=>setSort(event.target.value)}><option value="name">名称</option><option value="time">最近修改</option></select>
-      <button type="button" disabled={busy} onClick={()=>void onRefresh()}>刷新文件</button>
-      <button type="button" disabled={busy} onClick={()=>void onImport()}>导入资料</button>
-      <button type="button" disabled={busy} onClick={()=>begin({type:'mkdir',parent:''})}>新建文件夹</button>
-      {query&&<button onClick={()=>setQuery('')}>清除搜索</button>}
+      <input aria-label={t("搜索文件")} placeholder={t("搜索文件名或路径")} value={query} onChange={event=>setQuery(event.target.value)}/>
+      <select aria-label={t("文件排序")} value={sort} onChange={event=>setSort(event.target.value)}><option value="name">{t("名称")}</option><option value="time">{t("最近修改")}</option></select>
+      <button type="button" disabled={busy} onClick={()=>void onRefresh()}>{t("刷新文件")}</button>
+      <button type="button" disabled={busy} onClick={()=>void onImport()}>{t("导入资料")}</button>
+      <button type="button" disabled={busy} onClick={()=>begin({type:'mkdir',parent:''})}>{t("新建文件夹")}</button>
+      {query&&<button onClick={()=>setQuery('')}>{t("清除搜索")}</button>}
     </div>
     {selectedTargets.length>0&&<div className="actions">
-      <span>已选 {selectedTargets.length} 项</span>
+      <span>{t("已选")}{' '} {selectedTargets.length} {' '}{t("项")}</span>
       {showFileCompare&&<button type="button" disabled={busy||(!fileCompare.ok&&fileCompare.kind==='mixed')} title={fileCompareMessage}
-        onClick={()=>{if(fileCompare.ok)onPreviewImages(selectedDirectImages.map(fileViewerItem));else onNotice(fileCompareMessage!);}}>对比</button>}
-      <button disabled={busy||!selectedFiles.length} onClick={()=>void onPlace(selectedFiles)}>放置所选</button>
-      {selectedTargets.every(target=>target.kind==='file')&&<button disabled={busy} onClick={()=>onExport(selectedFiles.map(file=>({kind:'file',fileId:file.id})))}>导出所选</button>}
-      <button disabled={busy} onClick={()=>begin({type:'move',targets:selectedTargets})}>移动所选</button>
-      <button disabled={busy} onClick={()=>begin({type:'trashFiles',targets:selectedTargets})}>回收所选</button>
-      <button onClick={()=>setSelected(new Set())}>取消选择</button>
+        onClick={()=>{if(fileCompare.ok)onPreviewImages(selectedDirectImages.map(fileViewerItem));else onNotice(fileCompareMessage!);}}>{t("对比")}</button>}
+      <button disabled={busy||!selectedFiles.length} onClick={()=>void onPlace(selectedFiles)}>{t("放置所选")}</button>
+      {selectedTargets.every(target=>target.kind==='file')&&<button disabled={busy} onClick={()=>onExport(selectedFiles.map(file=>({kind:'file',fileId:file.id})))}>{t("导出所选")}</button>}
+      <button disabled={busy} onClick={()=>begin({type:'move',targets:selectedTargets})}>{t("移动所选")}</button>
+      <button disabled={busy} onClick={()=>begin({type:'trashFiles',targets:selectedTargets})}>{t("回收所选")}</button>
+      <button onClick={()=>setSelected(new Set())}>{t("取消选择")}</button>
     </div>}
     <div onDragOver={event=>{if(event.dataTransfer.types.includes(targetMime))event.preventDefault();}} onDrop={event=>void drop(event,'')}>
-      <button onClick={()=>void onAction({type:'resourceShell',target:{kind:'folder',path:''},action:'directory'})}>项目根目录</button>
+      <button onClick={()=>void onAction({type:'resourceShell',target:{kind:'folder',path:''},action:'directory'})}>{t("项目根目录")}</button>
     </div>
-    <ul className="m-resource-list" aria-label="项目文件列表" data-testid="project-files-list">
-      {!tree.length&&<li className="m-muted">{query?'没有匹配的文件或文件夹。':'暂无项目文件。'}</li>}
+    <ul className="m-resource-list" aria-label={t("项目文件列表")} data-testid="project-files-list">
+      {!tree.length&&<li className="m-muted">{query?t("没有匹配的文件或文件夹。"):t("暂无项目文件。")}</li>}
       {tree.map(({folder,file,depth})=>{
         const target:ResourceTarget=folder?{kind:'folder',path:folder}:{kind:'file',id:file!.id};
         const key=folder?folderKey(folder):fileKey(file!);
@@ -213,35 +216,35 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
           onDragOver={event=>{if(folder&&event.dataTransfer.types.includes(targetMime))event.preventDefault();}}
           onDrop={event=>{if(folder)void drop(event,folder);}}>
           <div className="m-resource-meta">
-            <input type="checkbox" aria-label={'选择 '+label} checked={selected.has(key)} onChange={()=>toggle(key)}/>
-            {folder?<button aria-label={(closed.has(folder)?'展开 ':'收起 ')+folder} aria-expanded={!closed.has(folder)}
+            <input type="checkbox" aria-label={t("选择 ")+label} checked={selected.has(key)} onChange={()=>toggle(key)}/>
+            {folder?<button aria-label={(closed.has(folder)?t("展开 "):t("收起 "))+folder} aria-expanded={!closed.has(folder)}
               onClick={()=>setClosed(old=>{const next=new Set(old);if(next.has(folder))next.delete(folder);else next.add(folder);return next;})}>
               {closed.has(folder)?'▸':'▾'} {folder}
             </button>:<strong>{label}</strong>}
-            {file?.status==='changed'&&<span className="m-badge is-warn">已更新</span>}
-            {missing&&<span className="m-badge is-warn">缺失</span>}
+            {file?.status==='changed'&&<span className="m-badge is-warn">{t("已更新")}</span>}
+            {missing&&<span className="m-badge is-warn">{t("缺失")}</span>}
           </div>
           <div className="actions">
-            {file&&canPlace&&<button disabled={busy||missing} onClick={()=>void onPlace([file])}>放上画布</button>}
-            {folder&&<button disabled={busy} onClick={()=>void onPlace(targetsFiles([target]))}>放上画布</button>}
+            {file&&canPlace&&<button disabled={busy||missing} onClick={()=>void onPlace([file])}>{t("放上画布")}</button>}
+            {folder&&<button disabled={busy} onClick={()=>void onPlace(targetsFiles([target]))}>{t("放上画布")}</button>}
             {file&&read&&<button disabled={busy||missing} onClick={()=>{
               const source={kind:'file' as const,id:file.id};
               if (read==='document') onReadDocument({source,name:file.name,identity:{fileId:file.id}});
               else onPreviewImages([fileViewerItem(file)]);
-            }}>读取</button>}
-            {file&&read&&<button disabled={busy||missing} onClick={()=>onAskAi([{key:'file:'+file.id,fileId:file.id,kind:read,title:file.name,isFixedRevision:false}])}>问 AI</button>}
+            }}>{t("读取")}</button>}
+            {file&&read&&<button disabled={busy||missing} onClick={()=>onAskAi([{key:'file:'+file.id,fileId:file.id,kind:read,title:file.name,isFixedRevision:false}])}>{t("问 AI")}</button>}
             {file&&(file.status==='changed'||boundFileIds.has(file.id))&&<button disabled={busy} onClick={()=>begin({type:'adopt',file})}>
-              {file.status==='changed'?'采用新版':'版本状态'}
+              {file.status==='changed'?t("采用新版"):t("版本状态")}
             </button>}
-            {missing&&<button disabled={busy} onClick={()=>begin({type:'relink',file})}>重新关联</button>}
-            {!missing&&<details><summary>文件操作</summary><div className="actions">
-              {file&&<button onClick={()=>void onAction({type:'resourceShell',target,action:'open'})}>打开原文件</button>}
-              {file&&<button disabled={busy} onClick={()=>onExport([{kind:'file',fileId:file.id}])}>导出文件</button>}
-              <button onClick={()=>void onAction({type:'resourceShell',target,action:'directory'})}>打开所在目录</button>
-              <button onClick={()=>void onAction({type:'resourceShell',target,action:'copy'})}>复制路径</button>
-              <button disabled={busy} onClick={()=>begin({type:'rename',target,name:label.split('/').at(-1)!})}>重命名</button>
-              <button disabled={busy} onClick={()=>begin({type:'move',targets:[target]})}>移动</button>
-              <button disabled={busy} onClick={()=>begin({type:'trashFiles',targets:[target]})}>移入回收站</button>
+            {missing&&<button disabled={busy} onClick={()=>begin({type:'relink',file})}>{t("重新关联")}</button>}
+            {!missing&&<details><summary>{t("文件操作")}</summary><div className="actions">
+              {file&&<button onClick={()=>void onAction({type:'resourceShell',target,action:'open'})}>{t("打开原文件")}</button>}
+              {file&&<button disabled={busy} onClick={()=>onExport([{kind:'file',fileId:file.id}])}>{t("导出文件")}</button>}
+              <button onClick={()=>void onAction({type:'resourceShell',target,action:'directory'})}>{t("打开所在目录")}</button>
+              <button onClick={()=>void onAction({type:'resourceShell',target,action:'copy'})}>{t("复制路径")}</button>
+              <button disabled={busy} onClick={()=>begin({type:'rename',target,name:label.split('/').at(-1)!})}>{t("重命名")}</button>
+              <button disabled={busy} onClick={()=>begin({type:'move',targets:[target]})}>{t("移动")}</button>
+              <button disabled={busy} onClick={()=>begin({type:'trashFiles',targets:[target]})}>{t("移入回收站")}</button>
             </div></details>}
           </div>
         </li>;
@@ -251,27 +254,27 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
       <form onSubmit={event=>{event.preventDefault();void submit();}}>
         <strong>{formLabel}</strong>
         {feedback&&<p role="status">{feedback}</p>}
-        {needsName&&<label>名称 <input required value={name} onChange={event=>setName(event.target.value)}/></label>}
-        {(action.type==='mkdir'||action.type==='move')&&<label>目标文件夹 <select value={dest} onChange={event=>setDest(event.target.value)}>
-          <option value="">项目根目录</option>{directories.map(path=><option key={path} value={path}>{path}</option>)}
+        {needsName&&<label>{t("名称")}{' '} <input required value={name} onChange={event=>setName(event.target.value)}/></label>}
+        {(action.type==='mkdir'||action.type==='move')&&<label>{t("目标文件夹")}{' '} <select value={dest} onChange={event=>setDest(event.target.value)}>
+          <option value="">{t("项目根目录")}</option>{directories.map(path=><option key={path} value={path}>{path}</option>)}
         </select></label>}
-        {action.type==='trashFiles'&&<p>将 {action.targets.length} 项移入项目回收站。</p>}
+        {action.type==='trashFiles'&&<p>{t("将")}{' '} {action.targets.length} {' '}{t("项移入项目回收站。")}</p>}
         {action.type==='adopt'&&<>
           <p>{action.file.path}</p>
-          {!version&&!versionError&&<p role="status">正在核对文件版本…</p>}
-          {versionError&&<p role="alert">{versionError} <button type="button" onClick={reloadVersion}>重新核对</button></p>}
+          {!version&&!versionError&&<p role="status">{t("正在核对文件版本…")}</p>}
+          {versionError&&<p role="alert">{versionError} <button type="button" onClick={reloadVersion}>{t("重新核对")}</button></p>}
           {version&&<>
-            <p>{version.current?`原文件${version.status==='changed'?'已更新':'可用'} · ${version.current.bytes} bytes · ${new Date(version.current.mtime).toLocaleString()}`:'原文件缺失'}</p>
+            <p>{version.current?t("原文件{0} · {1} bytes · {2}", t(version.status==='changed'?'已更新':'可用'), (version.current.bytes), (new Date(version.current.mtime).toLocaleString(locale))):t("原文件缺失")}</p>
             {version.current?.mime&&materialKind(action.file)&&<button type="button" onClick={()=>{
               setAction(null);
               const source={kind:'file' as const,id:action.file.id};
               if (materialKind(action.file)==='document') onReadDocument({source,name:action.file.name,identity:{fileId:action.file.id}});
               else onPreviewImages([fileViewerItem(action.file)]);
-            }}>查看当前文件</button>}
-            {version.bindings.length?<ul className="m-compact-list" aria-label="绑定内容版本">{version.bindings.map(item=><li key={item.objectId}>
+            }}>{t("查看当前文件")}</button>}
+            {version.bindings.length?<ul className="m-compact-list" aria-label={t("绑定内容版本")}>{version.bindings.map(item=><li key={item.objectId}>
               <strong>{item.title}</strong>{' · '}
               {{live:'跟随原文件',current:'已采用当前版本',previous:'使用先前采用的版本',unavailable:'所用版本不可读'}[item.state]}
-              {item.canAdopt&&' · 待采用'}
+              {item.canAdopt&&t(" · 待采用")}
               {item.historyAssetId?<button type="button" onClick={()=>{
                 setAction(null);
                 const source={kind:'asset' as const,id:item.historyAssetId!};
@@ -279,24 +282,24 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
                   identity:{fileId:action.file.id,revisionId:item.historyRevisionId}});
                 else onPreviewImages([{key:'history:'+item.historyAssetId,title:item.title,source,
                   revisionId:item.historyRevisionId,fixed:true,readOnly:true}]);
-              }}>查看保留版本</button>:
-                <small> · 无可读历史版本</small>}
-            </li>)}</ul>:<p>没有待采用的图片或文档。</p>}
-            {pending.length>0&&<label>采用新版的内容 <select required value={dest} onChange={event=>setDest(event.target.value)}>
-              <option value="">请选择内容</option>{pending.map(c=><option key={c.objectId} value={c.objectId}>{c.title}</option>)}
+              }}>{t("查看保留版本")}</button>:
+                <small> {' '}{t("· 无可读历史版本")}</small>}
+            </li>)}</ul>:<p>{t("没有待采用的图片或文档。")}</p>}
+            {pending.length>0&&<label>{t("采用新版的内容")}{' '} <select required value={dest} onChange={event=>setDest(event.target.value)}>
+              <option value="">{t("请选择内容")}</option>{pending.map(c=><option key={c.objectId} value={c.objectId}>{c.title}</option>)}
             </select></label>}
           </>}
         </>}
         {action.type==='relink'&&<>
-          <label>项目内同类型文件 <select value={dest} onChange={event=>setDest(event.target.value)}>
-            <option value="">请选择文件</option>{files.filter(f=>f.id!==action.file.id&&f.type===action.file.type&&f.status!=='missing').map(f=><option key={f.id} value={f.id}>{f.path}</option>)}
+          <label>{t("项目内同类型文件")}{' '} <select value={dest} onChange={event=>setDest(event.target.value)}>
+            <option value="">{t("请选择文件")}</option>{files.filter(f=>f.id!==action.file.id&&f.type===action.file.type&&f.status!=='missing').map(f=><option key={f.id} value={f.id}>{f.path}</option>)}
           </select></label>
-          <button type="button" disabled={busy} onClick={()=>void onAction({type:'chooseRelink',fileId:action.file.id}).then(ok=>{if(ok)setAction(null);})}>选择外部文件并导入</button>
+          <button type="button" disabled={busy} onClick={()=>void onAction({type:'chooseRelink',fileId:action.file.id}).then(ok=>{if(ok)setAction(null);})}>{t("选择外部文件并导入")}</button>
         </>}
         <div className="actions">
           {(action.type!=='adopt'||pending.length>0||canConfirmVersion)&&
-            <button type="submit" disabled={busy||action.type==='relink'&&!dest||action.type==='adopt'&&!canSubmitVersion}>确认{action.type==='adopt'?'采用新版':formLabel}</button>}
-          <button type="button" onClick={()=>setAction(null)}>{action.type==='adopt'?'关闭':'取消'}</button>
+            <button type="submit" disabled={busy||action.type==='relink'&&!dest||action.type==='adopt'&&!canSubmitVersion}>{t("确认")}{action.type==='adopt'?t("采用新版"):formLabel}</button>}
+          <button type="button" onClick={()=>setAction(null)}>{action.type==='adopt'?t("关闭"):t("取消")}</button>
         </div>
       </form>
     </dialog>}

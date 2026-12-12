@@ -1,12 +1,14 @@
+import { useText } from "./text";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ConnectionState, DesktopProjectValue, FlushResult, RuntimeInfo } from '../../shared/contracts';
 import type { ModelSettings as Settings } from '../../shared/model-config';
-import { defaultNavigation, type CanvasNavigation, type SendShortcut } from '../../shared/preferences';
-import { matchesShortcut, type ShortcutOverrides } from '../../shared/shortcuts';
+import { defaultNavigation } from '../../shared/preferences';
+import { matchesShortcut } from '../../shared/shortcuts';
 import { WorkspaceCommand, type CatalogItem, type Content, type FailedCommand, type ProjectActivity, type ProjectInfo, type ProjectRequest, type ProjectValue } from '../../shared/projects';
 import { ProjectBackupDialog, type BackupDialog } from './project-backup';
 import { HomeView } from './home';
+import { AppPreferencesProvider, useAppPreferences } from './app-preferences';
 import { ModelSettings } from './model-settings';
 import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
 import { ProjectWorkbench, defaultProjectUiState, type FlushWorkbench, type ProjectUiState } from './workbench';
@@ -14,14 +16,15 @@ import { isSkillDraftDirty, type SkillDraft, type SkillEditor } from './skill-fi
 import './style.css';
 
 function App() {
+  const t = useText();
+  const preferences = useAppPreferences();
   const [state, setState] = useState<ConnectionState>({ status: 'connecting', message: '正在连接后端' });
   const [runtime, setRuntime] = useState<RuntimeInfo>();
   const [hostError, setHostError] = useState('');
   const [diagOpen, setDiagOpen] = useState(false);
   const [modelSettings, setModelSettings] = useState<Settings | null>(null);
-  const [operations, setOperations] = useState<{ navigation: CanvasNavigation; shortcuts: ShortcutOverrides; sendShortcut: SendShortcut }>({
-    navigation: defaultNavigation, shortcuts: {}, sendShortcut: 'enter'
-  });
+  const operations = { navigation: preferences.values.canvasNavigation ?? defaultNavigation,
+    shortcuts: preferences.values.shortcuts ?? {}, sendShortcut: preferences.values.sendShortcut ?? 'enter' };
   const [skillsVisit, setSkillsVisit] = useState(0);
 
   const [catalog, setCatalog] = useState<CatalogItem[]>();
@@ -51,6 +54,7 @@ function App() {
     setHomeSkillDraft(draft);
   }, []);
   const openedRef = useRef(opened);
+  const entriesReady = useRef(false);
   const activeRef = useRef(activeId);
   const drag = useRef<{ id: string; pointer: number; x: number; y: number; moving: boolean } | null>(null);
   const cancelDrag = () => { drag.current = null; };
@@ -102,7 +106,7 @@ function App() {
 
   useEffect(() => {
     if (!ready) return;
-    let active = true, modelRead = 0, preferencesRead = 0;
+    let active = true, modelRead = 0;
     const readModels = async () => {
       const revision = ++modelRead;
       try {
@@ -110,22 +114,10 @@ function App() {
         if (active && revision === modelRead) setModelSettings(result.kind === 'settings' ? result.settings : null);
       } catch { if (active && revision === modelRead) setModelSettings(null); }
     };
-    const readPreferences = async () => {
-      const revision = ++preferencesRead;
-      try {
-        const result = await window.morpho.preferences({ type: 'getGlobal' });
-        if (!active || revision !== preferencesRead) return;
-        if (!result.ok) { setMessage(result.error.message); return; }
-        const { canvasNavigation, shortcuts, sendShortcut } = result.value;
-        setOperations({ navigation: canvasNavigation ?? defaultNavigation, shortcuts: shortcuts ?? {}, sendShortcut: sendShortcut ?? 'enter' });
-      } catch (error) { if (active && revision === preferencesRead) setMessage(String(error)); }
-    };
     const unsubscribe = window.morpho.onSettingsNotice(notice => {
       if (notice === 'models') void readModels();
-      if (notice === 'preferences') void readPreferences();
     });
     void readModels();
-    void readPreferences();
     return () => { active = false; unsubscribe(); };
   }, [ready]);
 
@@ -145,14 +137,15 @@ function App() {
     return result.value;
   }, [mergeFailedCommands]);
 
-  const updateOpened = useCallback((projects: ProjectInfo[]) => {
+  const updateOpened = useCallback((projects: ProjectInfo[], restoredOrder?: ProjectInfo[]) => {
     const previous = openedRef.current;
-    const next = previous.flatMap(item => projects.filter(project => project.id === item.id));
-    const added = projects.filter(project => !previous.some(item => item.id === project.id));
+    const order = restoredOrder ? [...restoredOrder, ...previous.filter(item => !restoredOrder.some(project => project.id === item.id))] : previous;
+    const next = order.flatMap(item => projects.filter(project => project.id === item.id));
+    const added = projects.filter(project => !order.some(item => item.id === project.id));
     openedRef.current = [...next, ...added];
     for (const project of projects) knownProjects.current.set(project.id, project);
     setOpened(openedRef.current);
-    for (const project of added) void updateActivity(project.id);
+    for (const project of openedRef.current) if (!previous.some(item => item.id === project.id)) void updateActivity(project.id);
   }, [updateActivity]);
 
   const refreshList = useCallback(async () => {
@@ -185,32 +178,34 @@ function App() {
 
   const closeReport = useCallback((only?: string): FlushResult => {
     const report: FlushResult = { risks: [], discard: [] };
-    if (!only && isSkillDraftDirty(homeSkillDraftRef.current)) report.risks.push('主页有未保存的 Skill 编辑');
+    if (!only && isSkillDraftDirty(homeSkillDraftRef.current)) report.risks.push(t('主页有未保存的 Skill 编辑'));
     const ids = only ? [only] : new Set([...Object.keys(sessionsRef.current), ...pendingRef.current.map(item => item.projectId)]);
     for (const id of ids) {
       const ui = sessionsRef.current[id];
       const edit = ui?.editing;
       const commands = pendingRef.current.filter(item => item.projectId === id).map(item => item.command);
       const reasons: string[] = [];
-      if (edit && (edit.title !== edit.originalTitle || edit.text !== edit.originalText)) reasons.push('主题卡编辑');
-      if (ui?.unsavedChat) reasons.push('聊天草稿');
-      if (ui?.unsavedMemory) reasons.push('项目记忆草稿');
-      if (ui?.unsavedView) reasons.push('画布视口');
-      if (ui?.instructionsDirty) reasons.push('项目设置');
-      if (isSkillDraftDirty(ui?.skillDraft)) reasons.push('Skill 编辑');
-      if (ui?.htmlDirty) reasons.push('交付稿文字');
-      if (ui?.imageDraftDirty) reasons.push('图像编辑');
+      if (edit && (edit.title !== edit.originalTitle || edit.text !== edit.originalText)) reasons.push(t('主题卡编辑'));
+      if (ui?.unsavedChat) reasons.push(t('聊天草稿'));
+      if (ui?.unsavedMemory) reasons.push(t('项目记忆草稿'));
+      if (ui?.unsavedView) reasons.push(t('画布视口'));
+      if (ui?.instructionsDirty) reasons.push(t('项目设置'));
+      if (isSkillDraftDirty(ui?.skillDraft)) reasons.push(t('Skill 编辑'));
+      if (ui?.htmlDirty) reasons.push(t('交付稿文字'));
+      if (ui?.imageDraftDirty) reasons.push(t('图像编辑'));
       if (commands.length) {
-        reasons.push(`${commands.length} 条失败命令`);
+        reasons.push(t('{0} 条失败命令', commands.length));
         report.discard.push({ projectId: id, commands });
       }
       if (reasons.length) {
         const project = knownProjects.current.get(id);
-        report.risks.push(`「${project?.name ?? id}」${project ? `（${project.path}）` : ''}有未保存的${reasons.join('、')}`);
+        const localized = preferences.appearance.locale === 'en';
+        report.risks.push(t('「{0}」{1}有未保存的{2}', project?.name ?? id,
+          project ? localized ? ` (${project.path})` : `（${project.path}）` : '', reasons.join(localized ? ', ' : '、')));
       }
     }
     return report;
-  }, []);
+  }, [preferences.appearance.locale, t]);
 
   const switchProject = useCallback(async (nextId: string | null) => {
     const previous = activeRef.current;
@@ -265,7 +260,7 @@ function App() {
       if (request.type==='close') {
         const activity = await callProject({ type: 'activity', projectId: request.projectId });
         if (!activity) return false;
-        if (activity.taskRisks?.length && !window.confirm(activity.taskRisks.join('\n') + '\n继续关闭项目？')) return false;
+        if (activity.taskRisks?.length && !window.confirm(activity.taskRisks.join('\n') + t("\n继续关闭项目？"))) return false;
       }
       const value = await callProject(request);
       if (!value) {
@@ -275,7 +270,7 @@ function App() {
         }
         return false;
       }
-      if (value.exportPath) setMessage(`已导出可抢救数据：${value.exportPath}`);
+      if (value.exportPath) setMessage(t("已导出可抢救数据：{0}", (value.exportPath)));
       if (request.type === 'close') {
         forgetProject(request.projectId);
         await refreshList();
@@ -288,7 +283,7 @@ function App() {
       }
       return true;
     } catch (error) {
-      setMessage(`请求未确认，请重新查询项目状态：${String(error)}`);
+      setMessage(t("请求未确认，请重新查询项目状态：{0}", (String(error))));
       return false;
     } finally {
       setBusy(false);
@@ -310,7 +305,7 @@ function App() {
       }
       return true;
     } catch (error) {
-      setMessage(`请求未确认，请重新查询项目状态：${String(error)}`);
+      setMessage(t("请求未确认，请重新查询项目状态：{0}", (String(error))));
       return false;
     } finally {
       setBusy(false);
@@ -401,7 +396,8 @@ function App() {
         ]);
         const failure = results.find(result => result.status === 'rejected');
         if (failure) throw failure.reason;
-        return closeReport();
+        return { ...closeReport(), startupTabs: entriesReady.current ?
+          { tabs: openedRef.current.map(project => project.id), activeId: activeRef.current } : undefined };
       }
       const flush = beforeLeaveRef.current.get(request.projectId);
       if (!flush && request.type === 'move') throw new Error('工作台尚未就绪。');
@@ -441,23 +437,28 @@ function App() {
 
   useEffect(() => {
     if (!ready) return;
-    let disposed = false;
+    let disposed = false, entryQueue = Promise.resolve();
+    entriesReady.current = false;
     const takeEntries = async () => {
-      const results = await window.morpho.takeProjectEntries();
-      if (disposed || !results.length) return;
-      let last: string | undefined;
-      for (const result of results) {
-        if (result.ok) last = result.value.project?.id ?? last;
-        else setMessage(result.error.message);
+      if (disposed) return;
+      const { results, restored, activeId, warnings } = await window.morpho.takeProjectEntries();
+      if (disposed) return;
+      const errors = results.flatMap(result => result.ok ? [] : [result.error.message]);
+      if (warnings.length) errors.unshift((document.documentElement.lang === 'en' ? 'Some projects could not be restored: ' : '部分项目未能恢复：') + warnings.join(' · '));
+      if (errors.length) setMessage(errors.join('\n'));
+      if (restored.length) {
+        ++listRevision.current;
+        updateOpened([...openedRef.current, ...restored.filter(project => !openedRef.current.some(other => other.id === project.id))], restored);
       }
-      await refreshList();
-      if (last) await switchProject(last);
+      if (results.length || restored.length) await refreshList();
+      if (!disposed && activeId) await switchProject(activeId);
+      if (!disposed) entriesReady.current = true;
     };
-    const take = () => { void takeEntries().catch(error => { if (!disposed) setMessage(String(error)); }); };
+    const take = () => { entryQueue = entryQueue.then(takeEntries).catch(error => { if (!disposed) setMessage(String(error)); }); };
     const unsubscribe = window.morpho.onProjectEntry(take);
     take();
     return () => { disposed = true; unsubscribe(); };
-  }, [ready, refreshList, switchProject]);
+  }, [ready, refreshList, switchProject, updateOpened]);
 
   useEffect(() => {
     if (!ready) return;
@@ -545,11 +546,11 @@ function App() {
     if (!ready || busy) return;
     const ids = openedRef.current.map(project => project.id), index = ids.indexOf(item.id);
     setTabMenu({ x: event.clientX, y: event.clientY, actions: [
-      { label: '移至新窗口', run: () => moveProject(item.id) },
-      { label: '打开所在文件夹', run: () => { void window.morpho.desktopProject({ type: 'folder', projectId: item.id }).catch(error => setMessage(String(error))); } },
-      { label: '关闭标签页', run: () => { void closeTabs([item.id]); } },
-      { label: '关闭其他标签页', disabled: ids.length < 2, run: () => { void closeTabs(ids.filter(id => id !== item.id)); } },
-      { label: '关闭右侧标签页', disabled: index === ids.length - 1, run: () => { void closeTabs(ids.slice(index + 1)); } }
+      { label: t("移至新窗口"), run: () => moveProject(item.id) },
+      { label: t("打开所在文件夹"), run: () => { void window.morpho.desktopProject({ type: 'folder', projectId: item.id }).catch(error => setMessage(String(error))); } },
+      { label: t("关闭标签页"), run: () => { void closeTabs([item.id]); } },
+      { label: t("关闭其他标签页"), disabled: ids.length < 2, run: () => { void closeTabs(ids.filter(id => id !== item.id)); } },
+      { label: t("关闭右侧标签页"), disabled: index === ids.length - 1, run: () => { void closeTabs(ids.slice(index + 1)); } }
     ] });
   }
   function reorder(source: string, target: string) {
@@ -565,10 +566,10 @@ function App() {
 
   return (
     <div className="m-app-shell">
-      <nav className="m-top-shell" aria-label="应用导航">
+      <nav className="m-top-shell" aria-label={t("应用导航")}>
         <div className="m-shell-left">
           <button type="button" className={`m-tab${!activeProject ? ' is-active' : ''}`} onClick={() => void switchProject(null)}>
-            主页
+            {t("主页")}
           </button>
           {opened.map(item => (
             <div className={'m-project-tab' + (activeProject?.id === item.id ? ' is-active' : '')}
@@ -598,16 +599,16 @@ function App() {
               <button type="button" className="m-tab" aria-current={activeId === item.id ? 'page' : undefined}
                 onClick={() => void switchProject(item.id)}>{item.name}</button>
               {ready && activeId !== item.id && activity[item.id] && <small className="m-tab-activity">
-                {activity[item.id] === 'running' ? '运行中' : activity[item.id] === 'attention' ? '待处理' : '就绪'}
+                {activity[item.id] === 'running' ? t("运行中") : activity[item.id] === 'attention' ? t("待处理") : t("就绪")}
               </small>}
-              <button className="m-tab-close" type="button" disabled={!ready || busy} aria-label={'关闭标签：' + item.name}
+              <button className="m-tab-close" type="button" disabled={!ready || busy} aria-label={t("关闭标签：") + item.name}
                 onClick={() => void closeProject(item.id)}>×</button>
             </div>
           ))}
-          <button type="button" className="m-tab" aria-label="标签栏新建项目" disabled={!ready || busy} onClick={openCreate}>+</button>
+          <button type="button" className="m-tab" aria-label={t("标签栏新建项目")} disabled={!ready || busy} onClick={openCreate}>+</button>
         </div>
         <div className="m-shell-right">
-          <span className="m-status-pill" role="status" data-status={state.status}>{state.message}</span>
+          <span className="m-status-pill" role="status" data-status={state.status}>{t(state.message)}</span>
           <button
             type="button"
             className="m-btn-sm"
@@ -617,10 +618,10 @@ function App() {
               window.morpho.reconnect().then(setState).catch((error: Error) => setHostError(error.message));
             }}
           >
-            重新连接
+            {t("重新连接")}
           </button>
-          <button type="button" className="m-btn-sm" aria-expanded={diagOpen} onClick={() => setDiagOpen(v => !v)}>系统</button>
-          <button type="button" className="m-btn-sm" onClick={openSettings}>模型设置</button>
+          <button type="button" className="m-btn-sm" aria-expanded={diagOpen} onClick={() => setDiagOpen(v => !v)}>{t("系统")}</button>
+          <button type="button" className="m-btn-sm" onClick={openSettings}>{t("模型设置")}</button>
         </div>
       </nav>
 
@@ -629,22 +630,22 @@ function App() {
           <dl>
             <dt>Electron</dt><dd>{runtime.electron}</dd>
             <dt>Node</dt><dd>{runtime.node}</dd>
-            <dt>后端进程</dt><dd>{runtime.pid}</dd>
+            <dt>{t("后端进程")}</dt><dd>{runtime.pid}</dd>
           </dl>
         </div>
       )}
 
       {hostError && <p className="m-banner-alert" role="alert">{hostError}</p>}
       {message && <p className="m-banner-info" aria-live="polite" data-testid="project-message">{message}</p>}
-      {confirmClose && <ProjectDialog title="关闭项目" onCancel={() => { confirmClose.resolve(false); setConfirmClose(undefined); }}>
+      {confirmClose && <ProjectDialog title={t("关闭项目")} onCancel={() => { confirmClose.resolve(false); setConfirmClose(undefined); }}>
         <div data-testid="unsaved-close-confirm">
-          <span>{confirmClose.report.risks[0]}。确认后将放弃这些内容。</span>
+          <span>{confirmClose.report.risks[0]}{t("。确认后将放弃这些内容。")}</span>
           <div className="actions">
             <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy} onClick={() => {
               confirmClose.resolve(true);
               setConfirmClose(undefined);
-            }}>确认仍关闭</button>
-            <button type="button" className="m-btn-sm" onClick={() => { confirmClose.resolve(false); setConfirmClose(undefined); }}>取消关闭</button>
+            }}>{t("确认仍关闭")}</button>
+            <button type="button" className="m-btn-sm" onClick={() => { confirmClose.resolve(false); setConfirmClose(undefined); }}>{t("取消关闭")}</button>
           </div>
         </div>
       </ProjectDialog>}
@@ -686,13 +687,13 @@ function App() {
             catalog={catalog}
             catalogError={catalogError}
             sampleError={sampleError}
-            problem={message}
+            problem={message || t(preferences.error)}
             skillsVisit={skillsVisit}
             onRun={runHomeRequest}
             onBackup={setBackupDialog}
             onRemove={removeProject}
             onNew={openCreate}
-            onSettings={() => void window.morpho.settingsWindow({ type: 'open', section: 'general' }).catch(error => setMessage(String(error)))}
+            onSettings={editProfile => void window.morpho.settingsWindow({ type: 'open', section: 'general', editProfile }).catch(error => setMessage(String(error)))}
             onSample={createSample}
             onMessage={setMessage}
             onRefresh={async () => { await refreshList(); }}
@@ -706,7 +707,7 @@ function App() {
           await switchProject(project.id);
         }} />}
       {tabMenu && <ProjectMenu menu={tabMenu} onClose={() => setTabMenu(undefined)} />}
-      {newOpen && <ProjectNameDialog title="新建项目" initial="" location={location} onChoose={chooseLocation} busy={busy || choosingLocation} error={message}
+      {newOpen && <ProjectNameDialog title={t("新建项目")} initial="" location={location} onChoose={chooseLocation} busy={busy || choosingLocation} error={message}
         onCancel={() => { if (!busy && !choosingLocation) setNewOpen(false); }} onSave={name => {
           if (location?.parent) void runHomeRequest({ type: 'create', parent: location.parent, name }).then(ok => { if (ok) setNewOpen(false); });
         }} />}
@@ -714,4 +715,6 @@ function App() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(location.hash === '#settings' ? <ModelSettings /> : <App />);
+createRoot(document.getElementById('root')!).render(
+  <AppPreferencesProvider>{location.hash === '#settings' ? <ModelSettings /> : <App />}</AppPreferencesProvider>
+);

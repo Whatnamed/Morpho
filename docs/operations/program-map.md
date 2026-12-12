@@ -228,10 +228,11 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：内置只读、用户内容可编辑，失败不假报保存；热重载与手动刷新一致，同用途副本身份与启停明确；修改不扩大工具或付费权限。
 - **实施记录**：[PM-29 Skill 就地编辑与管理补全验证](pm-29-skill-editing-validation.md)。网页端最终复审接受 [`8ea15a3`](https://github.com/Whatnamed/Morpho/commit/8ea15a310c8530dd1a46fdb802b788da1fc9e480)，确认新建提交时的草稿保护。复审前 [`2b65fe3`](https://github.com/Whatnamed/Morpho/commit/2b65fe382269f6ebb5556252a11498553a2ca8a4) 的 [Windows Quality 48952478813](https://github.com/Whatnamed/Morpho/actions/runs/48952478813) 全绿。最终受测 [`dd2393e`](https://github.com/Whatnamed/Morpho/commit/dd2393e4e6e0d08b8268adbac1d12c3ea71ad952) 的 [Windows Quality 48954446140](https://github.com/Whatnamed/Morpho/actions/runs/48954446140) 部分通过（built 41/42，PM-29 均过；旧 PM-05 预置界面超时，远端 package / packaged 未执行），本机同 SHA 定向 built / packaged 各 1/1。联合证据已获验收，保留原定人工边界。
 
-### PM-30｜低频应用偏好与诊断管理
+### PM-30｜低频应用偏好与诊断管理 — validating
 - **目标/范围**：主页/设置共用本地个人资料编辑、浅/深/跟随系统及界面语言设置、启动恢复/主页偏好、缓存体积与清理、版本信息；各模块接入同一偏好服务。
 - **主要依赖**：PM-10/16；颜色/字体等正式视觉取值由负责人提供，不在此定案。
 - **完成标准**：个人资料不等于指令、不需账号；启动恢复尊重偏好；缓存清理不碰源文件/SQLite，诊断不泄露凭证；设置窗与各工作台一致，窄窗与键盘操作按正式交互可用。
+- **实施记录**：[PM-30 低频应用偏好与诊断管理验证](pm-30-app-preferences-validation.md)。
 
 ## 并行安排与接口所有权
 

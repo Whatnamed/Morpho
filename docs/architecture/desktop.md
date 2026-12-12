@@ -81,6 +81,9 @@ Renderer 通过 contextBridge 暴露的窄业务 API 与 Main 通信。读写采
 - 可信 Renderer 维持 sandbox、contextIsolation、nodeIntegration=false；Preload 输出为可在沙盒执行的单文件 CommonJS bundle（即使项目使用 ESM），不为 ESM 或依赖方便而禁用 sandbox。生产 CSP、限制外部导航与新窗口。
 - 生成的 HTML/外部内容使用隔离 WebContents 和独立 session，默认不授予项目 Preload、工作台资产协议、任意外部网络或导航权限；仅提供当前交付物需要的附件读取。不能把生成 HTML 当作可信 React 内容执行。
 - **配置与 Skills**：`~/.morpho/` 为全局用户配置、个人资料、目录索引、用户 Skills 与调试记录的存放位置；Electron `userData` 用于宿主内部状态及应用级缓存。全局配置共用一份服务，项目覆写保存在项目内；Main 处理目录选择、挂载及密钥输入，后端负责有效 Skill 集合、模型配置/连接测试、文件监听及实际出站代理设置。凭证与项目数据分离。
+- **应用偏好**：`AppPreferencesService` 原子保存 `preferences.json`。工作台/设置读取同一有效配置并监听现有偏好通知。Main 在创建窗口前读取外观，使用 Electron `nativeTheme` 驱动可信界面配色。Renderer 用固定界面字典及 `Intl` 展示选择的语言。头像经调用窗口的文件对话框选择，限制图片字节及像素后保存规范化 WebP，小图直接放在资料字段中。
+- **正常退出记录**：Renderer flush 报告标签顺序和活动项，Main 与项目 owner 核对。后端 checkpoint 与关闭成功后写入记录。冷启动从目录索引核对项目 ID 和位置，以正常项目打开路径恢复到首窗，并优先激活显式项目入口。后台图像恢复由现有后端任务生命周期驱动。
+- **应用诊断**：设置通过固定请求查询应用和运行时版本，统计及清理持久工作台 session 的 HTTP 缓存，清理后再次统计。调试记录目录沿用原设置入口，设置窗的 session 与 HTML 预览隔离继续独立。
 - 凭证使用 Main 管理的系统安全存储，按调用需要交给后端；不进入 Renderer、项目文件、导出或调试记录。系统安全存储不可用时提示并允许当次使用，不自动退化为明文持久保存。BYOK 是工程接入基线，不将未来商业模式作为当前架构前置任务。
 
 ## 源码组织

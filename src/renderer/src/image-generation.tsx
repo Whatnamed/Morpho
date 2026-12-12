@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { useEffect, useRef, useState } from 'react';
 import type { ExportItems } from './delivery-export';
 import type { ImageCard, ImageParameters, ImageRequest } from '../../shared/images';
@@ -8,10 +9,11 @@ import { dimensionLabel, matrixAxes } from '../../shared/matrix';
 export function ImageClassificationFields({value,change}:{
   value:DesignClassification;change:(classification:DesignClassification)=>void;
 }) {
+  const t = useText();
   return <details>
-    <summary>设计分类</summary>
+    <summary>{t("设计分类")}</summary>
     <div className="m-image-params">
-      {matrixAxes.map(axis=><label key={axis}>{axis==='route'?'路线':dimensionLabel[axis]}
+      {matrixAxes.map(axis=><label key={axis}>{axis==='route'?t("路线"):dimensionLabel[axis]}
         <input maxLength={200} value={value[axis] ?? ''}
           onChange={event=>change({...value,[axis]:event.target.value || undefined})}/>
       </label>)}
@@ -77,12 +79,13 @@ export function ImageParams({
   change: (v: ImageParameters) => void;
   fixedCount?:boolean;
 }) {
+  const t = useText();
   const models = settings?.config.models.filter((m) => m.kind === 'image') ?? [],
     profile = models.find((m) => m.id === value.profileId);
   return (
     <div className="m-image-params">
       <label>
-        图像模型
+        {t("图像模型")}
         <select
           value={value.profileId}
           onChange={(e) => {
@@ -96,7 +99,7 @@ export function ImageParams({
               });
           }}
         >
-          <option value="">选择模型</option>
+          <option value="">{t("选择模型")}</option>
           {models.map((m) => (
             <option key={m.id} value={m.id}>
               {m.name ?? m.modelId}
@@ -105,7 +108,7 @@ export function ImageParams({
         </select>
       </label>
       <label>
-        比例
+        {t("比例")}
         <select value={value.ratio} onChange={(e) => change({ ...value, ratio: e.target.value })}>
           {profile?.ratios.map((r) => (
             <option key={r}>{r}</option>
@@ -113,7 +116,7 @@ export function ImageParams({
         </select>
       </label>
       <label>
-        分辨率
+        {t("分辨率")}
         <select value={value.resolution} onChange={(e) => change({ ...value, resolution: e.target.value })}>
           {profile?.resolutions.map((r) => (
             <option key={r}>{r}</option>
@@ -121,7 +124,7 @@ export function ImageParams({
         </select>
       </label>
       {!fixedCount && <label>
-        张数
+        {t("张数")}
         <input
           type="number"
           min={1}
@@ -136,10 +139,11 @@ export function ImageParams({
 function DeliveryDestination({sections,value,change}:{
   sections:CanvasGroup[];value:string;change:(id:string)=>void
 }) {
-  return <label>成品位置 <select value={value} onChange={event=>change(event.currentTarget.value)}>
-    <option value="">主画布</option>
+  const t = useText();
+  return <label>{t("成品位置")}{' '} <select value={value} onChange={event=>change(event.currentTarget.value)}>
+    <option value="">{t("主画布")}</option>
     {sections.map(section=><option key={section.id} value={section.id}>{section.title}</option>)}
-    {value&&!sections.some(section=>section.id===value)&&<option value={value}>已解散的交付区</option>}
+    {value&&!sections.some(section=>section.id===value)&&<option value={value}>{t("已解散的交付区")}</option>}
   </select></label>;
 }
 
@@ -163,6 +167,7 @@ export function QuickImage({
   deliverySections?:CanvasGroup[];
   close: () => void;
 }) {
+  const t = useText();
   const [value, change] = useState(() => imageDefaults(settings)),
     [prompt, setPrompt] = useState(''),
     [error, setError] = useState(''),
@@ -179,7 +184,7 @@ export function QuickImage({
   return (
     <form
       className="m-image-form"
-      aria-label="快速生图"
+      aria-label={t("快速生图")}
       onSubmit={async (e) => {
         e.preventDefault();
         if (busy) return;
@@ -198,31 +203,31 @@ export function QuickImage({
         }
       }}
     >
-      {sourceTitle && <small className="m-quick-source" title={sourceTitle}>主体 · {sourceTitle}</small>}
+      {sourceTitle && <small className="m-quick-source" title={sourceTitle}>{t("主体 ·")}{' '} {sourceTitle}</small>}
       <textarea
         autoFocus
-        aria-label="生成指令"
-        placeholder="描述想生成的图片"
+        aria-label={t("生成指令")}
+        placeholder={t("描述想生成的图片")}
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
         required
       />
-      <label><input type="checkbox" checked={deliverable} onChange={e=>setDeliverable(e.target.checked)} /> 生成成品图并放到主画布</label>
+      <label><input type="checkbox" checked={deliverable} onChange={e=>setDeliverable(e.target.checked)} /> {' '}{t("生成成品图并放到主画布")}</label>
       {deliverable&&deliverySections.length>0&&<DeliveryDestination sections={deliverySections} value={deliverySectionId} change={setDeliverySectionId}/>}
       <details>
-        <summary>生成参数</summary>
+        <summary>{t("生成参数")}</summary>
         <ImageParams settings={settings} value={value} change={change} />
         <ImageClassificationFields value={classification} change={setClassification}/>
-        {!deliverable && <label>结果位置 <select value={destination??''} onChange={e=>setDestination(e.target.value==='canvas'?'canvas':e.target.value==='exploration'?'exploration':undefined)}>
-          <option value="">按张数自动选择</option><option value="canvas">主画布</option><option value="exploration">样品盘</option>
+        {!deliverable && <label>{t("结果位置")}{' '} <select value={destination??''} onChange={e=>setDestination(e.target.value==='canvas'?'canvas':e.target.value==='exploration'?'exploration':undefined)}>
+          <option value="">{t("按张数自动选择")}</option><option value="canvas">{t("主画布")}</option><option value="exploration">{t("样品盘")}</option>
         </select></label>}
       </details>
       {!compatible && <small>{model?.kind === 'image' && instanceId && !model.edits
-        ? '当前模型不接受参考图，请在生成参数中切换。' : '请选择已配置的图像模型及其支持的参数。'}</small>}
+        ? t("当前模型不接受参考图，请在生成参数中切换。") : t("请选择已配置的图像模型及其支持的参数。")}</small>}
       {error && <small role="alert">{error}</small>}
-      <button disabled={busy || !prompt.trim() || !compatible || !Number.isInteger(value.count) || value.count < 1 || value.count > 16}>生成</button>
+      <button disabled={busy || !prompt.trim() || !compatible || !Number.isInteger(value.count) || value.count < 1 || value.count > 16}>{t("生成")}</button>
       <button type="button" onClick={close}>
-        收起
+        {t("收起")}
       </button>
     </form>
   );
@@ -269,51 +274,52 @@ export function SlotActions({
   onExport?: ExportItems;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
+  const t = useText();
   const { act, busy, error } = useImageAction();
   return (
     <>
       <div>
-        第 {s.position + 1} 张 {s.cancelled ? '已取消' : ''}
-        {card.archived && !s.cancelled && !s.attempts.length && <small>未提交</small>}
+        {t("第")}{' '} {s.position + 1} {' '}{t("张")}{' '} {s.cancelled ? t("已取消") : ''}
+        {card.archived && !s.cancelled && !s.attempts.length && <small>{t("未提交")}</small>}
         {!card.archived && !s.cancelled && !s.attempts.length && (
           <>
-            {s.error ?? '等待提交'}
+            {s.error ?? t("等待提交")}
             <button disabled={busy} onClick={() => void act({ type: 'continue', projectId, slotId: s.id })}>
-              继续提交
+              {t("继续提交")}
             </button>
             <button onClick={() => void act({ type: 'cancel', projectId, slotId: s.id, operationId: card.id })}>
-              取消此张
+              {t("取消此张")}
             </button>
           </>
         )}
         {s.attempts.map((a, i) => compact && a.saved ? null : (
           <div key={a.id}>
-            {i < s.attempts.length - 1 ? '先前提交 · ' : ''}
-            {a.saved ? '已保存' : states[a.remote]}
-            {card.archived && !a.saved && <small> · 原项目历史，副本无法取回</small>}
+            {i < s.attempts.length - 1 ? t("先前提交 · ") : ''}
+            {a.saved ? t("已保存") : states[a.remote]}
+            {card.archived && !a.saved && <small> {' '}{t("· 原项目历史，副本无法取回")}</small>}
             {a.assetId && (
-              <img alt={'生成结果 ' + (s.position + 1)} src={'morpho-asset://thumb/' + projectId + '/' + a.assetId} />
+              <img alt={t("生成结果 ") + (s.position + 1)} src={'morpho-asset://thumb/' + projectId + '/' + a.assetId} />
             )}
             {a.error && <small>{a.error}</small>}
             {!card.archived && !a.saved && a.remote !== 'failed' && (
               <button disabled={busy} onClick={() => void act({ type: 'recover', projectId, attemptId: a.id })}>
-                {a.remote === 'submitted' ? '继续查询原任务' : '查询 / 恢复保存'}
+                {a.remote === 'submitted' ? t("继续查询原任务") : t("查询 / 恢复保存")}
               </button>
             )}
             {!card.archived && i === s.attempts.length - 1 && ['failed', 'unknown'].includes(a.remote) && (
               <button disabled={busy} onClick={() => void act({ type: 'regenerate', projectId, attemptId: a.id })}>
-                {a.remote === 'unknown' ? '确认重新生成（可能重复扣费）' : '重新生成此张'}
+                {a.remote === 'unknown' ? t("确认重新生成（可能重复扣费）") : t("重新生成此张")}
               </button>
             )}
             {a.saved && a.objectId && onLocate && <>
-              <button onClick={() => onLocate(a.objectId!, a.assetId ?? undefined, true)}>预览结果</button>
-              <button onClick={() => onLocate(a.objectId!, a.assetId ?? undefined)}>定位结果</button>
+              <button onClick={() => onLocate(a.objectId!, a.assetId ?? undefined, true)}>{t("预览结果")}</button>
+              <button onClick={() => onLocate(a.objectId!, a.assetId ?? undefined)}>{t("定位结果")}</button>
             </>}
             {a.objectId && a.revisionId && onExport && <button onClick={() => onExport([
               { kind: 'object', objectId: a.objectId!, revisionId: a.revisionId! }
-            ])}>导出成品原图</button>}
+            ])}>{t("导出成品原图")}</button>}
             {a.saved && (
-              <button onClick={() => void act({ type: 'place', projectId, attemptId: a.id, workPoint: getWorkPoint() })}>放上画布</button>
+              <button onClick={() => void act({ type: 'place', projectId, attemptId: a.id, workPoint: getWorkPoint() })}>{t("放上画布")}</button>
             )}
           </div>
         ))}
@@ -342,6 +348,7 @@ export function ImageOperationCard({
   onLocate?: (objectId: string, assetId?: string, preview?: boolean) => void;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
+  const t = useText();
   const [local, change] = useState(card.plan.parameters);
   const [deliverySectionId,setDeliverySectionId]=useState('');
   const deliveryName=deliverySections.find(section=>section.id===card.plan.deliverySectionId)?.title;
@@ -353,42 +360,42 @@ export function ImageOperationCard({
     && (card.plan.refs.length === 0 || model.edits === true && (model.maxReferences === null || model.maxReferences >= card.plan.refs.length));
   const { act, busy, error } = useImageAction();
   return (
-    <article className="m-image-card" aria-label="图像任务">
+    <article className="m-image-card" aria-label={t("图像任务")}>
       <strong>{card.plan.prompt}</strong>
       {card.plan.classification && <small>{matrixAxes.flatMap(axis=>{
         const value = card.plan.classification?.[axis];
         return value ? [(axis==='route'?'路线':dimensionLabel[axis])+' '+value] : [];
       }).join(' · ')}</small>}
-      {card.plan.output === 'deliverable' && <small>成品图 · {deliveryName??(card.plan.deliverySectionId?'目标交付区已解散':'主画布')} · 原格式保存</small>}
-      {onEditResults && <button onClick={onEditResults}>查看编辑结果</button>}
-      {onOpenExploration && <button onClick={onOpenExploration}>打开样品盘</button>}
+      {card.plan.output === 'deliverable' && <small>{t("成品图 ·")}{' '} {deliveryName??(card.plan.deliverySectionId?t("目标交付区已解散"):t("主画布"))} {' '}{t("· 原格式保存")}</small>}
+      {onEditResults && <button onClick={onEditResults}>{t("查看编辑结果")}</button>}
+      {onOpenExploration && <button onClick={onOpenExploration}>{t("打开样品盘")}</button>}
       {card.plan.refs.map((r, i) => (
         <div key={i} className="m-chat-image-ref">
           <img alt={r.title} src={`morpho-asset://thumb/${projectId}/${r.assetId}`} />
           <small>{r.title} · {r.purpose} · {r.revisionId.slice(0, 8)}</small>
         </div>
       ))}
-      {card.archived && <small>原项目历史 · {card.status === 'pending' ? '未确认' : '只读任务'}</small>}
+      {card.archived && <small>{t("原项目历史 ·")}{' '} {card.status === 'pending' ? t("未确认") : t("只读任务")}</small>}
       {!card.archived && card.status === 'pending' && (
         <>
-          {card.approvalUnavailable ? <small>确认所需的会话记录尚未完整保存。可以取消此方案。</small> :
+          {card.approvalUnavailable ? <small>{t("确认所需的会话记录尚未完整保存。可以取消此方案。")}</small> :
             <ImageParams settings={settings} value={value} change={onParameters ?? change} />}
           {!card.approvalUnavailable&&card.plan.output==='deliverable'&&deliverySections.length>0&&
             <DeliveryDestination sections={deliverySections} value={deliverySectionId} change={setDeliverySectionId}/>}
-          {!card.approvalUnavailable && !compatible && <small>请选择可用且支持这些参数与参考图的图像模型。 {onSettings && <button onClick={onSettings}>配置模型</button>}</small>}
+          {!card.approvalUnavailable && !compatible && <small>{t("请选择可用且支持这些参数与参考图的图像模型。")}{' '} {onSettings && <button onClick={onSettings}>{t("配置模型")}</button>}</small>}
           <button
             disabled={busy || card.approvalUnavailable || !compatible || !Number.isInteger(value.count) || value.count < 1 || value.count > 16}
             onClick={() => void act({ type: 'approve', projectId, operationId: card.id, parameters: value,
               deliverySectionId:deliverySectionId||undefined })}
           >
-            生成
+            {t("生成")}
           </button>
           <button disabled={busy} onClick={() => void act({ type: 'cancel', projectId, operationId: card.id })}>
-            取消计划
+            {t("取消计划")}
           </button>
         </>
       )}
-      {card.status === 'cancelled' && <small>已取消</small>}
+      {card.status === 'cancelled' && <small>{t("已取消")}</small>}
       {card.slots.map((slot) => (
         <SlotActions key={slot.id} projectId={projectId} card={card} slot={slot} getWorkPoint={getWorkPoint} onLocate={onLocate} onExport={onExport} />
       ))}

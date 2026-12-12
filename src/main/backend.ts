@@ -147,14 +147,14 @@ export class Backend extends EventEmitter {
 
   private async endChild() {
     const child = this.child;
-    if (!child) return;
-    await new Promise<void>((resolve, reject) => {
+    if (!child) return false;
+    return new Promise<boolean>((resolve, reject) => {
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       const timer = setTimeout(() => {
         child.kill();
         killTimer = setTimeout(() => reject(new Error('Backend did not exit after termination')), 2_000);
       }, 2_000);
-      child.once('exit', () => { clearTimeout(timer); clearTimeout(killTimer); resolve(); });
+      child.once('exit', code => { clearTimeout(timer); clearTimeout(killTimer); resolve(code === 0); });
       try { child.postMessage(HostRequest.parse({ type: 'request', id: randomUUID(), method: 'shutdown', input: {} })); }
       catch { child.kill(); }
     });
@@ -164,6 +164,6 @@ export class Backend extends EventEmitter {
     this.stopping = true;
     this.change({ status: 'stopping', message: '正在关闭后端' });
     this.rejectPending('Application is closing');
-    await this.endChild();
+    return this.endChild();
   }
 }

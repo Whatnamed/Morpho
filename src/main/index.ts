@@ -9,7 +9,9 @@ import { ImageRequest, type ImageEvent } from '../shared/images';
 import { SessionRequest, type SessionEvent } from '../shared/sessions';
 import { AssetRequest, type AssetResult, type Source } from '../shared/assets';
 import { SearchRequest } from '../shared/search';
-import { PreferencesRequest } from '../shared/preferences';
+import { defaultAppearance, PreferencesRequest, type PreferencesResult, type StartupTabs } from '../shared/preferences';
+import { AppPreferencesService } from '../backend/config/app-preferences';
+import { appBackground, appDiagnostics, applyAppearance, pickAvatar, workbenchPartition } from './app-preferences';
 import { MemoryRequest, type MemoryChangeEvent } from '../shared/memory';
 import { SkillManagementRequest, SkillOpenRequest, SkillRequest, type SkillChangeEvent, type SkillOpenResult } from '../shared/skills';
 import { documentFormats, documentMime } from '../shared/documents';
@@ -22,7 +24,7 @@ import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame, materialExtensions } from './security';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, PasteResult, RuntimeInfo, SettingsAction, type SettingsSection, type SettingsNotice } from '../shared/contracts';
+import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, PasteResult, RuntimeInfo, SettingsAction, type SettingsLocation, type SettingsNotice, type ProjectEntries } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, type ProjectResult } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult, tavily } from '../shared/model-config';
 import { Credentials } from './credentials';
@@ -91,7 +93,15 @@ const entry = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  const windows = new Workbenches(backend, entry);
+  const appPreferences = new AppPreferencesService(dataDirectory);
+  let appearance = defaultAppearance;
+  const text = (zh: string, en: string) => appearance.locale === 'en' ? en : zh;
+  const windows = new Workbenches(backend, entry, text);
+  let restore: StartupTabs | undefined;
+  let initialWindow: BrowserWindow | undefined;
+  let settingsWindow: BrowserWindow | undefined;
+  let profileDirty = false;
+  const profileRisk = () => text('个人资料有未保存的编辑', 'Unsaved profile changes');
   const pendingEntries = entryArguments(process.argv.slice(app.isPackaged ? 1 : 2));
   app.on('second-instance', (_event, commandLine) => {
     const entries = entryArguments(commandLine.slice(app.isPackaged ? 1 : 2));
@@ -99,7 +109,13 @@ if (!app.requestSingleInstanceLock()) {
     if (app.isReady()) void windows.run(() => windows.systemEntry(!!entries.length)).catch(console.error);
   });
   app.whenReady().then(async () => {
-    const workbench = session.fromPartition('persist:morpho-workbench');
+    try {
+      const config = appPreferences.readGlobal();
+      appearance = config.appearance;
+      if (config.startup === 'restore') restore = config.startupTabs;
+    } catch (error) { console.error(String(error)); }
+    applyAppearance(appearance);
+    const workbench = session.fromPartition(workbenchPartition);
     workbench.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     workbench.setPermissionCheckHandler(() => false);
     workbench.protocol.handle('morpho-asset', async request => {
@@ -124,8 +140,8 @@ if (!app.requestSingleInstanceLock()) {
     });
     const devOrigin = new URL(entry).origin;
     const csp = app.isPackaged || !process.env.ELECTRON_RENDERER_URL
-      ? "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' morpho-asset:; connect-src morpho-asset:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'"
-      : `default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' morpho-asset:; connect-src ${devOrigin} ${devOrigin.replace('http:', 'ws:')} morpho-asset:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'`;
+      ? "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: morpho-asset:; connect-src morpho-asset:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'"
+      : `default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: morpho-asset:; connect-src ${devOrigin} ${devOrigin.replace('http:', 'ws:')} morpho-asset:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'`;
     workbench.webRequest.onHeadersReceived((details, callback) => callback({
       responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [csp] }
     }));
@@ -134,8 +150,8 @@ if (!app.requestSingleInstanceLock()) {
     function settingsOwner() {
       return settingsSource && !settingsSource.isDestroyed() ? settingsSource : windows.current();
     }
-    let settingsWindow: BrowserWindow | undefined;
-    let settingsSection: SettingsSection = 'general';
+    let settingsLocation: SettingsLocation = { section: 'general', editProfile: false };
+    let openSkillsOnClose = false;
     const settingsRequests = new Set<string>();
     const settingsSession = session.fromPartition('morpho-settings');
     settingsSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -147,7 +163,6 @@ if (!app.requestSingleInstanceLock()) {
       if (target && !target.isDestroyed() && target.webContents.mainFrame.url === url) target.webContents.send(channel, ...args);
     }
     function notify(notice: SettingsNotice) {
-      if (notice === 'skills') return sendTo(settingsOwner(), entry, channels.settingsNotice, notice);
       windows.broadcast(channels.settingsNotice, notice);
       sendTo(settingsWindow, settingsEntry, channels.settingsNotice, notice);
     }
@@ -159,16 +174,16 @@ if (!app.requestSingleInstanceLock()) {
       const action = SettingsAction.parse(input);
       if (action.type === 'open') {
         settingsSource = trusted(event);
-        if (action.section) settingsSection = action.section;
+        settingsLocation = { section: action.section ?? settingsLocation.section, editProfile: !!action.editProfile };
         if (settingsWindow && !settingsWindow.isDestroyed()) {
-          sendTo(settingsWindow, settingsEntry, channels.settingsSection, settingsSection);
+          sendTo(settingsWindow, settingsEntry, channels.settingsSection, settingsLocation);
           if (settingsWindow.isMinimized()) settingsWindow.restore();
           settingsWindow.focus();
           return;
         }
         const child = new BrowserWindow({
           width: 930, height: 760, minWidth: 540, minHeight: 500, show: false,
-          title: 'Morpho 设置', backgroundColor: '#f7f7f5',
+          title: appearance.locale === 'en' ? 'Morpho Settings' : 'Morpho 设置', backgroundColor: appBackground(),
           webPreferences: {
             session: settingsSession, preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
             sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false
@@ -179,14 +194,24 @@ if (!app.requestSingleInstanceLock()) {
         child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         child.webContents.on('will-navigate', event => event.preventDefault());
         child.webContents.on('will-frame-navigate', event => event.preventDefault());
+        child.on('close', event => {
+          if (!profileDirty) return;
+          const en = appearance.locale === 'en';
+          if (dialog.showMessageBoxSync(child, { type: 'warning', message: profileRisk(),
+            buttons: en ? ['Keep editing', 'Discard changes'] : ['继续编辑', '放弃修改'],
+            defaultId: 0, cancelId: 0, noLink: true }) !== 1) { openSkillsOnClose = false; event.preventDefault(); }
+        });
         child.once('closed', () => {
           settingsWindow = undefined;
+          profileDirty = false;
           const owner = settingsOwner();
           settingsSource = undefined;
           if (owner) {
             if (owner.isMinimized()) owner.restore();
             owner.focus();
+            if (openSkillsOnClose) sendTo(owner, entry, channels.settingsNotice, 'skills');
           }
+          openSkillsOnClose = false;
           for (const requestId of settingsRequests) void backend.model({ type: 'cancel', requestId }).catch(() => {});
           settingsRequests.clear();
         });
@@ -194,8 +219,9 @@ if (!app.requestSingleInstanceLock()) {
         catch (error) { if (!child.isDestroyed()) child.destroy(); throw error; }
       } else {
         if (!isSettings(event)) throw new Error('Untrusted settings sender');
-        if (action.type === 'section') return settingsSection;
-        if (action.type === 'skills') notify('skills');
+        if (action.type === 'section') return settingsLocation;
+        if (action.type === 'profileDirty') { profileDirty = action.dirty; return; }
+        openSkillsOnClose = action.type === 'skills';
         settingsWindow?.close();
       }
     });
@@ -338,7 +364,8 @@ if (!app.requestSingleInstanceLock()) {
       } else if (!credentialWindowOpen) {
         credentialWindowOpen = true;
         try {
-          if (!owner.isDestroyed()) await openCredentialWindow(owner, submission => apply(() => credentials.save(provider, submission.key, submission.temporary)));
+          if (!owner.isDestroyed()) await openCredentialWindow(owner, appearance.locale,
+            submission => apply(() => credentials.save(provider, submission.key, submission.temporary)));
         } finally { credentialWindowOpen = false; }
       }
       return settings();
@@ -395,7 +422,9 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle(channels.importFiles, async (event, input: unknown) => {
       const window = trusted(event); const projectId = z.uuid().parse(input);
       windows.requireOwner(window, projectId);
-      const selected = await dialog.showOpenDialog(window, { properties:['openFile','multiSelections'], filters:[{name:'资料',extensions:materialExtensions}] });
+      const selected = await dialog.showOpenDialog(window, {
+        properties: ['openFile', 'multiSelections'], filters: [{ name: text('资料', 'Materials'), extensions: materialExtensions }]
+      });
       if (selected.canceled) return [];
       if (selected.filePaths.length > MAX_BATCH_ACTIONS / 2) return [{ ok: false, error: `本次选中 ${selected.filePaths.length} 份文件，每次最多导入 ${MAX_BATCH_ACTIONS / 2} 份。` }];
       const results: AssetResult[] = [];
@@ -530,7 +559,7 @@ if (!app.requestSingleInstanceLock()) {
         case 'chooseCover': {
           const file = await dialog.showOpenDialog(owner, {
             properties: ['openFile'],
-            filters: [{ name: '图像', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'] }]
+            filters: [{ name: text('图像', 'Images'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'] }]
           });
           if (file.canceled || !file.filePaths[0]) return { cancelled: true };
           const result = successful(await backend.project({ type: 'setCover', projectId: action.projectId, source: file.filePaths[0] }));
@@ -548,8 +577,10 @@ if (!app.requestSingleInstanceLock()) {
         }
         case 'association': {
           if (!canRegisterAssociation) throw new Error('请在 Windows 的打包版 Morpho 中注册文件关联。');
-          const { response } = await dialog.showMessageBox(owner, { type: 'question', message: '将此 Morpho 注册为 .morpho 文件的可选应用？',
-            detail: process.execPath, buttons: ['取消', '注册并打开默认应用设置'], defaultId: 0, cancelId: 0, noLink: true });
+          const { response } = await dialog.showMessageBox(owner, { type: 'question',
+            message: text('将此 Morpho 注册为 .morpho 文件的可选应用？', 'Register this copy of Morpho for .morpho files?'),
+            detail: process.execPath, buttons: [text('取消', 'Cancel'), text('注册并打开默认应用设置', 'Register and open default app settings')],
+            defaultId: 0, cancelId: 0, noLink: true });
           if (response !== 1) return { cancelled: true };
           await registerProjectAssociation(process.execPath);
           await shell.openExternal('ms-settings:defaultapps?registeredAppUser=Morpho');
@@ -565,18 +596,32 @@ if (!app.requestSingleInstanceLock()) {
       directories.add(root);
       return root;
     });
-    ipcMain.handle(channels.takeEntries, async event => {
+    ipcMain.handle(channels.takeEntries, event => {
       const window = trusted(event);
-      const results: ProjectResult[] = [];
-      if (windows.isPreparing(window)) return results;
-      for (const path of pendingEntries.splice(0)) {
-        if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
-          results.push({ ok: false, error: { code: 'invalid', message: '找不到有效的 Morpho 入口文件：' + path } });
-        } else {
-          results.push(remember(await windows.project(window, { type: 'open', path })));
+      const response: ProjectEntries = { results: [], restored: [], warnings: [] };
+      if (windows.isPreparing(window)) return response;
+      return windows.runFor(window, async () => {
+        if (restore && window === initialWindow) {
+          const snapshot = restore;
+          restore = undefined;
+          try { Object.assign(response, await windows.restoreTabs(window, snapshot)); }
+          catch (error) { response.warnings.push(String(error)); }
         }
-      }
-      return results;
+        for (const path of new Set(pendingEntries.splice(0))) {
+          if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+            response.results.push({ ok: false, error: { code: 'invalid',
+              message: text('找不到有效的 Morpho 入口文件：', 'Morpho entry file not found: ') + path } });
+          } else {
+            const result = remember(await windows.openEntry(window, path));
+            response.results.push(result);
+            if (result.ok && result.value.project) {
+              const id = result.value.project.id;
+              response.activeId = windows.owns(window, id) ? id : undefined;
+            }
+          }
+        }
+        return response;
+      });
     });
     ipcMain.handle(channels.image,(event,input:unknown)=>{ return backend.image(owned(event, ImageRequest.parse(input))); });
     ipcMain.handle(channels.session,async (event,input:unknown) => {
@@ -585,15 +630,44 @@ if (!app.requestSingleInstanceLock()) {
       clipboard.writeText(result.text);
       return { kind:'saved' };
     });
-    ipcMain.handle(channels.preferences, async (event, input: unknown) => {
+    const chosenAvatars = new WeakMap<Electron.WebContents, string>();
+    ipcMain.handle(channels.preferences, async (event, input: unknown): Promise<PreferencesResult> => {
       const request = PreferencesRequest.parse(input);
-      if (!isSettings(event)) {
-        const window = trusted(event);
-        if ('projectId' in request) windows.requireOwner(window, request.projectId);
-      } else if ('projectId' in request) throw new Error('Project preferences are unavailable in settings');
+      const fromSettings = isSettings(event);
+      const window = fromSettings ? settingsWindow! : trusted(event);
+      if ('projectId' in request) {
+        if (fromSettings) throw new Error('Project preferences are unavailable in settings');
+        windows.requireOwner(window, request.projectId);
+      }
+      const failed = (error: unknown): PreferencesResult => ({ ok: false, error: {
+        code: 'storage', message: error instanceof Error ? error.message : String(error)
+      } });
+      if (request.type === 'pickAvatar') {
+        try {
+          const avatar = await pickAvatar(window, appearance.locale);
+          if (avatar && !window.isDestroyed()) chosenAvatars.set(event.sender, avatar);
+          return { ok: true, value: { avatar } };
+        } catch (error) { return failed(error); }
+      }
+      if (request.type === 'setProfile' && request.profile.avatar && request.profile.avatar !== request.baselineProfile.avatar &&
+        request.profile.avatar !== chosenAvatars.get(event.sender)) {
+        return { ok: false, error: { code: 'invalid', message: '请先通过文件选择器选择头像。' } };
+      }
+      if (request.type === 'getDiagnostics' || request.type === 'clearAppCache') {
+        if (!fromSettings) throw new Error('Use the settings window to manage application cache');
+        try { return { ok: true, value: { diagnostics: await appDiagnostics(workbench, request.type === 'clearAppCache') } }; }
+        catch (error) { return failed(error); }
+      }
       if (request.type === 'setProjectParent') throw new Error('Use the directory picker to set the project location');
+      if (request.type === 'getGlobal' && backend.state.status !== 'ready') return appPreferences.request(request);
       if (request.type !== 'openDebugTraces') {
         const result = await backend.preferences(request);
+        if (result.ok && (request.type === 'setLocale' || request.type === 'setTheme')) {
+          // Reread the current committed pair. Requests from different windows may overlap.
+          appearance = appPreferences.readGlobal().appearance;
+          applyAppearance(appearance);
+          settingsWindow?.setTitle(appearance.locale === 'en' ? 'Morpho Settings' : 'Morpho 设置');
+        }
         if (result.ok && request.type !== 'getGlobal' && !('projectId' in request)) notify('preferences');
         if (result.ok && request.type === 'setProjectInstructions') windows.catalogChanged();
         return result;
@@ -614,7 +688,8 @@ if (!app.requestSingleInstanceLock()) {
       const action = BackupAction.parse(raw);
       try {
         if (action.type === 'inspect') {
-          const choice = await dialog.showOpenDialog(window, { title: '选择项目备份', properties: ['openFile'], filters: [{ name: '项目备份 ZIP', extensions: ['zip'] }] });
+          const choice = await dialog.showOpenDialog(window, { title: text('选择项目备份', 'Choose project backup'),
+            properties: ['openFile'], filters: [{ name: text('项目备份 ZIP', 'Project backup ZIP'), extensions: ['zip'] }] });
           if (choice.canceled || !choice.filePaths[0]) return { status: 'cancelled' };
           const source = choice.filePaths[0];
           const result = await backend.backup({ type: 'inspect', source });
@@ -628,7 +703,7 @@ if (!app.requestSingleInstanceLock()) {
           const location = await projectLocation();
           let parent = location.parent;
           if (action.choose) {
-            const choice = await dialog.showOpenDialog(window, { title: '选择保存位置', properties: ['openDirectory', 'createDirectory'] });
+            const choice = await dialog.showOpenDialog(window, { title: text('选择保存位置', 'Choose save location'), properties: ['openDirectory', 'createDirectory'] });
             if (choice.canceled || !choice.filePaths[0]) return { status: 'cancelled' };
             parent = await realpath(choice.filePaths[0]);
             directories.add(parent);
@@ -644,7 +719,8 @@ if (!app.requestSingleInstanceLock()) {
           const appData = app.getPath('userData');
           let result;
           if (action.type === 'backup') {
-            const choice = await dialog.showSaveDialog(window, { title: '保存项目备份', defaultPath: exportName(action.name + ' - 项目备份', '.zip'),
+            const choice = await dialog.showSaveDialog(window, { title: text('保存项目备份', 'Save project backup'),
+              defaultPath: exportName(action.name + text(' - 项目备份', ' - Project backup'), '.zip'),
               filters: [{ name: '项目备份 ZIP', extensions: ['zip'] }] });
             if (choice.canceled || !choice.filePath) return { status: 'cancelled' };
             const { projectId, includesChat } = action;
@@ -671,7 +747,7 @@ if (!app.requestSingleInstanceLock()) {
       const window = trusted(event);
       const request = DesktopExport.parse(input);
       if (request.selection.kind !== 'share') windows.requireOwner(window, request.projectId);
-      const result = await desktopExport(backend, window, request);
+      const result = await desktopExport(backend, window, request, appearance.locale);
       if (!('path' in result)) return result;
       return { status: result.status, locationId: result.locationId, name: result.name, missing: result.missing, warnings: result.warnings };
     });
@@ -687,7 +763,7 @@ if (!app.requestSingleInstanceLock()) {
       const window = trusted(event);
       const projectId = z.uuid().parse(input);
       windows.requireOwner(window, projectId);
-      const result = await desktopExport(backend, window, { projectId, format: 'file', selection: { kind: 'memory' } });
+      const result = await desktopExport(backend, window, { projectId, format: 'file', selection: { kind: 'memory' } }, appearance.locale);
       if (result.status === 'cancelled') return null;
       if ('path' in result) return { ok: true, value: { exportPath: result.path } };
       return { ok: false, error: { code: 'storage', message: result.status === 'failed' ? result.message : '项目记忆未导出。' } };
@@ -750,11 +826,20 @@ if (!app.requestSingleInstanceLock()) {
       windows.broadcast(channels.changed, state);
       sendTo(settingsWindow, settingsEntry, channels.changed, state);
     });
-    await windows.start();
+    initialWindow = await windows.start();
     backend.connect().catch((error: unknown) => console.error('Backend connection failed:', error));
   }).catch((error: unknown) => { console.error(error); app.quit(); });
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', event => windows.beforeQuit(event, async () => {
+  app.on('before-quit', event => windows.beforeQuit(event, async snapshot => {
+    if (snapshot) {
+      try { appPreferences.updateGlobal(current => ({ ...current, startupTabs: snapshot })); }
+      catch (error) {
+        const en = appearance.locale === 'en';
+        dialog.showErrorBox(en ? 'Could not save startup tabs' : '无法保存启动恢复记录',
+          en ? 'The previous startup record was kept.' : String(error));
+      }
+    }
+    profileDirty = false;
     await Promise.allSettled([...documentCopies].map(([path,directory])=>removeDocumentCopy(path,directory)));
-  }));
+  }, () => profileDirty ? [profileRisk()] : []));
 }

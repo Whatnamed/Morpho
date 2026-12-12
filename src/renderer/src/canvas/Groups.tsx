@@ -1,3 +1,4 @@
+import { useText } from "../text";
 import { useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import type { CanvasGroup, CanvasNodeProjection, Geometry, WorkspaceAction } from '../../../shared/projects';
@@ -36,6 +37,7 @@ export function GroupFrame({
   dropStack:(next:Geometry)=>boolean;
   presentation?:{mode:'compose'|'play'|'free';number?:number;pick:()=>void};
 }) {
+  const t = useText();
   const rf = useReactFlow();
   const [page, setPage] = useState(0),
     [rename, setRename] = useState(false);
@@ -150,7 +152,7 @@ export function GroupFrame({
             autoFocus
             defaultValue={group.title}
             maxLength={200}
-            aria-label="容器名称"
+            aria-label={t("容器名称")}
             onBlur={(e) => {
               setRename(false);
               if (e.target.value !== group.title)
@@ -180,15 +182,15 @@ export function GroupFrame({
             <button onClick={() => setPage((p) => p + 1)}>
               {visible.length ? 1 + index : 0}/{visible.length}
             </button>
-            <button onClick={toggle}>{expanded ? '收起' : '展开'}</button>
+            <button onClick={toggle}>{expanded ? t("收起") : t("展开")}</button>
           </>
         )}
         {group.delivery && !presentation && <>
-          <button disabled={askDisabled} onClick={()=>ask(all)}>问 AI</button><button onClick={exportSection}>导出此区</button>
+          <button disabled={askDisabled} onClick={()=>ask(all)}>{t("问 AI")}</button><button onClick={exportSection}>{t("导出此区")}</button>
         </>}
         {selected && !presentation && (
           <>
-            <button onClick={() => void rf.fitBounds(geometry, { padding: 0.15 })}>聚焦</button>
+            <button onClick={() => void rf.fitBounds(geometry, { padding: 0.15 })}>{t("聚焦")}</button>
             {isStack && cover && (
               <button
                 onClick={() => {
@@ -203,15 +205,15 @@ export function GroupFrame({
                   setPage(0);
                 }}
               >
-                设为主显
+                {t("设为主显")}
               </button>
             )}
             {group.delivery ? <details className="m-group-menu">
-              <summary aria-label="交付区操作">⋯</summary><div>
-                <button onClick={()=>setRename(true)}>重命名</button>
+              <summary aria-label={t("交付区操作")}>⋯</summary><div>
+                <button onClick={()=>setRename(true)}>{t("重命名")}</button>
                 <button onClick={()=>commit([{type:'updateGroup',groupId:group.id,expectedRowVersion:group.rowVersion,locked:!group.locked}])}>
-                  {group.locked?'解锁':'锁定位置'}</button>
-                <button onClick={()=>dissolve(false)}>解散</button>
+                  {group.locked?t("解锁"):t("锁定位置")}</button>
+                <button onClick={()=>dissolve(false)}>{t("解散")}</button>
               </div>
             </details> : <><button
               onClick={() =>
@@ -225,10 +227,10 @@ export function GroupFrame({
                 ])
               }
             >
-              {group.locked ? '解锁' : '锁定位置'}
+              {group.locked ? t("解锁") : t("锁定位置")}
             </button>
-            <button disabled={askDisabled} onClick={() => ask(visible)}>问 AI</button>
-            <button onClick={() => dissolve(false)}>解散</button></>}
+            <button disabled={askDisabled} onClick={() => ask(visible)}>{t("问 AI")}</button>
+            <button onClick={() => dissolve(false)}>{t("解散")}</button></>}
           </>
         )}
       </header>
@@ -242,10 +244,10 @@ export function GroupFrame({
             onDoubleClick={toggle}
           />
         ) : (
-          <span>无可见图片</span>
+          <span>{t("无可见图片")}</span>
         ))}
       {!isStack && selected && !presentation && (
-        <button className="m-group-size" aria-label="调整分区大小" onPointerDown={(e) => start(e, true)}>
+        <button className="m-group-size" aria-label={t("调整分区大小")} onPointerDown={(e) => start(e, true)}>
           ↘
         </button>
       )}

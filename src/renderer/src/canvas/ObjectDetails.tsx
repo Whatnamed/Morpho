@@ -1,3 +1,4 @@
+import { useAppLocale, useText } from "../text";
 import { useEffect, useRef, useState } from 'react';
 import { PREVIOUS_REVISION_PURPOSE, type CanvasNodeProjection as Node, type ObjectDetails as Details, type WorkspaceAction, type SelectionIdentity } from '../../../shared/projects';
 import type { SelectionAction } from '../../../shared/contracts';
@@ -46,6 +47,8 @@ export function ObjectDetails({
   mediaNonce?:number;
   sourceHead?:string;
 }) {
+  const t = useText();
+  const locale = useAppLocale();
   const n = selected[0],
     single = !!evolution || !!currentImage || selected.length === 1;
   const identity = currentImage ? {...currentImage,instanceId:undefined} :
@@ -139,63 +142,63 @@ export function ObjectDetails({
       <li key={r.revisionId + r.purpose}>
         {r.title} · {label}{' '}
         {exact ? (
-          <button onClick={() => locate(exact.instanceId)}>定位</button>
+          <button onClick={() => locate(exact.instanceId)}>{t("定位")}</button>
         ) : (
           <button onClick={() => setHistorical(r.revisionId)}>
-            {nodes.some((i) => i.revisionId === r.revisionId) ? '已隐藏' : '未摆放此版本'} · 历史详情
+            {nodes.some((i) => i.revisionId === r.revisionId) ? t("已隐藏") : t("未摆放此版本")} {' '}{t("· 历史详情")}
           </button>
         )}
       </li>
     );
   }
   return (
-    <aside className="m-object-details" data-focus-panel tabIndex={-1} aria-label="对象详情">
+    <aside className="m-object-details" data-focus-panel tabIndex={-1} aria-label={t("对象详情")}>
       <header>
-        <strong>{single ? '对象详情' : `批量属性 · ${objects.length} 项`}</strong>
-        <button onClick={close}>关闭</button>
+        <strong>{single ? t("对象详情") : t("批量属性 · {0} 项", (objects.length))}</strong>
+        <button onClick={close}>{t("关闭")}</button>
       </header>
       {error && <p role="alert">{error}</p>}
       {!readOnly&&single&&n.deliverySource&&<DeliveryVersion projectId={projectId} node={n} mediaNonce={mediaNonce} sourceHead={sourceHead} message={message}/>}
-      {single&&<button onClick={()=>onEvolution(historical ?? identity.revisionId)}>在演进视图查看完整脉络 ↗</button>}
-      {currentImage && !historical && <button onClick={()=>onEditImage(currentImage)}>编辑图像与批注</button>}
+      {single&&<button onClick={()=>onEvolution(historical ?? identity.revisionId)}>{t("在演进视图查看完整脉络 ↗")}</button>}
+      {currentImage && !historical && <button onClick={()=>onEditImage(currentImage)}>{t("编辑图像与批注")}</button>}
       {single && !readOnly && n.kind === 'image' && <>
-        <button onClick={() => onEditImage(n)}>编辑图像与批注</button>
-        {n.content.imageEdit?.transform.crop && <button onClick={() => onEditImage(n, true)}>重置裁剪</button>}
+        <button onClick={() => onEditImage(n)}>{t("编辑图像与批注")}</button>
+        {n.content.imageEdit?.transform.crop && <button onClick={() => onEditImage(n, true)}>{t("重置裁剪")}</button>}
       </>}
       {data?.revision.content.imageEdit?.extracted && (() => {
         const { x, y, width, height } = data.revision.content.imageEdit.extracted;
-        return <p>局部来源区域 · ({x}, {y}) · {width} × {height} px</p>;
+        return <p>{t("局部来源区域 · (")}{x}, {y}) · {width} × {height} px</p>;
       })()}
-      {readOnly && data?.revision.content.imageEdit?.notes.map(note => <p key={note.id}>批注 {note.number} · {note.text}</p>)}
+      {readOnly && data?.revision.content.imageEdit?.notes.map(note => <p key={note.id}>{t("批注")}{' '} {note.number} · {note.text}</p>)}
       {data?.revision.excerpt&&<p>{data.revision.excerpt.name} · {scopeLabel(data.revision.excerpt.selection,data.revision.excerpt.mime)}
-        {' '}<button onClick={()=>onViewOriginal(data.revision.excerpt!)}>查看原文</button></p>}
+        {' '}<button onClick={()=>onViewOriginal(data.revision.excerpt!)}>{t("查看原文")}</button></p>}
       {data?.kind==='document'&&data.mediaSource&&<button onClick={()=>onReadDocument({
         source:data.mediaSource!,name:data.revision.content.title,readOnly:evolution?!evolution.active:undefined,
         historicalObjectId:evolution?.active&&data.fixed?data.revision.objectId:undefined,
         identity:{revisionId:data.revision.id,instanceId:historical?undefined:identity.instanceId,
-          fileId:evolution ? (data.mediaSource?.kind==='file'?data.mediaSource.id:undefined) : data.revision.files[0]?.fileId}})}>阅读此版本</button>}
+          fileId:evolution ? (data.mediaSource?.kind==='file'?data.mediaSource.id:undefined) : data.revision.files[0]?.fileId}})}>{t("阅读此版本")}</button>}
       {htmlIdentity && <div className="actions">
         {(['preview','browser'] as const).map(action=><button key={action}
           onClick={()=>void window.morpho.selectionAction({...htmlIdentity,action}).catch(e=>message(String(e)))}>
-          {action==='preview'?'安全预览':'浏览器打开'}</button>)}
-        {onAskHtml&&<button onClick={()=>onAskHtml(htmlIdentity)}>问 AI</button>}
-        {onEditHtml&&<button onClick={()=>onEditHtml(htmlIdentity)}>修改文字</button>}
+          {action==='preview'?t("安全预览"):t("浏览器打开")}</button>)}
+        {onAskHtml&&<button onClick={()=>onAskHtml(htmlIdentity)}>{t("问 AI")}</button>}
+        {onEditHtml&&<button onClick={()=>onEditHtml(htmlIdentity)}>{t("修改文字")}</button>}
       </div>}
       {readOnly ? (
         <>
-          {historical&&<button onClick={() => setHistorical(null)}>返回所选对象</button>}
+          {historical&&<button onClick={() => setHistorical(null)}>{t("返回所选对象")}</button>}
           <h3>{data?.revision.content.title}</h3>
-          <p>{data?.fixed?'固定修订':'当前修订'} {historical ?? identity.revisionId}</p>
+          <p>{data?.fixed?t("固定修订"):t("当前修订")} {historical ?? identity.revisionId}</p>
           {data && <button onClick={() => onExport([{ kind: 'object', objectId: data.revision.objectId,
-            revisionId: data.revision.id, ...(current&&!data.fixed?{current:true}:{}) }], data.kind === 'deliverable')}>导出此版本</button>}
+            revisionId: data.revision.id, ...(current&&!data.fixed?{current:true}:{}) }], data.kind === 'deliverable')}>{t("导出此版本")}</button>}
           <p>{data?.revision.content.text}</p>
         </>
       ) : (
         <>
           {single && (
             <>
-              <button onClick={() => setRelations(false)}>概览</button>
-              <button onClick={() => setRelations(true)}>来源与关联</button>
+              <button onClick={() => setRelations(false)}>{t("概览")}</button>
+              <button onClick={() => setRelations(true)}>{t("来源与关联")}</button>
             </>
           )}
           {(!relations || !single) && (
@@ -203,7 +206,7 @@ export function ObjectDetails({
               {single && (
                 <>
                   <label>
-                    显示名称
+                    {t("显示名称")}
                     <input
                       value={draft?.field === 'title' ? draft.value : n.content.title}
                       readOnly={!!n.fixedRevisionId}
@@ -230,7 +233,7 @@ export function ObjectDetails({
                     />
                   </label>
                   <p>
-                    {n.kind} · {n.fixedRevisionId ? '固定修订' : '当前修订'} {n.revisionId}
+                    {n.kind} · {n.fixedRevisionId ? t("固定修订") : t("当前修订")} {n.revisionId}
                   </p>
                   <p>
                     {n.content.text.slice(0, 400)} {n.content.url}
@@ -239,7 +242,7 @@ export function ObjectDetails({
                     {n.primaryFile?.path ?? n.primaryAsset?.path} {n.primaryFile?.status}{' '}
                     {data?.bytes != null && `${data.bytes} bytes`}{' '}
                     {n.primaryAsset?.width && `${n.primaryAsset.width} × ${n.primaryAsset.height}`}{' '}
-                    {n.primaryAsset?.pages && `${n.primaryAsset.pages} 页`}
+                    {n.primaryAsset?.pages && t("{0} 页", (n.primaryAsset.pages))}
                   </p>
                   {n.kind === 'image' && (
                     <>
@@ -250,7 +253,7 @@ export function ObjectDetails({
                           disabled={pendingAttributes.has(n.objectId)}
                           onChange={(e) => void onToggleAttribute(n.objectId, 'starred', e.target.checked)}
                         />
-                        星标
+                        {t("星标")}
                       </label>
                       <label>
                         <input
@@ -259,15 +262,15 @@ export function ObjectDetails({
                           disabled={pendingAttributes.has(n.objectId)}
                           onChange={(e) => void onToggleAttribute(n.objectId, 'benchmark', e.target.checked)}
                         />
-                        视觉基准
+                        {t("视觉基准")}
                       </label>
-                      <button onClick={() => host('cover')}>设为项目封面</button>
+                      <button onClick={() => host('cover')}>{t("设为项目封面")}</button>
                     </>
                   )}
                   {(n.primaryAsset || n.primaryFile) && (
                     <>
-                      <button onClick={() => host('folder')}>打开所在目录</button>
-                      {n.kind !== 'deliverable' && <button onClick={() => host('open')}>{n.primaryAsset?.ownership==='snapshot'||n.fixedRevisionId?'打开所用版本':'打开原文件'}</button>}
+                      <button onClick={() => host('folder')}>{t("打开所在目录")}</button>
+                      {n.kind !== 'deliverable' && <button onClick={() => host('open')}>{n.primaryAsset?.ownership==='snapshot'||n.fixedRevisionId?t("打开所用版本"):t("打开原文件")}</button>}
                     </>
                   )}
                 </>
@@ -286,54 +289,54 @@ export function ObjectDetails({
       )}
       {(readOnly || !relations) && data?.generation && (
         <>
-          <p>生成记录 · 修订 {data.provenanceRevisionId}</p>
+          <p>{t("生成记录 · 修订")}{' '} {data.provenanceRevisionId}</p>
           <p>
             {data.generation.model} · {data.generation.ratio} · {data.generation.resolution}{' '}
-            {data.generation.authorizedAt != null && new Date(data.generation.authorizedAt).toLocaleString()}
+            {data.generation.authorizedAt != null && new Date(data.generation.authorizedAt).toLocaleString(locale)}
           </p>
           <details>
-            <summary>完整 Prompt</summary>
+            <summary>{t("完整 Prompt")}</summary>
             <textarea readOnly value={data.generation.prompt} />
             <button onClick={() => void navigator.clipboard.writeText(data.generation!.prompt).catch((e) => message(String(e)))}>
-              复制 Prompt
+              {t("复制 Prompt")}
             </button>
           </details>
         </>
       )}
       {(readOnly || relations) && data && (
         <>
-          {deliveredFrom && <p>选用来源 · {deliveredFrom.title || '未命名'} · {deliveredFrom.revisionId.slice(0,8)}
+          {deliveredFrom && <p>{t("选用来源 ·")}{' '} {deliveredFrom.title || t("未命名")} · {deliveredFrom.revisionId.slice(0,8)}
             {deliveredFrom.sha256&&<> · SHA-256 {deliveredFrom.sha256.slice(0,12)}</>}
-            {' '}<button onClick={()=>setHistorical(deliveredFrom.revisionId)}>来源修订</button>
-            {sourcePlacement ? <button onClick={()=>locate(sourcePlacement.instanceId)}>定位来源摆放</button> :
-              deliveredFrom.instanceId&&<small> · 此版本的来源摆放不可定位</small>}
+            {' '}<button onClick={()=>setHistorical(deliveredFrom.revisionId)}>{t("来源修订")}</button>
+            {sourcePlacement ? <button onClick={()=>locate(sourcePlacement.instanceId)}>{t("定位来源摆放")}</button> :
+              deliveredFrom.instanceId&&<small> {' '}{t("· 此版本的来源摆放不可定位")}</small>}
           </p>}
           {!!data.deliveryUses?.length && <ul>{data.deliveryUses.map(use=><li key={use.instanceId}>
-            交付区 · {use.title}{use.hidden?' · 成员已隐藏':''}{' '}
-            {onLocateSection&&<button onClick={()=>onLocateSection(use.sectionId)}>定位交付区</button>}
-            {!use.hidden&&<button onClick={()=>locate(use.instanceId)}>定位选用素材</button>}
+            {t("交付区 ·")}{' '} {use.title}{use.hidden?t(" · 成员已隐藏"):''}{' '}
+            {onLocateSection&&<button onClick={()=>onLocateSection(use.sectionId)}>{t("定位交付区")}</button>}
+            {!use.hidden&&<button onClick={()=>locate(use.instanceId)}>{t("定位选用素材")}</button>}
           </li>)}</ul>}
           {!!data.presentationUses?.length && <ul>{data.presentationUses.map(use=><li key={use.stepId}>
-            演示步骤 {use.number} · {use.title}{' '}
-            {use.available&&onLocatePresentation ? <button onClick={()=>onLocatePresentation(use.stepId)}>定位演示步骤</button> :
-              !use.available?'不可定位':null}
+            {t("演示步骤")}{' '} {use.number} · {use.title}{' '}
+            {use.available&&onLocatePresentation ? <button onClick={()=>onLocatePresentation(use.stepId)}>{t("定位演示步骤")}</button> :
+              !use.available?t("不可定位"):null}
           </li>)}</ul>}
-          <p>上游来源</p>
-          {data.upstream.length ? <ul>{data.upstream.map(ref => related(ref, false))}</ul> : '无已登记来源'}
-          <p>衍生使用</p>
-          {data.downstream.length ? <ul>{data.downstream.map(ref => related(ref, true))}</ul> : '无已登记衍生'}
-          <p>此修订的摆放</p>
+          <p>{t("上游来源")}</p>
+          {data.upstream.length ? <ul>{data.upstream.map(ref => related(ref, false))}</ul> : t("无已登记来源")}
+          <p>{t("衍生使用")}</p>
+          {data.downstream.length ? <ul>{data.downstream.map(ref => related(ref, true))}</ul> : t("无已登记衍生")}
+          <p>{t("此修订的摆放")}</p>
           {nodes
             .filter((i) => i.revisionId === data.revision.id &&
               (!currentImage && !evolution?.fixedMedia || historical || !!i.fixedRevisionId===data.fixed))
             .map((i) => (
               <button key={i.instanceId} disabled={i.hidden} onClick={() => locate(i.instanceId)}>
-                {i.hidden ? '已隐藏' : evolution ? (i.fixedRevisionId?'定位固定摆放':'定位当前摆放') : '定位摆放'}
+                {i.hidden ? t("已隐藏") : evolution ? (i.fixedRevisionId?t("定位固定摆放"):t("定位当前摆放")) : t("定位摆放")}
               </button>
             ))}
           {!readOnly && n.stackId && (
             <p>
-              同叠卡 ·{' '}
+              {t("同叠卡 ·")}{' '}
               {nodes
                 .filter((i) => i.stackId === n.stackId && i.instanceId !== n.instanceId)
                 .map((i) => i.content.title)
@@ -347,11 +350,11 @@ export function ObjectDetails({
               }}
             >
               <summary>
-                历史记忆 v{data.memoryRef.memoryVersion} · {data.memoryRef.coverage} ·{' '}
-                {data.memoryRef.deliveredChars}/{data.memoryRef.totalChars} 字符
+                {t("历史记忆 v")}{data.memoryRef.memoryVersion} · {data.memoryRef.coverage} ·{' '}
+                {data.memoryRef.deliveredChars}/{data.memoryRef.totalChars} {' '}{t("字符")}
               </summary>
-              <p>记忆来源修订 {data.memorySourceRevisionId ?? data.provenanceRevisionId}</p>
-              {onMemory&&data.memoryRef.memoryRevisionId&&<button onClick={()=>onMemory(data.memoryRef!.memoryRevisionId!)}>打开记忆版本</button>}
+              <p>{t("记忆来源修订")}{' '} {data.memorySourceRevisionId ?? data.provenanceRevisionId}</p>
+              {onMemory&&data.memoryRef.memoryRevisionId&&<button onClick={()=>onMemory(data.memoryRef!.memoryRevisionId!)}>{t("打开记忆版本")}</button>}
               <pre>{data.memoryContent}</pre>
             </details>
           )}

@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { effectiveSize, identityTransform, ImageNotes, MaskStrokes, noExpansion, noteInFrame, pixelBox, pixelFrame,
   type Expansion, type ImageNote, type MaskStroke, type PixelBox, type PixelPoint, type PixelTransform } from '../../shared/image-edit';
@@ -30,6 +31,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const initial = (source: EditorSource): EditState => ({ transform: source.transform, notes: source.notes, strokes: [] });
 
 export function ImageEditor(props: Props) {
+  const t = useText();
   const { projectId, resetCrop } = props;
   const panel = useRef<HTMLElement>(null);
   const opened = useRef<EditorSource>(null), busyRef = useRef(false);
@@ -106,12 +108,12 @@ export function ImageEditor(props: Props) {
   function historyMove(delta: number) {
     setHistory(old => ({ ...old, index: Math.max(0, Math.min(old.values.length - 1, old.index + delta)) }));
   }
-  function activate(t: EditTool) {
-    if (tool === 'crop' && t !== 'crop' && !same(crop, state.transform.crop)) {
-      setError('请先应用或取消裁剪。'); return;
+  function activate(next: EditTool) {
+    if (tool === 'crop' && next !== 'crop' && !same(crop, state.transform.crop)) {
+      setError(t("请先应用或取消裁剪。")); return;
     }
-    if (t === 'crop') setCrop(state.transform.crop);
-    setTool(t);
+    if (next === 'crop') setCrop(state.transform.crop);
+    setTool(next);
   }
   function close() {
     if (busyRef.current) return;
@@ -161,7 +163,7 @@ export function ImageEditor(props: Props) {
   function stroke(stroke: MaskStroke) {
     const strokes = [...state.strokes, stroke];
     if (MaskStrokes.safeParse(strokes).success) push({ strokes });
-    else setError('选区笔划已达上限，请撤销部分笔划或清空。');
+    else setError(t("选区笔划已达上限，请撤销部分笔划或清空。"));
   }
   function editArguments(editor: EditorSource, transform = state.transform) {
     return { projectId, editorId: editor.id, transform, strokes: state.strokes, notes: state.notes,
@@ -188,9 +190,9 @@ export function ImageEditor(props: Props) {
   }
   async function run(action: 'save' | 'extract' | 'generate' | 'ask', independent = false, thenClose = false) {
     if (!opened.current || busyRef.current) return;
-    if (!ImageNotes.safeParse(state.notes).success) { setError('请检查批注。'); return; }
+    if (!ImageNotes.safeParse(state.notes).success) { setError(t("请检查批注。")); return; }
     const sessionId = action === 'ask' ? props.currentSession() : undefined;
-    if (action === 'ask' && !sessionId) { setError('请先打开 AI 会话。'); return; }
+    if (action === 'ask' && !sessionId) { setError(t("请先打开 AI 会话。")); return; }
     busyRef.current = true; setBusy(action); setError('');
     try {
       let editor = opened.current;
@@ -223,7 +225,7 @@ export function ImageEditor(props: Props) {
 
   function addRef(option: EditorReferenceOption) {
     if (extra.some(item => item.key === option.key)) return;
-    if (extra.length >= 7) { setError('最多可选 7 张附加参考，请按模型能力减少。'); return; }
+    if (extra.length >= 7) { setError(t("最多可选 7 张附加参考，请按模型能力减少。")); return; }
     setExtra(prev => prev.length < 7 && !prev.some(item => item.key === option.key) ? [...prev, option] : prev);
   }
   const effective = view && effectiveSize(view.root, state.transform);
@@ -249,21 +251,21 @@ export function ImageEditor(props: Props) {
   if (results && card?.plan.editor) return <ImageEditResults projectId={projectId} card={card} getWorkPoint={props.getWorkPoint}
     targetForObject={props.targetForObject} edit={props.edit} close={props.close} back={() => setResults(false)} />;
 
-  return <section className="m-local-image-editor" aria-label="图像编辑器" role="dialog" aria-modal="true"
+  return <section className="m-local-image-editor" aria-label={t("图像编辑器")} role="dialog" aria-modal="true"
     tabIndex={-1} ref={panel} onKeyDown={key} onKeyUp={event => { if (event.code === 'Space') setSpace(false); }}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setSpace(false); }}>
     <header>
-      <button onClick={close}>{props.returnLabel ?? '返回画布'}</button>
-      <strong title={view?.name}>{view?.name ?? '图像编辑器'}</strong>
-      {effective && <small>{effective.width} × {effective.height} px{view?.fixed ? ' · 固定版本' : ''}</small>}
+      <button onClick={close}>{props.returnLabel ?? t("返回画布")}</button>
+      <strong title={view?.name}>{view?.name ?? t("图像编辑器")}</strong>
+      {effective && <small>{effective.width} × {effective.height} px{view?.fixed ? t(" · 固定版本") : ''}</small>}
       <span className="m-edit-spacer" />
-      <button disabled={!!busy || !history.index} onClick={() => historyMove(-1)}>撤销编辑</button>
-      <button disabled={!!busy || history.index + 1 >= history.values.length} onClick={() => historyMove(1)}>重做编辑</button>
-      <button onClick={() => { setZoom(null); setResetView(n => n + 1); }}>适应</button>
+      <button disabled={!!busy || !history.index} onClick={() => historyMove(-1)}>{t("撤销编辑")}</button>
+      <button disabled={!!busy || history.index + 1 >= history.values.length} onClick={() => historyMove(1)}>{t("重做编辑")}</button>
+      <button onClick={() => { setZoom(null); setResetView(n => n + 1); }}>{t("适应")}</button>
       <button onClick={() => { setZoom(1); setResetView(n => n + 1); }}>100%</button>
-      <label>缩放 <select aria-label="编辑器缩放" value={zoom === null ? '' : String(zoom)}
+      <label>{t("缩放")}{' '} <select aria-label={t("编辑器缩放")} value={zoom === null ? '' : String(zoom)}
         onChange={e => setZoom(e.target.value ? Number(e.target.value) : null)}>
-        <option value="">适应</option>
+        <option value="">{t("适应")}</option>
         {[...new Set([0.25, 0.5, 1, 2, 4, ...(zoom === null ? [] : [zoom])])].sort((a, b) => a - b)
           .map(value => <option key={value} value={value}>{Math.round(value * 100)}%</option>)}
       </select></label>
@@ -271,33 +273,33 @@ export function ImageEditor(props: Props) {
     {!view ? <div className="m-edit-load">{error ? <><p role="alert">{error}</p><button onClick={() => {
       const item = props.targetForObject(objectId);
       if (item && item.revisionId !== revisionId && !instanceId && !historical) props.edit(item); else setReload(n => n + 1);
-    }}>刷新原图</button></> : '正在读取原图…'}</div> : <>
-      <div className="m-edit-tools" aria-label="编辑工具">
-        {(['select', 'hand', ...selectionTools, 'note', 'crop', 'expand'] as const).map(t =>
-          <button key={t} disabled={!!busy} aria-pressed={tool === t} onClick={() => activate(t)}>{labels[t]}</button>)}
+    }}>{t("刷新原图")}</button></> : t("正在读取原图…")}</div> : <>
+      <div className="m-edit-tools" aria-label={t("编辑工具")}>
+        {(['select', 'hand', ...selectionTools, 'note', 'crop', 'expand'] as const).map(editTool =>
+          <button key={editTool} disabled={!!busy} aria-pressed={tool === editTool} onClick={() => activate(editTool)}>{t(labels[editTool])}</button>)}
         <button disabled={!!busy} onClick={() => push({ transform: { ...state.transform,
-          turn: (state.transform.turn + (state.transform.mirror ? 3 : 1)) % 4 } })}>旋转 90°</button>
-        <button disabled={!!busy} onClick={() => push({ transform: { ...state.transform, mirror: !state.transform.mirror } })}>水平镜像</button>
-        <button aria-expanded={showNotes || tool === 'note'} onClick={() => setShowNotes(value => !value)}>批注列表{state.notes.length ? ' (' + state.notes.length + ')' : ''}</button>
+          turn: (state.transform.turn + (state.transform.mirror ? 3 : 1)) % 4 } })}>{t("旋转 90°")}</button>
+        <button disabled={!!busy} onClick={() => push({ transform: { ...state.transform, mirror: !state.transform.mirror } })}>{t("水平镜像")}</button>
+        <button aria-expanded={showNotes || tool === 'note'} onClick={() => setShowNotes(value => !value)}>{t("批注列表")}{state.notes.length ? ' (' + state.notes.length + ')' : ''}</button>
       </div>
       <div className="m-edit-options">
-        {(tool === 'brush' || tool === 'erase') && <label>大小 <input type="range" aria-label="画笔大小" min={1} max={1024}
+        {(tool === 'brush' || tool === 'erase') && <label>{t("大小")}{' '} <input type="range" aria-label={t("画笔大小")} min={1} max={1024}
           value={brush} onChange={e => setBrush(Number(e.target.value))} />{brush} px</label>}
         {(selectionTools.some(t => t === tool) || guided) && <>
-          <button onClick={() => stroke({ kind: 'invert' })}>反选</button><button disabled={!guided} onClick={() => push({ strokes: [] })}>清空选区</button>
-          <button disabled={!guided} onClick={() => setShowMask(value => !value)}>{showMask ? '隐藏选区' : '显示选区'}</button>
-          {guided && <><button onClick={() => setPrompt('消除选区内的内容，按周围结构和光照补全。')}>消除</button>
-            <button onClick={() => setPrompt('精修选区内的细节，保留主体设计和外部区域。')}>精修</button>
-            <button disabled={!!busy} onClick={() => void run('extract')}>提取局部</button></>}
+          <button onClick={() => stroke({ kind: 'invert' })}>{t("反选")}</button><button disabled={!guided} onClick={() => push({ strokes: [] })}>{t("清空选区")}</button>
+          <button disabled={!guided} onClick={() => setShowMask(value => !value)}>{showMask ? t("隐藏选区") : t("显示选区")}</button>
+          {guided && <><button onClick={() => setPrompt('消除选区内的内容，按周围结构和光照补全。')}>{t("消除")}</button>
+            <button onClick={() => setPrompt('精修选区内的细节，保留主体设计和外部区域。')}>{t("精修")}</button>
+            <button disabled={!!busy} onClick={() => void run('extract')}>{t("提取局部")}</button></>}
         </>}
         {tool === 'crop' && <>
-          <label>裁剪比例 <select value={cropAspect} onChange={e => setCropAspect(e.target.value)}>
+          <label>{t("裁剪比例")}{' '} <select value={cropAspect} onChange={e => setCropAspect(e.target.value)}>
             {['自由', '原图', '1:1', '4:3', '16:9'].map(r => <option key={r}>{r}</option>)}
           </select></label>
-          <button onClick={() => { push({ transform: { ...state.transform, crop } }); setTool('select'); }}>应用裁剪</button>
-          <button onClick={() => { setCrop(state.transform.crop); setTool('select'); }}>取消裁剪</button>
+          <button onClick={() => { push({ transform: { ...state.transform, crop } }); setTool('select'); }}>{t("应用裁剪")}</button>
+          <button onClick={() => { setCrop(state.transform.crop); setTool('select'); }}>{t("取消裁剪")}</button>
         </>}
-        {state.transform.crop && <button disabled={!!busy} onClick={() => { setCrop(null); push({ transform: { ...state.transform, crop: null } }); }}>重置裁剪</button>}
+        {state.transform.crop && <button disabled={!!busy} onClick={() => { setCrop(null); push({ transform: { ...state.transform, crop: null } }); }}>{t("重置裁剪")}</button>}
         {tool === 'expand' && <>
           {['16:9', '4:3', '1:1', '1.5x'].map(r => <button key={r} onClick={() => setExpansionRatio(r)}>{r}</button>)}
           {(['left', 'right', 'top', 'bottom'] as const).map((side, i) =>
@@ -312,69 +314,69 @@ export function ImageEditor(props: Props) {
           brush={brush} setBrush={setBrush} strokes={state.strokes} showMask={showMask} addStroke={stroke}
           notes={state.notes} selectedNotes={selectedNotes} onNote={changeNote} crop={crop} cropRatio={ratio}
           onCrop={setCrop} expansion={expansion} onExpansion={setExpansion} onError={setError} />
-        {(showNotes || tool === 'note') && <aside aria-label="图像批注" className="m-edit-notes">
-          {!state.notes.length && <small>点按添加编号，拖动标记一个区域。</small>}
+        {(showNotes || tool === 'note') && <aside aria-label={t("图像批注")} className="m-edit-notes">
+          {!state.notes.length && <small>{t("点按添加编号，拖动标记一个区域。")}</small>}
           {state.notes.map(note => {
             const included = noteFrame && noteInFrame(note, noteFrame);
             return <div key={note.id} className={focusedNote === note.id ? 'is-active' : ''}>
               <label><input type="checkbox" checked={included && selectedNotes.includes(note.id)} disabled={!included}
-                onChange={e => setSelectedNotes(prev => e.target.checked ? [...prev, note.id] : prev.filter(id => id !== note.id))} />带入批注 {note.number}</label>
-              {!included && <small>在当前裁剪范围外，无法带入。</small>}
-              <textarea aria-label={'批注 ' + note.number} maxLength={500} key={note.id + ':' + note.text}
+                onChange={e => setSelectedNotes(prev => e.target.checked ? [...prev, note.id] : prev.filter(id => id !== note.id))} />{t("带入批注")}{' '} {note.number}</label>
+              {!included && <small>{t("在当前裁剪范围外，无法带入。")}</small>}
+              <textarea aria-label={t("批注 ") + note.number} maxLength={500} key={note.id + ':' + note.text}
                 defaultValue={note.text} onFocus={() => setFocusedNote(note.id)}
                 onBlur={e => push({ notes: state.notes.map(n => n.id === note.id ? { ...n, text: e.target.value } : n) })} />
-              <button onClick={() => push({ notes: state.notes.filter(n => n.id !== note.id) })}>删除批注 {note.number}</button>
+              <button onClick={() => push({ notes: state.notes.filter(n => n.id !== note.id) })}>{t("删除批注")}{' '} {note.number}</button>
             </div>;
           })}
         </aside>}
       </div>
       <footer className="m-edit-footer">
-        <textarea aria-label="编辑指令" placeholder="描述要怎样修改图像" value={prompt} maxLength={8000}
+        <textarea aria-label={t("编辑指令")} placeholder={t("描述要怎样修改图像")} value={prompt} maxLength={8000}
           onChange={e => setPrompt(e.target.value)} />
         <div className="m-edit-commands">
-          <details><summary>参考图 {extra.length ? '(' + extra.length + ')' : ''}</summary>
-            <select aria-label="项目参考图" value={referenceKey} onChange={e => setReferenceKey(e.target.value)}>
-              <option value="">选择画布或资料中的图像</option>
+          <details><summary>{t("参考图")}{' '} {extra.length ? '(' + extra.length + ')' : ''}</summary>
+            <select aria-label={t("项目参考图")} value={referenceKey} onChange={e => setReferenceKey(e.target.value)}>
+              <option value="">{t("选择画布或资料中的图像")}</option>
               {props.options.map(option => <option key={option.key} value={option.key}>{option.name}</option>)}
             </select>
             <button disabled={!!busy || !referenceKey} onClick={() => {
               const option = props.options.find(option => option.key === referenceKey);
               if (option) addRef(option);
-            }}>添加参考</button>
+            }}>{t("添加参考")}</button>
             <button disabled={!!busy} onClick={() => {
               void props.importFiles().then(options => options.forEach(addRef)).catch(e => setError(String(e)));
-            }}>添加本地文件</button>
+            }}>{t("添加本地文件")}</button>
             {extra.map(item => <div key={item.key} className="m-edit-reference">
-              <span>{item.name}</span><input aria-label={item.name + '的参考用途'} value={item.reference.purpose} maxLength={80}
+              <span>{item.name}</span><input aria-label={item.name + t("的参考用途")} value={item.reference.purpose} maxLength={80}
                 onChange={e => setExtra(old => old.map(option => option.key === item.key
                   ? { ...option, reference: { ...option.reference, purpose: e.target.value } } : option))} />
-              <button onClick={() => setExtra(old => old.filter(option => option.key !== item.key))}>移除</button>
+              <button onClick={() => setExtra(old => old.filter(option => option.key !== item.key))}>{t("移除")}</button>
             </div>)}
           </details>
-          <details><summary>生成参数</summary>
+          <details><summary>{t("生成参数")}</summary>
             <ImageParams settings={props.settings} value={params} change={setParams} />
             <ImageClassificationFields value={classification} change={setClassification}/>
-            {[1, 2, 4].map(count => <button key={count} onClick={() => setParams(old => ({ ...old, count }))}>{count} 张</button>)}
+            {[1, 2, 4].map(count => <button key={count} onClick={() => setParams(old => ({ ...old, count }))}>{count} {' '}{t("张")}</button>)}
           </details>
           <label><input type="checkbox" checked={!!optimize} disabled={!!busy}
-            onChange={e => setOptimize(e.target.checked ? 'auxiliary' : false)} />优化指令</label>
-          {optimize && <select aria-label="优化视觉模型" value={optimize} onChange={e => setOptimize(e.target.value)}>
-            <option value="auxiliary">辅助默认模型</option>
+            onChange={e => setOptimize(e.target.checked ? 'auxiliary' : false)} />{t("优化指令")}</label>
+          {optimize && <select aria-label={t("优化视觉模型")} value={optimize} onChange={e => setOptimize(e.target.value)}>
+            <option value="auxiliary">{t("辅助默认模型")}</option>
             {visionModels.map(model => <option key={model.id} value={model.id}>{model.name ?? model.modelId}</option>)}
           </select>}
           <span className="m-edit-spacer" />
-          {card && <button onClick={() => setResults(true)}>查看任务结果</button>}
-          {dirty && <button disabled={!!busy} onClick={() => void run('save')}>保存本地编辑</button>}
-          <button disabled={!!busy} onClick={() => void run('ask')}>问 AI</button>
-          <button disabled={!!busy || !canGenerate} onClick={() => void run('generate')}>生成</button>
-          {busy === 'generate' && operationId && <button onClick={() => void requestImage({ type: 'editCancel', projectId, operationId })}>取消准备</button>}
+          {card && <button onClick={() => setResults(true)}>{t("查看任务结果")}</button>}
+          {dirty && <button disabled={!!busy} onClick={() => void run('save')}>{t("保存本地编辑")}</button>}
+          <button disabled={!!busy} onClick={() => void run('ask')}>{t("问 AI")}</button>
+          <button disabled={!!busy || !canGenerate} onClick={() => void run('generate')}>{t("生成")}</button>
+          {busy === 'generate' && operationId && <button onClick={() => void requestImage({ type: 'editCancel', projectId, operationId })}>{t("取消准备")}</button>}
         </div>
-        {!canGenerate && <small>生图需要已配置、支持传图的模型及有效的比例和分辨率。 <button onClick={props.openSettings}>模型设置</button></small>}
-        {error && <div role="alert">{error} {dirty && !busy && <button onClick={() => void run('save', true)}>另存独立图片</button>}</div>}
-        {closeConfirm && <div role="alert" className="m-edit-confirm">有未保存的本地调整。
-          <button disabled={!!busy} onClick={() => void run('save', !!view?.target.historical, true)}>{view?.target.historical?'另存独立图片并退出':'应用并退出'}</button>
-          <button onClick={props.close}>取消调整并退出</button>
-          <button onClick={() => setCloseConfirm(false)}>继续编辑</button>
+        {!canGenerate && <small>{t("生图需要已配置、支持传图的模型及有效的比例和分辨率。")}{' '} <button onClick={props.openSettings}>{t("模型设置")}</button></small>}
+        {error && <div role="alert">{error} {dirty && !busy && <button onClick={() => void run('save', true)}>{t("另存独立图片")}</button>}</div>}
+        {closeConfirm && <div role="alert" className="m-edit-confirm">{t("有未保存的本地调整。")}
+          <button disabled={!!busy} onClick={() => void run('save', !!view?.target.historical, true)}>{view?.target.historical?t("另存独立图片并退出"):t("应用并退出")}</button>
+          <button onClick={props.close}>{t("取消调整并退出")}</button>
+          <button onClick={() => setCloseConfirm(false)}>{t("继续编辑")}</button>
         </div>}
       </footer>
     </>}

@@ -1,3 +1,4 @@
+import { useText } from "../text";
 import type { CanvasSelection } from '../../../shared/contracts';
 import { ObjectDetails } from './ObjectDetails';
 import type { ExportItems } from '../delivery-export';
@@ -159,6 +160,7 @@ function toFlowNodes(
 }
 
 export function CanvasView(props: CanvasViewProps) {
+  const t = useText();
   const {
     projectId, projection, disabled, mediaNonce, readingObjectIds, resourcesOpen, tool, onToolChange,
     editing, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit,
@@ -312,7 +314,7 @@ export function CanvasView(props: CanvasViewProps) {
   }
   function locate(id:string, save = true) {
     const n=projectionRef.current.nodes.find(n=>n.instanceId===id);
-    if (!n || n.hidden) {props.onMessage('来源已隐藏或不在画布');return;}
+    if (!n || n.hidden) {props.onMessage(t("来源已隐藏或不在画布"));return;}
     if(save)remember();
     if(n.stackId)setExpanded(old=>new Set([...old,n.stackId!]));
     setGroupId(null);
@@ -322,7 +324,7 @@ export function CanvasView(props: CanvasViewProps) {
   }
   function locateSection(id:string,save=true) {
     const g=projectionRef.current.groups?.find(group=>group.id===id&&group.kind==='section'&&!group.removed);
-    if(!g) { props.onMessage('分区已移除，请重新搜索。'); return; }
+    if(!g) { props.onMessage(t("分区已移除，请重新搜索。")); return; }
     if(save)remember();
     setGroupId(id);selectedIdsRef.current=new Set();setNodes(prev=>prev.map(n=>({...n,selected:false})));
     void rf.fitBounds(g.geometry,{padding:.23,duration:250});
@@ -481,7 +483,7 @@ export function CanvasView(props: CanvasViewProps) {
   function duplicate(copy:boolean) {
     if(!selected.length)return;
     const items=selected.map(n=>({revisionId:n.revisionId,geometry:n.geometry,fixed:!!n.fixedRevisionId}));
-    if(items.length>MAX_BATCH_ACTIONS/2){props.onMessage(`每次最多复制 ${MAX_BATCH_ACTIONS/2} 项，本次 ${items.length} 项`);return;}
+    if(items.length>MAX_BATCH_ACTIONS/2){props.onMessage(t("每次最多复制 {0} 项，本次 {1} 项", (MAX_BATCH_ACTIONS/2), (items.length)));return;}
     if(copy)void window.morpho.copyCanvas({projectId,items}).catch(e=>props.onMessage(String(e)));
     else void commit(copyPlacements(items,24,24,nextOrder(projection.nodes)));
   }
@@ -508,7 +510,7 @@ export function CanvasView(props: CanvasViewProps) {
   }
   function arrange(){
     const movable=selected.filter(n=>!n.locked);
-    if(movable.length!==selected.length)props.onMessage('锁定摆放保留原位');
+    if(movable.length!==selected.length)props.onMessage(t("锁定摆放保留原位"));
     if(!movable.length)return;
     const box=bounds(movable), geometries=layoutPlacementGeometries(movable.map(n=>n.geometry),{x:box.x+box.width/2,y:box.y+box.height/2},0);
     void commit(movable.map((n,i)=>({type:'layout',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,geometry:{...geometries[i],order:n.geometry.order}})));
@@ -907,7 +909,7 @@ export function CanvasView(props: CanvasViewProps) {
             {!mode&&[...anchors].map(([key,b])=>{
               const position=explorationAnchorGeometry(projection,b.anchor);
               if (!position) return null;
-              return <button key={key} className="m-exploration-anchor nodrag nopan" aria-label="展开来源探索"
+              return <button key={key} className="m-exploration-anchor nodrag nopan" aria-label={t("展开来源探索")}
                 title={b.title} style={{left:position.x+position.width+7,top:position.y+5}}
                 onClick={e=>{e.stopPropagation(); props.explorationActions.open(b.id,'float');}}>◇</button>;
             })}
@@ -919,7 +921,7 @@ export function CanvasView(props: CanvasViewProps) {
             {!mode&&details&&relations&&selected.length===1&&<svg width={1} height={1} style={{position:'absolute',overflow:'visible',pointerEvents:'none'}}>
               {visibleNodes.filter(n=>selected[0].inputs.some(i=>i.revisionId===n.data.projection.revisionId)||n.data.projection.inputs.some(i=>i.revisionId===selected[0].revisionId)).map(n=><line key={n.id}
                 x1={selected[0].geometry.x+selected[0].geometry.width/2} y1={selected[0].geometry.y+selected[0].geometry.height/2}
-                x2={n.position.x+n.data.projection.geometry.width/2} y2={n.position.y+n.data.projection.geometry.height/2} stroke="#687c70" strokeDasharray="6 4"/>)}</svg>}
+                x2={n.position.x+n.data.projection.geometry.width/2} y2={n.position.y+n.data.projection.geometry.height/2} stroke="light-dark(#687c70, var(--dark-accent))" strokeDasharray="6 4"/>)}</svg>}
             {groups.map(g=><GroupFrame key={g.id} group={g} groups={groups} nodes={projection.nodes} projectId={projectId} mediaNonce={mediaNonce}
             selected={g.id===groupId} expanded={expanded.has(g.id)} toggle={()=>setExpanded(old=>{const next=new Set(old);if(next.has(g.id))next.delete(g.id);else next.add(g.id);return next;})}
             select={()=>{setGroupId(g.id);setNodes(prev=>prev.map(n=>({...n,selected:false})));selectedIdsRef.current.clear();}}
@@ -951,7 +953,7 @@ export function CanvasView(props: CanvasViewProps) {
             return <div key={s.id} className="m-image-placeholder nodrag nopan" style={{left:x,top:y,width,height}}>
               <small>{c.plan.prompt.slice(0,72)}</small><SlotActions projectId={projectId} card={c} slot={s} getWorkPoint={getViewportCenter}/></div>;
           }))}</ViewportPortal>
-          <Background gap={24} size={1} color="#d6d8d2" />
+          <Background gap={24} size={1} />
         </ReactFlow>
       </CanvasNodeActionsContext.Provider>
       {!mode&&tray?.mode==='float' && batch && trayGeometry && <ExplorationTray key={batch.id} state={tray} batch={batch}
@@ -960,15 +962,15 @@ export function CanvasView(props: CanvasViewProps) {
 
       {!mode&&props.showEmptyHint && projection.nodes.length === 0 && (
         <div className="m-canvas-empty" data-testid="canvas-empty">
-          拖入或粘贴资料，也可以新建主题卡。
+          {t("拖入或粘贴资料，也可以新建主题卡。")}
         </div>
       )}
 
       {editing && editing.originalText.length>480 && (()=>{const n=projection.nodes.find(n=>n.instanceId===editing.instanceId);return n&&
         <dialog ref={el=>{if(el&&!el.open)el.showModal();}} onCancel={e=>{e.preventDefault();if(!editing.saving)onCancelEdit(n.instanceId);}} className="m-full-topic">
-          <input aria-label="主题卡标题" value={editing.title} onChange={e=>onChangeDraft(n.instanceId,{title:e.target.value,text:editing.text})}/>
-          <textarea autoFocus aria-label="主题卡全文" value={editing.text} onChange={e=>onChangeDraft(n.instanceId,{title:editing.title,text:e.target.value})}/>
-          <button disabled={editing.saving} onClick={()=>onCommitEdit(n)}>保存修改</button><button disabled={editing.saving} onClick={()=>onCancelEdit(n.instanceId)}>取消</button></dialog>;})()}
+          <input aria-label={t("主题卡标题")} value={editing.title} onChange={e=>onChangeDraft(n.instanceId,{title:e.target.value,text:editing.text})}/>
+          <textarea autoFocus aria-label={t("主题卡全文")} value={editing.text} onChange={e=>onChangeDraft(n.instanceId,{title:editing.title,text:e.target.value})}/>
+          <button disabled={editing.saving} onClick={()=>onCommitEdit(n)}>{t("保存修改")}</button><button disabled={editing.saving} onClick={()=>onCancelEdit(n.instanceId)}>{t("取消")}</button></dialog>;})()}
       {!mode&&details&&selected.length>0&&<ObjectDetails key={selected.map(n=>n.instanceId).join(',')} projectId={projectId} selected={selected} nodes={projection.nodes}
         relations={relations} setRelations={setRelations} commit={commit} locate={locate} close={()=>{setDetails(false);containerRef.current?.focus();}}
         message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal}
@@ -979,33 +981,33 @@ export function CanvasView(props: CanvasViewProps) {
         onToggleAttribute={props.onToggleAttribute} pendingAttributes={props.pendingAttributes} onExport={props.onExport}
         onAskHtml={props.onAskHtml} onEditHtml={props.onEditHtml}/>}
       {!mode&&menu&&<div className="m-menu" role="menu" style={{left:Math.min(menu.x,innerWidth-215),top:Math.max(4,Math.min(menu.y,innerHeight-425))}} onClick={()=>{setMenu(null);containerRef.current?.focus();}}>
-        {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>粘贴</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>导入资料</button>
-          <button onClick={()=>void createTopicAt(rf.screenToFlowPosition(menu))}>新建主题卡</button><button onClick={()=>onToolChange('section')}>绘制分区</button>
-          <button onClick={()=>void fitAll()}>适应全画布</button><button onClick={selectAllVisible}>全选</button></>:<>
-          <button onClick={()=>onAskAi(selected.map(toExplicitAiRef))}>问 AI</button>
+        {menu.blank?<><button onClick={()=>void onPasteClipboard(rf.screenToFlowPosition(menu))}>{t("粘贴")}</button><button onClick={()=>void onImportFiles(rf.screenToFlowPosition(menu))}>{t("导入资料")}</button>
+          <button onClick={()=>void createTopicAt(rf.screenToFlowPosition(menu))}>{t("新建主题卡")}</button><button onClick={()=>onToolChange('section')}>{t("绘制分区")}</button>
+          <button onClick={()=>void fitAll()}>{t("适应全画布")}</button><button onClick={selectAllVisible}>{t("全选")}</button></>:<>
+          <button onClick={()=>onAskAi(selected.map(toExplicitAiRef))}>{t("问 AI")}</button>
           {selected.length>0&&<button onClick={()=>props.onExport(selected.map(({instanceId,objectId,revisionId})=>
-            ({kind:'object',instanceId,objectId,revisionId})),selected.some(n=>n.kind==='deliverable'))}>导出所选</button>}
-          {selected.length>0&&<button onClick={()=>props.onChooseDelivery(selected)}>加入交付区</button>}
-          {showCompare&&<button disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message} onClick={triggerCompare}>对比</button>}
-          {selected.length===1&&selected[0].kind==='image'&&<button onClick={()=>setQuick({...menu,instanceId:selected[0].instanceId,revisionId:selected[0].revisionId})}>快速生图</button>}
+            ({kind:'object',instanceId,objectId,revisionId})),selected.some(n=>n.kind==='deliverable'))}>{t("导出所选")}</button>}
+          {selected.length>0&&<button onClick={()=>props.onChooseDelivery(selected)}>{t("加入交付区")}</button>}
+          {showCompare&&<button disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message} onClick={triggerCompare}>{t("对比")}</button>}
+          {selected.length===1&&selected[0].kind==='image'&&<button onClick={()=>setQuick({...menu,instanceId:selected[0].instanceId,revisionId:selected[0].revisionId})}>{t("快速生图")}</button>}
           {selected.length===1&&selected[0].kind==='image'&&<>
-            <button onClick={()=>props.onEditImage(selected[0])}>编辑图像</button>
-            <button onClick={()=>props.onPreviewImages([selected[0]])}>预览 (Space)</button>
-            <button disabled={props.pendingAttributes.has(selected[0].objectId)} onClick={()=>void props.onToggleAttribute(selected[0].objectId,'starred',!selected[0].attributes?.starred)}>{selected[0].attributes?.starred?'取消星标':'星标'}</button>
-            <button disabled={props.pendingAttributes.has(selected[0].objectId)} onClick={()=>void props.onToggleAttribute(selected[0].objectId,'benchmark',!selected[0].attributes?.benchmark)}>{selected[0].attributes?.benchmark?'取消视觉基准':'设为视觉基准'}</button>
+            <button onClick={()=>props.onEditImage(selected[0])}>{t("编辑图像")}</button>
+            <button onClick={()=>props.onPreviewImages([selected[0]])}>{t("预览 (Space)")}</button>
+            <button disabled={props.pendingAttributes.has(selected[0].objectId)} onClick={()=>void props.onToggleAttribute(selected[0].objectId,'starred',!selected[0].attributes?.starred)}>{selected[0].attributes?.starred?t("取消星标"):t("星标")}</button>
+            <button disabled={props.pendingAttributes.has(selected[0].objectId)} onClick={()=>void props.onToggleAttribute(selected[0].objectId,'benchmark',!selected[0].attributes?.benchmark)}>{selected[0].attributes?.benchmark?t("取消视觉基准"):t("设为视觉基准")}</button>
           </>}
-          {selected.length===1&&selected[0].kind==='topic'&&!selected[0].fixedRevisionId&&<button onClick={()=>onStartEdit(selected[0])}>编辑主题卡</button>}
-          {selected.length===1&&selected[0].kind==='document'&&<button onClick={()=>onOpenDocument(selected[0])}>阅读文档</button>}
-          {selected.length===1&&selected[0].excerpt&&<button onClick={()=>props.onViewOriginal(selected[0].excerpt!)}>查看原文</button>}
-          {selected.length===1&&selected[0].kind==='link'&&<button onClick={()=>onOpenExternal(selected[0].content.url!)}>打开链接</button>}
-          {selected.length===1&&(selected[0].primaryAsset||selected[0].primaryFile)&&(['folder',selected[0].kind==='deliverable'?'preview':'open'] as const).map(action=><button key={action} onClick={()=>void window.morpho.selectionAction({action,projectId,objectId:selected[0].objectId,revisionId:selected[0].revisionId,instanceId:selected[0].instanceId}).catch(e=>props.onMessage(String(e)))}>{action==='preview'?'安全预览':action==='folder'?'所在目录':selected[0].primaryAsset?.ownership==='snapshot'||selected[0].fixedRevisionId?'打开所用版本':'打开原文件'}</button>)}
-          <button onClick={()=>duplicate(true)}>复制到剪贴板</button><button onClick={()=>duplicate(false)}>创建独立副本</button>
-          <button onClick={()=>createGroup('section',selected,bounds(selected))}>包入分区</button>
-          {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>收成叠卡</button>}
-          {selected.length>=3&&<button onClick={arrange}>整理选区</button>}
-          <button onClick={()=>void organize(selected,{locked:!selected.every(n=>n.locked)})}>{selected.every(n=>n.locked)?'解锁':'锁定'}</button>
+          {selected.length===1&&selected[0].kind==='topic'&&!selected[0].fixedRevisionId&&<button onClick={()=>onStartEdit(selected[0])}>{t("编辑主题卡")}</button>}
+          {selected.length===1&&selected[0].kind==='document'&&<button onClick={()=>onOpenDocument(selected[0])}>{t("阅读文档")}</button>}
+          {selected.length===1&&selected[0].excerpt&&<button onClick={()=>props.onViewOriginal(selected[0].excerpt!)}>{t("查看原文")}</button>}
+          {selected.length===1&&selected[0].kind==='link'&&<button onClick={()=>onOpenExternal(selected[0].content.url!)}>{t("打开链接")}</button>}
+          {selected.length===1&&(selected[0].primaryAsset||selected[0].primaryFile)&&(['folder',selected[0].kind==='deliverable'?'preview':'open'] as const).map(action=><button key={action} onClick={()=>void window.morpho.selectionAction({action,projectId,objectId:selected[0].objectId,revisionId:selected[0].revisionId,instanceId:selected[0].instanceId}).catch(e=>props.onMessage(String(e)))}>{action==='preview'?t("安全预览"):action==='folder'?t("所在目录"):selected[0].primaryAsset?.ownership==='snapshot'||selected[0].fixedRevisionId?t("打开所用版本"):t("打开原文件")}</button>)}
+          <button onClick={()=>duplicate(true)}>{t("复制到剪贴板")}</button><button onClick={()=>duplicate(false)}>{t("创建独立副本")}</button>
+          <button onClick={()=>createGroup('section',selected,bounds(selected))}>{t("包入分区")}</button>
+          {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>{t("收成叠卡")}</button>}
+          {selected.length>=3&&<button onClick={arrange}>{t("整理选区")}</button>}
+          <button onClick={()=>void organize(selected,{locked:!selected.every(n=>n.locked)})}>{selected.every(n=>n.locked)?t("解锁"):t("锁定")}</button>
           {(['top','up','down','bottom'] as const).map((d,i)=><button key={d} onClick={()=>reorder(d)}>{['置顶','上移一层','下移一层','置底'][i]}</button>)}
-          <button onClick={()=>setDetails(true)}>对象详情</button><button onClick={()=>void organize(selected,{hidden:true})}>隐藏</button><button onClick={()=>void removeSelected()}>移出画布</button>
+          <button onClick={()=>setDetails(true)}>{t("对象详情")}</button><button onClick={()=>void organize(selected,{hidden:true})}>{t("隐藏")}</button><button onClick={()=>void removeSelected()}>{t("移出画布")}</button>
         </>}
       </div>}
       {!mode&&quick&&<div className="m-quick-image" style={{left:Math.max(8,Math.min(quick.x,window.innerWidth-310)),top:Math.max(8,Math.min(quick.y,window.innerHeight-270))}}>
@@ -1013,18 +1015,18 @@ export function CanvasView(props: CanvasViewProps) {
           sourceTitle={projection.nodes.find(node => node.instanceId === quick.instanceId)?.content.title}
           deliverySections={groups.filter(g=>g.delivery)}
           settings={props.imageSettings} getWorkPoint={getViewportCenter} close={()=>setQuick(null)}/></div>}
-      {mode==='free'&&compareState.ok&&<div className="m-selection-bar"><button onClick={triggerCompare}>对比图片</button></div>}
+      {mode==='free'&&compareState.ok&&<div className="m-selection-bar"><button onClick={triggerCompare}>{t("对比图片")}</button></div>}
       {!mode&&selected.length > 0 && (
-        <div className="m-selection-bar" role="toolbar" aria-label="选中操作" data-testid="selection-bar">
-          <button onClick={e=>setMenu({x:e.clientX,y:e.clientY,blank:false})}>更多</button><button onClick={()=>setDetails(v=>!v)}>详情</button>
-          {showCompare&&<button type="button" className="m-btn-sm" disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message} onClick={triggerCompare}>对比</button>}
-          {selected.length>1&&<button onClick={()=>props.onChooseDelivery(selected)}>加入交付区</button>}
-          {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>收成叠卡</button>}
-          <span className="m-meta">已选 {selected.length} 项</span>
+        <div className="m-selection-bar" role="toolbar" aria-label={t("选中操作")} data-testid="selection-bar">
+          <button onClick={e=>setMenu({x:e.clientX,y:e.clientY,blank:false})}>{t("更多")}</button><button onClick={()=>setDetails(v=>!v)}>{t("详情")}</button>
+          {showCompare&&<button type="button" className="m-btn-sm" disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message} onClick={triggerCompare}>{t("对比")}</button>}
+          {selected.length>1&&<button onClick={()=>props.onChooseDelivery(selected)}>{t("加入交付区")}</button>}
+          {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>{t("收成叠卡")}</button>}
+          <span className="m-meta">{t("已选")}{' '} {selected.length} {' '}{t("项")}</span>
           <button
             type="button"
             className="m-btn-sm m-btn-primary"
-            title="拖到 AI 输入区"
+            title={t("拖到 AI 输入区")}
             draggable
             onDragStart={event => {
               event.dataTransfer.effectAllowed = 'copy';
@@ -1032,32 +1034,32 @@ export function CanvasView(props: CanvasViewProps) {
             }}
             onClick={() => onAskAi(selected.map(toExplicitAiRef))}
           >
-            问 AI
+            {t("问 AI")}
           </button>
           {selected.length===1&&selected[0].kind==='image'&&<button disabled={disabled} onClick={()=>{
-            const n=selected[0],point=rf.flowToScreenPosition({x:n.geometry.x+n.geometry.width,y:n.geometry.y});setQuick({...point,instanceId:n.instanceId,revisionId:n.revisionId});}}>生图</button>}
+            const n=selected[0],point=rf.flowToScreenPosition({x:n.geometry.x+n.geometry.width,y:n.geometry.y});setQuick({...point,instanceId:n.instanceId,revisionId:n.revisionId});}}>{t("生图")}</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button disabled={disabled}
-            onClick={()=>{setQuick(null);props.onEditImage(selected[0]);}}>编辑</button>}
+            onClick={()=>{setQuick(null);props.onEditImage(selected[0]);}}>{t("编辑")}</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button type="button" className={`m-btn-sm${selected[0].attributes?.benchmark?' is-active':''}`}
             aria-pressed={!!selected[0].attributes?.benchmark} disabled={disabled||props.pendingAttributes.has(selected[0].objectId)}
-            onClick={()=>void props.onToggleAttribute(selected[0].objectId,'benchmark',!selected[0].attributes?.benchmark)}>基准</button>}
+            onClick={()=>void props.onToggleAttribute(selected[0].objectId,'benchmark',!selected[0].attributes?.benchmark)}>{t("基准")}</button>}
           {selected.length === 1 && selected[0].kind === 'topic' && selected[0].fixedRevisionId === null && (
-            <button type="button" className="m-btn-sm" onClick={() => onStartEdit(selected[0])}>编辑</button>
+            <button type="button" className="m-btn-sm" onClick={() => onStartEdit(selected[0])}>{t("编辑")}</button>
           )}
           {selected.length === 1 && selected[0].kind === 'document' && (
-            <button type="button" className="m-btn-sm" onClick={() => onOpenDocument(selected[0])}>查看</button>
+            <button type="button" className="m-btn-sm" onClick={() => onOpenDocument(selected[0])}>{t("查看")}</button>
           )}
-          {selected.length===1&&selected[0].excerpt&&<button onClick={()=>props.onViewOriginal(selected[0].excerpt!)}>查看原文</button>}
+          {selected.length===1&&selected[0].excerpt&&<button onClick={()=>props.onViewOriginal(selected[0].excerpt!)}>{t("查看原文")}</button>}
           {selected.length === 1 && selected[0].kind === 'link' && selected[0].content.url && (
-            <button type="button" className="m-btn-sm" onClick={() => onOpenExternal(selected[0].content.url!)}>打开链接</button>
+            <button type="button" className="m-btn-sm" onClick={() => onOpenExternal(selected[0].content.url!)}>{t("打开链接")}</button>
           )}
-          <button type="button" className="m-btn-sm" disabled={disabled} onClick={() => void removeSelected()}>移出画布</button>
+          <button type="button" className="m-btn-sm" disabled={disabled} onClick={() => void removeSelected()}>{t("移出画布")}</button>
         </div>
       )}
 
-      {!mode&&<div className="m-canvas-toolbar" role="toolbar" aria-label="画布工具" data-testid="canvas-toolbar">
-        <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} onClick={() => onToolChange('select')}>选择 ({props.shortcuts.select ?? shortcutDefaults.select.key})</button>
-        <button type="button" className={tool === 'hand' ? 'is-active' : ''} aria-pressed={tool === 'hand'} onClick={() => onToolChange('hand')}>抓手 ({props.shortcuts.hand ?? shortcutDefaults.hand.key})</button>
+      {!mode&&<div className="m-canvas-toolbar" role="toolbar" aria-label={t("画布工具")} data-testid="canvas-toolbar">
+        <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} onClick={() => onToolChange('select')}>{t("选择 (")}{props.shortcuts.select ?? shortcutDefaults.select.key})</button>
+        <button type="button" className={tool === 'hand' ? 'is-active' : ''} aria-pressed={tool === 'hand'} onClick={() => onToolChange('hand')}>{t("抓手 (")}{props.shortcuts.hand ?? shortcutDefaults.hand.key})</button>
         <button
           type="button"
           className={tool === 'topic' ? 'is-active' : ''}
@@ -1065,24 +1067,24 @@ export function CanvasView(props: CanvasViewProps) {
           disabled={disabled}
           onClick={() => onToolChange(tool === 'topic' ? 'select' : 'topic')}
         >
-          主题卡 ({props.shortcuts.topic ?? shortcutDefaults.topic.key})
+          {t("主题卡 (")}{props.shortcuts.topic ?? shortcutDefaults.topic.key})
         </button>
-        <button aria-pressed={tool==='section'} onClick={()=>onToolChange('section')}>分区 ({props.shortcuts.section ?? shortcutDefaults.section.key})</button>
-        <details className="m-group-menu"><summary aria-label="分区类型">▾</summary>
-          <div><button onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');onToolChange('section');}}>普通分区</button>
-            <button onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');onToolChange('delivery');}}>交付区</button></div>
+        <button aria-pressed={tool==='section'} onClick={()=>onToolChange('section')}>{t("分区 (")}{props.shortcuts.section ?? shortcutDefaults.section.key})</button>
+        <details className="m-group-menu"><summary aria-label={t("分区类型")}>▾</summary>
+          <div><button onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');onToolChange('section');}}>{t("普通分区")}</button>
+            <button onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');onToolChange('delivery');}}>{t("交付区")}</button></div>
         </details>
-        <button type="button" disabled={disabled} onClick={e=>setQuick({x:e.clientX,y:e.clientY-200})}>文字生图</button>
-        <button type="button" disabled={disabled} onClick={() => void createTopicAt(getViewportCenter())}>新建主题卡</button>
+        <button type="button" disabled={disabled} onClick={e=>setQuick({x:e.clientX,y:e.clientY-200})}>{t("文字生图")}</button>
+        <button type="button" disabled={disabled} onClick={() => void createTopicAt(getViewportCenter())}>{t("新建主题卡")}</button>
         <span className="m-sep" />
-        <button type="button" disabled={disabled} onClick={() => void onImportFiles(getViewportCenter())}>导入</button>
+        <button type="button" disabled={disabled} onClick={() => void onImportFiles(getViewportCenter())}>{t("导入")}</button>
         <span className="m-sep" />
-        <button type="button" disabled={disabled} onClick={() => void onCommand({ type: 'undo' })}>撤销</button>
-        <button type="button" disabled={disabled} onClick={() => void onCommand({ type: 'redo' })}>重做</button>
+        <button type="button" disabled={disabled} onClick={() => void onCommand({ type: 'undo' })}>{t("撤销")}</button>
+        <button type="button" disabled={disabled} onClick={() => void onCommand({ type: 'redo' })}>{t("重做")}</button>
         <span className="m-sep" />
         <span className="m-zoom-readout" data-testid="zoom-readout">{zoomPercent}%</span>
-        <button type="button" onClick={() => void fitAll()}>适应全画布</button>
-        <button type="button" disabled={!group && selected.length === 0} onClick={() => void focusSelection()}>聚焦选区</button>
+        <button type="button" onClick={() => void fitAll()}>{t("适应全画布")}</button>
+        <button type="button" disabled={!group && selected.length === 0} onClick={() => void focusSelection()}>{t("聚焦选区")}</button>
         <button type="button" onClick={() => void resetZoom100()}>100%</button>
       </div>}
     </div>

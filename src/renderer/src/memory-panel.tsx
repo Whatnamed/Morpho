@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { useEffect, useRef, useState } from 'react';
 import type { MemoryState } from '../../shared/memory';
 import type { SearchTarget } from '../../shared/search';
@@ -27,6 +28,7 @@ export function MemoryPanel({
   onClose: () => void;
   onEvolution:(revisionId?:string)=>void;
 }) {
+  const t = useText();
   const [editing, setEditing] = useState(Boolean(unsavedDraft));
   const [draft, setDraft] = useState(unsavedDraft?.content ?? memory?.content ?? '');
   const [expectedVersion, setExpectedVersion] = useState(unsavedDraft?.expectedVersion ?? memory?.version ?? 0);
@@ -152,39 +154,39 @@ export function MemoryPanel({
   };
 
   return (
-    <section className="m-memory-panel" aria-label="项目记忆" data-testid="memory-panel">
+    <section className="m-memory-panel" aria-label={t("项目记忆")} data-testid="memory-panel">
       <div className="m-panel-header">
-        <strong>项目记忆 · v{memory?.version ?? 0}</strong>
+        <strong>{t("项目记忆 · v")}{memory?.version ?? 0}</strong>
         <div className="actions">
-          <button type="button" className="m-btn-sm" onClick={()=>onEvolution()}>查看演进</button>
+          <button type="button" className="m-btn-sm" onClick={()=>onEvolution()}>{t("查看演进")}</button>
           {memory?.revisionId&&<button type="button" className="m-btn-sm"
-            onClick={()=>onEvolution(memory.revisionId!)}>查看此版本关联</button>}
+            onClick={()=>onEvolution(memory.revisionId!)}>{t("查看此版本关联")}</button>}
           {memory?.hasUnsavedFailure && (
             <button type="button" className="m-btn-sm" disabled={busy} onClick={() => void discardFailure()}>
-              放弃未保存记忆
+              {t("放弃未保存记忆")}
             </button>
           )}
           {!editing && (
             <button type="button" className="m-btn-sm" disabled={busy} onClick={startEdit}>
-              编辑记忆
+              {t("编辑记忆")}
             </button>
           )}
           <button type="button" className="m-btn-sm" disabled={busy} onClick={() => void exportMd()}>
-            导出 Markdown
+            {t("导出 Markdown")}
           </button>
           <button type="button" className="m-btn-sm" onClick={onClose}>
-            关闭记忆
+            {t("关闭记忆")}
           </button>
         </div>
       </div>
 
       {feedback && <p role="status">{feedback}</p>}
-      {hit && memory && !matched && <p role="status">记忆已更新，请重新搜索。</p>}
+      {hit && memory && !matched && <p role="status">{t("记忆已更新，请重新搜索。")}</p>}
 
       {editing ? (
         <div className="m-memory-editor">
           <textarea
-            aria-label="项目记忆正文"
+            aria-label={t("项目记忆正文")}
             rows={8}
             disabled={busy}
             value={draft}
@@ -192,7 +194,7 @@ export function MemoryPanel({
           />
           <div className="actions">
             <button type="button" className="m-btn-sm m-btn-primary" disabled={busy} onClick={() => void save()}>
-              保存记忆
+              {t("保存记忆")}
             </button>
             <button
               type="button"
@@ -205,13 +207,13 @@ export function MemoryPanel({
                 onUnsavedChange(null);
               }}
             >
-              取消编辑
+              {t("取消编辑")}
             </button>
           </div>
           {conflictCurrent && (
             <div className="m-memory-conflict" role="alert" data-testid="memory-conflict">
-              <strong>当前权威版本（v{conflictCurrent.version}）</strong>
-              <pre>{conflictCurrent.content || '（空）'}</pre>
+              <strong>{t("当前权威版本（v")}{conflictCurrent.version}）</strong>
+              <pre>{conflictCurrent.content || t("（空）")}</pre>
               <div className="actions">
                 <button
                   type="button"
@@ -219,7 +221,7 @@ export function MemoryPanel({
                   disabled={busy}
                   onClick={() => void save(conflictCurrent.version)}
                 >
-                  以当前草稿覆盖新版并保存
+                  {t("以当前草稿覆盖新版并保存")}
                 </button>
                 <button
                   type="button"
@@ -234,12 +236,12 @@ export function MemoryPanel({
                     void onReload();
                   }}
                 >
-                  采用新版并放弃草稿
+                  {t("采用新版并放弃草稿")}
                 </button>
               </div>
             </div>
           )}
-          {marked && <div className="m-memory-reader" aria-label="已保存记忆的搜索命中">{marked}</div>}
+          {marked && <div className="m-memory-reader" aria-label={t("已保存记忆的搜索命中")}>{marked}</div>}
         </div>
       ) : (
         <div className="m-memory-reader">
@@ -247,13 +249,13 @@ export function MemoryPanel({
             marked ?? <pre data-testid="memory-content">{memory.content}</pre>
           ) : (
             <p className="m-muted" data-testid="memory-empty">
-              当前项目记忆为空。明确拍板或显式记入后将在此持续维护。
+              {t("当前项目记忆为空。明确拍板或显式记入后将在此持续维护。")}
             </p>
           )}
           {memory?.lastChange && (
             <small className="m-muted" data-testid="memory-last-source">
-              最近更新：v{memory.lastChange.version} · {memory.lastChange.summary}（来源：{memory.lastChange.sourceKind}
-              {memory.lastChange.sourceSeq ? ` · 消息 #${memory.lastChange.sourceSeq}` : ''}
+              {t("最近更新：v")}{memory.lastChange.version} · {memory.lastChange.summary}{t("（来源：")}{memory.lastChange.sourceKind}
+              {memory.lastChange.sourceSeq ? t(" · 消息 #{0}", (memory.lastChange.sourceSeq)) : ''}
               {memory.lastChange.sourceExcerpt ? ` · “${memory.lastChange.sourceExcerpt.slice(0, 60)}”` : ''}）
             </small>
           )}

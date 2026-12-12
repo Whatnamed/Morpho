@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import type { CanvasPoint, MatrixAxis, MatrixCell, MatrixCommand, MatrixDisplay, MatrixImage, MatrixTarget, WorkLocation } from '../../shared/projects';
 import { dimensionLabel, matrixCoverKey, matrixKey, matrixMembership } from '../../shared/matrix';
@@ -35,12 +36,14 @@ type Props = {
 };
 
 function MatrixThumb({image,projectId,nonce}:{image:MatrixImage;projectId:string;nonce:number}) {
+  const t = useText();
   const url = materialUrl(projectId,projectedMaterial(image),'thumb',1,nonce);
   const [broken,setBroken] = useState<string>();
-  return url && broken!==url ? <img src={url} loading="lazy" alt="" onError={()=>setBroken(url)}/> : <span>图片不可用</span>;
+  return url && broken!==url ? <img src={url} loading="lazy" alt="" onError={()=>setBroken(url)}/> : <span>{t("图片不可用")}</span>;
 }
 
 export function MatrixView(props:Props) {
+  const t = useText();
   const {matrix,projectId,active,interactive,navigation,shortcuts} = props;
   const {data,state,stateRef,patch,loaded} = matrix;
   const {dimension} = state, display = state.displays[dimension], {zoom} = display.viewport;
@@ -235,7 +238,7 @@ export function MatrixView(props:Props) {
     select(cells.flatMap(visibleMembers),cells,{ctrlKey:start.add,metaKey:false,shiftKey:false});
   }
   const imageCard = (image:MatrixImage,target?:MatrixCell) => <button type="button" className="m-matrix-image"
-    key={image.objectId} data-object-id={image.objectId} aria-label={image.title || '图片'} aria-pressed={selection.selected.includes(image.objectId)} title={image.title}
+    key={image.objectId} data-object-id={image.objectId} aria-label={image.title || t("图片")} aria-pressed={selection.selected.includes(image.objectId)} title={image.title}
     draggable onDragStart={event=>{
       const multiple = !target && selected.some(item=>item.objectId===image.objectId);
       drag.current = {images:multiple?selected.filter(item=>unassigned.some(other=>other.objectId===item.objectId)):[image]};
@@ -244,7 +247,7 @@ export function MatrixView(props:Props) {
     onClick={event=>{event.stopPropagation();select([image],target?[target]:[],event,true);}}
     onDoubleClick={()=>props.onPreview([image])}>
     <MatrixThumb image={image} projectId={projectId} nonce={props.mediaNonce}/>
-    {image.attributes?.starred && <span className="m-matrix-star" aria-label="已星标">★</span>}
+    {image.attributes?.starred && <span className="m-matrix-star" aria-label={t("已星标")}>★</span>}
   </button>;
   function axisHeader(axis:MatrixAxis,item:{id:string;name:string},vertical:boolean) {
     const cells = (axis==='route' ? columns : routes).map(other=>axis==='route' ?
@@ -265,7 +268,7 @@ export function MatrixView(props:Props) {
       }}>
       <button type="button" className="m-matrix-heading-label" title={item.name} onClick={event=>select(cells.flatMap(visibleMembers),cells,event,true)}>
         {pinned && '📌 '}{item.name}</button>
-      <button type="button" aria-label={`编辑${axis==='route'?'路线':'列'} ${item.name}`} onClick={()=>setEdit({axis,id:item.id,name:item.name})}>⋯</button>
+      <button type="button" aria-label={t("编辑{0} {1}", t(axis==='route'?'路线':'列'), (item.name))} onClick={()=>setEdit({axis,id:item.id,name:item.name})}>⋯</button>
     </header>;
   }
   function renderCell(row:string,column:string) {
@@ -289,16 +292,16 @@ export function MatrixView(props:Props) {
       {expanded ? <div className="m-matrix-expanded">{shown.map(image=>imageCard(image,target))}</div> :
         current && imageCard(current,target)}
       {shown.length>1 && <div className="m-matrix-cell-tools">
-        <button type="button" title="下一张" aria-label={`下一张 ${label}`}
+        <button type="button" title={t("下一张")} aria-label={t("下一张 {0}", (label))}
           onClick={event=>{event.stopPropagation();setCycle(old=>({...old,[coverKey]:shown[(index+1)%shown.length].objectId}));}}>
           {index+1}/{shown.length}</button>
         {!display.expanded && <button type="button" aria-expanded={expanded} onClick={event=>{
           event.stopPropagation();setExpandedCells(old=>expanded?old.filter(key=>key!==coverKey):[...old,coverKey]);
-        }}>{expanded?'收起':'全部'}</button>}
+        }}>{expanded?t("收起"):t("全部")}</button>}
       </div>}
-      {!shown.length && members(target).length>0 && <small>筛选隐藏</small>}
-      {fillable && <button type="button" className="m-matrix-plus" aria-label={`补图 ${label}`}
-        onClick={event=>{event.stopPropagation();showFill([target],event.currentTarget);}}>+ 补图</button>}
+      {!shown.length && members(target).length>0 && <small>{t("筛选隐藏")}</small>}
+      {fillable && <button type="button" className="m-matrix-plus" aria-label={t("补图 {0}", (label))}
+        onClick={event=>{event.stopPropagation();showFill([target],event.currentTarget);}}>{t("+ 补图")}</button>}
       {card && <button type="button" className="m-matrix-status" title={matrixTaskStatus(card)}
         onClick={event=>{event.stopPropagation();setFill(undefined);setTask(card.id);}}>{matrixTaskStatus(card)}</button>}
     </article>;
@@ -311,7 +314,7 @@ export function MatrixView(props:Props) {
   const visibleCount = (membership?.unassigned.length ?? 0)+[...(membership?.cells.values() ?? [])].reduce((sum,images)=>sum+images.length,0);
 
   return <section ref={root} className={'m-matrix'+(!active?' is-background':'')} inert={!active} tabIndex={-1}
-    aria-label="方案矩阵" onBlur={event=>{if (!event.currentTarget.contains(event.relatedTarget)) space.current=false;}}
+    aria-label={t("方案矩阵")} onBlur={event=>{if (!event.currentTarget.contains(event.relatedTarget)) space.current=false;}}
     onKeyUp={event=>{
       if (event.code!=='Space' || !space.current) return;
       space.current=false;
@@ -351,15 +354,15 @@ export function MatrixView(props:Props) {
       if (x!==saved.x || y!==saved.y) displayPatch({viewport:{x,y,zoom:saved.zoom}});
     }} onPointerDown={startGesture} onPointerMove={moveGesture} onPointerUp={endGesture}
       onPointerCancel={event=>endGesture(event,true)} onContextMenu={event=>{if (navigation.rightDrag) event.preventDefault();}}>
-      {!loaded ? <p className="m-matrix-empty">正在加载矩阵…</p> : !visibleCount ?
-        <p className="m-matrix-empty">暂无方案图片</p> :
+      {!loaded ? <p className="m-matrix-empty">{t("正在加载矩阵…")}</p> : !visibleCount ?
+        <p className="m-matrix-empty">{t("暂无方案图片")}</p> :
         <div className="m-matrix-grid" ref={grid} style={{
           gridTemplateColumns:`${rowHeading}px repeat(${Math.max(horizontal.length,1)}, ${cellWidth}px)`,
           gridTemplateRows:`${heading}px repeat(${Math.max(vertical.length,1)}, minmax(${cellHeight}px,auto))`,
           '--matrix-heading':heading+'px','--matrix-rowhead':rowHeading+'px','--matrix-cell-height':cellHeight+'px'
         } as React.CSSProperties}>
           <header className="m-matrix-corner">
-            <button type="button" onClick={()=>setEdit({axis:'route',name:''})}>+ 路线</button>
+            <button type="button" onClick={()=>setEdit({axis:'route',name:''})}>{t("+ 路线")}</button>
             <button type="button" onClick={()=>setEdit({axis:dimension,name:''})}>+ {dimensionLabel[dimension]}</button>
           </header>
           {horizontal.map(item=>axisHeader(display.transpose?'route':dimension,item,false))}
@@ -374,77 +377,77 @@ export function MatrixView(props:Props) {
       width:Math.abs(box.end.x-box.start.x),height:Math.abs(box.end.y-box.start.y)}}/>}
     <div className="m-matrix-tools">
       {Object.entries(dimensionLabel).map(([key,label])=><button key={key} type="button" aria-pressed={key===dimension}
-        onClick={()=>{setEdit(undefined);setFill(undefined);setTask(null);patch(old=>({...old,dimension:key as typeof dimension}));}}>{label}</button>)}
-      {!!unassigned.length && <button type="button" aria-expanded={unplaced} onClick={()=>setUnplaced(!unplaced)}>待归位 ({unassigned.length})</button>}
-      <button type="button" disabled={selected.length<2} onClick={()=>props.onCompare(selected)}>对比</button>
-      {gaps.length>0 && <button type="button" onClick={()=>showFill(gaps)}>补图 ({gaps.length} 格)</button>}
-      {cards.length>0 && <button type="button" onClick={()=>{setFill(undefined);setTask(task?'':cards[0].id);}}>补图结果</button>}
-      <button type="button" onClick={fit}>适应画面</button>
-      <button type="button" aria-label="缩小矩阵" onClick={()=>zoomTo(zoom/1.2)}>−</button>
-      <output aria-label="矩阵缩放">{Math.round(zoom*100)}%</output>
-      <button type="button" aria-label="放大矩阵" onClick={()=>zoomTo(zoom*1.2)}>+</button>
-      <details><summary>显示</summary><div>{Object.entries(toggles).map(([key,label])=><label key={key}>
+        onClick={()=>{setEdit(undefined);setFill(undefined);setTask(null);patch(old=>({...old,dimension:key as typeof dimension}));}}>{t(label)}</button>)}
+      {!!unassigned.length && <button type="button" aria-expanded={unplaced} onClick={()=>setUnplaced(!unplaced)}>{t("待归位 (")}{unassigned.length})</button>}
+      <button type="button" disabled={selected.length<2} onClick={()=>props.onCompare(selected)}>{t("对比")}</button>
+      {gaps.length>0 && <button type="button" onClick={()=>showFill(gaps)}>{t("补图 (")}{gaps.length} {' '}{t("格)")}</button>}
+      {cards.length>0 && <button type="button" onClick={()=>{setFill(undefined);setTask(task?'':cards[0].id);}}>{t("补图结果")}</button>}
+      <button type="button" onClick={fit}>{t("适应画面")}</button>
+      <button type="button" aria-label={t("缩小矩阵")} onClick={()=>zoomTo(zoom/1.2)}>−</button>
+      <output aria-label={t("矩阵缩放")}>{Math.round(zoom*100)}%</output>
+      <button type="button" aria-label={t("放大矩阵")} onClick={()=>zoomTo(zoom*1.2)}>+</button>
+      <details><summary>{t("显示")}</summary><div>{Object.entries(toggles).map(([key,label])=><label key={key}>
         <input type="checkbox" checked={display[key as keyof typeof toggles]}
-          onChange={event=>displayPatch({[key]:event.target.checked})}/>{label}</label>)}</div></details>
+          onChange={event=>displayPatch({[key]:event.target.checked})}/>{t(label)}</label>)}</div></details>
     </div>
-    {!!selected.length && <div className="m-matrix-actions" aria-label="矩阵选中图片">
+    {!!selected.length && <div className="m-matrix-actions" aria-label={t("矩阵选中图片")}>
       {one && <>
-        <button type="button" aria-pressed={!!one.attributes?.starred} onClick={()=>props.onToggle(one,'starred')}>星标</button>
-        <button type="button" aria-pressed={!!one.attributes?.benchmark} onClick={()=>props.onToggle(one,'benchmark')}>视觉基准</button>
-        <button type="button" onClick={()=>props.onLocate(one)}>{one.instanceId?'画布定位':one.batchId?'打开样品盘':one.visibility==='hidden'?'查看隐藏摆放':'定位资料'}</button>
-        <button type="button" onClick={()=>props.onEdit(one)}>编辑</button>
-        <button type="button" onClick={()=>props.onDetails(one)}>详情 (I)</button>
-        {one.batchId && <button type="button" onClick={()=>props.onPlaceCandidate(one)}>放上画布</button>}
+        <button type="button" aria-pressed={!!one.attributes?.starred} onClick={()=>props.onToggle(one,'starred')}>{t("星标")}</button>
+        <button type="button" aria-pressed={!!one.attributes?.benchmark} onClick={()=>props.onToggle(one,'benchmark')}>{t("视觉基准")}</button>
+        <button type="button" onClick={()=>props.onLocate(one)}>{one.instanceId?t("画布定位"):one.batchId?t("打开样品盘"):one.visibility==='hidden'?t("查看隐藏摆放"):t("定位资料")}</button>
+        <button type="button" onClick={()=>props.onEdit(one)}>{t("编辑")}</button>
+        <button type="button" onClick={()=>props.onDetails(one)}>{t("详情 (I)")}</button>
+        {one.batchId && <button type="button" onClick={()=>props.onPlaceCandidate(one)}>{t("放上画布")}</button>}
         {selectedCell && members(selectedCell).some(image=>image.objectId===one.objectId) &&
           <button type="button" onClick={()=>{
             setCycle(old=>({...old,[matrixCoverKey(dimension,selectedCell)]:one.objectId}));
             void command({type:'cover',dimension,cell:selectedCell,objectId:one.objectId});
-          }}>设为主显</button>}
+          }}>{t("设为主显")}</button>}
       </>}
       {selectedCell && selected.some(image=>!members(selectedCell).some(member=>member.objectId===image.objectId)) &&
         <button type="button" onClick={()=>void command({type:'place',dimension,cell:selectedCell,
-          images:selected.map(({objectId,rowVersion})=>({objectId,rowVersion}))})}>归位所选</button>}
-      <button type="button" onClick={()=>props.onAsk(selected)}>问 AI</button>
-      <button type="button" onClick={()=>props.onJoinDelivery(selected)}>加入交付区</button>
-      <button type="button" onClick={()=>props.onExport(selected)}>导出</button>
+          images:selected.map(({objectId,rowVersion})=>({objectId,rowVersion}))})}>{t("归位所选")}</button>}
+      <button type="button" onClick={()=>props.onAsk(selected)}>{t("问 AI")}</button>
+      <button type="button" onClick={()=>props.onJoinDelivery(selected)}>{t("加入交付区")}</button>
+      <button type="button" onClick={()=>props.onExport(selected)}>{t("导出")}</button>
       <button type="button" onClick={()=>void command({type:'participation',include:false,objectIds:selected.map(image=>image.objectId)})
-        .then(result=>{if (result) select([],[]);})}>移出矩阵</button>
+        .then(result=>{if (result) select([],[]);})}>{t("移出矩阵")}</button>
     </div>}
-    {unplaced && !!unassigned.length && <aside className="m-matrix-panel m-matrix-unplaced" aria-label="待归位">
-      <header><strong>待归位 · {dimensionLabel[dimension]}</strong><button type="button" onClick={()=>setUnplaced(false)}>关闭</button></header>
+    {unplaced && !!unassigned.length && <aside className="m-matrix-panel m-matrix-unplaced" aria-label={t("待归位")}>
+      <header><strong>{t("待归位 ·")}{' '} {dimensionLabel[dimension]}</strong><button type="button" onClick={()=>setUnplaced(false)}>{t("关闭")}</button></header>
       <button type="button" onClick={()=>setSelections(old=>({...old,[dimension]:{
-        selected:sameSelection(selection.selected,unassigned.map(image=>image.objectId)),cells:selection.cells}}))}>全选待归位图片</button>
+        selected:sameSelection(selection.selected,unassigned.map(image=>image.objectId)),cells:selection.cells}}))}>{t("全选待归位图片")}</button>
       <div>{unassigned.map(image=>imageCard(image))}</div>
     </aside>}
-    {edit && <form className="m-matrix-panel" aria-label={edit.id?'编辑行列':'添加行列'} onSubmit={async event=>{
+    {edit && <form className="m-matrix-panel" aria-label={edit.id?t("编辑行列"):t("添加行列")} onSubmit={async event=>{
       event.preventDefault();
       const result = await command(edit.id?{type:'rename',axis:edit.axis,id:edit.id,name:edit.name}:{type:'add',axis:edit.axis,name:edit.name});
       if (result) setEdit(undefined);
     }}>
-      <header><strong>{edit.axis==='route'?'路线':dimensionLabel[edit.axis]}</strong><button type="button" onClick={()=>setEdit(undefined)}>关闭</button></header>
-      <input autoFocus aria-label="行列名称" value={edit.name} maxLength={200} required onChange={event=>setEdit({...edit,name:event.target.value})}/>
-      <button type="submit">{edit.id?'保存名称':'添加'}</button>
+      <header><strong>{edit.axis==='route'?t("路线"):dimensionLabel[edit.axis]}</strong><button type="button" onClick={()=>setEdit(undefined)}>{t("关闭")}</button></header>
+      <input autoFocus aria-label={t("行列名称")} value={edit.name} maxLength={200} required onChange={event=>setEdit({...edit,name:event.target.value})}/>
+      <button type="submit">{edit.id?t("保存名称"):t("添加")}</button>
       {edit.id && <div>
         {edit.axis==='route' && <button type="button" onClick={()=>void command({type:'pin',routeId:config?.pinned===edit.id?null:edit.id!})
-          .then(result=>{if (result) setEdit(undefined);})}>{config?.pinned===edit.id?'取消固定路线':'固定为基准路线'}</button>}
+          .then(result=>{if (result) setEdit(undefined);})}>{config?.pinned===edit.id?t("取消固定路线"):t("固定为基准路线")}</button>}
         <button type="button" onClick={()=>void command({type:'remove',axis:edit.axis,id:edit.id!})
-          .then(result=>{if (result) setEdit(undefined);})}>移除{edit.axis==='route'?'路线':'列'}</button>
+          .then(result=>{if (result) setEdit(undefined);})}>{t("移除")}{edit.axis==='route'?t("路线"):t("列")}</button>
       </div>}
     </form>}
     {fill && <MatrixFill projectId={projectId} targets={fill.targets} images={data?.images ?? []}
       defaultsFrom={data?.images.filter(image=>!config?.excluded.includes(image.objectId)) ?? []}
       settings={props.settings} at={fill.at} close={()=>setFill(undefined)} workPoint={props.workPoint}
       onSettings={props.onSettings} onAccepted={props.message}/>}
-    {task && taskCard && <aside className="m-matrix-panel" aria-label="矩阵补图结果">
-      <header><strong>补图结果</strong><button type="button" onClick={()=>setTask(null)}>关闭</button></header>
-      {cards.length>1 && <select aria-label="补图任务" value={task} onChange={event=>setTask(event.target.value)}>
+    {task && taskCard && <aside className="m-matrix-panel" aria-label={t("矩阵补图结果")}>
+      <header><strong>{t("补图结果")}</strong><button type="button" onClick={()=>setTask(null)}>{t("关闭")}</button></header>
+      {cards.length>1 && <select aria-label={t("补图任务")} value={task} onChange={event=>setTask(event.target.value)}>
         {cards.map(card=><option key={card.id} value={card.id}>{card.plan.matrix!.route} · {card.plan.matrix!.column} · {matrixTaskStatus(card)}</option>)}
       </select>}
       <MatrixTask projectId={projectId} card={taskCard} missing={!taskRoute || !taskColumn}
         changed={taskRoute?.name!==taskTarget?.route || taskColumn?.name!==taskTarget?.column}
         workPoint={props.workPoint} onLocate={props.onLocateResult}/>
     </aside>}
-    {error && <div className="m-matrix-error" role="alert">{error} <button type="button" onClick={()=>setError('')}>关闭</button></div>}
+    {error && <div className="m-matrix-error" role="alert">{error} <button type="button" onClick={()=>setError('')}>{t("关闭")}</button></div>}
     {props.children}
   </section>;
 }

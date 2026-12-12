@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { createElement, type ReactNode } from 'react';
 
 function inline(text: string): ReactNode[] {
@@ -10,6 +11,7 @@ function inline(text: string): ReactNode[] {
 }
 
 export function SkillPreview({ text, markdown }: { text: string; markdown: boolean }) {
+  const t = useText();
   if (!markdown) return <pre>{text}</pre>;
   const lines = text.replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').split(/\r?\n/);
   const blocks: ReactNode[] = [];
@@ -38,5 +40,5 @@ export function SkillPreview({ text, markdown }: { text: string; markdown: boole
       blocks.push(<p key={key}>{inline(line)}</p>);
     }
   }
-  return <div className="m-skill-markdown">{blocks.length ? blocks : <p>正文为空。</p>}</div>;
+  return <div className="m-skill-markdown">{blocks.length ? blocks : <p>{t("正文为空。")}</p>}</div>;
 }

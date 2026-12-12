@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { useEffect, useRef, useState } from 'react';
 import type { CanvasPoint, MatrixImage, MatrixTarget } from '../../shared/projects';
 import type { ImageCard } from '../../shared/images';
@@ -22,6 +23,7 @@ export function MatrixFill({projectId,targets,images,defaultsFrom,settings,at,cl
   projectId:string;targets:MatrixTarget[];images:MatrixImage[];defaultsFrom:MatrixImage[];settings:ModelSettings|null;
   at?:{x:number;y:number};close:()=>void;workPoint:()=>CanvasPoint|undefined;onSettings:()=>void;onAccepted:(text:string)=>void;
 }) {
+  const t = useText();
   const [entries,setEntries] = useState(()=>targets.map(target=>({
     operationId:crypto.randomUUID(),target,reference:preferredReference(defaultsFrom,target),skip:false,error:''
   })));
@@ -54,7 +56,7 @@ export function MatrixFill({projectId,targets,images,defaultsFrom,settings,at,cl
     (credential==='saved' || credential==='temporary') && model.ratios.includes(parameters.ratio) && model.resolutions.includes(parameters.resolution);
   const update = (id:string,change:Partial<typeof entries[number]>) =>
     setEntries(old=>old.map(entry=>entry.operationId===id ? {...entry,...change,error:''} : entry));
-  return <form className="m-matrix-panel m-matrix-fill" style={at?{left:at.x,top:at.y}:undefined} aria-label="矩阵补图"
+  return <form className="m-matrix-panel m-matrix-fill" style={at?{left:at.x,top:at.y}:undefined} aria-label={t("矩阵补图")}
     onSubmit={async event=>{
       event.preventDefault();
       if (lock.current || verifying || !eligible.length || !compatible) return;
@@ -76,7 +78,7 @@ export function MatrixFill({projectId,targets,images,defaultsFrom,settings,at,cl
       } catch (error) {setError(error instanceof Error ? error.message : String(error));}
       finally {lock.current=false;setBusy(false);}
     }}>
-    <header><strong>{targets.length===1?'补图':'批量补图'}</strong><button type="button" disabled={busy} onClick={close}>关闭</button></header>
+    <header><strong>{targets.length===1?t("补图"):t("批量补图")}</strong><button type="button" disabled={busy} onClick={close}>{t("关闭")}</button></header>
     <fieldset disabled={busy}>
       <div className="m-matrix-fill-targets">
         {entries.map(entry=>{
@@ -86,32 +88,32 @@ export function MatrixFill({projectId,targets,images,defaultsFrom,settings,at,cl
           return <div key={operationId} className="m-matrix-fill-target">
             {source && (!fileSource(entry) || version?.sha256) && <img src={version?.sha256?source+'?v='+version.sha256:source} alt="" />}
             <label>{target.route} · {dimensionLabel[target.dimension]}「{target.column}」
-              <select aria-label={`${target.route} · ${target.column} 参考图`} value={unchanged(reference)?reference!.objectId:''}
+              <select aria-label={t("{0} · {1} 参考图", (target.route), (target.column))} value={unchanged(reference)?reference!.objectId:''}
                 onChange={event=>update(operationId,{reference:options.find(image=>image.objectId===event.target.value)})}>
-                <option value="">{reference?'来源已变化，请重新选择':'添加参考图'}</option>
+                <option value="">{reference?t("来源已变化，请重新选择"):t("添加参考图")}</option>
                 {options.map(image=><option key={image.objectId} value={image.objectId}>
-                  {image.attributes?.route ? image.attributes.route+' · ' : ''}{image.title || '图片'}
+                  {image.attributes?.route ? image.attributes.route+' · ' : ''}{image.title || t("图片")}
                 </option>)}
               </select>
             </label>
             {targets.length>1 && <label><input type="checkbox" checked={entry.skip}
-              onChange={event=>update(operationId,{skip:event.target.checked})}/> 跳过</label>}
-            {fileSource(entry) && !entry.skip && (!version ? <small>正在核对参考文件…</small> :
-              !version.sha256 && <small>参考文件不可读取，请重新选择。</small>)}
+              onChange={event=>update(operationId,{skip:event.target.checked})}/> {' '}{t("跳过")}</label>}
+            {fileSource(entry) && !entry.skip && (!version ? <small>{t("正在核对参考文件…")}</small> :
+              !version.sha256 && <small>{t("参考文件不可读取，请重新选择。")}</small>)}
             {entry.error && <small role="alert">{entry.error}</small>}
           </div>;
         })}
       </div>
-      <textarea aria-label="补充生成指令" placeholder="补充生成指令" maxLength={8000} value={prompt} onChange={event=>setPrompt(event.target.value)}/>
-      <details><summary>生成参数 · 每格 {parameters.count} 张</summary>
+      <textarea aria-label={t("补充生成指令")} placeholder={t("补充生成指令")} maxLength={8000} value={prompt} onChange={event=>setPrompt(event.target.value)}/>
+      <details><summary>{t("生成参数 · 每格")}{' '} {parameters.count} {' '}{t("张")}</summary>
         <ImageParams settings={settings} value={parameters} change={change}/>
       </details>
     </fieldset>
-    {!compatible && <small>请选择已配置且支持参考图的图像模型。 <button type="button" onClick={onSettings}>配置模型</button></small>}
-    {eligible.length<entries.length && <small>{entries.length-eligible.length} 格将跳过（未选择有效参考图或已勾选跳过）</small>}
+    {!compatible && <small>{t("请选择已配置且支持参考图的图像模型。")}{' '} <button type="button" onClick={onSettings}>{t("配置模型")}</button></small>}
+    {eligible.length<entries.length && <small>{entries.length-eligible.length} {' '}{t("格将跳过（未选择有效参考图或已勾选跳过）")}</small>}
     {error && <small role="alert">{error}</small>}
     <button type="submit" disabled={busy || verifying || !compatible || !eligible.length ||
-      !Number.isInteger(parameters.count) || parameters.count<1 || parameters.count>16}>生成 {eligible.length*parameters.count} 张</button>
+      !Number.isInteger(parameters.count) || parameters.count<1 || parameters.count>16}>{t("生成")}{' '} {eligible.length*parameters.count} {' '}{t("张")}</button>
   </form>;
 }
 
@@ -126,12 +128,13 @@ export function MatrixTask({projectId,card,missing,changed,workPoint,onLocate}:{
   projectId:string;card:ImageCard;missing:boolean;changed:boolean;workPoint:()=>CanvasPoint|undefined;
   onLocate:(objectId:string,assetId?:string,preview?:boolean)=>void;
 }) {
+  const t = useText();
   const target = card.plan.matrix!;
   return <article className="m-matrix-task">
     <strong>{target.route} · {target.column}</strong> <small>{matrixTaskStatus(card)}</small>
-    {card.archived && <small>原项目只读任务</small>}
-    {missing ? <small>目标行列已移除。保存的结果仍可在主画布或资料中找到，缺失分类进入待归位。</small> :
-      changed && <small>目标已改名。结果按当前行列名称归位。</small>}
+    {card.archived && <small>{t("原项目只读任务")}</small>}
+    {missing ? <small>{t("目标行列已移除。保存的结果仍可在主画布或资料中找到，缺失分类进入待归位。")}</small> :
+      changed && <small>{t("目标已改名。结果按当前行列名称归位。")}</small>}
     {card.slots.map(slot=><SlotActions key={slot.id} projectId={projectId} card={card} slot={slot} getWorkPoint={workPoint} onLocate={onLocate}/>)}
   </article>;
 }

@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { AssetRequest, Source } from '../../shared/assets';
 import type { ExplicitAiRef } from '../../shared/projects';
@@ -66,6 +67,7 @@ function PdfSheet({part,src,scale,hits,focus,region,onStart,onMove,onEnd,regionM
   part:DocumentPart;src:string;scale:number;hits:Match[];focus?:Match;region?:PdfRegion;regionMode:boolean;
   onStart:(event:PointerEvent<HTMLDivElement>)=>void;onMove:(event:PointerEvent<HTMLDivElement>)=>void;onEnd:(event:PointerEvent<HTMLDivElement>)=>void
 }) {
+  const t = useText();
   const page=part.page!;
   const [ready,setReady]=useState(false), [failed,setFailed]=useState(false);
   const measures=useMemo(()=>{
@@ -80,8 +82,8 @@ function PdfSheet({part,src,scale,hits,focus,region,onStart,onMove,onEnd,regionM
     <div className={'m-pdf-sheet'+(regionMode?' m-pdf-region-mode':'')} data-pdf-sheet={part.position}
       style={{width:page.width*scale,height:page.height*scale}} onPointerDown={onStart} onPointerMove={onMove}
       onPointerUp={onEnd} onPointerCancel={onEnd}>
-      <img src={src} alt={`PDF 页面 ${part.position}`} draggable={false} onLoad={()=>setReady(true)} onError={()=>setFailed(true)}/>
-      {!ready&&<span className="m-pdf-status" role={failed?'alert':'status'}>{failed?'页面图像读取失败。':'正在绘制原页…'}</span>}
+      <img src={src} alt={t("PDF 页面 {0}", (part.position))} draggable={false} onLoad={()=>setReady(true)} onError={()=>setFailed(true)}/>
+      {!ready&&<span className="m-pdf-status" role={failed?'alert':'status'}>{failed?t("页面图像读取失败。"):t("正在绘制原页…")}</span>}
       {page.runs.map((run,i)=>{
         const ascent=run.ascent*run.height*scale;
         return <span key={run.offset} className="m-pdf-text" data-reader-offset={run.offset} style={{
@@ -91,11 +93,12 @@ function PdfSheet({part,src,scale,hits,focus,region,onStart,onMove,onEnd,regionM
       })}
       {region&&<div className="m-pdf-region" data-reader-hit="active" style={{left:`${region.x*100}%`,top:`${region.y*100}%`,width:`${region.width*100}%`,height:`${region.height*100}%`}}/>}
     </div>
-    {part.noText&&<p className="m-muted">此页没有可选择的文字。可截图或用视觉模型读取。</p>}
+    {part.noText&&<p className="m-muted">{t("此页没有可选择的文字。可截图或用视觉模型读取。")}</p>}
   </>;
 }
 
 export function DocumentReader(props:Props) {
+  const t = useText();
   const {projectId,target,active,registerFlush}=props;
   const [read,setRead]=useState<{source:Source;info:DocumentInfo}|null>(null), [error,setError]=useState('');
   const [position,setPosition]=useState<ReadingPosition>(initialPosition), [pageInput,setPageInput]=useState('');
@@ -375,7 +378,7 @@ export function DocumentReader(props:Props) {
     const from=point(range.startContainer,range.startOffset,false),to=point(range.endContainer,range.endOffset,true);
     if (!from||!to) return;
     if (to.unit-from.unit>=maxSpan||selected.toString().length>16000) {
-      setNotice('文字选区最多跨 8 个单元，共 16000 字符。');setSelection(null);return;
+      setNotice(t("文字选区最多跨 8 个单元，共 16000 字符。"));setSelection(null);return;
     }
     setHighlight(undefined);setSelection({kind:'text',from,to});setNotice('');
   }
@@ -392,7 +395,7 @@ export function DocumentReader(props:Props) {
   function ask(scope:DocumentScope) {
     if(!read||target.readOnly)return;
     if(scope.kind==='range'&&(!Number.isInteger(scope.start)||!Number.isInteger(scope.end)||scope.start<1||scope.end<scope.start||scope.end>read.info.total)) {
-      setNotice('请输入有效的阅读范围。');return;
+      setNotice(t("请输入有效的阅读范围。"));return;
     }
     const identity=target.identity;
     const added=props.onAsk([{key:crypto.randomUUID(),kind:'document', title:(target.name??read.info.name).slice(0,1000),
@@ -400,7 +403,7 @@ export function DocumentReader(props:Props) {
       revisionId:identity?.revisionId,instanceId:identity?.instanceId,
       assetId:pinned?target.source.id:undefined,fileId:pinned?identity?.fileId:target.source.id,
       isFixedRevision:pinned,documentMime:read.info.mime,documentScope:scope,documentVersion:read.info.version}]);
-    if (added) {setAiMenu(false);setRange(false);setFull(false);setNotice('已带入 AI 输入。');}
+    if (added) {setAiMenu(false);setRange(false);setFull(false);setNotice(t("已带入 AI 输入。"));}
   }
   async function perform(type:'createExcerpt'|'copyDocumentSelection'|'openDocumentExternal') {
     if (!read || operation) return;
@@ -466,90 +469,90 @@ export function DocumentReader(props:Props) {
     return position.fit==='manual'?position.zoom:position.fit==='width'?width:Math.min(width,Math.max(140,area.height-60)/part.page.height);
   }
   return <aside className={'m-document-reader'+(full?' is-full':'')} data-testid="document-reader" data-focus-panel
-    tabIndex={-1} ref={root} onKeyDown={onKey} aria-label="文档阅读器">
+    tabIndex={-1} ref={root} onKeyDown={onKey} aria-label={t("文档阅读器")}>
     <header className="m-document-header">
-      <button aria-pressed={!!guide} onClick={()=>setGuide(guide?null:'navigation')}>导览</button>
-      <strong title={target.name??info?.name}>{target.name??info?.name??'文档阅读器'}</strong>
-      {info&&<small title={info.version}>{formatName(info.mime)} · {pinned?'固定版本':'文件版本'} {info.version.slice(0,8)}</small>}
-      <button onClick={()=>setFull(!full)}>{full?'返回分屏':'全屏'}</button>
-      <button onClick={props.onClose}>关闭查看</button>
+      <button aria-pressed={!!guide} onClick={()=>setGuide(guide?null:'navigation')}>{t("导览")}</button>
+      <strong title={target.name??info?.name}>{target.name??info?.name??t("文档阅读器")}</strong>
+      {info&&<small title={info.version}>{formatName(info.mime)} · {pinned?t("固定版本"):t("文件版本")} {info.version.slice(0,8)}</small>}
+      <button onClick={()=>setFull(!full)}>{full?t("返回分屏"):t("全屏")}</button>
+      <button onClick={props.onClose}>{t("关闭查看")}</button>
     </header>
     {error&&<div className="m-document-feedback" role="alert">
-      {error} {target.fromSearch&&'请重新搜索以定位当前版本。'} <button onClick={()=>props.onRefresh(position.unit)}>重新读取</button>
+      {error} {target.fromSearch&&t("请重新搜索以定位当前版本。")} <button onClick={()=>props.onRefresh(position.unit)}>{t("重新读取")}</button>
       {!pinned&&<><button onClick={()=>void window.morpho.asset({type:'chooseRelink',projectId,fileId:target.source.id})
-        .then(r=>{if(!r.ok)setNotice(r.error);else if(!r.value.cancelled)props.onRefresh(position.unit);}).catch(e=>setNotice(errorText(e)))}>重新关联</button>
+        .then(r=>{if(!r.ok)setNotice(r.error);else if(!r.value.cancelled)props.onRefresh(position.unit);}).catch(e=>setNotice(errorText(e)))}>{t("重新关联")}</button>
         <button onClick={()=>void window.morpho.asset({type:'resourceShell',projectId,action:'open',target:{kind:'file',id:target.source.id}})
-          .then(r=>{if(!r.ok)setNotice(r.error);}).catch(e=>setNotice(errorText(e)))}>外部打开</button></>}
+          .then(r=>{if(!r.ok)setNotice(r.error);}).catch(e=>setNotice(errorText(e)))}>{t("外部打开")}</button></>}
     </div>}
-    {props.changed&&<div className="m-document-feedback" role="status">原文件已有变更，当前阅读使用打开时的字节。 <button onClick={()=>props.onRefresh(position.unit)}>同步文件新版</button></div>}
-    {!read&&!error&&<p role="status" className="m-document-feedback">正在打开原文…</p>}
+    {props.changed&&<div className="m-document-feedback" role="status">{t("原文件已有变更，当前阅读使用打开时的字节。")}{' '} <button onClick={()=>props.onRefresh(position.unit)}>{t("同步文件新版")}</button></div>}
+    {!read&&!error&&<p role="status" className="m-document-feedback">{t("正在打开原文…")}</p>}
     {info&&<div className="m-document-tools">
-      <button aria-label={'上一'+unitLabel} disabled={position.unit<=1} onClick={()=>jump(position.unit-1)}>‹</button>
+      <button aria-label={t("上一")+unitLabel} disabled={position.unit<=1} onClick={()=>jump(position.unit-1)}>‹</button>
       <form onSubmit={e=>{e.preventDefault();jump(Number(pageInput)||position.unit);}}>
-        <input aria-label={pdf?'页码':unitLabel+'号'} type="number" min={1} max={info.total} value={pageInput||position.unit}
+        <input aria-label={pdf?t("页码"):unitLabel+t("号")} type="number" min={1} max={info.total} value={pageInput||position.unit}
           onChange={e=>setPageInput(e.target.value)}/> <span>/ {info.total} {unitLabel}</span>
       </form>
-      <button aria-label={'下一'+unitLabel} disabled={position.unit>=info.total} onClick={()=>jump(position.unit+1)}>›</button>
-      <button aria-pressed={search} onClick={()=>search?closeSearch():showSearch()}>搜索</button>
-      {!target.readOnly&&<button aria-expanded={aiMenu} onClick={()=>{setAiMenu(!aiMenu);setRange(false);}}>问 AI ▾</button>}
-      {pdf&&<button aria-pressed={regionMode} onClick={()=>{clearSelection();setRegionMode(!regionMode);}}>{regionMode?'选择文字':'区域截图'}</button>}
-      <details className="m-document-options"><summary>阅读选项</summary><div>
-        <button onClick={()=>{const part=parts[position.unit];setPosition(old=>({...old,fit:'manual',zoom:Math.max(.25,(part?scale(part):old.zoom)/1.2)}));}}>缩小</button>
-        <button onClick={()=>{const part=parts[position.unit];setPosition(old=>({...old,fit:'manual',zoom:Math.min(4,(part?scale(part):old.zoom)*1.2)}));}}>放大</button>
-        <button onClick={()=>setPosition(old=>({...old,fit:'width',zoom:1}))}>适应宽度</button>
-        {pdf&&<button onClick={()=>setPosition(old=>({...old,fit:'page'}))}>适应页面</button>}
-        <button disabled={operation} onClick={()=>void perform('openDocumentExternal')}>外部打开</button>
+      <button aria-label={t("下一")+unitLabel} disabled={position.unit>=info.total} onClick={()=>jump(position.unit+1)}>›</button>
+      <button aria-pressed={search} onClick={()=>search?closeSearch():showSearch()}>{t("搜索")}</button>
+      {!target.readOnly&&<button aria-expanded={aiMenu} onClick={()=>{setAiMenu(!aiMenu);setRange(false);}}>{t("问 AI ▾")}</button>}
+      {pdf&&<button aria-pressed={regionMode} onClick={()=>{clearSelection();setRegionMode(!regionMode);}}>{regionMode?t("选择文字"):t("区域截图")}</button>}
+      <details className="m-document-options"><summary>{t("阅读选项")}</summary><div>
+        <button onClick={()=>{const part=parts[position.unit];setPosition(old=>({...old,fit:'manual',zoom:Math.max(.25,(part?scale(part):old.zoom)/1.2)}));}}>{t("缩小")}</button>
+        <button onClick={()=>{const part=parts[position.unit];setPosition(old=>({...old,fit:'manual',zoom:Math.min(4,(part?scale(part):old.zoom)*1.2)}));}}>{t("放大")}</button>
+        <button onClick={()=>setPosition(old=>({...old,fit:'width',zoom:1}))}>{t("适应宽度")}</button>
+        {pdf&&<button onClick={()=>setPosition(old=>({...old,fit:'page'}))}>{t("适应页面")}</button>}
+        <button disabled={operation} onClick={()=>void perform('openDocumentExternal')}>{t("外部打开")}</button>
       </div></details>
     </div>}
     {search&&<form className="m-document-tools" onSubmit={e=>{e.preventDefault();nextMatch(1);}}>
-      <input aria-label="文内搜索" ref={searchInput} value={query} maxLength={240} onChange={e=>{
+      <input aria-label={t("文内搜索")} ref={searchInput} value={query} maxLength={240} onChange={e=>{
         setQuery(e.target.value);setHits([]);setMatch(-1);setSearchStatus(e.target.value.trim()?'正在检索…':'');
       }}/>
-      <button type="button" disabled={!hits.length} onClick={()=>nextMatch(-1)}>上一处</button>
-      <button className="m-btn-sm" disabled={!hits.length}>下一处</button>
+      <button type="button" disabled={!hits.length} onClick={()=>nextMatch(-1)}>{t("上一处")}</button>
+      <button className="m-btn-sm" disabled={!hits.length}>{t("下一处")}</button>
       <small role="status">{match>=0&&`${match+1} · `}{searchStatus}</small>
-      <button type="button" onClick={closeSearch}>关闭搜索</button>
+      <button type="button" onClick={closeSearch}>{t("关闭搜索")}</button>
     </form>}
-    {aiMenu&&info&&<div className="m-document-tools" aria-label="文档 AI 范围">
-      <button onClick={()=>ask(currentScope)}>当前{unitLabel}</button>
-      {pdf&&<button onClick={()=>ask({...currentScope,visual:true})}>当前页像素</button>}
-      <button onClick={()=>{setRange(!range);setRangeStart(position.unit);setRangeEnd(position.unit);}}>指定范围</button>
-      <button onClick={()=>ask({kind:'whole'})}>整份文档</button>
+    {aiMenu&&info&&<div className="m-document-tools" aria-label={t("文档 AI 范围")}>
+      <button onClick={()=>ask(currentScope)}>{t("当前")}{unitLabel}</button>
+      {pdf&&<button onClick={()=>ask({...currentScope,visual:true})}>{t("当前页像素")}</button>}
+      <button onClick={()=>{setRange(!range);setRangeStart(position.unit);setRangeEnd(position.unit);}}>{t("指定范围")}</button>
+      <button onClick={()=>ask({kind:'whole'})}>{t("整份文档")}</button>
       {range&&<form onSubmit={event=>{event.preventDefault();ask({kind:'range',start:rangeStart,end:rangeEnd});}}>
-        <label>起始{unitLabel} <input type="number" min={1} max={info.total} value={rangeStart} onChange={e=>setRangeStart(Number(e.target.value))}/></label>
-        <label>结束{unitLabel} <input type="number" min={1} max={info.total} value={rangeEnd} onChange={e=>setRangeEnd(Number(e.target.value))}/></label>
-        <button>带入范围</button>
+        <label>{t("起始")}{unitLabel} <input type="number" min={1} max={info.total} value={rangeStart} onChange={e=>setRangeStart(Number(e.target.value))}/></label>
+        <label>{t("结束")}{unitLabel} <input type="number" min={1} max={info.total} value={rangeEnd} onChange={e=>setRangeEnd(Number(e.target.value))}/></label>
+        <button>{t("带入范围")}</button>
       </form>}
     </div>}
-    {selection&&info&&<div className="m-document-tools m-document-selection" aria-label="选区操作">
+    {selection&&info&&<div className="m-document-tools m-document-selection" aria-label={t("选区操作")}>
       <small>{scopeLabel(selection,info.mime)}</small>
-      {!target.readOnly&&<button disabled={operation} onClick={()=>void perform('createExcerpt')}>摘录到画布</button>}
-      {!target.readOnly&&<button disabled={operation} onClick={()=>ask(selection)}>问 AI</button>}
-      <button disabled={operation} onClick={()=>void perform('copyDocumentSelection')}>复制</button>
-      <button onClick={clearSelection}>取消选区</button>
+      {!target.readOnly&&<button disabled={operation} onClick={()=>void perform('createExcerpt')}>{t("摘录到画布")}</button>}
+      {!target.readOnly&&<button disabled={operation} onClick={()=>ask(selection)}>{t("问 AI")}</button>}
+      <button disabled={operation} onClick={()=>void perform('copyDocumentSelection')}>{t("复制")}</button>
+      <button onClick={clearSelection}>{t("取消选区")}</button>
     </div>}
     {notice&&<p role="status" className="m-document-feedback">{notice}</p>}
     {info?.notice&&<p className="m-document-feedback m-muted">{info.notice}</p>}
     <div className="m-document-body">
-      {guide&&read&&<nav className="m-document-guide" aria-label="阅读导览">
-        <div className="m-tabs"><button aria-pressed={guide==='navigation'} onClick={()=>setGuide('navigation')}>导航</button>
-          <button aria-pressed={guide==='excerpts'} onClick={()=>setGuide('excerpts')}>摘录</button></div>
+      {guide&&read&&<nav className="m-document-guide" aria-label={t("阅读导览")}>
+        <div className="m-tabs"><button aria-pressed={guide==='navigation'} onClick={()=>setGuide('navigation')}>{t("导航")}</button>
+          <button aria-pressed={guide==='excerpts'} onClick={()=>setGuide('excerpts')}>{t("摘录")}</button></div>
         {guide==='navigation'&&<>
           {read.info.outline.length>0&&<button onClick={()=>setThumbs(!thumbs)}>
-            {pdf?(thumbs?'查看书签':'页面缩略图'):(thumbs?'查看章节':`查看${unitLabel==='段'?'段落':unitLabel}`)}
+            {pdf?(thumbs?t("查看书签"):t("页面缩略图")):(thumbs?t("查看章节"):t("查看{0}", (unitLabel==='段'?'段落':unitLabel)))}
           </button>}
           {!thumbs&&read.info.outline.length>0?read.info.outline.map((entry,i)=><button key={i} style={{paddingInlineStart:8+entry.depth*10}} onClick={()=>jump(entry.unit,{unit:entry.unit,pagePoint:entry.pagePoint})}>
             {entry.title} · {unitName(entry.unit)}</button>):Array.from({length:read.info.total},(_,i)=><button key={i} onClick={()=>jump(i+1)} aria-current={position.unit===i+1?'location':undefined}>
             {pdf&&Math.abs(i+1-position.unit)<=5&&<img loading="lazy" alt="" src={materialUrl(projectId,read.source,'thumb',i+1)??undefined}/>}
             {unitName(i+1)}{parts[i+1]?.title&&' · '+parts[i+1].title}</button>)}
         </>}
-        {guide==='excerpts'&&(!excerpts.length?<p className="m-muted">暂无摘录。</p>:excerpts.map(item=><div key={item.objectId}>
+        {guide==='excerpts'&&(!excerpts.length?<p className="m-muted">{t("暂无摘录。")}</p>:excerpts.map(item=><div key={item.objectId}>
           <button onClick={()=>{
             if(item.excerpt.version===currentVersion) {clearSelection();setMatch(-1);jump(locatorUnit(item.excerpt.selection),item.excerpt.selection);}
             else props.onOpen(originalDocument(item.excerpt));
           }}>{item.title} · {scopeLabel(item.excerpt.selection,item.excerpt.mime)}</button>
-          <small>{item.excerpt.version===currentVersion?'当前所读版本':'历史版本'} {item.excerpt.version.slice(0,8)}</small>
-          <button onClick={()=>props.onLocate(item.objectId,item.placement)}>{item.placement==='visible'?'定位画布':item.placement==='hidden'?'已隐藏 · 查看':'未摆放 · 查看'}</button>
+          <small>{item.excerpt.version===currentVersion?t("当前所读版本"):t("历史版本")} {item.excerpt.version.slice(0,8)}</small>
+          <button onClick={()=>props.onLocate(item.objectId,item.placement)}>{item.placement==='visible'?t("定位画布"):item.placement==='hidden'?t("已隐藏 · 查看"):t("未摆放 · 查看")}</button>
         </div>))}
       </nav>}
       <div className="m-document-scroll" tabIndex={0} ref={scroll} onScroll={onScroll}
@@ -566,8 +569,8 @@ export function DocumentReader(props:Props) {
           return <section key={unit} data-reader-unit={unit} aria-label={unitName(unit)}
             ref={el=>{if(el&&shown&&part){const box=el;requestAnimationFrame(()=>{if(box.isConnected)heights.current.set(unit,box.offsetHeight);});}}}
             className="m-document-unit" style={!shown||!part?{minHeight:heights.current.get(unit)??(pdf?Math.round(area.height*.82):80)}:undefined}>
-            {shown&&<>{errors[unit]?<p role="alert">{errors[unit]} <button onClick={()=>setErrors(old=>({...old,[unit]:''}))}>重试</button></p>:
-              !part?<small className="m-muted">{unitName(unit)} · 正在读取…</small>:part.page?
+            {shown&&<>{errors[unit]?<p role="alert">{errors[unit]} <button onClick={()=>setErrors(old=>({...old,[unit]:''}))}>{t("重试")}</button></p>:
+              !part?<small className="m-muted">{unitName(unit)} {' '}{t("· 正在读取…")}</small>:part.page?
               <><small>{unitName(unit)}</small><PdfSheet part={part} src={materialUrl(projectId,read.source,'page',unit)!}
                 scale={scale(part)} hits={display} focus={focus} region={region} regionMode={regionMode}
                 onStart={event=>{
@@ -582,7 +585,7 @@ export function DocumentReader(props:Props) {
                 }}/></>:
               <><small>{unitName(unit)}</small>
               <div className={'m-document-text'+(part.title?' is-heading':'')} data-reader-offset={0} style={{fontSize:`${1.08*position.zoom}rem`}}>
-                {part.noText?<span className="m-muted">无可读文字</span>:markup(part.text,0,display,focus)}</div></>}</>}
+                {part.noText?<span className="m-muted">{t("无可读文字")}</span>:markup(part.text,0,display,focus)}</div></>}</>}
           </section>;
         })}
       </div>

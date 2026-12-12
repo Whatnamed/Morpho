@@ -1,7 +1,7 @@
 import { ImageRequest, ImageResult, ImageEvent } from './images';
 import { SessionRequest, SessionResult, SessionEvent } from './sessions';
 import { AssetRequest, AssetResult } from './assets';
-import { PreferencesRequest, PreferencesResult } from './preferences';
+import { PreferencesRequest, PreferencesResult, StartupTabs } from './preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from './memory';
 import { SkillChangeEvent, SkillManagementRequest, SkillManagementResult, SkillOpenRequest, SkillOpenTarget, SkillRequest, SkillResult, type SkillOpenResult } from './skills';
 import { SearchRequest, SearchResponse } from './search';
@@ -42,8 +42,14 @@ export const FlushRequest = z.discriminatedUnion('type', [
 ]);
 export type FlushRequest = z.infer<typeof FlushRequest>;
 export const FlushResult = z.strictObject({
-  risks: z.array(z.string()), discard: CommandDiscards, selection: WorkbenchSelection.optional()
+  risks: z.array(z.string()), discard: CommandDiscards, selection: WorkbenchSelection.optional(),
+  startupTabs: StartupTabs.optional()
 });
+export const ProjectEntries = z.strictObject({
+  results: z.array(ProjectResult), restored: z.array(ProjectInfo), activeId: Id.optional(),
+  warnings: z.array(z.string())
+});
+export type ProjectEntries = z.infer<typeof ProjectEntries>;
 export const WorkbenchNotice = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('activate'), project: ProjectInfo, selection: WorkbenchSelection.optional() }),
   z.strictObject({ type: z.literal('removed'), projectId: Id }),
@@ -127,9 +133,12 @@ export type DesktopProjectValue = z.infer<typeof DesktopProjectValue>;
 export const SettingsSection = z.enum(['general', 'models', 'ai', 'operation', 'network', 'storage']);
 export type SettingsSection = z.infer<typeof SettingsSection>;
 export const SettingsAction = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('open'), section: SettingsSection.optional() }),
+  z.strictObject({ type: z.literal('open'), section: SettingsSection.optional(), editProfile: z.literal(true).optional() }),
+  z.strictObject({ type: z.literal('profileDirty'), dirty: z.boolean() }),
   z.strictObject({ type: z.enum(['section', 'close', 'skills']) })
 ]);
+export const SettingsLocation = z.strictObject({ section: SettingsSection, editProfile: z.boolean() });
+export type SettingsLocation = z.infer<typeof SettingsLocation>;
 export const SettingsNotice = z.enum(['models', 'preferences', 'location', 'sample', 'skills']);
 export type SettingsNotice = z.infer<typeof SettingsNotice>;
 export const channels = {
@@ -187,14 +196,14 @@ export interface DesktopApi {
   project(request: ProjectRequest): Promise<ProjectResult>;
   desktopProject(request: DesktopProjectAction): Promise<DesktopProjectValue>;
   droppedProject(file: File): Promise<string>;
-  takeProjectEntries(): Promise<ProjectResult[]>;
+  takeProjectEntries(): Promise<ProjectEntries>;
   onProjectEntry(listener: () => void): () => void;
   chooseDirectory(): Promise<string | null>;
   onProjectChange(listener: (change: Change) => void): () => void;
   model(request: ModelRequest): Promise<ModelResult>;
   credential(request: z.infer<typeof CredentialRequest>): Promise<ModelResult>;
   onDiagnostic(listener: (event: DiagnosticEvent) => void): () => void;
-  settingsWindow(request: z.infer<typeof SettingsAction>): Promise<SettingsSection | undefined>;
-  onSettingsSection(listener: (section: SettingsSection) => void): () => void;
+  settingsWindow(request: z.infer<typeof SettingsAction>): Promise<SettingsLocation | undefined>;
+  onSettingsSection(listener: (location: SettingsLocation) => void): () => void;
   onSettingsNotice(listener: (notice: SettingsNotice) => void): () => void;
 }

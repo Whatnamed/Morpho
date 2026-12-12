@@ -6,6 +6,8 @@ import type { ProjectInfo, ProjectRequest, ProjectResult } from '../shared/proje
 import type { Backend } from './backend';
 import { closePreviews } from './delivery-preview';
 import { isTrustedFrame } from './security';
+import { appBackground, workbenchPartition } from './app-preferences';
+import type { StartupTabs } from '../shared/preferences';
 
 function focus(window: BrowserWindow) {
   if (window.isMinimized()) window.restore();
@@ -41,7 +43,8 @@ export class Workbenches {
   private quitting = false;
   private preparingQuit = false;
 
-  constructor(private readonly backend: Backend, private readonly entry: string) {}
+  constructor(private readonly backend: Backend, private readonly entry: string,
+    private readonly text: (zh: string, en: string) => string) {}
 
   // Only opens, moves and closes need ordering. Renderer flushes use normal project IPC.
   run<T>(operation: () => Promise<T>) {
@@ -129,9 +132,9 @@ export class Workbenches {
 
   private create(drop?: Electron.Point) {
     const window = new BrowserWindow({
-      ...placement(drop), minWidth: 900, minHeight: 600, show: false, title: 'Morpho', backgroundColor: '#f7f7f5',
+      ...placement(drop), minWidth: 900, minHeight: 600, show: false, title: 'Morpho', backgroundColor: appBackground(),
       webPreferences: {
-        partition: 'persist:morpho-workbench', preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
+        partition: workbenchPartition, preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
         sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false
       }
     });
@@ -156,7 +159,7 @@ export class Workbenches {
       void this.run(async () => {
         if (this.windows.size === 1) { setImmediate(() => app.quit()); return; }
         if (await this.confirmClose([window], false)) window.destroy();
-      }).catch(error => dialog.showErrorBox('关闭未完成', String(error)))
+      }).catch(error => dialog.showErrorBox(this.text('关闭未完成', 'Window could not close'), String(error)))
         .finally(() => { this.closing.delete(window); this.notice(window, { type: 'release' }); });
     });
     return window;
@@ -167,6 +170,34 @@ export class Workbenches {
     await window.loadURL(this.entry);
     focus(window);
     return window;
+  }
+
+  async restoreTabs(window: BrowserWindow, snapshot: StartupTabs) {
+    const restored: ProjectInfo[] = [], warnings: string[] = [];
+    const { catalog, catalogError } = valueOf(await this.backend.project({ type: 'list' }));
+    if (catalogError) warnings.push(catalogError);
+    const records = new Map(catalog?.map(item => [item.id, item]));
+    for (const id of new Set(snapshot.tabs)) {
+      const item = records.get(id);
+      if (!item || item.archived) continue;
+      if (item.availability !== 'available') {
+        warnings.push(item.name);
+        continue;
+      }
+      try {
+        const result = await this.submit(window, { type: 'open', path: item.path, expectedId: id });
+        if (!result.ok) warnings.push(item.name + ' · ' + result.error.message);
+        else if (result.value.project && this.owns(window, id)) restored.push(result.value.project);
+      } catch (error) {
+        warnings.push(item.name + ' · ' + String(error));
+        if (this.backend.state.status !== 'ready') break;
+      }
+    }
+    return { restored, warnings, activeId: restored.find(project => project.id === snapshot.activeId)?.id };
+  }
+
+  openEntry(window: BrowserWindow, path: string) {
+    return this.submit(window, { type: 'open', path });
   }
 
   async systemEntry(pending: boolean) {
@@ -314,24 +345,39 @@ export class Workbenches {
     });
   }
 
-  private async confirmClose(windows: BrowserWindow[], quit: boolean) {
+  private async confirmClose(windows: BrowserWindow[], quit: boolean, extraRisks: () => string[] = () => [],
+    onCheckpoint?: (snapshot: StartupTabs) => void) {
     const reports = await Promise.all(windows.map(window => this.flush(window, { type: 'close' })));
-    const risks = reports.flatMap(report => report.risks);
+    const risks = [...reports.flatMap(report => report.risks), ...extraRisks()];
     const discard = reports.flatMap(report => report.discard);
     const ids = [...this.owners].filter(([, owner]) => windows.includes(owner)).map(([id]) => id);
     const tasks = this.backend.state.status === 'ready'
       ? valueOf(await this.backend.inspectClose(discard, quit ? undefined : ids)).taskRisks ?? [] : [];
     if ((risks.length || tasks.length) && windows.length) {
       const action = quit ? '退出' : '关闭';
+      const title = quit ? this.text('退出 Morpho', 'Quit Morpho') : this.text('关闭窗口', 'Close window');
+      const proceed = risks.length ? this.text('放弃未保存工作并' + action, quit ? 'Discard changes and quit' : 'Discard changes and close')
+        : this.text('继续' + action, quit ? 'Quit' : 'Close window');
       const { response } = await dialog.showMessageBox(quit ? this.current()! : windows[0], {
-        type: 'warning', title: quit ? '退出 Morpho' : '关闭窗口', message: action + '前请确认以下项目',
-        detail: [...risks, ...tasks].join('\n'), buttons: ['取消' + action, risks.length ? '放弃未保存工作并' + action : '继续' + action],
+        type: 'warning', title, message: this.text(action + '前请确认以下项目', quit ? 'Review before quitting' : 'Review before closing'),
+        detail: [...risks, ...tasks].join('\n'), buttons: [this.text('取消' + action, 'Cancel'), proceed],
         defaultId: 0, cancelId: 0, noLink: true
       });
       if (response !== 1) return false;
     }
     if (quit) {
-      if (this.backend.state.status === 'ready') valueOf(await this.backend.prepareShutdown(discard));
+      if (this.backend.state.status === 'ready') {
+        valueOf(await this.backend.prepareShutdown(discard));
+        const owned = windows.map((window, i) => ({
+          ...reports[i].startupTabs,
+          tabs: (reports[i].startupTabs?.tabs ?? []).filter(id => this.owns(window, id))
+        }));
+        const tabs = [...new Set(owned.flatMap(report => report.tabs))];
+        if (windows.length && !this.disconnected.size && reports.every(report => report.startupTabs) && tabs.length === this.owners.size) {
+          const primary = owned[0];
+          onCheckpoint?.({ tabs, activeId: primary.activeId && primary.tabs.includes(primary.activeId) ? primary.activeId : null });
+        }
+      }
     } else {
       for (const projectId of ids) {
         valueOf(await this.backend.project({ type: 'close', projectId, discard: discard.find(d => d.projectId === projectId)?.commands }));
@@ -343,18 +389,27 @@ export class Workbenches {
     return true;
   }
 
-  beforeQuit(event: Electron.Event, cleanup: () => Promise<void>) {
+  beforeQuit(event: Electron.Event, cleanup: (snapshot?: StartupTabs) => Promise<void>, extraRisks: () => string[]) {
     if (this.quitting) return;
     event.preventDefault();
     if (this.preparingQuit) return;
     this.preparingQuit = true;
     void this.run(async () => {
-      if (!await this.confirmClose([...this.windows], true)) return;
-      await this.backend.stop();
-      await cleanup();
+      const primary = this.current();
+      const ordered = [...this.windows];
+      if (primary) {
+        ordered.splice(ordered.indexOf(primary), 1);
+        ordered.unshift(primary);
+      }
+      let snapshot: StartupTabs | undefined;
+      if (!await this.confirmClose(ordered, true, extraRisks, value => { snapshot = value; })) return;
+      const clean = await this.backend.stop();
+      if (snapshot && !clean) dialog.showErrorBox(this.text('未保存启动恢复记录', 'Startup tabs were not saved'),
+        this.text('后端未正常退出，已保留上次成功的启动恢复记录。', 'The backend did not exit cleanly. The previous startup record was kept.'));
+      await cleanup(clean ? snapshot : undefined);
       this.quitting = true;
       app.quit();
-    }).catch(error => dialog.showErrorBox('退出未完成', String(error)))
+    }).catch(error => dialog.showErrorBox(this.text('退出未完成', 'Morpho could not quit'), String(error)))
       .finally(() => {
         this.preparingQuit = false;
         if (!this.quitting) for (const window of this.windows) this.notice(window, { type: 'release' });

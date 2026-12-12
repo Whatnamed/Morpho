@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { scopeLabel, scopeUsesVision } from '../../shared/documents';
 import type { ExportItems } from './delivery-export';
 import type { Source } from '../../shared/assets';
@@ -99,6 +100,7 @@ export function AskAiPanel({
   onExport: ExportItems;
   getWorkPoint: () => CanvasPoint | undefined;
 }) {
+  const t = useText();
   const { view, items, draft, action, change, projectId, busy, error, memoryReceipt, setMemoryReceipt } = chat;
   const memoryOpen=memoryView!==null;
   const [memory, setMemory] = useState<MemoryState | null>(null);
@@ -208,7 +210,7 @@ export function AskAiPanel({
       await action({ ...id, type: 'send', draft, workPoint: getWorkPoint() });
     }
   };
-  const focusInput = () => panel.frame.current?.querySelector<HTMLElement>('[aria-label="问 AI 输入"]')?.focus({preventScroll:true});
+  const focusInput = () => panel.frame.current?.querySelector<HTMLElement>('[data-testid="chat-input"]')?.focus({preventScroll:true});
   const rollUp = () => {
     setMenu(null);
     void Promise.all([history.flush(), rememberWork()]).catch(e => setFeedback(String(e)));
@@ -216,15 +218,15 @@ export function AskAiPanel({
   };
   const work = savedWork?.id === session?.id ? savedWork?.location : session?.position?.work;
   const list = <div className="m-chat-sessions">
-    <label>搜索会话名<input value={nameQuery} onChange={e => setNameQuery(e.target.value)} /></label>
+    <label>{t("搜索会话名")}<input value={nameQuery} onChange={e => setNameQuery(e.target.value)} /></label>
     {items.filter(item => normalize(nameQuery).trim().split(/\s+/).every(word => normalize(item.name).includes(word))).map(item =>
       <div key={item.id} className="m-chat-session" data-session-id={item.id}>
         <button className={item.id === session?.id ? 'is-active' : ''} disabled={busy}
           onClick={() => void navigate({ projectId, sessionId: item.id, type: 'select' })}>{item.name}</button>
         <small>{[item.running && '运行中', item.approval && '等待确认', item.saveError && '待保存',
-          item.images === 'attention' ? '图像待处理' : item.images === 'pending' ? '图像进行中' : item.images === 'ready' ? '结果就绪' : ''].filter(Boolean).join(' · ')}</small>
-        <button disabled={busy} onClick={() => { setManager({ ...item, type: 'rename' }); setRename(item.name); }}>重命名</button>
-        <button disabled={busy} onClick={() => setManager({ ...item, type: 'delete' })}>删除</button>
+          item.images === 'attention' ? '图像待处理' : item.images === 'pending' ? '图像进行中' : item.images === 'ready' ? '结果就绪' : ''].filter((label): label is string => !!label).map(label => t(label)).join(' · ')}</small>
+        <button disabled={busy} onClick={() => { setManager({ ...item, type: 'rename' }); setRename(item.name); }}>{t("重命名")}</button>
+        <button disabled={busy} onClick={() => setManager({ ...item, type: 'delete' })}>{t("删除")}</button>
       </div>)}
     {manager && <form onSubmit={async event => {
       event.preventDefault();
@@ -233,10 +235,10 @@ export function AskAiPanel({
       } else await navigate({ projectId, sessionId: manager.id, type: 'delete' });
     }}>
       {manager.type === 'rename'
-        ? <input autoFocus aria-label="新会话名" maxLength={100} required value={rename} onChange={e => setRename(e.target.value)} />
-        : <p>删除「{manager.name}」及其草稿和对话？项目内容和图像账本会保留。</p>}
-      <button type="submit" disabled={busy}>{manager.type === 'rename' ? '保存名称' : '确认删除'}</button>
-      <button type="button" onClick={() => setManager(null)}>取消</button>
+        ? <input autoFocus aria-label={t("新会话名")} maxLength={100} required value={rename} onChange={e => setRename(e.target.value)} />
+        : <p>{t("删除「")}{manager.name}{t("」及其草稿和对话？项目内容和图像账本会保留。")}</p>}
+      <button type="submit" disabled={busy}>{manager.type === 'rename' ? t("保存名称") : t("确认删除")}</button>
+      <button type="button" onClick={() => setManager(null)}>{t("取消")}</button>
     </form>}
   </div>;
 
@@ -311,50 +313,50 @@ export function AskAiPanel({
     const actions = !process && (e.role === 'user' || e.role === 'assistant') && Boolean(e.text.trim());
     const conflict = e.conflict;
     return <article key={e.seq} data-entry-seq={e.seq} data-entry-role={e.role} className={e.seq === currentHit?.seq ? 'm-chat-hit' : undefined}>
-      <strong>{e.role === 'assistant' ? process ? '助手过程' : '助手' : e.role === 'toolResult'
-        ? (e.isError ? '工具未完成 · ' : '工具结果 · ') + e.tool
-        : e.role === 'queued' ? (runs.find(item => item.id === e.runId)?.status === 'running' ? '补充已排队' : '补充未被本轮采用')
-        : e.role === 'observation' ? '图像观察' : '你'}</strong>
-      {e.deliveryStatus && <span className="m-badge" data-testid="tool-delivery-status">{e.deliveryStatus === 'sent' ? '已送达模型' : e.readingRange ? '已读取，尚未送达' : '已执行，尚未送达'}</span>}
+      <strong>{e.role === 'assistant' ? process ? t("助手过程") : t("助手") : e.role === 'toolResult'
+        ? (e.isError ? t("工具未完成 · ") : t("工具结果 · ")) + e.tool
+        : e.role === 'queued' ? (runs.find(item => item.id === e.runId)?.status === 'running' ? t("补充已排队") : t("补充未被本轮采用"))
+        : e.role === 'observation' ? t("图像观察") : t("你")}</strong>
+      {e.deliveryStatus && <span className="m-badge" data-testid="tool-delivery-status">{e.deliveryStatus === 'sent' ? t("已送达模型") : e.readingRange ? t("已读取，尚未送达") : t("已执行，尚未送达")}</span>}
       {e.skillUsed && <span className="m-badge" data-testid="skill-used-badge">Skill · {highlighted(e.skillUsed.name, needle)} ({e.skillUsed.path})</span>}
-      {e.selectedSkills?.length ? <small>已选择 Skill · {e.selectedSkills.map(id => skillCatalog?.skills.find(s => s.id === id)?.name ?? id).join('、')}</small> : null}
-      {e.explicitSkills?.length ? <small data-testid="explicit-skills-used">实际读取 Skill · {e.explicitSkills.map(s => s.name).join('、')}</small> : null}
+      {e.selectedSkills?.length ? <small>{t("已选择 Skill ·")}{' '} {e.selectedSkills.map(id => skillCatalog?.skills.find(s => s.id === id)?.name ?? id).join('、')}</small> : null}
+      {e.explicitSkills?.length ? <small data-testid="explicit-skills-used">{t("实际读取 Skill ·")}{' '} {e.explicitSkills.map(s => s.name).join('、')}</small> : null}
       {e.readingRange && <small data-testid="reading-range">{highlighted(e.readingRange, needle)}</small>}
       {body && <p>{highlighted(body,needle)}</p>}
       {e.webLinks?.map(url => <div key={url} className="actions">
-        <input aria-label="网页地址" value={url} readOnly onFocus={event => event.currentTarget.select()} />
+        <input aria-label={t("网页地址")} value={url} readOnly onFocus={event => event.currentTarget.select()} />
         <button title={url} onClick={() => void window.morpho.openExternal(url)
-          .catch(error => setFeedback(String(error)))}>打开网页</button>
+          .catch(error => setFeedback(String(error)))}>{t("打开网页")}</button>
       </div>)}
-      {e.sources?.map((source, index) => <button key={index} onClick={() => onSource(source)}>查看来源 · {highlighted(source.title, needle)}{source.purpose ? ' · ' + source.purpose : ''}</button>)}
+      {e.sources?.map((source, index) => <button key={index} onClick={() => onSource(source)}>{t("查看来源 ·")}{' '} {highlighted(source.title, needle)}{source.purpose ? ' · ' + source.purpose : ''}</button>)}
       <div className="actions">
         {e.htmlResult && <button onClick={()=>void window.morpho.selectionAction({action:'preview',projectId,
-          objectId:e.htmlResult!.objectId,revisionId:e.htmlResult!.revisionId}).catch(error=>setFeedback(String(error)))}>预览交付稿</button>}
-        {e.instanceId && <button onClick={() => onLocate(e.instanceId!)}>定位到画布</button>}
-        {!e.instanceId && e.resultObjectId && <button onClick={() => onLocateObject(e.resultObjectId!)}>定位到项目</button>}
-        {e.memoryUpdate && <button onClick={() => onMemoryView({})}>查看记忆 v{e.memoryUpdate.version}</button>}
-        {e.memoryUpdate?.undoToken && <button onClick={() => void handleUndoMemory(e.memoryUpdate!.undoToken)}>撤销记忆 v{e.memoryUpdate.version}</button>}
+          objectId:e.htmlResult!.objectId,revisionId:e.htmlResult!.revisionId}).catch(error=>setFeedback(String(error)))}>{t("预览交付稿")}</button>}
+        {e.instanceId && <button onClick={() => onLocate(e.instanceId!)}>{t("定位到画布")}</button>}
+        {!e.instanceId && e.resultObjectId && <button onClick={() => onLocateObject(e.resultObjectId!)}>{t("定位到项目")}</button>}
+        {e.memoryUpdate && <button onClick={() => onMemoryView({})}>{t("查看记忆 v")}{e.memoryUpdate.version}</button>}
+        {e.memoryUpdate?.undoToken && <button onClick={() => void handleUndoMemory(e.memoryUpdate!.undoToken)}>{t("撤销记忆 v")}{e.memoryUpdate.version}</button>}
         {actions && <>
           <button onClick={() => void window.morpho.session({ ...id, type:'copyEntry', seq:e.seq, runId:e.runId })
             .then(result => setFeedback(result.kind === 'sessionError' ? result.message : '已复制正文'))
-            .catch(error => setFeedback(String(error)))}>复制</button>
-          {e.role === 'assistant' && <button onClick={() => onPlaceReply(e)}>放上画布</button>}
-          <button disabled={busy} onClick={() => void handleRecordExplicit(e)}>记入记忆</button>
+            .catch(error => setFeedback(String(error)))}>{t("复制")}</button>
+          {e.role === 'assistant' && <button onClick={() => onPlaceReply(e)}>{t("放上画布")}</button>}
+          <button disabled={busy} onClick={() => void handleRecordExplicit(e)}>{t("记入记忆")}</button>
         </>}
       </div>
       {conflict && <details>
-        <summary>已有新版 · 对比 / 另存</summary>
+        <summary>{t("已有新版 · 对比 / 另存")}</summary>
         {([['原版本', conflict.base], ['当前版本', conflict.current], ['本轮拟议', conflict.proposed]] as const).map(([label, content]) =>
-          <section key={label}><strong>{label} · {content.title}</strong><p>{content.text}</p></section>)}
-        <button onClick={() => onSaveConflict(conflict)}>另存为独立主题卡</button>
+          <section key={label}><strong>{t(label)} · {content.title}</strong><p>{content.text}</p></section>)}
+        <button onClick={() => onSaveConflict(conflict)}>{t("另存为独立主题卡")}</button>
       </details>}
-      {e.memoryRef && <small data-testid="assistant-memory-ref">本步记忆 v{e.memoryRef.memoryVersion}（{e.memoryRef.coverage}）</small>}
-      {e.usage && <small>服务商用量 · 输入 {e.usage.input ?? '未知'} / 输出 {e.usage.output ?? '未知'}</small>}
+      {e.memoryRef && <small data-testid="assistant-memory-ref">{t("本步记忆 v")}{e.memoryRef.memoryVersion}（{e.memoryRef.coverage}）</small>}
+      {e.usage && <small>{t("服务商用量 · 输入")}{' '} {e.usage.input ?? t("未知")} {' '}{t("/ 输出")}{' '} {e.usage.output ?? t("未知")}</small>}
     </article>;
   }
   return (
     <aside ref={panel.frame} hidden={!open} className={`m-side-panel m-ai-panel m-chat-${layout.mode}`} style={panel.style}
-      aria-label="AI 会话" data-testid="ask-ai-panel" data-layout={layout.mode} onKeyDown={event => {
+      aria-label={t("AI 会话")} data-testid="ask-ai-panel" data-layout={layout.mode} onKeyDown={event => {
         if (event.defaultPrevented || composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
           event.preventDefault();
@@ -371,25 +373,25 @@ export function AskAiPanel({
       }}>
       <header className="m-chat-header" {...panel.gesture('')}>
         <div className="actions">
-          {layout.mode !== 'full' && <span className="m-chat-grip" data-testid="ai-drag-handle" title="拖动会话窗口" aria-label="移动会话窗口">⋮⋮</span>}
-          <select aria-label="当前会话" value={session?.id ?? ''} disabled={busy || !session}
+          {layout.mode !== 'full' && <span className="m-chat-grip" data-testid="ai-drag-handle" title={t("拖动会话窗口")} aria-label={t("移动会话窗口")}>⋮⋮</span>}
+          <select aria-label={t("当前会话")} value={session?.id ?? ''} disabled={busy || !session}
             onChange={event => void navigate({ projectId, sessionId: event.target.value, type: 'select' })}>
-            {items.map(item => <option key={item.id} value={item.id}>{item.name}{item.running ? ' · 运行中' : item.approval ? ' · 等待确认' : ''}</option>)}
+            {items.map(item => <option key={item.id} value={item.id}>{item.name}{item.running ? t(" · 运行中") : item.approval ? t(" · 等待确认") : ''}</option>)}
           </select>
-          {layout.mode !== 'full' && <button aria-expanded={menu === 'sessions'} onClick={() => setMenu(menu === 'sessions' ? null : 'sessions')}>管理会话</button>}
-          <button disabled={busy || !session} onClick={() => void navigate({ projectId, type: 'create' })}>新建会话</button>
+          {layout.mode !== 'full' && <button aria-expanded={menu === 'sessions'} onClick={() => setMenu(menu === 'sessions' ? null : 'sessions')}>{t("管理会话")}</button>}
+          <button disabled={busy || !session} onClick={() => void navigate({ projectId, type: 'create' })}>{t("新建会话")}</button>
         </div>
         <div className="actions">
-          <button onClick={() => onMemoryView(memoryOpen ? null : {})}>项目记忆 (v{memory?.version ?? 0})</button>
-          {work && <button onClick={() => onWorkLocation(work)}>回到工作位置</button>}
-          <button aria-expanded={menu === 'layout'} onClick={() => setMenu(menu === 'layout' ? null : 'layout')}>布局</button>
-          <button onClick={rollUp}>收起</button>
+          <button onClick={() => onMemoryView(memoryOpen ? null : {})}>{t("项目记忆 (v")}{memory?.version ?? 0})</button>
+          {work && <button onClick={() => onWorkLocation(work)}>{t("回到工作位置")}</button>}
+          <button aria-expanded={menu === 'layout'} onClick={() => setMenu(menu === 'layout' ? null : 'layout')}>{t("布局")}</button>
+          <button onClick={rollUp}>{t("收起")}</button>
         </div>
       </header>
       {layout.mode === 'float' && resizeEdges.map(edge => <span key={edge} aria-hidden className={`m-chat-resize ${edge}`} data-resize-edge={edge} {...panel.gesture(edge)} />)}
       {menu === 'layout' && <div className="actions m-chat-local-menu">
         {(Object.keys(chatLayouts) as ChatWindow['mode'][]).map(mode =>
-          <button key={mode} aria-pressed={layout.mode === mode} onClick={() => { panel.choose(mode); setMenu(null); }}>{chatLayouts[mode]}</button>)}
+          <button key={mode} aria-pressed={layout.mode === mode} onClick={() => { panel.choose(mode); setMenu(null); }}>{t(chatLayouts[mode])}</button>)}
       </div>}
       {menu === 'sessions' && layout.mode !== 'full' && list}
       <div className="m-chat-content">
@@ -398,11 +400,11 @@ export function AskAiPanel({
       {memoryReceipt && (
         <div className="m-memory-receipt" role="status" data-testid="memory-receipt">
           <span>
-            已更新项目记忆 v{memoryReceipt.version} · {memoryReceipt.summary}
+            {t("已更新项目记忆 v")}{memoryReceipt.version} · {memoryReceipt.summary}
           </span>
           <div className="actions">
             <button type="button" className="m-btn-sm" onClick={() => onMemoryView({})}>
-              查看/编辑记忆
+              {t("查看/编辑记忆")}
             </button>
             {memoryReceipt.undoToken && (
               <button
@@ -410,7 +412,7 @@ export function AskAiPanel({
                 className="m-btn-sm"
                 onClick={() => void handleUndoMemory(memoryReceipt.undoToken)}
               >
-                撤销记忆
+                {t("撤销记忆")}
               </button>
             )}
           </div>
@@ -434,18 +436,18 @@ export function AskAiPanel({
       )}
 
       {finding && <div className="m-chat-find actions">
-        <input ref={findInput} aria-label="查找当前会话" value={query} onChange={e => { setQuery(e.target.value); setHit(0); }}
+        <input ref={findInput} aria-label={t("查找当前会话")} value={query} onChange={e => { setQuery(e.target.value); setHit(0); }}
           onKeyDown={e => { if (e.key === 'Enter' && hits.length && !e.nativeEvent.isComposing) {
             e.preventDefault(); setHit(n => (n + (e.shiftKey ? hits.length - 1 : 1)) % hits.length);
           } }} />
-        <span role="status">{hits.length ? hit % hits.length + 1 : 0} / {hits.length} 条消息</span>
-        <button disabled={!hits.length} onClick={() => setHit(n => (n + hits.length - 1) % hits.length)}>上一处</button>
-        <button disabled={!hits.length} onClick={() => setHit(n => (n + 1) % hits.length)}>下一处</button>
-        <button onClick={() => { setFinding(false); focusBeforeFind.current?.focus(); }}>关闭查找</button>
+        <span role="status">{hits.length ? hit % hits.length + 1 : 0} / {hits.length} {' '}{t("条消息")}</span>
+        <button disabled={!hits.length} onClick={() => setHit(n => (n + hits.length - 1) % hits.length)}>{t("上一处")}</button>
+        <button disabled={!hits.length} onClick={() => setHit(n => (n + 1) % hits.length)}>{t("下一处")}</button>
+        <button onClick={() => { setFinding(false); focusBeforeFind.current?.focus(); }}>{t("关闭查找")}</button>
       </div>}
-      <div className="m-chat-history" ref={history.history} onScroll={history.onScroll} aria-label="消息历史" hidden={memoryOpen}>
+      <div className="m-chat-history" ref={history.history} onScroll={history.onScroll} aria-label={t("消息历史")} hidden={memoryOpen}>
         <div>
-        {firstRun > 0 && <button onClick={history.loadOlder}>加载更早轮次</button>}
+        {firstRun > 0 && <button onClick={history.loadOlder}>{t("加载更早轮次")}</button>}
         {visibleRuns.map(item => {
           const entries = byRun.get(item.id) ?? [];
           const cards = imageCards.filter(c => c.runId === item.id && c.sessionId === session?.id);
@@ -453,12 +455,12 @@ export function AskAiPanel({
           const processExpanded = processOpen[item.id] ?? (item.status === 'running' || process.some(e => e.isError));
           return <section key={item.id} data-chat-run={item.id}>
             {entries.filter(e => e.htmlResult || e.role !== 'toolResult' && (e.role !== 'assistant' || e.text)).map(e => renderEntry(e))}
-            {entries.flatMap(e=>e.explorationId ? [<button key={e.seq} onClick={()=>onOpenExploration(e.explorationId!)}>打开样品盘 · {e.text}</button>] : [])}
+            {entries.flatMap(e=>e.explorationId ? [<button key={e.seq} onClick={()=>onOpenExploration(e.explorationId!)}>{t("打开样品盘 ·")}{' '} {e.text}</button>] : [])}
             {!!process.length && <details className="m-chat-process" open={processExpanded} onToggle={event => {
               const open = event.currentTarget.open;
               if (open !== processExpanded) setProcessOpen(previous => ({ ...previous, [item.id]: open }));
             }}>
-              <summary>执行过程 · {process.filter(e => e.role === 'toolResult').length} 项工具结果</summary>
+              <summary>{t("执行过程 ·")}{' '} {process.filter(e => e.role === 'toolResult').length} {' '}{t("项工具结果")}</summary>
               {process.map(e => renderEntry(e, true))}
             </details>}
             {cards.map(card => <ImageOperationCard key={card.id} projectId={projectId} card={card} settings={settings} deliverySections={deliverySections}
@@ -466,23 +468,23 @@ export function AskAiPanel({
               getWorkPoint={getWorkPoint} onSettings={onSettings} onLocate={onLocateObject} onExport={onExport} parameters={reviewParams[card.id]}
               onParameters={value => setReviewParams(prev => ({ ...prev, [card.id]: value }))} />)}
             {item.status === 'awaiting_approval' && cards.some(c => !c.archived && c.plan.review && c.reviewState === 'available') &&
-              <button onClick={() => void action({ ...id, type: 'stop', runId: item.id })}>停止后续评阅</button>}
+              <button onClick={() => void action({ ...id, type: 'stop', runId: item.id })}>{t("停止后续评阅")}</button>}
             {cards.filter(c => !c.archived && c.plan.review && c.reviewState !== 'started' && c.slots.some(s => s.attempts.some(a => a.saved))).map(c =>
-              <button key={c.id} disabled={busy || active} onClick={() => void action({ ...id, type: 'reviewImages', operationId: c.id })}>继续评阅结果</button>)}
-            <small>{labels[item.status]} {item.reason}</small>
+              <button key={c.id} disabled={busy || active} onClick={() => void action({ ...id, type: 'reviewImages', operationId: c.id })}>{t("继续评阅结果")}</button>)}
+            <small>{t(labels[item.status])} {item.reason}</small>
           </section>;
         })}
-        {view?.checkpoint && <p className="m-muted">上下文已压缩至消息 #{view.checkpoint}，原消息仍可查看。</p>}
+        {view?.checkpoint && <p className="m-muted">{t("上下文已压缩至消息 #")}{view.checkpoint}{t("，原消息仍可查看。")}</p>}
         {view?.live && <div data-testid="chat-live" className={hitSeq === 0 ? 'm-chat-hit' : undefined}>
-          {view.live.reasoning && <details open><summary>思考中</summary>{highlighted(view.live.reasoning,needle)}</details>}
+          {view.live.reasoning && <details open><summary>{t("思考中")}</summary>{highlighted(view.live.reasoning,needle)}</details>}
           <p>{highlighted(view.live.text,needle)}</p>
           {view.live.readingLabel && <small data-testid="live-reading">{view.live.readingLabel}</small>}
-          {view.live.tool || (preparing ? '正在准备请求或压缩历史…' : '')}
+          {view.live.tool || (preparing ? t("正在准备请求或压缩历史…") : '')}
         </div>}
         </div>
       </div>
       {!history.bottom && !memoryOpen && <button className="m-chat-bottom" onClick={history.goBottom}>
-        {history.unread ? '有新消息 · ' : ''}回到底部</button>}
+        {history.unread ? t("有新消息 · ") : ''}{t("回到底部")}</button>}
 
       <div className="m-chat-composer" hidden={memoryOpen} onDragOver={e => {
         if (e.dataTransfer.types.some(t => t === 'Files' || t.startsWith('application/x-morpho-'))) {
@@ -490,7 +492,7 @@ export function AskAiPanel({
         }
       }} onDrop={onDrop}>
         {draft.refs.length ? (
-          <ul className="m-ref-list" aria-label="已带入引用" data-testid="ai-ref-list">
+          <ul className="m-ref-list" aria-label={t("已带入引用")} data-testid="ai-ref-list">
             {draft.refs.map((ref) => (
               <li
                 key={ref.key}
@@ -508,11 +510,11 @@ export function AskAiPanel({
                     {' '}
                     {'documentScope' in ref ? `${scopeLabel(ref.documentScope,ref.documentMime)} · ${ref.documentVersion.slice(0,8)}`
                       : ({ image: '图片', document: '文档', topic: '主题卡', link: '链接', deliverable: '交付物' })[ref.kind]}
-                    {ref.isFixedRevision ? ' · 固定版本' : ''}
+                    {ref.isFixedRevision ? t(" · 固定版本") : ''}
                   </small>
                   {imageRef(ref) && (
                     <select
-                      aria-label={`图片用途 ${ref.title}`}
+                      aria-label={t("图片用途 {0}", (ref.title))}
                       disabled={busy}
                       value={ref.purpose ?? ''}
                       onChange={(e) =>
@@ -526,7 +528,7 @@ export function AskAiPanel({
                     >
                       {purposeOptions.map((opt) => (
                         <option key={opt || 'none'} value={opt}>
-                          {opt || '用途（可选）'}
+                          {opt || t("用途（可选）")}
                         </option>
                       ))}
                     </select>
@@ -534,39 +536,39 @@ export function AskAiPanel({
                 </div>
                 <button
                   disabled={busy}
-                  aria-label={'移除 ' + ref.title}
+                  aria-label={t("移除 ") + ref.title}
                   onClick={() => change({ ...draft, refs: draft.refs.filter((r) => r.key !== ref.key) })}
                 >
-                  移除
+                  {t("移除")}
                 </button>
               </li>
             ))}
           </ul>
         ) : (
           <p className="m-muted" data-testid="ai-refs-empty">
-            尚未带入内容。可从画布或资料中显式带入。
+            {t("尚未带入内容。可从画布或资料中显式带入。")}
           </p>
         )}
 
         <div className="m-skill-picker">
           {selectedSkills.length > 0 && (
-            <ul className="m-ref-list" aria-label="已选用 Skill" data-testid="selected-skill-list">
+            <ul className="m-ref-list" aria-label={t("已选用 Skill")} data-testid="selected-skill-list">
               {selectedSkills.map((skillId) => {
                 const info = skillCatalog?.skills.find((s) => s.id === skillId);
                 return (
                   <li key={skillId} className="m-ref-chip" data-testid="selected-skill-chip" data-skill-id={skillId}>
                     <span>{info ? info.name : skillId}</span>
-                    {skillCatalog && !skillCatalog.effectiveIds.includes(skillId) && <small className="m-badge is-warn">当前不可用，请移除或恢复启用</small>}
+                    {skillCatalog && !skillCatalog.effectiveIds.includes(skillId) && <small className="m-badge is-warn">{t("当前不可用，请移除或恢复启用")}</small>}
                     <button
                       type="button"
                       disabled={busy}
-                      aria-label={`移除 Skill ${info?.name ?? skillId}`}
+                      aria-label={t("移除 Skill {0}", (info?.name ?? skillId))}
                       onClick={() => {
                         const next = selectedSkills.filter((id) => id !== skillId);
                         change({ ...draft, ...(next.length ? { skills: next } : { skills: undefined }) });
                       }}
                     >
-                      移除
+                      {t("移除")}
                     </button>
                   </li>
                 );
@@ -575,7 +577,7 @@ export function AskAiPanel({
           )}
         </div>
 
-        <textarea aria-label="问 AI 输入" ref={inputRef} disabled={!session || busy} rows={3} value={draft.text}
+        <textarea aria-label={t("问 AI 输入")} data-testid="chat-input" ref={inputRef} disabled={!session || busy} rows={3} value={draft.text}
           onChange={e => change({ ...draft, text: e.target.value })}
           onCompositionStart={() => { clearTimeout(imeTimer.current); composing.current = true; }}
           onCompositionEnd={() => { imeTimer.current = setTimeout(() => { composing.current = false; }, 0); }}
@@ -585,9 +587,9 @@ export function AskAiPanel({
             e.preventDefault(); if (!e.repeat) void submit();
           }} />
         <div className="m-chat-tools actions">
-          <button disabled={!session || busy} aria-label="添加内容" aria-expanded={menu === 'add'} onClick={() => setMenu(menu === 'add' ? null : 'add')}>+</button>
+          <button disabled={!session || busy} aria-label={t("添加内容")} aria-expanded={menu === 'add'} onClick={() => setMenu(menu === 'add' ? null : 'add')}>+</button>
         <label>
-          对话模型{' '}
+          {t("对话模型")}{' '}
           <select
             disabled={busy || !session}
             value={session?.modelId ?? ''}
@@ -601,20 +603,20 @@ export function AskAiPanel({
               void action({ ...id, type: 'settings', modelId, thinking: null });
             }}
           >
-            <option value="">继承默认{defaultModel ? ' · ' + (defaultModel.name ?? defaultModel.modelId) : ''}</option>
+            <option value="">{t("继承默认")}{defaultModel ? ' · ' + (defaultModel.name ?? defaultModel.modelId) : ''}</option>
             {session?.modelId && !profiles.some((m) => m.id === session.modelId) && (
-              <option value={session.modelId}>所选模型已移除</option>
+              <option value={session.modelId}>{t("所选模型已移除")}</option>
             )}
             {profiles.map((m) => (
               <option value={m.id} key={m.id}>
-                {m.name ?? m.modelId}{m.supportsVision ? ' · 视觉' : ''}
+                {m.name ?? m.modelId}{m.supportsVision ? t(" · 视觉") : ''}
               </option>
             ))}
           </select>
         </label>
         {!!model?.thinkingLevels.length && (
           <label>
-            思考档位{' '}
+            {t("思考档位")}{' '}
             <select
               value={session?.thinking ?? ''}
               disabled={busy || !session}
@@ -627,7 +629,7 @@ export function AskAiPanel({
                 })
               }
             >
-              <option value="">默认</option>
+              <option value="">{t("默认")}</option>
               {model.thinkingLevels.map((level) => (
                 <option key={level}>{level}</option>
               ))}
@@ -636,57 +638,57 @@ export function AskAiPanel({
         )}
 
           <button aria-expanded={menu === 'context'} className={ratio !== null && ratio > autoCompactRatio ? 'm-chat-pressure' : ''}
-            onClick={() => setMenu(menu === 'context' ? null : 'context')}>上下文{ratio !== null ? ` · ${Math.round(ratio * 100)}%` : ''}</button>
-          <select aria-label="发送快捷键" value={shortcut} onChange={async e => {
+            onClick={() => setMenu(menu === 'context' ? null : 'context')}>{t("上下文")}{ratio !== null ? ` · ${Math.round(ratio * 100)}%` : ''}</button>
+          <select aria-label={t("发送快捷键")} value={shortcut} onChange={async e => {
             const mode = e.target.value as SendShortcut;
             try {
               const result = await window.morpho.preferences({ type: 'setSendShortcut', shortcut: mode });
               if (!result.ok) setFeedback(result.error.message);
             } catch (error) { setFeedback(String(error)); }
           }}>
-            <option value="enter">Enter 发送</option><option value="ctrl-enter">Ctrl+Enter 发送</option>
+            <option value="enter">{t("Enter 发送")}</option><option value="ctrl-enter">{t("Ctrl+Enter 发送")}</option>
           </select>
-          {preparing && view?.live && <button onClick={() => void action({ ...id, type: 'stop', runId: view.live!.runId })}>停止准备</button>}
-          {active && run ? <><button disabled={busy || !draft.text.trim()} onClick={() => void submit()}>补充</button>
-            <button onClick={() => void action({ ...id, type: 'stop', runId: run.id })}>停止</button></> :
+          {preparing && view?.live && <button onClick={() => void action({ ...id, type: 'stop', runId: view.live!.runId })}>{t("停止准备")}</button>}
+          {active && run ? <><button disabled={busy || !draft.text.trim()} onClick={() => void submit()}>{t("补充")}</button>
+            <button onClick={() => void action({ ...id, type: 'stop', runId: run.id })}>{t("停止")}</button></> :
             <button disabled={!session || busy || preparing || !available || !!needsVision || (!draft.text.trim() && !draft.refs.length)}
-              onClick={() => void submit()}>{available ? '发送' : '发送（未接入模型）'}</button>}
+              onClick={() => void submit()}>{available ? t("发送") : t("发送（未接入模型）")}</button>}
         </div>
         {menu === 'add' && <div className="m-chat-local-menu m-chat-add">
           <div className="actions">
             <button disabled={busy} onClick={() => { onAttach(); setMenu(null); }}>{selectionLabel}</button>
-            <button disabled={busy} onClick={() => { onImport(); setMenu(null); }}>本地文件</button>
-            <label>显式选用 Skill <select aria-label="显式选用 Skill" value="" disabled={busy || selectedSkills.length >= 8}
+            <button disabled={busy} onClick={() => { onImport(); setMenu(null); }}>{t("本地文件")}</button>
+            <label>{t("显式选用 Skill")}{' '} <select aria-label={t("显式选用 Skill")} value="" disabled={busy || selectedSkills.length >= 8}
               onChange={e => { if (e.target.value && change({ ...draft, skills: [...selectedSkills, e.target.value] })) setMenu(null); }}>
-              <option value="">添加有效 Skill…</option>
+              <option value="">{t("添加有效 Skill…")}</option>
               {effectiveSkills.filter(s => !selectedSkills.includes(s.id)).map(s => <option key={s.id} value={s.id}>{s.name} ({s.source})</option>)}
             </select></label>
           </div>
-          {selectedSkills.length >= 8 && <small>每轮最多选用 8 项 Skill。</small>}
-          <details><summary>项目资源</summary>
+          {selectedSkills.length >= 8 && <small>{t("每轮最多选用 8 项 Skill。")}</small>}
+          <details><summary>{t("项目资源")}</summary>
             <div className="m-chat-attach-list">{attachments.map(({ ref, available }) =>
               <label key={ref.key}><input type="checkbox" disabled={!available} checked={picked.some(p => p.key === ref.key)}
-                onChange={e => setPicked(prev => e.target.checked ? [...prev, ref] : prev.filter(p => p.key !== ref.key))} />{ref.title}{available ? '' : ' · 文件缺失'}</label>)}</div>
-            <button disabled={!picked.length || busy} onClick={() => { onAttach(picked); setPicked([]); setMenu(null); }}>添加所选资源</button>
+                onChange={e => setPicked(prev => e.target.checked ? [...prev, ref] : prev.filter(p => p.key !== ref.key))} />{ref.title}{available ? '' : t(" · 文件缺失")}</label>)}</div>
+            <button disabled={!picked.length || busy} onClick={() => { onAttach(picked); setPicked([]); setMenu(null); }}>{t("添加所选资源")}</button>
           </details>
         </div>}
         {menu === 'context' && <div className="m-chat-local-menu">
-          <small>{budget > 0 ? `历史、项目记忆与指令估算 ${view?.estimate ?? 0} tokens · 有效输入 ${budget} · 预留输出 ${model!.contextWindow - budget}。当前草稿和完整请求在发送时核验。` : '当前模型没有可用的输入预算。'}</small>
-          {lastUsage && <small>最近服务商用量 · 输入 {lastUsage.input ?? '未知'} / 输出 {lastUsage.output ?? '未知'}</small>}
-          <button disabled={!session || busy || active || preparing || !available} onClick={() => void action({ ...id, type: 'compact' })}>压缩历史</button>
+          <small>{budget > 0 ? t("历史、项目记忆与指令估算 {0} tokens · 有效输入 {1} · 预留输出 {2}。当前草稿和完整请求在发送时核验。", (view?.estimate ?? 0), (budget), (model!.contextWindow - budget)) : t("当前模型没有可用的输入预算。")}</small>
+          {lastUsage && <small>{t("最近服务商用量 · 输入")}{' '} {lastUsage.input ?? t("未知")} {' '}{t("/ 输出")}{' '} {lastUsage.output ?? t("未知")}</small>}
+          <button disabled={!session || busy || active || preparing || !available} onClick={() => void action({ ...id, type: 'compact' })}>{t("压缩历史")}</button>
         </div>}
-        {!!needsVision && <small role="status">当前附件包含像素，请在对话模型中切换带「视觉」的可用模型。</small>}
-        {active && (draft.refs.length > 0 || selectedSkills.length > 0) && <small>补充仅支持文字。附件与 Skill 会保留在草稿中。</small>}
-        {model && !model.supportsVision && view?.hasHistoricalPixels && <small>此模型可延续历史文字和引用，本次请求不会重新送达历史像素。</small>}
+        {!!needsVision && <small role="status">{t("当前附件包含像素，请在对话模型中切换带「视觉」的可用模型。")}</small>}
+        {active && (draft.refs.length > 0 || selectedSkills.length > 0) && <small>{t("补充仅支持文字。附件与 Skill 会保留在草稿中。")}</small>}
+        {model && !model.supportsVision && view?.hasHistoricalPixels && <small>{t("此模型可延续历史文字和引用，本次请求不会重新送达历史像素。")}</small>}
       </div>
       <div className="m-ai-footer">
         {error && <p role="alert">{error}</p>}
         {feedback && <p role="status">{feedback}</p>}
-        {view?.saveError && <p role="alert">{view.saveError} <button onClick={() => void action({ ...id, type: 'retrySave' })}>重试本地保存</button></p>}
+        {view?.saveError && <p role="alert">{view.saveError} <button onClick={() => void action({ ...id, type: 'retrySave' })}>{t("重试本地保存")}</button></p>}
         <div className="actions">
-          <small data-testid="ai-not-connected">{model ? (model.name ?? model.modelId) + (available ? ' 已配置。' : ' 的凭证不可用。')
-            : session?.modelId ? '此会话选定的模型已移除，请重新选择。' : '尚未设置可用对话模型。'}</small>
-          {!available && <button onClick={onSettings}>配置模型</button>}
+          <small data-testid="ai-not-connected">{model ? (model.name ?? model.modelId) + (available ? t(" 已配置。") : t(" 的凭证不可用。"))
+            : session?.modelId ? t("此会话选定的模型已移除，请重新选择。") : t("尚未设置可用对话模型。")}</small>
+          {!available && <button onClick={onSettings}>{t("配置模型")}</button>}
         </div>
       </div>
         </div>

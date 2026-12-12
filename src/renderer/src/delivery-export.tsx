@@ -1,3 +1,4 @@
+import { useText } from "./text";
 import { useEffect, useRef, useState } from 'react';
 import type { DesktopExportResult, ExportChoices, ExportSelection, ShareScope } from '../../shared/exports';
 import { ProjectDialog } from './project-dialog';
@@ -11,6 +12,7 @@ const defaults: ShareScope = { outputs: true, topics: true, images: 'visible', s
 export function DeliveryExportDialog({ projectId, selection, close }: {
   projectId: string; selection: ExportDialogSelection; close: () => void;
 }) {
+  const t = useText();
   const share = selection === 'share';
   const section = !share && 'section' in selection ? selection.section : null;
   const single = !share && 'items' in selection && selection.items.length === 1 && !selection.multiple;
@@ -60,62 +62,62 @@ export function DeliveryExportDialog({ projectId, selection, close }: {
     (typeof scope.sources === 'string' ? scope.sources !== 'none' : scope.sources.length > 0);
   const checklist = (key: 'images' | 'sources' | 'deliverySections', items: { id: string; title: string; candidate?: boolean }[], ids: string[]) =>
     <div className="m-export-choices">
-      {choices && !items.length && <p>此范围没有可选内容。</p>}
+      {choices && !items.length && <p>{t("此范围没有可选内容。")}</p>}
       {items.map(item => <label key={item.id}><input type="checkbox" checked={ids.includes(item.id)}
         onChange={() => setScope({ ...scope, [key]: ids.includes(item.id) ? ids.filter(id => id !== item.id) : [...ids, item.id] })} />
-        {item.title}{item.candidate ? ' · 隐藏或探索候选' : ''}</label>)}
+        {item.title}{item.candidate ? t(" · 隐藏或探索候选") : ''}</label>)}
     </div>;
 
-  return <ProjectDialog title={share ? '打包导出' : section ? `导出交付区 · ${section.title}` : '导出所选成果'} onCancel={() => { if (!busy) close(); }}>
-    {section && <p>{section.count} 项选用内容{section.hidden ? `，含 ${section.hidden} 项已隐藏成员` : ''}。</p>}
+  return <ProjectDialog title={share ? t("打包导出") : section ? t("导出交付区 · {0}", (section.title)) : t("导出所选成果")} onCancel={() => { if (!busy) close(); }}>
+    {section && <p>{section.count} {' '}{t("项选用内容")}{section.hidden ? t("，含 {0} 项已隐藏成员", (section.hidden)) : ''}。</p>}
     {share && <fieldset disabled={busy}>
-      <legend>分享范围</legend>
-      <p>导出可在外部打开的普通文件，用于分享和交接。</p>
+      <legend>{t("分享范围")}</legend>
+      <p>{t("导出可在外部打开的普通文件，用于分享和交接。")}</p>
       {choicesError && <p role="alert">{choicesError}</p>}
-      {!!choices?.deliverySections?.length && <fieldset><legend>交付区选用内容（含隐藏成员）</legend>
+      {!!choices?.deliverySections?.length && <fieldset><legend>{t("交付区选用内容（含隐藏成员）")}</legend>
         {checklist('deliverySections',choices.deliverySections,scope.deliverySections??[])}
       </fieldset>}
       {(['outputs', 'topics', 'memory', 'conversations'] as const).map(key => <label key={key} className="m-export-option">
         <input type="checkbox" checked={scope[key]} onChange={event => setScope({ ...scope, [key]: event.target.checked })} />
-        {{ outputs: '成品图与已登记交付物', topics: '主题卡文案', memory: '项目记忆', conversations: '对话整理' }[key]}
+        {t({ outputs: '成品图与已登记交付物', topics: '主题卡文案', memory: '项目记忆', conversations: '对话整理' }[key])}
       </label>)}
-      <label className="m-export-option">高清图 <select value={Array.isArray(scope.images) ? 'selected' : scope.images}
+      <label className="m-export-option">{t("高清图")}{' '} <select value={Array.isArray(scope.images) ? 'selected' : scope.images}
         onChange={event => {
           const value = event.currentTarget.value as 'none' | 'visible' | 'all' | 'selected';
           setScope({ ...scope, images: value === 'selected' ? [] : value });
         }}>
-        <option value="none">不包含</option><option value="visible">可见内容的有效版本</option>
-        <option value="all">全部生成图的有效版本（含候选）</option><option value="selected">选择生成图</option>
+        <option value="none">{t("不包含")}</option><option value="visible">{t("可见内容的有效版本")}</option>
+        <option value="all">{t("全部生成图的有效版本（含候选）")}</option><option value="selected">{t("选择生成图")}</option>
       </select></label>
       {Array.isArray(scope.images) && checklist('images', choices?.images ?? [], scope.images)}
-      <label className="m-export-option">原始资料 <select value={Array.isArray(scope.sources) ? 'selected' : scope.sources}
+      <label className="m-export-option">{t("原始资料")}{' '} <select value={Array.isArray(scope.sources) ? 'selected' : scope.sources}
         onChange={event => {
           const value = event.currentTarget.value as 'none' | 'all' | 'selected';
           setScope({ ...scope, sources: value === 'selected' ? [] : value });
         }}>
-        <option value="none">不包含</option><option value="all">全部原始资料</option><option value="selected">选择原始资料</option>
+        <option value="none">{t("不包含")}</option><option value="all">{t("全部原始资料")}</option><option value="selected">{t("选择原始资料")}</option>
       </select></label>
       {Array.isArray(scope.sources) && checklist('sources', choices?.sources ?? [], scope.sources)}
     </fieldset>}
-    {!single && <label className="m-export-option">输出格式 <select value={format} disabled={busy} onChange={event =>
+    {!single && <label className="m-export-option">{t("输出格式")}{' '} <select value={format} disabled={busy} onChange={event =>
       setFormat(event.currentTarget.value === 'zip' ? 'zip' : 'directory')}>
-      <option value="directory">普通文件夹</option><option value="zip">ZIP</option>
+      <option value="directory">{t("普通文件夹")}</option><option value="zip">ZIP</option>
     </select></label>}
-    {busy ? <p role="status">正在导出…</p> : share && !result && !choices && !choicesError && <p role="status">正在读取可选范围…</p>}
+    {busy ? <p role="status">{t("正在导出…")}</p> : share && !result && !choices && !choicesError && <p role="status">{t("正在读取可选范围…")}</p>}
     {result?.status === 'failed' && <p role="alert" style={{ whiteSpace: 'pre-wrap' }}>{result.message}</p>}
-    {result?.status === 'cancelled' && <p role="status">已取消导出。</p>}
+    {result?.status === 'cancelled' && <p role="status">{t("已取消导出。")}</p>}
     {(result?.status === 'complete' || result?.status === 'partial') && <>
-      <p role="status">{result.status === 'complete' ? '已导出' : '部分导出'} · {result.name}</p>
+      <p role="status">{result.status === 'complete' ? t("已导出") : t("部分导出")} · {result.name}</p>
       {!!(result.missing.length || result.warnings.length) && <ul>
         {[...result.missing, ...result.warnings].map((message, index) => <li key={index}>{message}</li>)}
       </ul>}
     </>}
     <div className="actions">
-      <button disabled={busy} onClick={close}>{result ? '关闭' : '取消'}</button>
+      <button disabled={busy} onClick={close}>{result ? t("关闭") : t("取消")}</button>
       {(!single || result?.status === 'failed') && <button disabled={busy || share && !prepared} onClick={() => void submit()}>
-        {single ? '重新选择保存位置' : '选择位置并导出'}
+        {single ? t("重新选择保存位置") : t("选择位置并导出")}
       </button>}
-      {result && 'locationId' in result && <button onClick={() => void window.morpho.showExport(result.locationId)}>打开所在文件夹</button>}
+      {result && 'locationId' in result && <button onClick={() => void window.morpho.showExport(result.locationId)}>{t("打开所在文件夹")}</button>}
     </div>
   </ProjectDialog>;
 }
