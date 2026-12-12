@@ -1,6 +1,6 @@
 # PM-28 独立窗口与工作台迁移验证
 
-2026-12-12 · **validating**，等待网页端最终复审。分支 `codex/pm-28-multi-window`，基线 `e16ea393542822db43296add661610de2bacb7ed`，Schema 16 保持不变。
+2026-12-12 · **accepted**，网页端最终复审通过，接受候选 [`1221950`](https://github.com/Whatnamed/Morpho/commit/1221950da354725a3b053df5fc08edc7b327e6dc)。分支 `codex/pm-28-multi-window`，基线 `e16ea393542822db43296add661610de2bacb7ed`，Schema 16 保持不变。
 
 ## 归属与迁移
 
@@ -43,6 +43,8 @@
 - 本地 lint、typecheck、build、package 通过。built 定向 3/3，packaged 的 PM-28 三条及 PM-22 均通过。
 - [Windows Quality 48940016690](https://github.com/Whatnamed/Morpho/actions/runs/48940016690) **未完整通过**。lint、typecheck、Vitest 223/223、dev 1/1、build 通过。built 38/40，PM-28 三条、PM-22 和 PM-25 通过，后续 package、packaged 跳过。
 - 远端 `desktop.spec.ts:59` 创建测试触发器时数据库被锁。本地 built 首次复测同样遇锁，单独运行通过。packaged 首次存储用例和 worker 退出超时，单独开启 trace 复测通过。远端 `workbench.spec.ts:206` 图片缩放后只收到一次变更，预期两次，本地 built 和 packaged 均通过。未确定两项失败的根因，未改动这些用例或重跑完整 CI。
+
+网页端明确接受基线完整 CI、最终 SHA 的定向回归及本机与远端联合证据。既有存储和 PM-04 用例的两项远端失败根因尚未确定，不构成本次验收阻塞；最终远端 Windows Quality 保留为部分通过。
 
 ## 验证边界
 
