@@ -29,7 +29,7 @@
 
 | ID | 工作包 / 状态 | 主要依赖 | 建议宿主与模型 | 难度 |
 | --- | --- | --- | --- | --- |
-| GR-01 | 共享命令、保存故障、任务恢复 · 候选待网页端复审 | 审查基线 | Codex · GPT-6.3 Astra XHigh | 高 |
+| GR-01 | 共享命令、保存故障、任务恢复 · 定点整改后待网页端最终验收 | 审查基线 | Codex · GPT-6.3 Astra XHigh | 高 |
 | GR-02 | 媒体身份、Agent 引用、真实版本关系 · pending | GR-01 | Codex · Astra High/XHigh | 高 |
 | GR-03 | 编辑草稿与离开生命周期 · pending | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
 | GR-04 | 主流模型协议与图像 Provider 接入 · pending | GR-02、03 | Codex · Astra High/XHigh | 高 |
@@ -61,7 +61,13 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 - 本机 Windows 通过 lint、typecheck、生产构建和定向 Electron 3/3。默认并发 Vitest 复测时 P12-03 超过 5 秒，保留原时限以 `npm test -- --maxWorkers=3` 完成 26 个文件、231/231。[首轮 Windows Quality](https://github.com/Whatnamed/Morpho/actions/runs/49016387743) 通过默认并发单测和 dev，built 41/45。修正关闭受阻时的抢救入口和跨项目空栈断言。PM-07 清理临时数据库遇到文件占用，PM-16 创建项目请求超时。四条失败用例本机 built 均复测通过。
 - [第二轮 Windows Quality](https://github.com/Whatnamed/Morpho/actions/runs/49018407517) 通过 built 45/45 和打包，packaged 43/45。PM-10 示例重建未出现项目卡，GR-01 清理 SQLite 共享内存文件遇到 EBUSY。只对隔离测试目录清理采用有限重试，本机重新打包复测两项均通过。
 - [第三轮 Windows Quality](https://github.com/Whatnamed/Morpho/actions/runs/49020020848) 通过 lint、typecheck、默认并发 Vitest、Electron dev 和生产构建。built 42/45，含 GR-01 和 HTML 轻改通过。PM-20 未聚焦输入框，PM-04 两例分别遇到新项目目录授权拒绝和创建请求超时。三项在本机 built 复测均通过，触发原因未确定。本轮远端打包和 packaged 跳过。
-- `cc7d64e..fd2f6c6` 只改了 `tests/local-reliability.spec.ts` 的临时目录清理。使用相同产品代码打包后，本机该文件 packaged 3/3 通过，涵盖延迟重做、断连、关闭抢救与后台图像恢复。各项已有通过证据，尚无单轮全绿的 Windows Quality。等待网页端复审。
+- `cc7d64e..fd2f6c6` 只改了 `tests/local-reliability.spec.ts` 的临时目录清理。使用相同产品代码打包后，本机该文件 packaged 3/3 通过，涵盖延迟重做、断连、关闭抢救与后台图像恢复。各项已有通过证据，尚无单轮全绿的 Windows Quality。
+
+**2026-12-13 网页端复审定点整改**　主体通过，基于 `b2824c7` 修复迟到的命令写入失败，实施提交 [`ec341a9`](https://github.com/Whatnamed/Morpho/commit/ec341a9c27c1e5e1ff4af1c7b9a8e1a0edc75b27)。等待网页端最终验收。
+
+- 在生产构建中用 `delayProjectWrite` 延迟重做 5.5 秒，SQLite 触发器分别拒绝普通 batch 与重做。原候选超时后，Backend 已登记两条失败，重做带有 `historyId`，界面仍只有一个重试入口。
+- `saveStatus` 传回实际登记的命令，Renderer 仅替换同项目、同 `attemptId` 的未确认提示。重试重做恢复原文字，batch 故障保留到明确放弃，随后 `failedCommands` 为空且 `saveError` 为 `null`。另测重做迟到成功后再次重做失败，移除前一次提示不影响后一次失败，明确放弃也不执行重做。
+- 本机 lint、typecheck、构建与打包通过。定向 Vitest 55/55，覆盖项目服务、备份与矩阵门禁、IPC 和关闭保护。Electron built 5/5，packaged 2/2。其余路径复用上述联合验证证据。
 
 ### GR-02 · 媒体身份、Agent 引用、真实版本关系
 
