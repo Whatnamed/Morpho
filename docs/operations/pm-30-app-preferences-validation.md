@@ -13,4 +13,18 @@
 
 - `tests/pm30-app-preferences.spec.ts` 在真实 Windows Electron 测试头像选择、取消、恢复默认、跨窗同步、主题及中英文实际渲染，覆盖窄设置窗、键盘焦点、缓存和错误反馈。使用同一隔离 profile 真实退出与重启验证应用偏好、项目顺序、主页活动状态、失效路径及显式入口。
 - 单元验证覆盖版本 1 兼容、字段更新、并行资料保护、坏配置保留、头像类型及输入大小限制。
+- PM-29 回归暴露了标签切换等待 flush 时的竞态。现在以较新的标签选择为准，项目打开成功后保留真实标签及草稿。早期 Windows CI 的开发冒烟因图像序号文本多出空格失败，序号改为按语言整体格式化后，同一开发冒烟本机通过。
 - 线上付费调用 0。跟随系统用宿主模式和受控媒体变化验证，物理 Windows 设置切换、双屏、macOS、资源管理器文件关联及正式视觉验收另有人工边界。
+
+| 代码提交 | 证据 |
+| --- | --- |
+| `e3e88ed` | 本机 PM-16 设置与 PM-28 原图像任务恢复回归通过。PM-28 用例沿用原任务 ID，验证恢复无新增 POST。 |
+| `fcf6feb` | PM-30 两条组合用例及 PM-29 跨窗草稿用例，本机 built 和 packaged 各 3/3。 |
+| `aebfd5f5850b58993a49ab82afddf074ae6bd81b` | 本机 lint、typecheck、build、Windows package、Electron dev 1/1。PM-30 与 PM-13 阅读器定向 built 3/3，实际打包版 PM-30 2/2。 |
+| `999b7b3854cf9717d50bf7cc97fe82fa4e22e9fb` | 本机构建及打包通过。PM-30 两条组合用例与 PM-28 多窗退出定向 built 和 packaged 各 3/3。 |
+
+本机首次并行 Vitest 与 Electron 验证重叠，出现超时及临时文件清理错误。同一套偏好、后端及单元测试代码在前一候选的 Windows Quality 串行通过 228/228。该轮 CI 的开发冒烟停在图像胶片条的中文序号，后续步骤未执行。[Windows Quality 48960058367](https://github.com/Whatnamed/Morpho/actions/runs/48960058367)
+
+`aebfd5f` 的 Windows Quality 通过 lint、typecheck、Vitest 228/228、Electron dev 及 build。built 43/44，PM-30 两条通过。唯一失败是 PM-28 多窗退出提示中的项目顺序。最终代码保留原退出提示顺序，最近聚焦的窗口只影响恢复清单顺序。[Windows Quality 48960577914](https://github.com/Whatnamed/Morpho/actions/runs/48960577914)
+
+最终受测代码为 `999b7b3854cf9717d50bf7cc97fe82fa4e22e9fb`。远端 lint、typecheck、build、Windows package 全部通过，Vitest 228/228、Electron dev 1/1、built 44/44、packaged 44/44。[Windows Quality 48961829742](https://github.com/Whatnamed/Morpho/actions/runs/48961829742)
