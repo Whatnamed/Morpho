@@ -226,7 +226,7 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **目标/范围**：轻量文本编辑/保存/取消/Ctrl+S/未保存离开提示、内置复制后的编辑、参考文件查看及外部打开，完善管理页在真实使用中的缺口。
 - **主要依赖**：PM-17；继续使用有效集合与文件监听，不新增 Skill 存储体系。
 - **完成标准**：内置只读、用户内容可编辑，失败不假报保存；热重载与手动刷新一致，同用途副本身份与启停明确；修改不扩大工具或付费权限。
-- **实施记录**：[PM-29 Skill 就地编辑与管理补全验证](pm-29-skill-editing-validation.md)。最终受测 [`2b65fe3`](https://github.com/Whatnamed/Morpho/commit/2b65fe382269f6ebb5556252a11498553a2ca8a4) 的 [Windows Quality 48952478813](https://github.com/Whatnamed/Morpho/actions/runs/48952478813) 完整通过（Vitest 225/225、Electron dev 1/1、built 及 packaged 均 42/42），等待网页端最终复审。
+- **实施记录**：[PM-29 Skill 就地编辑与管理补全验证](pm-29-skill-editing-validation.md)。复审前 [`2b65fe3`](https://github.com/Whatnamed/Morpho/commit/2b65fe382269f6ebb5556252a11498553a2ca8a4) 的 [Windows Quality 48952478813](https://github.com/Whatnamed/Morpho/actions/runs/48952478813) 完整通过。最终受测 [`dd2393e`](https://github.com/Whatnamed/Morpho/commit/dd2393e4e6e0d08b8268adbac1d12c3ea71ad952) 补新建提交时的草稿保护；[Windows Quality 48954446140](https://github.com/Whatnamed/Morpho/actions/runs/48954446140) built 41/42，PM-29 均过，旧 PM-05 预置界面超时使远端打包未执行。本机同 SHA 定向 built / packaged 各 1/1，等待网页端收尾复审。
 
 ### PM-30｜低频应用偏好与诊断管理
 - **目标/范围**：主页/设置共用本地个人资料编辑、浅/深/跟随系统及界面语言设置、启动恢复/主页偏好、缓存体积与清理、版本信息；各模块接入同一偏好服务。

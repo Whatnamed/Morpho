@@ -17,7 +17,13 @@
 - 首轮受测 [`cfd83f6`](https://github.com/Whatnamed/Morpho/commit/cfd83f61125c90a0bf56056234dfa451795ae5bf) 的 [Windows Quality 48951311267](https://github.com/Whatnamed/Morpho/actions/runs/48951311267) 部分通过：Vitest 225/225、dev 1/1、built 40/42，PM-17 及第一条 PM-29 通过。旧 M0-Fix-01 在 `tests/local-reliability.spec.ts:102` 的测试触发器创建时报 SQLite `database is locked`；PM-29 多窗用例中 Playwright 应答原生确认框时收到 `No dialog is showing`。远端 package 和 packaged 未执行。
 - 仅调整多窗测试的确认夹具：仍点击真的「收起」和按 Esc，断言两处调用确认且取消后草稿保留；单窗用例继续用真实 Electron 确认框。业务代码不变。修正后本机定向 built 多窗用例 1/1。真实付费调用 0。
 
-最终受测 [`2b65fe3`](https://github.com/Whatnamed/Morpho/commit/2b65fe382269f6ebb5556252a11498553a2ca8a4) 的 [Windows Quality 48952478813](https://github.com/Whatnamed/Morpho/actions/runs/48952478813) **完整通过**：依赖安装、lint、typecheck、Vitest 225/225、Electron dev 1/1、build、built 42/42、package、packaged 42/42。两条 PM-29、PM-17 及首轮出现锁错误的旧 M0-Fix-01 均在 built 和 packaged 通过。此后的记录补充仅涉及文档，不重复验证相同代码。
+复审前受测 [`2b65fe3`](https://github.com/Whatnamed/Morpho/commit/2b65fe382269f6ebb5556252a11498553a2ca8a4) 的 [Windows Quality 48952478813](https://github.com/Whatnamed/Morpho/actions/runs/48952478813) **完整通过**：依赖安装、lint、typecheck、Vitest 225/225、Electron dev 1/1、build、built 42/42、package、packaged 42/42。两条 PM-29、PM-17 及首轮出现锁错误的旧 M0-Fix-01 均在 built 和 packaged 通过。随后仅补文档至网页复审基线 [`b8f69f7`](https://github.com/Whatnamed/Morpho/commit/b8f69f75deece09232a1a3364267fc8d34824d28)。
+
+## 网页复审定点修正
+
+- 新建表单打开后仍可去编辑已有 Skill。最终提交新建时现在也调用已有的离开确认，防止新编辑器覆盖草稿。回归覆盖取消后草稿、表单、磁盘均不变且未创建包；明确放弃后才创建并进入新编辑。
+- 最终受测 [`dd2393e`](https://github.com/Whatnamed/Morpho/commit/dd2393e4e6e0d08b8268adbac1d12c3ea71ad952) 本机定向 lint、build、package 及该回归 built / packaged 各 1/1 通过。真实付费调用 0。
+- [Windows Quality 48954446140](https://github.com/Whatnamed/Morpho/actions/runs/48954446140) 部分通过：lint、typecheck、Vitest 225/225、Electron dev 1/1、build 通过；built 41/42，PM-29 两条和 PM-17 通过。旧 PM-05 用例在 `tests/model-access.spec.ts:600` 等待「添加服务商」按钮 30 秒超时，尚未进入服务商配置；未改这条用例或相关行为。远端 package 和 packaged 未执行。与上一轮完整通过和本轮同 SHA 定向结果联合提交复审，不重复跑完整本地套件。
 
 ## 人工与后续边界
 
