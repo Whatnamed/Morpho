@@ -1,6 +1,6 @@
 # PM-29 Skill 就地编辑与管理补全验证
 
-2026-12-12 · **validating**，等待网页端最终复审。分支 `codex/pm-29-skill-editing`，基线 `d6d28849897d633b8358e7064c2f7eae14055f5f`。不改变项目 Schema。
+2026-12-12 · **accepted**，网页端最终复审接受候选 [`8ea15a3`](https://github.com/Whatnamed/Morpho/commit/8ea15a310c8530dd1a46fdb802b788da1fc9e480)，确认新建表单提交时的未保存保护。实施分支 `codex/pm-29-skill-editing`，基线 `d6d28849897d633b8358e7064c2f7eae14055f5f`。不改变项目 Schema。
 
 ## 实施范围
 
@@ -23,7 +23,7 @@
 
 - 新建表单打开后仍可去编辑已有 Skill。最终提交新建时现在也调用已有的离开确认，防止新编辑器覆盖草稿。回归覆盖取消后草稿、表单、磁盘均不变且未创建包；明确放弃后才创建并进入新编辑。
 - 最终受测 [`dd2393e`](https://github.com/Whatnamed/Morpho/commit/dd2393e4e6e0d08b8268adbac1d12c3ea71ad952) 本机定向 lint、build、package 及该回归 built / packaged 各 1/1 通过。真实付费调用 0。
-- [Windows Quality 48954446140](https://github.com/Whatnamed/Morpho/actions/runs/48954446140) 部分通过：lint、typecheck、Vitest 225/225、Electron dev 1/1、build 通过；built 41/42，PM-29 两条和 PM-17 通过。旧 PM-05 用例在 `tests/model-access.spec.ts:600` 等待「添加服务商」按钮 30 秒超时，尚未进入服务商配置；未改这条用例或相关行为。远端 package 和 packaged 未执行。与上一轮完整通过和本轮同 SHA 定向结果联合提交复审，不重复跑完整本地套件。
+- [Windows Quality 48954446140](https://github.com/Whatnamed/Morpho/actions/runs/48954446140) 部分通过：lint、typecheck、Vitest 225/225、Electron dev 1/1、build 通过；built 41/42，PM-29 两条和 PM-17 通过。旧 PM-05 用例在 `tests/model-access.spec.ts:600` 等待「添加服务商」按钮 30 秒超时，尚未进入服务商配置；未改这条用例或相关行为。远端 package 和 packaged 未执行。网页端接受 `2b65fe3` 的完整通过证据和 `dd2393e` 的本机、远端联合验证，PM-05 等待超时不阻塞本次验收；本轮远端仍记为部分通过。收尾仅更新文档，不重复执行测试。
 
 ## 人工与后续边界
 

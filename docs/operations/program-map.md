@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-12 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24～PM-28 及[阶段复审整改](v1-stage-review-validation.md)已通过网页端最终复审（accepted）。
+> 2026-12-12 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24～PM-29 及[阶段复审整改](v1-stage-review-validation.md)已通过网页端最终复审（accepted）。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -222,11 +222,11 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 - **完成标准**：移动现有工作台不克隆 DB/Session/任务；同目录/同 projectId 不双写，窗口关闭不遗失已提交图像；多窗口输入焦点、设置窗与重复系统打开行为正确。
 - **实施记录**：[PM-28 独立窗口与工作台迁移验证](pm-28-multi-window-validation.md)。网页端最终复审接受 [`1221950`](https://github.com/Whatnamed/Morpho/commit/1221950da354725a3b053df5fc08edc7b327e6dc)，确认矩阵选区迁移与跨窗备份保存检查修正。基线 [`0ab9c94`](https://github.com/Whatnamed/Morpho/commit/0ab9c94fc4bc7c05b2310536e3cbc821535ef066) 的 [Windows Quality 48937826138](https://github.com/Whatnamed/Morpho/actions/runs/48937826138) 全绿；最终受测 [`fa338f2`](https://github.com/Whatnamed/Morpho/commit/fa338f20c6e661b17d3cdc4218fc0a441b62437a) 的 [Windows Quality 48940016690](https://github.com/Whatnamed/Morpho/actions/runs/48940016690) 部分通过（Vitest 223/223、dev 1/1、built 38/40，PM-28 3/3，远端 package / packaged 未执行）。同 SHA 本机 packaged PM-28、PM-22 共 4/4，两项远端失败的本机定向复测均有通过记录。物理双屏、跨 DPI、macOS 和正式视觉留待人工验收。
 
-### PM-29｜Skill 就地编辑与管理补全 — validating
+### PM-29｜Skill 就地编辑与管理补全 — accepted
 - **目标/范围**：轻量文本编辑/保存/取消/Ctrl+S/未保存离开提示、内置复制后的编辑、参考文件查看及外部打开，完善管理页在真实使用中的缺口。
 - **主要依赖**：PM-17；继续使用有效集合与文件监听，不新增 Skill 存储体系。
 - **完成标准**：内置只读、用户内容可编辑，失败不假报保存；热重载与手动刷新一致，同用途副本身份与启停明确；修改不扩大工具或付费权限。
-- **实施记录**：[PM-29 Skill 就地编辑与管理补全验证](pm-29-skill-editing-validation.md)。复审前 [`2b65fe3`](https://github.com/Whatnamed/Morpho/commit/2b65fe382269f6ebb5556252a11498553a2ca8a4) 的 [Windows Quality 48952478813](https://github.com/Whatnamed/Morpho/actions/runs/48952478813) 完整通过。最终受测 [`dd2393e`](https://github.com/Whatnamed/Morpho/commit/dd2393e4e6e0d08b8268adbac1d12c3ea71ad952) 补新建提交时的草稿保护；[Windows Quality 48954446140](https://github.com/Whatnamed/Morpho/actions/runs/48954446140) built 41/42，PM-29 均过，旧 PM-05 预置界面超时使远端打包未执行。本机同 SHA 定向 built / packaged 各 1/1，等待网页端收尾复审。
+- **实施记录**：[PM-29 Skill 就地编辑与管理补全验证](pm-29-skill-editing-validation.md)。网页端最终复审接受 [`8ea15a3`](https://github.com/Whatnamed/Morpho/commit/8ea15a310c8530dd1a46fdb802b788da1fc9e480)，确认新建提交时的草稿保护。复审前 [`2b65fe3`](https://github.com/Whatnamed/Morpho/commit/2b65fe382269f6ebb5556252a11498553a2ca8a4) 的 [Windows Quality 48952478813](https://github.com/Whatnamed/Morpho/actions/runs/48952478813) 全绿。最终受测 [`dd2393e`](https://github.com/Whatnamed/Morpho/commit/dd2393e4e6e0d08b8268adbac1d12c3ea71ad952) 的 [Windows Quality 48954446140](https://github.com/Whatnamed/Morpho/actions/runs/48954446140) 部分通过（built 41/42，PM-29 均过；旧 PM-05 预置界面超时，远端 package / packaged 未执行），本机同 SHA 定向 built / packaged 各 1/1。联合证据已获验收，保留原定人工边界。
 
 ### PM-30｜低频应用偏好与诊断管理
 - **目标/范围**：主页/设置共用本地个人资料编辑、浅/深/跟随系统及界面语言设置、启动恢复/主页偏好、缓存体积与清理、版本信息；各模块接入同一偏好服务。
@@ -276,6 +276,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-22、V2 的 PM-24～PM-28 已 accepted；[阶段复审整改](v1-stage-review-validation.md)已 accepted，联合验证中远端 CI 为部分通过。PM-28 按本机与远端联合证据验收，远端未记为全绿。PM-29 已实现并进入验证。PM-23 按原安排后置。
+**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-22、V2 的 PM-24～PM-29 已 accepted；[阶段复审整改](v1-stage-review-validation.md)已 accepted，联合验证中远端 CI 为部分通过。PM-28 与 PM-29 按本机与远端联合证据验收，最终受测提交的远端 CI 未记为全绿。PM-23 按原安排后置。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立。负责人持续授权后续开发中合理必要的真实文本、图片及联网测试，按需使用隔离测试项目和已配置连接并记录用量。桌面产品继续使用原付费确认。PM-23 专业设计调优由负责人安排后置，可独立推进。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选。
