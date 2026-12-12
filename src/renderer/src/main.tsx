@@ -261,6 +261,8 @@ function App() {
   }, [updateOpened, updatePending]);
 
   const runHomeRequest = useCallback(async (request: ProjectRequest): Promise<boolean> => {
+    const opensProject = request.type === 'create' || request.type === 'open' || request.type === 'initialize' || request.type === 'relocate';
+    const activation = opensProject ? ++switchRevision.current : undefined;
     setBusy(true);
     setMessage('');
     try {
@@ -284,7 +286,7 @@ function App() {
       } else {
         await refreshList();
         if (value.catalogError) setMessage(value.catalogError);
-        if (value.project && (request.type === 'create' || request.type === 'open' || request.type === 'initialize' || request.type === 'relocate')) {
+        if (value.project && activation === switchRevision.current) {
           await switchProject(value.project.id);
         }
       }
@@ -295,7 +297,7 @@ function App() {
     } finally {
       setBusy(false);
     }
-  }, [callProject, forgetProject, mergeFailedCommands, refreshList, switchProject]);
+  }, [callProject, forgetProject, mergeFailedCommands, refreshList, switchProject, t]);
 
   const executeCommand = useCallback(async (projectId: string, command: WorkspaceCommand, retry = false): Promise<boolean> => {
     setBusy(true);
