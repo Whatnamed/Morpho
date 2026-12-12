@@ -191,7 +191,7 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
       {label:'导出', key:'E', run:()=>emit('export')}
     ] : [];
     function emit(action:'ask'|'export'|'text'|'error', message?:string) {
-      if (parent.isDestroyed()) return;
+      if (controller.signal.aborted || parent.isDestroyed()) return;
       if (action!=='error' && !win.isDestroyed()) win.close();
       parent.webContents.send(channels.deliveryPreviewAction,{...identity,action,message});
     }

@@ -1,3 +1,4 @@
+import type { CanvasSelection } from '../../shared/contracts';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { deliveryMime,deliveryPath } from '../../shared/deliverables';
@@ -73,7 +74,12 @@ import { MatrixView, type MatrixBridge, type MatrixFocus } from './matrix-view';
 import { useMatrix } from './use-matrix';
 import { HtmlTextEditor } from './html-text-editor';
 
+export type FlushWorkbench = (reason?: 'switch' | 'close' | 'backup' | 'move') => Promise<CanvasSelection | undefined>;
+
 export interface ProjectUiState {
+  initialSelection?: CanvasSelection;
+  instructionsDirty?: boolean;
+  htmlDirty?: boolean;
   view?: WorkLocation['view'];
   editing: EditingTopic | null;
   unsavedChat: { sessionId: string; draft: ChatDraft } | null;
@@ -124,7 +130,7 @@ interface ProjectWorkbenchProps {
   onCloseProject: (projectId: string) => Promise<void>;
   onGoHome: () => Promise<void>;
   onMessage: (message: string) => void;
-  registerBeforeLeave: (projectId: string, fn: (strict?: boolean,closingProject?:boolean) => Promise<void>) => () => void;
+  registerBeforeLeave: (projectId: string, fn: FlushWorkbench) => () => void;
   modelSettings: ModelSettings|null;
   navigation: CanvasNavigation;
   shortcuts: ShortcutOverrides;
@@ -271,6 +277,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     onUpdateUiState(project.id, updater);
   }, [project.id, onUpdateUiState]);
 
+  const instructionsDirty = useCallback((dirty: boolean) => updateUi(prev => ({ ...prev, instructionsDirty: dirty })), [updateUi]);
+  const htmlDirty = useCallback((dirty: boolean) => updateUi(prev => ({ ...prev, htmlDirty: dirty })), [updateUi]);
   const rememberChat = useCallback((local:ProjectUiState['unsavedChat'])=>updateUi(prev=>({...prev,unsavedChat:local})),[updateUi]);
   const chat = useChat(project.id,uiState.unsavedChat,rememberChat);
   const canFocusAi = Boolean(chat.view?.session && !chat.busy);
@@ -483,15 +491,30 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     scene.restore();
     presentationScene.current=null;
   },[cancelSuggestion]);
-  const flushBeforeLeave = useCallback(async (strict = false,closingProject=false) => {
+  const flushBeforeLeave = useCallback<FlushWorkbench>(async (reason = 'switch') => {
+    if (reason === 'move') {
+      if (presentationScene.current) throw new Error('请先退出演示，再移动标签。');
+      if (imageSurface && 'target' in imageSurface || htmlText || delivery || document.querySelector('dialog[open]')) {
+        throw new Error('请先完成编辑或关闭对话框，再移动标签。');
+      }
+      if (!viewportBridgeRef.current || fileBusy || chat.busy || pendingAttributes.size) {
+        throw new Error('工作台正在处理操作，请稍后再移动。');
+      }
+    }
     const presented=!!presentationScene.current;
-    const results = await Promise.allSettled([flushPresentation(),flushChat(), viewportBridgeRef.current?.flush(),
+    // A failed draft is retained and explicitly listed for discard on close.
+    const draft = flushChat();
+    const results = await Promise.allSettled([
+      flushPresentation(), reason === 'close' ? draft.catch(() => undefined) : draft, viewportBridgeRef.current?.flush(),
       inEvolution ? flushEvolution() : inMatrix ? flushMatrix() : undefined,
-      readerFlush.current(), chatScrollFlush.current()]);
-    if(closingProject&&results[0].status==='rejected')throw results[0].reason;
-    if(presented && !strict)restorePresentation();
-    if (strict) for (const result of results) if (result.status === 'rejected') throw result.reason;
-  }, [flushChat,inEvolution,inMatrix,flushEvolution,flushMatrix,flushPresentation,restorePresentation]);
+      readerFlush.current(), chatScrollFlush.current()
+    ]);
+    if (presented && reason === 'switch') restorePresentation();
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure && reason !== 'switch') throw failure.reason;
+    return reason === 'move' ? viewportBridgeRef.current?.captureSelection() : undefined;
+  }, [flushChat,inEvolution,inMatrix,flushEvolution,flushMatrix,flushPresentation,restorePresentation,
+    imageSurface,htmlText,delivery,fileBusy,chat.busy,pendingAttributes]);
 
   useEffect(() => registerBeforeLeave(project.id, flushBeforeLeave), [project.id, registerBeforeLeave, flushBeforeLeave]);
 
@@ -971,7 +994,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       title:'HTML 交付稿',objectId:target.objectId,revisionId:target.revisionId,isFixedRevision:true,historical:true}]);
   }
   useEffect(()=>window.morpho.onDeliveryPreviewAction(({action,message,...target})=>{
-    if (target.projectId!==project.id || !activeRef.current) return;
+    if (target.projectId!==project.id || !activeRef.current || document.getElementById('root')!.inert) return;
     if (action==='error') onMessage(message ?? '交付物操作未完成。');
     else if (action==='ask') askHtml(target);
     else if (action==='text') setHtmlText(target);
@@ -1874,6 +1897,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           {projection ? (
             <ReactFlowProvider key={project.id}>
               <CanvasView
+                initialSelection={uiState.initialSelection}
                 capturePanels={capturePanels}
                 back={back} pushBack={pushBack} onEvolution={enterEvolution}
                 onMessage={onMessage} modalOpen={settingsOpen || !!imageSurface || !!viewer || !!exportSelection}
@@ -2026,6 +2050,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         </div>
 
         <ProjectSettingsPanel
+          onDirty={instructionsDirty}
           open={settingsOpen}
           project={project}
           onRename={props.onRename}
@@ -2148,7 +2173,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         onLocateInstance={instanceId => { closeImageViewer(false); locateResult(instanceId); }}
       />}
       {exportSelection && <DeliveryExportDialog projectId={project.id} selection={exportSelection} close={() => setExportSelection(undefined)} />}
-      {htmlText && <HtmlTextEditor key={htmlText.revisionId} target={htmlText} close={()=>setHtmlText(undefined)}
+      {htmlText && <HtmlTextEditor onDirty={htmlDirty} key={htmlText.revisionId} target={htmlText} close={()=>setHtmlText(undefined)}
         ask={()=>{if(askHtml(htmlText))setHtmlText(undefined);}} saveError={message=>onSaveFailure(project.id,message)}
         saved={()=>{setHtmlText(undefined);onMessage('已保存新修订，可撤销。');}}/>}
     </section>

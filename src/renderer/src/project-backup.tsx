@@ -5,9 +5,8 @@ import { ProjectDialog } from './project-dialog';
 
 export type BackupDialog = { type: 'backup' | 'copy'; projectId: string; name: string } | { type: 'restore' };
 
-export function ProjectBackupDialog({ action, beforeCapture, onOpen, onClose }: {
+export function ProjectBackupDialog({ action, onOpen, onClose }: {
   action: BackupDialog;
-  beforeCapture: (id: string) => Promise<void>;
   onOpen: (project: ProjectInfo) => Promise<void>;
   onClose: () => void;
 }) {
@@ -61,7 +60,6 @@ export function ProjectBackupDialog({ action, beforeCapture, onOpen, onClose }: 
     setBusy(true);
     setError('');
     try {
-      if (action.type !== 'restore') await beforeCapture(action.projectId);
       const request: BackupAction = action.type === 'restore' ? { type: 'restore', token: token!, parent, name } :
         action.type === 'copy' ? { type: 'copy', projectId: action.projectId, includesChat, name, parent } :
           { type: 'backup', projectId: action.projectId, includesChat, name: action.name.slice(0, 200) };

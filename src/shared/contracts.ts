@@ -8,7 +8,7 @@ import { SearchRequest, SearchResponse } from './search';
 import { BackupHostRequest, BackupHostResult, type BackupAction, type BackupResult } from './backup';
 import { DesktopExport, DesktopExportResult, ExportHostRequest, ExportHostResult, type ExportChoices } from './exports';
 import { z } from 'zod';
-import { Change, CommandDiscards, SelectionIdentity, Geometry, MAX_BATCH_ACTIONS, Id, ProjectRequest, ProjectResult } from './projects';
+import { Change, CommandDiscards, ProjectInfo, SelectionIdentity, Geometry, MAX_BATCH_ACTIONS, Id, ProjectRequest, ProjectResult } from './projects';
 import { type CredentialRequest, DiagnosticEvent, HostCapability, HostCapabilityResult, ModelRequest, ModelResult } from './model-config';
 
 export const ConnectionState = z.strictObject({
@@ -28,9 +28,28 @@ export const RuntimeInfo = z.strictObject({
 });
 export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
 export const EmptyRequest = z.strictObject({});
-export const FlushResult = z.strictObject({ risks: z.array(z.string()), discard: CommandDiscards });
+export const CanvasSelection = z.strictObject({
+  instances: z.array(Id), group: Id.nullable(), expanded: z.array(Id)
+});
+export type CanvasSelection = z.infer<typeof CanvasSelection>;
+export const FlushRequest = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('close') }),
+  z.strictObject({ type: z.enum(['backup', 'move']), projectId: Id })
+]);
+export type FlushRequest = z.infer<typeof FlushRequest>;
+export const FlushResult = z.strictObject({
+  risks: z.array(z.string()), discard: CommandDiscards, selection: CanvasSelection.optional()
+});
+export const WorkbenchNotice = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('activate'), project: ProjectInfo, selection: CanvasSelection.optional() }),
+  z.strictObject({ type: z.literal('removed'), projectId: Id }),
+  z.strictObject({ type: z.enum(['catalog', 'release']) })
+]);
+export type WorkbenchNotice = z.infer<typeof WorkbenchNotice>;
 export type FlushResult = z.infer<typeof FlushResult>;
 export const HostRequest = z.union([
+  z.strictObject({ type: z.literal('request'), id: z.string(), method: z.literal('inspectClose'),
+    input: z.strictObject({ projectIds: z.array(Id).optional(), discard: CommandDiscards }) }),
   z.strictObject({
     type: z.literal('request'), id: z.string().min(1),
     method: z.enum(['runtime', 'shutdown']), input: EmptyRequest
@@ -86,6 +105,10 @@ export const SelectionAction=SelectionIdentity.extend({action:z.enum(['preview',
 export const DeliveryPreviewAction=SelectionIdentity.extend({action:z.enum(['ask','export','text','error']),message:z.string().optional()});
 export type DeliveryPreviewAction=z.infer<typeof DeliveryPreviewAction>;
 export const DesktopProjectAction = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('ready') }),
+  z.strictObject({ type: z.literal('openWindow'), projectId: Id, path: z.string().min(1) }),
+  z.strictObject({ type: z.literal('move'), projectId: Id,
+    drop: z.strictObject({ x: z.int(), y: z.int() }).optional() }),
   z.strictObject({ type: z.literal('location') }),
   z.strictObject({ type: z.literal('chooseLocation') }),
   z.strictObject({ type: z.literal('sample'), automatic: z.boolean() }),
@@ -113,7 +136,7 @@ export const channels = {
   project: 'project:request', projectChanged: 'project:changed', directory: 'project:choose-directory',
   desktopProject: 'project:desktop-action', droppedProject: 'project:dropped-directory',
   entryPending: 'project:entry-pending', takeEntries: 'project:take-entries',
-  flush: 'app:flush', flushed: 'app:flushed',
+  workbench: 'window:workbench', flush: 'app:flush', flushed: 'app:flushed',
   image:'image:request', imageEvent:'image:event',
   session: 'session:request', sessionEvent: 'session:event',
   model: 'model:request', credential: 'model:credential', diagnostic: 'model:diagnostic',
@@ -125,7 +148,8 @@ export const channels = {
   manageSkill: 'skills:manage', openSkill: 'skills:open', skillChanged: 'skills:changed'
 } as const;
 export interface DesktopApi {
-  onFlush(listener: () => Promise<FlushResult>): () => void;
+  onWorkbench(listener: (notice: WorkbenchNotice) => void): () => void;
+  onFlush(listener: (request: FlushRequest) => Promise<FlushResult>): () => void;
   image(request:ImageRequest):Promise<ImageResult>;
   onImage(listener:(event:ImageEvent)=>void):()=>void;
   session(request: SessionRequest): Promise<SessionResult>;

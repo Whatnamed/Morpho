@@ -204,6 +204,7 @@ test('M0-Fix-01 reports background image rescue and keeps a corrupt catalog inde
     await writeFile(index, valid);
     await page.getByRole('button', { name: '刷新目录', exact: true }).click();
     await openProject(page, recovering.name);
+    await expect(activeWorkbench(page)).toContainText(recovering.name);
     const db = new DatabaseSync(join(recovering.path, '.morpho', 'project.sqlite'));
     try {
       db.exec('DROP TRIGGER fail_result');

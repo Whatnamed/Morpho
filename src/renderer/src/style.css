@@ -34,7 +34,7 @@ textarea { display: block; width: 100%; resize: vertical; }
 .m-shell-left, .m-shell-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .m-tab { padding: 4px 10px; font-size: 13px; background: transparent; border-color: transparent; }
 .m-tab.is-active { background: #fff; color: #1f2320; border-color: #c5c9c0; }
-.m-project-tab { display: flex; align-items: center; padding-right: 2px; border: 1px solid transparent; border-radius: 6px; }
+.m-project-tab { user-select: none; touch-action: none; display: flex; align-items: center; padding-right: 2px; border: 1px solid transparent; border-radius: 6px; }
 .m-project-tab.is-active { background: #fff; border-color: #c5c9c0; }
 .m-project-tab .m-tab { overflow: hidden; text-overflow: ellipsis; max-width: 180px; white-space: nowrap; }
 .m-tab-close { border: 0; background: transparent; padding: 1px 6px; }

@@ -1,3 +1,4 @@
+import type { CanvasSelection } from '../../../shared/contracts';
 import { ObjectDetails } from './ObjectDetails';
 import type { ExportItems } from '../delivery-export';
 import type { DocumentTarget } from '../document-reader';
@@ -65,6 +66,7 @@ export interface EditingTopic {
 }
 
 interface CanvasViewProps {
+  initialSelection?: CanvasSelection;
   navigation: CanvasNavigation;
   shortcuts: ShortcutOverrides;
   capturePanels:()=>()=>void;
@@ -120,7 +122,7 @@ interface CanvasViewProps {
   onLocatePresentation:(id:string)=>void;
 }
 
-export type ViewportBridge = { remember:()=>void; back:()=>void; locate:(id:string, remember?:boolean)=>void;
+export type ViewportBridge = { captureSelection: () => CanvasSelection; remember:()=>void; back:()=>void; locate:(id:string, remember?:boolean)=>void;
   selection:()=>CanvasNodeProjection[]; workLocation:()=>CanvasViewState['workLocation']; goToWork:(location:CanvasViewState['workLocation'],save?:boolean)=>void;
   locateSection:(id:string,save?:boolean)=>void; fit:()=>Promise<void>; selectImported:(ids:string[])=>void; flush:()=>Promise<void>;
   center:()=>{x:number;y:number}; inView:(point:{x:number;y:number})=>boolean;
@@ -167,8 +169,8 @@ export function CanvasView(props: CanvasViewProps) {
   const presenting=useRef(false);
   presenting.current=!!mode;
 
-  const [expanded,setExpanded]=useState(new Set<string>());
-  const [groupId,setGroupId]=useState<string|null>(null);
+  const [expanded,setExpanded]=useState(() => new Set(props.initialSelection?.expanded));
+  const [groupId,setGroupId]=useState<string|null>(props.initialSelection?.group ?? null);
   const [menu,setMenu]=useState<{x:number;y:number;blank:boolean}|null>(null);
   const [details,setDetails]=useState(false);
   const [relations,setRelations]=useState(false);
@@ -206,7 +208,7 @@ export function CanvasView(props: CanvasViewProps) {
   const initialViewport = useMemo(() => projection.viewState?.viewport ?? DEFAULT_VIEWPORT, [projectId]);
   const [zoomPercent, setZoomPercent] = useState(() => Math.round(initialViewport.zoom * 100));
   const readingKey = (readingObjectIds ?? []).join(',');
-  const selectedIdsRef = useRef(new Set(projection.viewState?.workLocation.focusInstanceId ? [projection.viewState.workLocation.focusInstanceId] : []));
+  const selectedIdsRef = useRef(new Set(props.initialSelection?.instances ?? (projection.viewState?.workLocation.focusInstanceId ? [projection.viewState.workLocation.focusInstanceId] : [])));
   const [nodes, setNodes] = useState<MorphoFlowNode[]>(() => toFlowNodes(projectId, projection, editing, mediaNonce, selectedIdsRef.current, new Set(readingObjectIds ?? [])));
   const [dragActive, setDragActive] = useState(false);
 
@@ -582,6 +584,7 @@ export function CanvasView(props: CanvasViewProps) {
   useEffect(() => {
     registerViewportBridge({
       remember, back, locate, locateSection, fit:fitAll,captureCanvas,
+      captureSelection: () => ({ instances: [...selectedIdsRef.current], group: groupId, expanded: [...expanded] }),
       showStep:(target,immediate)=>{
         // Snap to the current transform first so a jump or free pan interrupts the previous flight.
         void rf.setViewport(rf.getViewport());

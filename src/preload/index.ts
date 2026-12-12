@@ -8,7 +8,7 @@ import { PreferencesRequest, PreferencesResult } from '../shared/preferences';
 import { MemoryChangeEvent, MemoryRequest, MemoryResult } from '../shared/memory';
 import { SkillChangeEvent, SkillManagementRequest, SkillManagementResult, SkillOpenRequest, SkillOpenResult, SkillRequest, SkillResult } from '../shared/skills';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, SettingsAction, SettingsNotice, SettingsSection, type DesktopApi } from '../shared/contracts';
+import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, DesktopProjectValue, EmptyRequest, FlushRequest, FlushResult, WorkbenchNotice, PasteResult, RuntimeInfo, SettingsAction, SettingsNotice, SettingsSection, type DesktopApi } from '../shared/contracts';
 import { z } from 'zod';
 import { DeliveryPreviewAction } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, ProjectResult } from '../shared/projects';
@@ -25,10 +25,15 @@ window.addEventListener('drop', (event) => {
 }, true);
 
 const api: DesktopApi = {
+  onWorkbench(listener) {
+    const receive = (_event: unknown, value: unknown) => listener(WorkbenchNotice.parse(value));
+    ipcRenderer.on(channels.workbench, receive);
+    return () => { ipcRenderer.off(channels.workbench, receive); };
+  },
   onFlush(listener) {
-    const receive = async (_event:unknown,id:unknown) => {
+    const receive = async (_event:unknown,id:unknown,request:unknown) => {
       if (!z.uuid().safeParse(id).success) return;
-      try { ipcRenderer.send(channels.flushed, id, FlushResult.parse(await listener())); }
+      try { ipcRenderer.send(channels.flushed, id, FlushResult.parse(await listener(FlushRequest.parse(request)))); }
       catch { ipcRenderer.send(channels.flushed, id, null); }
     };
     ipcRenderer.on(channels.flush,receive);

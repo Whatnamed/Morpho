@@ -417,7 +417,7 @@ export const ProjectValue = z.strictObject({
   evolutionLabels:EvolutionLabels.optional(),
   matrix:MatrixProjection.optional(),matrixView:MatrixViewState.nullable().optional(),
   directoryKind: z.enum(['project', 'materials']).optional(), coverData: z.base64().optional(),
-  folder: z.string().optional(), activity: ProjectActivity.optional()
+  folder: z.string().optional(), taskRisks: z.array(z.string()).optional(), activity: ProjectActivity.optional()
 });
 export const ProjectResult = z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), value: ProjectValue }),

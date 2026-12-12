@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import type { ProjectValue, SelectionIdentity } from '../../shared/projects';
 import { ProjectDialog } from './project-dialog';
 
-export function HtmlTextEditor({target,close,ask,saved,saveError}:{
+export function HtmlTextEditor({target,close,ask,saved,saveError,onDirty}:{
+  onDirty: (dirty: boolean) => void;
   target:SelectionIdentity;
   close:()=>void;
   ask:()=>void;
@@ -24,6 +25,8 @@ export function HtmlTextEditor({target,close,ask,saved,saveError}:{
   },[target]);
   const edits=source?.blocks.flatMap(block=>values[block.id]!==undefined && values[block.id]!==block.text
     ? [{id:block.id,text:values[block.id]}] : []) ?? [];
+  const dirty = edits.length > 0;
+  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
   async function save() {
     if (!source || saving || !edits.length) return;
     setSaving(true);

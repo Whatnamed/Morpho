@@ -1,3 +1,4 @@
+import { imageRecoveryPending } from '../images/store';
 import { ImageService } from '../images/service';
 import { AgentRuntime } from '../agent/runtime';
 import { AssetService } from '../assets/service';
@@ -196,11 +197,19 @@ async function closeProject(id: string, discard?: NonNullable<CommandDiscards[0]
     throw error;
   }
 }
+function taskRisks(p: Project) {
+  const risks: string[] = [];
+  if (agent.hasRunningProject(p)) risks.push('活动会话将停止。');
+  const image = images.activity(p);
+  if (image === 'running' || image === 'attention' && (!p.background || imageRecoveryPending(p.db, p.info.id, true))) {
+    risks.push('本地图像观察将暂停。已提交的付费任务会保留，重开后按原任务恢复，不会重新提交。未提交的计划不会自动执行。');
+  }
+  return risks.map(risk => '「' + p.info.name + '」' + risk);
+}
 async function activity(projectId: string): Promise<ProjectResult> {
   try {
     const p = projects.context(projectId);
-    const result = await agent.request({ type: 'activity', projectId });
-    return { ok: true, value: { activity: result.kind === 'activity' && result.count ? 'running' : images.activity(p) } };
+    return { ok: true, value: { activity: agent.hasRunningProject(p) ? 'running' : images.activity(p), taskRisks: taskRisks(p) } };
   } catch (error) { return closeFailure(error); }
 }
 async function start() {
@@ -225,6 +234,19 @@ async function start() {
     }
     if (closing && request.method !== 'shutdown') {
       send({ type: 'failure', id: request.id, error: 'Backend is closing' });
+      return;
+    }
+    if (request.method === 'inspectClose') {
+      // Check every affected connection before stopping the first task or closing the first tab.
+      const { projectIds, discard } = request.input;
+      try {
+        await lifecycle;
+        await projects.settleRequests();
+        const affected = projects.connections().filter(p => !projectIds || projectIds.includes(p.info.id));
+        for (const p of affected) agent.checkClose(p, discard.find(item => item.projectId === p.info.id)?.commands);
+        await checkImages(affected);
+        send({ type: 'result', id: request.id, value: { ok: true, value: { taskRisks: affected.flatMap(taskRisks) } } });
+      } catch (error) { send({ type: 'result', id: request.id, value: closeFailure(error) }); }
       return;
     }
     if (request.method === 'prepareShutdown') {

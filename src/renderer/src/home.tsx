@@ -98,6 +98,12 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
     const available = item.availability === 'available', location = event.currentTarget.getBoundingClientRect();
     setMenu({ x: event.clientX || location.left, y: event.clientY || location.bottom, actions: [
       { label: '打开', run: () => open(item), disabled: !available },
+      { label: '在新窗口打开', disabled: !available, run: () => {
+        setHandling(true);
+        onMessage('');
+        void window.morpho.desktopProject({ type: 'openWindow', projectId: item.id, path: item.path })
+          .catch(error => onMessage(String(error))).finally(() => setHandling(false));
+      } },
       { label: '重新定位文件夹', run: () => relocate(item) },
       { label: item.pinned ? '取消置顶' : '置顶', run: () => flags(item, { pinned: !item.pinned }) },
       { label: '重命名', run: () => showDialog({ type: 'rename', item }), disabled: !available },

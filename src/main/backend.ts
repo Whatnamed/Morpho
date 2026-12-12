@@ -109,6 +109,9 @@ export class Backend extends EventEmitter {
     }
   }
 
+  inspectClose(discard: CommandDiscards, projectIds?: string[]) {
+    return this.request('inspectClose', { discard, projectIds }).then(value => ProjectResult.parse(value));
+  }
   prepareShutdown(discard: CommandDiscards) { return this.request('prepareShutdown', { discard }).then(value=>ProjectResult.parse(value)); }
   image(input:ImageRequest) { return this.request('image',ImageRequest.parse(input)).then(value=>ImageResult.parse(value)); }
   session(input:SessionRequest) { return this.request('session',SessionRequest.parse(input)).then(value=>SessionResult.parse(value)); }
@@ -132,7 +135,7 @@ export class Backend extends EventEmitter {
       method==='asset'||method==='image'||method==='session'||(projectType&&['close','remove','sample','list','setCover','placeEvolution','joinDelivery','adoptDelivery','deliveryVersion'].includes(projectType)) ? 300_000 :
       method==='manageSkill'||method==='model'&&['listModels','testSearch','checkImageRecovery'].includes((input as ModelRequest).type) ? 30_000 : 5_000;
     return new Promise((resolve, reject) => {
-      const timer = method === 'export' || method === 'backup' || method === 'prepareShutdown' ? undefined : setTimeout(() => {
+      const timer = method === 'export' || method === 'backup' || method === 'inspectClose' || method === 'prepareShutdown' ? undefined : setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Backend request timed out'));
       }, wait);

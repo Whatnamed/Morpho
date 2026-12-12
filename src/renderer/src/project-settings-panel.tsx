@@ -9,7 +9,7 @@ export function ProjectSettingsPanel({
   onRename,
   ready,
   onShare, onBackup,
-  onSaveFailure,
+  onSaveFailure, onDirty,
   onClose
 }: {
   open: boolean;
@@ -18,10 +18,13 @@ export function ProjectSettingsPanel({
   ready: boolean;
   onShare: () => void;
   onBackup: (type: 'backup' | 'copy') => void;
+  onDirty: (dirty: boolean) => void;
   onSaveFailure: (message: string) => void;
   onClose: () => void;
 }) {
   const projectId = project.id;
+  const [name, setName] = useState(project.name);
+  useEffect(() => { setName(project.name); }, [project.name, open]);
   const [info, setInfo] = useState<ProjectInstructions | null>(null);
   const [overview, setOverview] = useState('');
   const [instructions, setInstructions] = useState('');
@@ -42,6 +45,9 @@ export function ProjectSettingsPanel({
     }).catch(error => { if (!cancelled) setStatus(String(error)); });
     return () => { cancelled = true; };
   }, [open, ready, projectId]);
+
+  const dirty = open && (name !== project.name || !!info && (overview !== info.overview || instructions !== info.instructions));
+  useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
 
   const save = async () => {
     if (!info) return;
@@ -91,13 +97,12 @@ export function ProjectSettingsPanel({
       <div className="m-panel-section">
         <form key={project.name} onSubmit={event => {
           event.preventDefault();
-          const name = String(new FormData(event.currentTarget).get('name')).trim();
-          if (name && name !== project.name) {
+          if (name.trim() && name.trim() !== project.name) {
             setBusy(true);
-            void onRename(name).then(ok => { if (ok) setStatus('已更新项目名称。'); }).finally(() => setBusy(false));
+            void onRename(name.trim()).then(ok => { if (ok) setStatus('已更新项目名称。'); }).finally(() => setBusy(false));
           }
         }}>
-          <label>项目名称<input name="name" required maxLength={200} defaultValue={project.name} disabled={!ready || busy} /></label>
+          <label>项目名称<input name="name" required maxLength={200} value={name} onChange={event => setName(event.target.value)} disabled={!ready || busy} /></label>
           <button type="submit" className="m-btn-sm" disabled={!ready || busy}>保存名称</button>
         </form>
         <div className="m-label">

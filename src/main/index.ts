@@ -1,4 +1,5 @@
-import { closePreviews, selectionAction } from './delivery-preview';
+import { Workbenches } from './workbenches';
+import { selectionAction } from './delivery-preview';
 import { BackupAction, type BackupResult } from '../shared/backup';
 import { exportName } from '../backend/delivery/export-files';
 import { desktopExport, rememberExport, showExport } from './delivery-export';
@@ -21,7 +22,7 @@ import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame, materialExtensions } from './security';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, FlushResult, PasteResult, RuntimeInfo, SettingsAction, type SettingsSection, type SettingsNotice } from '../shared/contracts';
+import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, PasteResult, RuntimeInfo, SettingsAction, type SettingsSection, type SettingsNotice } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, type ProjectResult } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult, tavily } from '../shared/model-config';
 import { Credentials } from './credentials';
@@ -49,9 +50,6 @@ const backend = new Backend(async input => {
   }
   return { kind: 'proxy', route: await session.fromPartition('morpho-model-network').resolveProxy(input.url) };
 });
-let window: BrowserWindow | undefined;
-let quitting = false;
-let preparingQuit = false;
 const documentCopies = new Map<string,string>();
 async function removeDocumentCopy(path: string, directory: string) {
   await unlink(path).catch(()=>{});
@@ -86,26 +84,6 @@ async function openDocumentCopy(projectId:string,source:Source,version?:string):
     return {ok:false,error:error instanceof Error?error.message:String(error)};
   }
 }
-async function flushWindow() {
-  if (!window || window.isDestroyed()) return { risks: [], discard: [] };
-  const contents=window.webContents;
-  if (contents.isDestroyed() || contents.isCrashed() || contents.mainFrame.url!==entry) return { risks: [], discard: [] };
-  const id=randomUUID();
-  return new Promise<FlushResult>((resolve,reject)=>{
-    const finish=(value: unknown)=>{
-      clearTimeout(timer);ipcMain.off(channels.flushed,receive);
-      const result = FlushResult.safeParse(value);
-      if (result.success) resolve(result.data);
-      else reject(new Error('未能确认工作台的保存状态，请返回检查后重试。'));
-    };
-    const receive=(event:Electron.IpcMainEvent,reply:unknown,value:unknown)=>{
-      if(reply===id && isTrustedFrame(event.sender.id,contents.id,event.senderFrame,entry)) finish(value);
-    };
-    const timer=setTimeout(()=>finish(null),10000);
-    ipcMain.on(channels.flushed,receive);
-    try { contents.send(channels.flush,id); } catch { finish(null); }
-  });
-}
 const entry = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
   ? new URL(process.env.ELECTRON_RENDERER_URL).href
   : new URL('../renderer/index.html', import.meta.url).href;
@@ -113,14 +91,12 @@ const entry = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  const windows = new Workbenches(backend, entry);
   const pendingEntries = entryArguments(process.argv.slice(app.isPackaged ? 1 : 2));
   app.on('second-instance', (_event, commandLine) => {
-    if (window?.isMinimized()) window.restore();
-    window?.show();
-    window?.focus();
     const entries = entryArguments(commandLine.slice(app.isPackaged ? 1 : 2));
     pendingEntries.push(...entries);
-    if (entries.length && window?.webContents.mainFrame.url === entry) window.webContents.send(channels.entryPending);
+    if (app.isReady()) void windows.run(() => windows.systemEntry(!!entries.length)).catch(console.error);
   });
   app.whenReady().then(async () => {
     const workbench = session.fromPartition('persist:morpho-workbench');
@@ -128,7 +104,7 @@ if (!app.requestSingleInstanceLock()) {
     workbench.setPermissionCheckHandler(() => false);
     workbench.protocol.handle('morpho-asset', async request => {
       if (assetStatus(request.url) === 400) return new Response(null, { status: 400 });
-      if (!window || window.webContents.mainFrame.url !== entry) return new Response(null, {status:403});
+      if (!windows.hasTrustedWindow()) return new Response(null, {status:403});
       const url = new URL(request.url), [projectId, id, page] = url.pathname.slice(1).split('/');
       if (url.hostname === 'cover') {
         if (!z.uuid().safeParse(projectId).success) return new Response(null, { status: 403 });
@@ -153,19 +129,11 @@ if (!app.requestSingleInstanceLock()) {
     workbench.webRequest.onHeadersReceived((details, callback) => callback({
       responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [csp] }
     }));
-    window = new BrowserWindow({
-      width: 1280, height: 800, minWidth: 900, minHeight: 600, title: 'Morpho', backgroundColor: '#f7f7f5',
-      webPreferences: {
-        session: workbench, preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
-        sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false
-      }
-    });
-    window.on('close',event=>{ if(!quitting){event.preventDefault();setImmediate(()=>app.quit());} });
-    window.setMenu(null);
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    window.webContents.on('will-navigate', (event) => event.preventDefault());
-    window.webContents.on('will-frame-navigate', (event) => event.preventDefault());
     const settingsEntry = entry + '#settings';
+    let settingsSource: BrowserWindow | undefined;
+    function settingsOwner() {
+      return settingsSource && !settingsSource.isDestroyed() ? settingsSource : windows.current();
+    }
     let settingsWindow: BrowserWindow | undefined;
     let settingsSection: SettingsSection = 'general';
     const settingsRequests = new Set<string>();
@@ -179,8 +147,9 @@ if (!app.requestSingleInstanceLock()) {
       if (target && !target.isDestroyed() && target.webContents.mainFrame.url === url) target.webContents.send(channel, ...args);
     }
     function notify(notice: SettingsNotice) {
-      sendTo(window, entry, channels.settingsNotice, notice);
-      if (notice !== 'skills') sendTo(settingsWindow, settingsEntry, channels.settingsNotice, notice);
+      if (notice === 'skills') return sendTo(settingsOwner(), entry, channels.settingsNotice, notice);
+      windows.broadcast(channels.settingsNotice, notice);
+      sendTo(settingsWindow, settingsEntry, channels.settingsNotice, notice);
     }
     function isSettings(event: Electron.IpcMainInvokeEvent) {
       return settingsWindow && !settingsWindow.isDestroyed() &&
@@ -189,7 +158,7 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle(channels.settingsWindow, async (event, input: unknown) => {
       const action = SettingsAction.parse(input);
       if (action.type === 'open') {
-        trusted(event);
+        settingsSource = trusted(event);
         if (action.section) settingsSection = action.section;
         if (settingsWindow && !settingsWindow.isDestroyed()) {
           sendTo(settingsWindow, settingsEntry, channels.settingsSection, settingsSection);
@@ -198,7 +167,7 @@ if (!app.requestSingleInstanceLock()) {
           return;
         }
         const child = new BrowserWindow({
-          parent: window, width: 930, height: 760, minWidth: 540, minHeight: 500, show: false,
+          width: 930, height: 760, minWidth: 540, minHeight: 500, show: false,
           title: 'Morpho 设置', backgroundColor: '#f7f7f5',
           webPreferences: {
             session: settingsSession, preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
@@ -212,6 +181,12 @@ if (!app.requestSingleInstanceLock()) {
         child.webContents.on('will-frame-navigate', event => event.preventDefault());
         child.once('closed', () => {
           settingsWindow = undefined;
+          const owner = settingsOwner();
+          settingsSource = undefined;
+          if (owner) {
+            if (owner.isMinimized()) owner.restore();
+            owner.focus();
+          }
           for (const requestId of settingsRequests) void backend.model({ type: 'cancel', requestId }).catch(() => {});
           settingsRequests.clear();
         });
@@ -234,8 +209,11 @@ if (!app.requestSingleInstanceLock()) {
       });
     }
     const directories = new Set<string>();
-    function trusted(event: Electron.IpcMainInvokeEvent) {
-      if (!window || !isTrustedFrame(event.sender.id, window.webContents.id, event.senderFrame, entry)) throw new Error('Untrusted IPC sender');
+    const trusted = (event: Electron.IpcMainInvokeEvent) => windows.trusted(event);
+    function owned<T extends { projectId?: string }>(event: Electron.IpcMainInvokeEvent, request: T) {
+      const window = trusted(event);
+      if (request.projectId) windows.requireOwner(window, request.projectId);
+      return request;
     }
     let suggestedParent: Promise<string> | undefined;
     const canRegisterAssociation = process.platform === 'win32' && app.isPackaged && !process.env.MORPHO_DATA_DIRECTORY;
@@ -366,17 +344,18 @@ if (!app.requestSingleInstanceLock()) {
       return settings();
     });
     ipcMain.handle(channels.directory, async (event, input: unknown) => {
-      trusted(event); EmptyRequest.parse(input);
-      const result = await dialog.showOpenDialog(window!, { properties: ['openDirectory', 'createDirectory'] });
+      const window = trusted(event); EmptyRequest.parse(input);
+      const result = await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] });
       const directory = result.canceled ? null : result.filePaths[0] ?? null;
       if (directory) directories.add(directory);
       return directory;
     });
     ipcMain.handle(channels.search, (event, input: unknown) => {
-      trusted(event); return backend.search(SearchRequest.parse(input));
+      return backend.search(owned(event, SearchRequest.parse(input)));
     });
     ipcMain.handle(channels.asset, async (event, input: unknown) => {
-      trusted(event); const request = AssetRequest.parse(input);
+      const window = trusted(event); const request = AssetRequest.parse(input);
+      windows.requireAssetOwner(window, request);
       if (request.type === 'import' || request.type === 'resolve' || request.type==='relinkExternal') throw new Error('Host-only file capability');
       if (request.type === 'copyDocumentSelection') {
         const result = await backend.asset({...request,type:'documentSelection'});
@@ -392,8 +371,9 @@ if (!app.requestSingleInstanceLock()) {
         return openDocumentCopy(request.projectId,request.source,request.version);
       }
       if (request.type==='chooseRelink') {
-        const selected=await dialog.showOpenDialog(window!,{properties:['openFile']});
+        const selected=await dialog.showOpenDialog(window,{properties:['openFile']});
         if (selected.canceled || !selected.filePaths[0]) return {ok:true,value:{cancelled:true}};
+        windows.requireOwner(window, request.projectId);
         return backend.asset({type:'relinkExternal',projectId:request.projectId,fileId:request.fileId,path:selected.filePaths[0]});
       }
       if (request.type==='resourceShell') {
@@ -413,20 +393,25 @@ if (!app.requestSingleInstanceLock()) {
       return backend.asset(request);
     });
     ipcMain.handle(channels.importFiles, async (event, input: unknown) => {
-      trusted(event); const projectId = z.uuid().parse(input);
-      const selected = await dialog.showOpenDialog(window!, { properties:['openFile','multiSelections'], filters:[{name:'资料',extensions:materialExtensions}] });
+      const window = trusted(event); const projectId = z.uuid().parse(input);
+      windows.requireOwner(window, projectId);
+      const selected = await dialog.showOpenDialog(window, { properties:['openFile','multiSelections'], filters:[{name:'资料',extensions:materialExtensions}] });
       if (selected.canceled) return [];
       if (selected.filePaths.length > MAX_BATCH_ACTIONS / 2) return [{ ok: false, error: `本次选中 ${selected.filePaths.length} 份文件，每次最多导入 ${MAX_BATCH_ACTIONS / 2} 份。` }];
       const results: AssetResult[] = [];
-      for (const path of selected.filePaths) results.push(await backend.asset({type:'import',projectId,path}));
+      for (const path of selected.filePaths) {
+        windows.requireOwner(window, projectId);
+        results.push(await backend.asset({type:'import',projectId,path}));
+      }
       return results;
     });
     const DroppedImport = z.strictObject({ projectId: z.uuid(), paths: z.array(z.string().min(1)).min(1).max(MAX_BATCH_ACTIONS/2) });
     ipcMain.handle(channels.importDropped, async (event, input: unknown) => {
-      trusted(event);
+      const window = trusted(event);
       const { projectId, paths } = DroppedImport.parse(input);
       const results: AssetResult[] = [];
       for (const filePath of paths) {
+        windows.requireOwner(window, projectId);
         if (!isSupportedMaterialExtension(filePath)) {
           results.push({ ok: false, error: `${basename(filePath)}: 不支持的文件类型` });
           continue;
@@ -440,7 +425,9 @@ if (!app.requestSingleInstanceLock()) {
       return results;
     });
     ipcMain.handle(channels.selectionAction,async(event,input:unknown)=>{
-      trusted(event);return selectionAction(backend,window!,SelectionAction.parse(input),openDocumentCopy);
+      const window = trusted(event), request = SelectionAction.parse(input);
+      windows.requireOwner(window, request.projectId);
+      return selectionAction(backend, window, request, openDocumentCopy);
     });
     const clipboardMime = 'web application/x-morpho-canvas';
     ipcMain.handle(channels.copyCanvas, async (event,input:unknown) => {
@@ -449,8 +436,9 @@ if (!app.requestSingleInstanceLock()) {
       await clipboard.write([new ClipboardItem({[clipboardMime]:new Blob([bytes],{type:'application/x-morpho-canvas'})})]);
     });
     ipcMain.handle(channels.pasteClipboard, async (event, input: unknown) => {
-      trusted(event);
+      const window = trusted(event);
       const projectId = z.uuid().parse(input);
+      windows.requireOwner(window, projectId);
       const items = await clipboard.read();
       const supportedImageMimes: Record<string, string> = {
         'image/png': '.png',
@@ -474,6 +462,7 @@ if (!app.requestSingleInstanceLock()) {
             const tempPath = join(tempDir, `pasted-image${supportedImageMimes[mime]}`);
             try {
               await writeFile(tempPath, Buffer.from(await blob.arrayBuffer()));
+              windows.requireOwner(window, projectId);
               const result = await backend.asset({ type: 'import', projectId, path: tempPath });
               return PasteResult.parse({ kind: 'image', result });
             } finally {
@@ -491,25 +480,30 @@ if (!app.requestSingleInstanceLock()) {
       await shell.openExternal(new URL(raw).href);
     });
     ipcMain.handle(channels.project, async (event, input: unknown) => {
-      trusted(event);
+      const window = trusted(event);
       const request = ProjectRequest.parse(input);
       if (request.type === 'cover' || request.type === 'folder' || request.type === 'sample' || request.type === 'setCover' && request.source !== null) {
         throw new Error('Use the dedicated host capability');
       }
       for (const field of ['path', 'directory'] as const) if (field in request && !directories.has(request[field as keyof typeof request] as string)) throw new Error('Directory has not been selected or registered');
       if (request.type === 'create') await ensureProjectParent(request.parent);
-      const result=await backend.project(request);
-      if(request.type==='close' && result.ok)closePreviews(request.projectId);
-      return remember(result);
+      return remember(await windows.project(window, request));
     });
     ipcMain.handle(channels.desktopProject, async (event, input: unknown) => {
       const action = DesktopProjectAction.parse(input);
       const inSettings = isSettings(event);
-      if (!inSettings) trusted(event);
-      else if (!['location', 'chooseLocation', 'sample', 'association'].includes(action.type))
+      if (inSettings && !['location', 'chooseLocation', 'sample', 'association'].includes(action.type))
         throw new Error('Project access is unavailable in settings');
-      const owner = inSettings ? settingsWindow! : window!;
+      const owner = inSettings ? settingsWindow! : trusted(event);
       switch (action.type) {
+        case 'ready': windows.ready(owner); return {};
+        case 'move':
+          await windows.runFor(owner, () => windows.move(owner, action.projectId, action.drop));
+          return {};
+        case 'openWindow':
+          if (!directories.has(action.path)) throw new Error('Directory has not been selected or registered');
+          await windows.runFor(owner, () => windows.openWindow(owner, action.path, action.projectId));
+          return {};
         case 'location': {
           const { parent, syncWarning, canRegisterAssociation } = await projectLocation();
           return { parent, syncWarning, canRegisterAssociation };
@@ -534,12 +528,13 @@ if (!app.requestSingleInstanceLock()) {
           return {};
         }
         case 'chooseCover': {
-          const file = await dialog.showOpenDialog(window!, {
+          const file = await dialog.showOpenDialog(owner, {
             properties: ['openFile'],
             filters: [{ name: '图像', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'] }]
           });
           if (file.canceled || !file.filePaths[0]) return { cancelled: true };
           const result = successful(await backend.project({ type: 'setCover', projectId: action.projectId, source: file.filePaths[0] }));
+          windows.catalogChanged();
           if (result.catalogError) throw new Error(result.catalogError);
           return {};
         }
@@ -571,33 +566,36 @@ if (!app.requestSingleInstanceLock()) {
       return root;
     });
     ipcMain.handle(channels.takeEntries, async event => {
-      trusted(event);
+      const window = trusted(event);
       const results: ProjectResult[] = [];
+      if (windows.isPreparing(window)) return results;
       for (const path of pendingEntries.splice(0)) {
         if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
           results.push({ ok: false, error: { code: 'invalid', message: '找不到有效的 Morpho 入口文件：' + path } });
         } else {
-          results.push(remember(await backend.project({ type: 'open', path })));
+          results.push(remember(await windows.project(window, { type: 'open', path })));
         }
       }
       return results;
     });
-    ipcMain.handle(channels.image,(event,input:unknown)=>{ trusted(event);return backend.image(ImageRequest.parse(input)); });
+    ipcMain.handle(channels.image,(event,input:unknown)=>{ return backend.image(owned(event, ImageRequest.parse(input))); });
     ipcMain.handle(channels.session,async (event,input:unknown) => {
-      trusted(event);
-      const result = await backend.session(SessionRequest.parse(input));
+      const result = await backend.session(owned(event, SessionRequest.parse(input)));
       if (result.kind !== 'copy') return result;
       clipboard.writeText(result.text);
       return { kind:'saved' };
     });
     ipcMain.handle(channels.preferences, async (event, input: unknown) => {
       const request = PreferencesRequest.parse(input);
-      if (!isSettings(event)) trusted(event);
-      else if ('projectId' in request) throw new Error('Project preferences are unavailable in settings');
+      if (!isSettings(event)) {
+        const window = trusted(event);
+        if ('projectId' in request) windows.requireOwner(window, request.projectId);
+      } else if ('projectId' in request) throw new Error('Project preferences are unavailable in settings');
       if (request.type === 'setProjectParent') throw new Error('Use the directory picker to set the project location');
       if (request.type !== 'openDebugTraces') {
         const result = await backend.preferences(request);
         if (result.ok && request.type !== 'getGlobal' && !('projectId' in request)) notify('preferences');
+        if (result.ok && request.type === 'setProjectInstructions') windows.catalogChanged();
         return result;
       }
       const path = join(dataDirectory, traceDirectory);
@@ -608,16 +606,15 @@ if (!app.requestSingleInstanceLock()) {
       return { ok: false, error: { code: 'storage', message: '无法打开调试目录。首次成功记录后会创建此目录。' } };
     });
     ipcMain.handle(channels.memory, (event, input: unknown) => {
-      trusted(event);
-      return backend.memory(MemoryRequest.parse(input));
+      return backend.memory(owned(event, MemoryRequest.parse(input)));
     });
     const backupSources = new Map<string, string>();
     ipcMain.handle(channels.backup, async (event, raw: unknown): Promise<BackupResult> => {
-      trusted(event);
+      const window = trusted(event);
       const action = BackupAction.parse(raw);
       try {
         if (action.type === 'inspect') {
-          const choice = await dialog.showOpenDialog(window!, { title: '选择项目备份', properties: ['openFile'], filters: [{ name: '项目备份 ZIP', extensions: ['zip'] }] });
+          const choice = await dialog.showOpenDialog(window, { title: '选择项目备份', properties: ['openFile'], filters: [{ name: '项目备份 ZIP', extensions: ['zip'] }] });
           if (choice.canceled || !choice.filePaths[0]) return { status: 'cancelled' };
           const source = choice.filePaths[0];
           const result = await backend.backup({ type: 'inspect', source });
@@ -631,7 +628,7 @@ if (!app.requestSingleInstanceLock()) {
           const location = await projectLocation();
           let parent = location.parent;
           if (action.choose) {
-            const choice = await dialog.showOpenDialog(window!, { title: '选择保存位置', properties: ['openDirectory', 'createDirectory'] });
+            const choice = await dialog.showOpenDialog(window, { title: '选择保存位置', properties: ['openDirectory', 'createDirectory'] });
             if (choice.canceled || !choice.filePaths[0]) return { status: 'cancelled' };
             parent = await realpath(choice.filePaths[0]);
             directories.add(parent);
@@ -643,32 +640,37 @@ if (!app.requestSingleInstanceLock()) {
           })); suffix++) name = `${stem} (${suffix})`;
           return { status: 'location', parent, name };
         }
-        const appData = app.getPath('userData');
-        let result;
-        if (action.type === 'backup') {
-          const choice = await dialog.showSaveDialog(window!, { title: '保存项目备份', defaultPath: exportName(action.name + ' - 项目备份', '.zip'),
-            filters: [{ name: '项目备份 ZIP', extensions: ['zip'] }] });
-          if (choice.canceled || !choice.filePath) return { status: 'cancelled' };
-          const { projectId, includesChat } = action;
-          result = await backend.backup({ type: 'backup', projectId, includesChat, destination: choice.filePath, appData });
-        } else {
-          const source = action.type === 'restore' ? backupSources.get(action.token) : undefined;
-          if (action.type === 'restore' && !source) throw new Error('请重新选择项目备份。');
-          await ensureProjectParent(action.parent);
-          const { parent, name } = action;
-          result = await backend.backup(action.type === 'copy' ? { ...action, appData } : { type: 'restore', source: source!, parent, name, appData });
-          if (result.status === 'complete' && action.type === 'restore') backupSources.delete(action.token);
-        }
-        if (result.status === 'failed') return result;
-        if (result.status !== 'complete') throw new Error('未收到项目备份结果。');
-        const { path, project, ...complete } = result;
-        if (project) directories.add(project.path);
-        return { ...complete, project, locationId: rememberExport(path) };
+        return await windows.runFor(window, async (): Promise<BackupResult> => {
+          if ('projectId' in action) await windows.beforeBackup(action.projectId);
+          const appData = app.getPath('userData');
+          let result;
+          if (action.type === 'backup') {
+            const choice = await dialog.showSaveDialog(window, { title: '保存项目备份', defaultPath: exportName(action.name + ' - 项目备份', '.zip'),
+              filters: [{ name: '项目备份 ZIP', extensions: ['zip'] }] });
+            if (choice.canceled || !choice.filePath) return { status: 'cancelled' };
+            const { projectId, includesChat } = action;
+            result = await backend.backup({ type: 'backup', projectId, includesChat, destination: choice.filePath, appData });
+          } else {
+            const source = action.type === 'restore' ? backupSources.get(action.token) : undefined;
+            if (action.type === 'restore' && !source) throw new Error('请重新选择项目备份。');
+            await ensureProjectParent(action.parent);
+            const { parent, name } = action;
+            result = await backend.backup(action.type === 'copy' ? { ...action, appData } : { type: 'restore', source: source!, parent, name, appData });
+            if (result.status === 'complete' && action.type === 'restore') backupSources.delete(action.token);
+          }
+          if (result.status === 'failed') return result;
+          if (result.status !== 'complete') throw new Error('未收到项目备份结果。');
+          const { path, project, ...complete } = result;
+          if (project) { directories.add(project.path); windows.claim(window, project); }
+          return { ...complete, project, locationId: rememberExport(path) };
+        });
       } catch (error) { return { status: 'failed', message: error instanceof Error ? error.message : String(error) }; }
     });
     ipcMain.handle(channels.exportFiles, async (event, input: unknown) => {
-      trusted(event);
-      const result = await desktopExport(backend, window!, DesktopExport.parse(input));
+      const window = trusted(event);
+      const request = DesktopExport.parse(input);
+      if (request.selection.kind !== 'share') windows.requireOwner(window, request.projectId);
+      const result = await desktopExport(backend, window, request);
       if (!('path' in result)) return result;
       return { status: result.status, locationId: result.locationId, name: result.name, missing: result.missing, warnings: result.warnings };
     });
@@ -681,28 +683,26 @@ if (!app.requestSingleInstanceLock()) {
       showExport(z.uuid().parse(input));
     });
     ipcMain.handle(channels.exportMemoryMarkdown, async (event, input: unknown) => {
-      trusted(event);
+      const window = trusted(event);
       const projectId = z.uuid().parse(input);
-      const result = await desktopExport(backend, window!, { projectId, format: 'file', selection: { kind: 'memory' } });
+      windows.requireOwner(window, projectId);
+      const result = await desktopExport(backend, window, { projectId, format: 'file', selection: { kind: 'memory' } });
       if (result.status === 'cancelled') return null;
       if ('path' in result) return { ok: true, value: { exportPath: result.path } };
       return { ok: false, error: { code: 'storage', message: result.status === 'failed' ? result.message : '项目记忆未导出。' } };
     });
     ipcMain.handle(channels.skills, (event, input: unknown) => {
-      trusted(event);
-      const request = SkillRequest.parse(input);
+      const request = owned(event, SkillRequest.parse(input));
       if (request.type === 'mount' && !directories.has(request.path)) {
         throw new Error('Directory has not been selected or authorized');
       }
       return backend.skills(request);
     });
     ipcMain.handle(channels.manageSkill, (event, input: unknown) => {
-      trusted(event);
-      return backend.manageSkill(SkillManagementRequest.parse(input));
+      return backend.manageSkill(owned(event, SkillManagementRequest.parse(input)));
     });
     ipcMain.handle(channels.openSkill, async (event, input: unknown): Promise<SkillOpenResult> => {
-      trusted(event);
-      const target = await backend.openSkill(SkillOpenRequest.parse(input));
+      const target = await backend.openSkill(owned(event, SkillOpenRequest.parse(input)));
       if (!target.ok) return target;
       const { path, action } = target.value;
       if (action === 'locate') shell.showItemInFolder(path);
@@ -713,26 +713,26 @@ if (!app.requestSingleInstanceLock()) {
       return { ok: true };
     });
     ipcMain.handle(channels.mountSkillDir, async (event, input: unknown) => {
-      trusted(event);
+      const window = trusted(event);
       const projectId = z.uuid().optional().parse(input);
-      const selected = await dialog.showOpenDialog(window!, { properties: ['openDirectory'] });
+      if (projectId) windows.requireOwner(window, projectId);
+      const selected = await dialog.showOpenDialog(window, { properties: ['openDirectory'] });
       const directory = selected.canceled ? null : selected.filePaths[0] ?? null;
       if (!directory) return null;
       directories.add(directory);
+      if (projectId) windows.requireOwner(window, projectId);
       return backend.skills({ type: 'mount', path: directory, ...(projectId ? { projectId } : {}) });
     });
-    backend.on('imageEvent',(event:ImageEvent)=>{
-      if(window && !window.isDestroyed() && window.webContents.mainFrame.url===entry)window.webContents.send(channels.imageEvent,event);
+    backend.on('imageEvent', (event: ImageEvent) => windows.projectEvent(event.projectId, channels.imageEvent, event));
+    backend.on('sessionEvent', (event: SessionEvent) => windows.projectEvent(event.projectId, channels.sessionEvent, event));
+    backend.on('memoryEvent', (event: MemoryChangeEvent) => windows.projectEvent(event.projectId, channels.memoryChanged, event));
+    backend.on('skillEvent', (event: SkillChangeEvent) => {
+      if (event.projectId) windows.projectEvent(event.projectId, channels.skillChanged, event);
+      else windows.broadcast(channels.skillChanged, event);
     });
-    backend.on('sessionEvent',(event:SessionEvent) => {
-      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.sessionEvent,event);
-    });
-    backend.on('memoryEvent', (event: MemoryChangeEvent) => {
-      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.memoryChanged, event);
-    });
-    backend.on('skillEvent', (event: SkillChangeEvent) => sendTo(window, entry, channels.skillChanged, event));
     backend.on('project-change', (change: Change) => {
-      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.projectChanged, change);
+      windows.projectEvent(change.projectId, channels.projectChanged, change);
+      windows.catalogChanged();
     });
     backend.on('diagnostic', (event: DiagnosticEvent) => {
       if (!settingsRequests.has(event.requestId)) return;
@@ -740,37 +740,15 @@ if (!app.requestSingleInstanceLock()) {
       if (event.type === 'done' || event.type === 'error') settingsRequests.delete(event.requestId);
     });
     backend.on('state', (state: ConnectionState) => {
-      if(state.status!=='ready')closePreviews();
-      if (window && !window.isDestroyed() && window.webContents.mainFrame.url === entry) window.webContents.send(channels.changed, state);
+      if (state.status !== 'ready') windows.disconnect();
+      windows.broadcast(channels.changed, state);
       sendTo(settingsWindow, settingsEntry, channels.changed, state);
     });
-    await window.loadURL(entry);
+    await windows.start();
     backend.connect().catch((error: unknown) => console.error('Backend connection failed:', error));
   }).catch((error: unknown) => { console.error(error); app.quit(); });
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', (event) => {
-    if (quitting) return;
-    event.preventDefault();
-    if (preparingQuit) return;
-    preparingQuit=true;
-    void (async()=>{
-      const { risks, discard } = await flushWindow();
-      if (risks.length && window && !window.isDestroyed()) {
-        const { response } = await dialog.showMessageBox(window, {
-          type: 'warning', title: '退出 Morpho', message: '以下项目有未保存的工作或活动会话',
-          detail: risks.join('\n'), buttons: ['取消退出', '放弃未保存工作并退出'], defaultId: 0, cancelId: 0, noLink: true
-        });
-        if (response !== 1) return;
-      }
-      if (backend.state.status==='ready') {
-        const result=await backend.prepareShutdown(discard);
-        if(!result.ok) throw new Error(result.error.message);
-      }
-      await backend.stop();
-      await Promise.allSettled([...documentCopies].map(([path,directory])=>removeDocumentCopy(path,directory)));
-      quitting=true;app.quit();
-    })().catch(error=>{
-      dialog.showErrorBox('退出未完成',error instanceof Error ? error.message : '请检查工作台的保存状态。');
-    }).finally(() => { preparingQuit = false; });
-  });
+  app.on('before-quit', event => windows.beforeQuit(event, async () => {
+    await Promise.allSettled([...documentCopies].map(([path,directory])=>removeDocumentCopy(path,directory)));
+  }));
 }

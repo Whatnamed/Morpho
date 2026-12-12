@@ -1,3 +1,4 @@
+import { DesktopProjectAction, FlushRequest, WorkbenchNotice } from '../shared/contracts';
 import { it, expect } from 'vitest';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame } from './security';
 it('requires the exact window, top frame and entry URL', () => {
@@ -7,6 +8,15 @@ it('requires the exact window, top frame and entry URL', () => {
   expect(isTrustedFrame(2, 1, { url: entry, parent: null }, entry)).toBe(false);
   expect(isTrustedFrame(1, 1, { url: entry, parent: {} }, entry)).toBe(false);
   expect(isTrustedFrame(1, 1, null, entry)).toBe(false);
+});
+it('allows only host-selected workbench destinations and scoped flushes', () => {
+  const projectId = crypto.randomUUID();
+  const move = { type: 'move', projectId, drop: { x: -500, y: 200 } };
+  expect(DesktopProjectAction.parse(move)).toEqual(move);
+  expect(DesktopProjectAction.safeParse({ ...move, windowId: 2 }).success).toBe(false);
+  expect(DesktopProjectAction.safeParse({ ...move, drop: { x: NaN, y: 1 } }).success).toBe(false);
+  expect(FlushRequest.safeParse({ type: 'move' }).success).toBe(false);
+  expect(WorkbenchNotice.safeParse({ type: 'activate', projectId }).success).toBe(false);
 });
 it('recognizes only ID-based assets and denies all without project authority', () => {
   expect(assetStatus('morpho-asset://original/project-1/asset_1')).toBe(403);
