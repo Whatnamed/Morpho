@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -152,15 +152,32 @@ test('PM-28 routes real entries and live preferences, moves a single workbench w
     await button(settings, 'Skills').click();
     await expect(other.getByTestId('home-view')).toBeVisible();
     await expect(activeWorkbench(page)).toContainText(a.name);
+    const zip = info.outputPath('Alpha.zip');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = () => new Promise(resolve => {
+        Reflect.set(globalThis, 'confirmBackup', () => resolve({ canceled: false, filePath }));
+      });
+    }, zip);
+    const backup = other.evaluate(projectId => window.morpho.backup({
+      type: 'backup', projectId, name: 'Alpha', includesChat: true
+    }), a.id);
+    await expect.poll(() => app.evaluate(() => Reflect.has(globalThis, 'confirmBackup'))).toBe(true);
     await button(page, '新建主题卡').click();
     await page.getByLabel('主题卡正文').fill('Keep local edits');
+    await app.evaluate(() => Reflect.get(globalThis, 'confirmBackup')());
+    expect(await backup).toMatchObject({ status: 'failed', message: expect.stringContaining('主题卡编辑') });
+    await expect(stat(zip)).rejects.toMatchObject({ code: 'ENOENT' });
     await tabs(page).click({ button: 'right' });
     await menu(page, '移至新窗口');
     await expect(page.getByTestId('project-message')).toContainText('主题卡编辑');
     await expect(page.getByLabel('主题卡正文')).toHaveValue('Keep local edits');
-    expect(await other.evaluate(projectId => window.morpho.backup({
-      type: 'backup', projectId, name: 'Alpha', includesChat: true
-    }), a.id)).toMatchObject({ status: 'failed', message: expect.stringContaining('主题卡编辑') });
+    const location = await other.evaluate(() => window.morpho.backup({ type: 'location', name: 'Alpha Copy' }));
+    if (location.status !== 'location') throw new Error('Expected copy location');
+    expect(await other.evaluate(({ projectId, parent, name }) => window.morpho.backup({
+      type: 'copy', projectId, parent, name, includesChat: true
+    }), { projectId: a.id, parent: location.parent, name: location.name })).toMatchObject({
+      status: 'failed', message: expect.stringContaining('主题卡编辑')
+    });
     await expect(other.evaluate(project => window.morpho.project({
       type: 'remove', projectId: project.id, expectedPath: project.path, trash: false, checkOnly: true
     }), a)).rejects.toThrow('所属窗口');

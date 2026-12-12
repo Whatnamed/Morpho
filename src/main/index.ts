@@ -641,7 +641,6 @@ if (!app.requestSingleInstanceLock()) {
           return { status: 'location', parent, name };
         }
         return await windows.runFor(window, async (): Promise<BackupResult> => {
-          if ('projectId' in action) await windows.beforeBackup(action.projectId);
           const appData = app.getPath('userData');
           let result;
           if (action.type === 'backup') {
@@ -649,12 +648,14 @@ if (!app.requestSingleInstanceLock()) {
               filters: [{ name: '项目备份 ZIP', extensions: ['zip'] }] });
             if (choice.canceled || !choice.filePath) return { status: 'cancelled' };
             const { projectId, includesChat } = action;
+            await windows.beforeBackup(projectId);
             result = await backend.backup({ type: 'backup', projectId, includesChat, destination: choice.filePath, appData });
           } else {
             const source = action.type === 'restore' ? backupSources.get(action.token) : undefined;
             if (action.type === 'restore' && !source) throw new Error('请重新选择项目备份。');
             await ensureProjectParent(action.parent);
             const { parent, name } = action;
+            if (action.type === 'copy') await windows.beforeBackup(action.projectId);
             result = await backend.backup(action.type === 'copy' ? { ...action, appData } : { type: 'restore', source: source!, parent, name, appData });
             if (result.status === 'complete' && action.type === 'restore') backupSources.delete(action.token);
           }

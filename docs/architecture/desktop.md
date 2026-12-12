@@ -68,7 +68,7 @@ flowchart TB
 Renderer 通过 contextBridge 暴露的窄业务 API 与 Main 通信。读写采用 invoke/handle 请求响应，流式输出与提交变更采用事件订阅；Main 与 utilityProcess 通过原生消息通道传递请求与响应。使用进程内请求 ID、项目/Session/Run ID 区分并发返回即可，不建持久消息总线。
 
 - Main 验证调用窗口/frame、当前打开项目与 IPC 输入；后端按领域合同继续验证权限、引用、版本和数据。Renderer 无原始 ipcRenderer、任意 SQL、Shell 或全盘文件 API。
-- 工作台请求须来自仍登记的 WebContents、顶层 frame 和精确入口 URL。项目编辑、会话、图像、关闭以及经过文件选择的写入都检查 owner。主页仍可操作目录、读封面、分享和备份。备份与复制先向实际 owner 请求保存状态，跨窗移除先引导到所属窗口。原生对话框使用经核验的调用窗口。
+- 工作台请求须来自仍登记的 WebContents、顶层 frame 和精确入口 URL。项目编辑、会话、图像、关闭以及经过文件选择的写入都检查 owner。主页仍可操作目录、读封面、分享和备份。备份在选定保存位置后、复制在校验目标目录后，均向实际 owner 确认保存状态再提交后端。跨窗移除先引导到所属窗口。原生对话框使用经核验的调用窗口。
 - Main 只注册一组 IPC 和 Backend 监听。项目、会话、记忆与图像事件发给当前 owner。全局偏好、模型、全局 Skill 与目录变化通知各工作台按需重读。设置窗保持单例，独立于发起窗口的生命周期。返回焦点及 Skills 导航使用最近发起方，来源窗已关闭时回到现有工作台。
 - PM-16 设置窗复用 renderer 构建的 `#settings` 入口和同一个 utilityProcess。Main 按 WebContents、主 frame 和入口 URL 核验设置 IPC。设置使用独立 Electron Session 和专用 preload 接口子集。目录选择、示例和文件关联使用已有宿主动作，资产协议与项目命令仍由工作台持有。配置提交后通知工作台读取有效值，诊断事件只发给设置窗。
 - 后端 COMMIT 后返回已保存结果并发送受影响 ID/版本的变更通知；Renderer 重连按实际状态重新查询。流式 token 只更新运行视图，避免每个 token 广播全项目；必要时合并 UI 高频增量，不压缩真实会话语义。
