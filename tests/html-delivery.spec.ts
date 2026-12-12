@@ -13,7 +13,7 @@ import { ProjectService } from '../src/backend/projects/service';
 import { deliveryAction } from '../src/backend/workspace/delivery';
 import type { ProjectRequest } from '../src/shared/projects';
 import { canary, modelId, responseFixture } from './model-fixtures';
-import { activeWorkbench, openSettingsWindow } from './project-ui';
+import { activeWorkbench, delayProjectWrite, openSettingsWindow } from './project-ui';
 
 test('PM-27 makes and revises a real HTML deck and opens both exported revisions offline',async ({},info)=>{
   test.skip(info.project.name==='dev'||process.platform!=='win32','Windows built and packaged acceptance');
@@ -62,7 +62,7 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
     app=await electron.launch({...(packaged?{executablePath:resolve('dist/win-unpacked/Morpho.exe')}:{}),
       args:[...(packaged?[]:['.']),'--user-data-dir='+profile],env:{...process.env,MORPHO_DATA_DIRECTORY:data,ELECTRON_RENDERER_URL:''}});
     const page=await app.firstWindow(),bench=activeWorkbench(page);
-    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+    await delayProjectWrite(page,app,'saveHtmlText');
     const settings=await openSettingsWindow(page,app);
     const popup=app.waitForEvent('window');
     const saved=settings.evaluate(id=>window.morpho.credential({providerId:id,action:'enter'}),provider.id);
@@ -157,8 +157,19 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
     const editedTitle='轻改 <元素> & 中文';
     await editor.getByLabel('第 1 页 · 文字 1').fill(editedTitle);
     await editor.getByRole('button',{name:'保存新修订'}).click();
+    await expect(editor.getByRole('status')).toHaveText('正在保存新修订…');
     await expect(editor).toHaveCount(0);
+    await expect(page.getByText('已保存新修订，可撤销。',{exact:true})).toBeVisible();
     await expect(node).not.toHaveAttribute('data-revision-id',second);
+    const third=(await node.getAttribute('data-revision-id'))!;
+    const delivery={projectId,objectId,instanceId,revisionId:third};
+    const actual=(await project({type:'htmlText',...delivery})).htmlText!;
+    expect(actual.rowVersion).toBe(3);
+    expect(actual.blocks[0].text).toBe(editedTitle);
+    const stale=await page.evaluate(input=>window.morpho.project(input),{...delivery,type:'saveHtmlText' as const,
+      revisionId:second,expectedRowVersion:2,edits:[{id:'title',text:editedTitle}]});
+    expect(stale).toMatchObject({ok:false,error:{code:'conflict'}});
+    expect((await project({type:'htmlText',...delivery})).htmlText).toEqual(actual);
     await expect(node.locator('canvas')).toBeVisible();
 
     await app.evaluate(({dialog},directory)=>{

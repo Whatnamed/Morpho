@@ -38,12 +38,13 @@ export function HtmlTextEditor({target,close,ask,saved,onDirty}:{
         setError(result.error.message);
       } else if (result.value.revision) saved(result.value.revision.id);
       else setError(t("未收到新修订。"));
-    } catch (e) {setError(String(e));}
+    } catch {setError(t("未确认保存结果，请重新打开交付稿核对最新文字。"));}
     finally {setSaving(false);}
   }
   return <ProjectDialog title={t("修改交付稿文字")} onCancel={()=>{if(!saving)close();}}>
     <form onSubmit={e=>{e.preventDefault();void save();}}>
       {error && <p role="alert">{error}</p>}
+      {saving && <p role="status">{t("正在保存新修订…")}</p>}
       {!source && !error && <p role="status">{t("读取文字…")}</p>}
       {source && !source.blocks.length && <p>{t("此版本没有可直接修改的文字块。可以把所选稿件带入会话。")}</p>}
       <div style={{maxHeight:'55vh',overflow:'auto'}}>

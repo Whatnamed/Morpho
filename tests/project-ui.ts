@@ -1,5 +1,28 @@
 import { expect, type ElectronApplication, type Page } from '@playwright/test';
 
+// Delay one real Main → utilityProcess request past the ordinary 5s deadline.
+export async function delayProjectWrite(page: Page, app: ElectronApplication, target: 'saveHtmlText' | 'redo') {
+  await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+  await app.evaluate(({utilityProcess},target)=>{
+    const fork=utilityProcess.fork;
+    utilityProcess.fork=(...args)=>{
+      utilityProcess.fork=fork;
+      const child=fork(...args), post=child.postMessage.bind(child);
+      child.postMessage=(...message)=>{
+        const input=message[0]?.input;
+        if ((input?.type==='command' ? input.command.type : input?.type)!==target) return post(...message);
+        child.postMessage=post;
+        setTimeout(()=>post(...message),5500);
+      };
+      return child;
+    };
+  },target);
+  process.kill((await page.evaluate(()=>window.morpho.getRuntime())).pid);
+  await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','disconnected');
+  await page.getByRole('button',{name:'重新连接'}).click();
+  await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+}
+
 export async function openSettingsWindow(page: Page, app: ElectronApplication | undefined,
   open = () => page.getByRole('button', { name: '模型设置', exact: true }).click()) {
   const find = () => (app?.windows() ?? page.context().pages()).find(window => window.url().endsWith('#settings') && !window.isClosed());

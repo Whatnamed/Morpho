@@ -134,10 +134,11 @@ export class Backend extends EventEmitter {
     const id = randomUUID();
     const projectType = method==='project' ? (input as ProjectRequest).type : undefined;
     const wait = projectType==='polishEvolution'||projectType==='suggestPresentation' ? 55_000 :
-      method==='asset'||method==='image'||method==='session'||(projectType&&['close','remove','sample','list','setCover','placeEvolution','joinDelivery','adoptDelivery','deliveryVersion'].includes(projectType)) ? 300_000 :
+      method==='asset'||method==='image'||method==='session'||(projectType&&['close','remove','sample','list','setCover','placeEvolution','joinDelivery','adoptDelivery','deliveryVersion','htmlText'].includes(projectType)) ? 300_000 :
       method==='manageSkill'||method==='model'&&['listModels','testSearch','checkImageRecovery'].includes((input as ModelRequest).type) ? 30_000 : 5_000;
     return new Promise((resolve, reject) => {
-      const timer = method === 'export' || method === 'backup' || method === 'inspectClose' || method === 'prepareShutdown' ? undefined : setTimeout(() => {
+      // This revision may commit after waiting behind a backup. Keep its reply until completion or disconnect.
+      const timer = projectType === 'saveHtmlText' || method === 'export' || method === 'backup' || method === 'inspectClose' || method === 'prepareShutdown' ? undefined : setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Backend request timed out'));
       }, wait);

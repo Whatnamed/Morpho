@@ -39,7 +39,7 @@ npm.cmd run dev
 ## 宿主诊断与边界
 
 - `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry/onWorkbench/onFlush`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange`、`skills/mountSkillDirectory/manageSkill/openSkill/onSkillChange`、`session/onSession`、`search` 及 `image/onImage`。各工作台通过 `settingsWindow` 打开或定位独立设置窗，设置窗使用[单独的 preload](../architecture/desktop.md)。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
-- 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中。普通请求 5 秒超时，Skill 详情与文件管理请求 30 秒，资料请求 300 秒，PDF worker 60 秒，文本/Office worker 15 秒。启动握手上限 15 秒，模型诊断推理上限 45 秒，获取模型列表上限 25 秒。后端断开时拒绝在途请求，重连清理旧宿主且不重放请求。
+- 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中。普通请求 5 秒超时，Skill 详情与文件管理请求 30 秒，资料请求和 `htmlText` 读取 300 秒，PDF worker 60 秒，文本/Office worker 15 秒。启动握手上限 15 秒，模型诊断推理上限 45 秒，获取模型列表上限 25 秒。交付稿文字保存会等待后端返回新修订或错误。后端断开时拒绝在途请求，重连清理旧宿主且不重放请求。结果未确认时重新打开交付稿核对文字。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。关闭项目和窗口时先等待聊天草稿与画布视口保存结果，若存在未保存工作或待抢救后台图像，提示对应项目与处理入口。异常会在 Main 日志中明确报告。
 - 默认启动一个工作台。所有窗口共用一个后端。重复启动交付有效的 `.morpho` 入口，已打开项目会还原并聚焦所属窗口与标签。`morpho-asset://thumb|original/<projectId>/<assetId>` 依打开项目、真实资产记录与有效源文件授权。`morpho-asset://cover/<projectId>/<revision>` 支持已关闭项目的指定封面，校验真实列表和库身份。非法路径参数返回 400。[资产服务](../architecture/asset-services.md)
 - `--compatibility-probe` 是显式离线诊断参数：在真实 utilityProcess 中导入 Pi、创建临时 SQLite 文件库、验证后删除；报告位于 `getRuntime().probe`，日常启动没有该字段。例：`npm.cmd run dev -- -- --compatibility-probe`，或 `.\dist\win-unpacked\Morpho.exe --compatibility-probe`。零 Provider 请求。
@@ -58,12 +58,12 @@ npm.cmd run dev
 - **资料、外观与启动**在「通用」设置，主页头像菜单也可直达同一资料编辑器。主题为浅色、深色或跟随系统，语言为简体中文或 English。开启「恢复上次项目标签」后，正常退出前的有效项目标签在下次启动时恢复到一个窗口，显式项目入口优先激活。主页排序和网格/列表选择自动保存。
 - **应用缓存与诊断**在「存储与诊断」。缓存仅包含持久工作台 session 的 HTTP 缓存，清理后重新统计。版本取自实际 Morpho、Electron 和 Chromium。调试目录在首次成功写入记录后可打开。[PM-30 验证](pm-30-app-preferences-validation.md)
 - **Windows 文件关联**可在打包版「设置 → 存储与诊断 → 项目和文件」中显式注册当前用户候选程序。确认后系统打开默认应用设置。在 Windows 中为 `.morpho` 选择 Morpho，再双击真实项目入口。自动化验证直接用解析后的 Windows argv 运行两个进程。账户的默认应用选择与资源管理器双击仍属 [PM-10 人工验收项](pm-10-desktop-projects-validation.md#windows-文件关联人工验收)。
-- **保存失败与抢救**：真实保存失败逐项保留未保存命令并持续告警，可明确「重试保存」或「放弃此未保存操作」。抢救导出包含已提交 Workspace JSON、一致 DB、单独标记为 `uncommitted` 的未保存命令及草稿（`draft`/`chatDraft`/`memoryDraft`）与缺失说明；打不开的库可通过「导出所选目录原始数据库」保留原始文件。断连重连不自动重放写入。
+- **保存失败与抢救**：真实保存失败逐项保留未保存命令并持续告警，可明确「重试保存」或「放弃此未保存操作」。历史项失效时先核对画布，再放弃该项并重新操作。若只有「已核对，移除提示」，请先查验实际结果。视口写入失败可点「重试保存视口」，切换或关闭时也会尝试保存。各项分别解除，全部恢复后可继续备份和矩阵写入。抢救导出包含已提交 Workspace JSON、一致 DB、单独标记为 `uncommitted` 的未保存命令及草稿（`draft`/`chatDraft`/`memoryDraft`）与缺失说明；打不开的库可通过「导出所选目录原始数据库」保留原始文件。断连重连不自动重放写入。
 - **备份、恢复与复制**：主页项目卡菜单或项目设置可创建 ZIP 和独立副本，默认包含完整对话。使用主页「导入 → 项目备份」选择 ZIP 并恢复到独立目录。若保存异常阻止采集，可从同一工作台导出可抢救数据。恢复后可继续编辑原成果或开始新任务。[PM-22 实施验证](pm-22-project-backup-validation.md)
 - **基本成果输出**：主画布右键或「更多」、对象详情历史修订、资源内容和文件、生图成品回执均可导出。项目设置「导出与备份」或主页项目菜单可打包分享；选择项目与应用数据目录之外的位置。检查部分导出的缺失清单后再交接。[PM-21 实施验证](pm-21-basic-delivery-validation.md)
 - **模型、代理与搜索**：「模型与服务」管理 Responses/GrsAI 档案、凭证与显式诊断。「AI 偏好」管理默认模型和全局指令。「网络与搜索」管理公共出站代理及 Tavily 凭证和开关。每次 Responses 测试或 Tavily 测试都会发出一次对应请求，可能产生额度消耗。回环验证使用隔离 profile 和合成凭证。
 - **AI 会话、项目记忆与 Skills**：工作台顶栏「项目设置」维护项目概况、指令与 Skill 覆写，「项目记忆」可编辑、导出及前向撤销。右下角「问 AI」或 `Ctrl+L` 打开会话窗口，布局可在自由浮窗、贴靠、半屏和全屏间切换。会话各自保存草稿、模型、滚动锚点及工作位置，面板内 `Ctrl+F` 查找消息和过程。添加内容可带入画布选区、项目资源、本地资料和有效 Skill。会话直接导入的资料登记在项目内。默认 Enter 发送，可在「设置 → 操作与快捷键」或会话输入工具栏改为 Ctrl+Enter。运行中可补充或停止，待确认及处理中的图像保留原槽位入口。[PM-15 实施验证](pm-15-ai-conversation-validation.md)
-- **图像快速生成与恢复**：配置 GrsAI 模型后，画布「文字生图」或单选图片后「生图」直接授权，会话确认卡确认后逐张执行（1–2 张自动落空位，3 张以上留批次卡）。「查询 / 恢复保存」沿用原 attempt 与 task ID，仅在明确点击重新生成时创建新 attempt；轮询到上限后保留已提交回执与「继续查询原任务」入口。
+- **图像快速生成与恢复**：配置 GrsAI 模型后，画布「文字生图」或单选图片后「生图」直接授权，会话确认卡确认后逐张执行（1–2 张自动落空位，3 张以上留批次卡）。有任务 ID 且原连接匹配时可「继续查询原任务」。已收到结果或回执可「恢复保存」。没有任务 ID 的未知提交无法查询，重新生成前须确认可能重复扣费。旧记录保留，无关资料仍可回收。
 - **图像编辑**：双击画布图片，或从浮条「编辑」、右键「编辑图像」进入。裁剪、旋转、镜像和批注可保存到本地修订，提取局部建立独立图片。「生成」按当前参数授权，可选择先优化指令；「问 AI」把所选材料加入当前草稿。编辑单张自动放在源图附近，多张通过胶片条选放或收成叠卡。关闭编辑器后可在工作台「生图结果」继续处理原批次。[PM-18 实施验证](pm-18-image-editor-validation.md)
 - **探索**从「资源 → 探索」、来源旁锚点或会话回执打开样品盘。点选后用「放上画布」提交所选，主动收起或 Esc 保留候选。未选择的原位盘自然离开时全留；浮窗可拖动，画布保留原视口。清理前会显示可清理数量及跳过原因。[PM-19 实施验证](pm-19-exploration-validation.md)
 - **共享预览与同步看图**：主画布单选图片按 `Space`（不拖动画布）或右键「预览 (Space)」、资源内容/文件页预览读取及探索样品盘单图预览均打开同一全屏查看器；三处多选 2–4 张纯图片点「对比」进入同步看图，按归一化图像区域同步缩放与平移，`Alt+拖拽` 临时微调单图对齐，「适应画面」与「重置对齐」各自独立，单张 `×` 仅移出当前比较；可对真实活动图片切换星标与视觉基准，探索候选可直接放上画布；`Esc` 恢复进入前工作现场且不触发探索样品盘自然全留。[PM-20 实施验证](pm-20-shared-preview-validation.md)

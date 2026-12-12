@@ -1,4 +1,4 @@
-import { activeWorkbench, createProject, importProjectFolder } from './project-ui';
+import { activeWorkbench, createProject, delayProjectWrite, importProjectFolder } from './project-ui';
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -52,6 +52,87 @@ async function cleanup(app: ElectronApplication | undefined, child: ChildProcess
   }
   await rm(profile, { recursive: true, force: true });
 }
+
+test('GR-01 keeps the original undo target and clears only the retried save warning', async ({}, info) => {
+  test.skip(info.project.name === 'dev', 'Built and packaged workbench');
+  const profile = await mkdtemp(join(tmpdir(), 'morpho-history-'));
+  const projects = new ProjectService(join(profile, 'catalog'));
+  const project = await seedProject(projects,profile,'History');
+  const {id:projectId,path} = project;
+  await seedImage(projects, project);
+  await projects.shutdown();
+  let app: ElectronApplication | undefined;
+  const db = new DatabaseSync(join(path,'.morpho','project.sqlite'),{timeout:2000});
+  try {
+    app = await launch(profile,info.project.name === 'packaged');
+    const page = await app.firstWindow(), bench = activeWorkbench(page);
+    await delayProjectWrite(page,app,'redo');
+    await openProject(page,'History');
+    const undo = bench.getByRole('button',{name:'撤销',exact:true}), redo = bench.getByRole('button',{name:'重做',exact:true});
+    const warning = bench.getByTestId('save-failure');
+    const retry = warning.getByRole('button',{name:'重试保存',exact:true});
+    const create = async (title:string) => {
+      const objectId=randomUUID();
+      const result=await page.evaluate(({projectId,title,objectId})=>window.morpho.project({type:'command',projectId,
+        command:{type:'batch',actions:[{type:'create',objectId,revisionId:crypto.randomUUID(),kind:'topic',
+          content:{version:1,title,text:''},assets:[],inputs:[]},
+          {type:'place',objectId,instanceId:crypto.randomUUID(),geometry:{x:80,y:80,width:200,height:110,order:0}}]}}),
+        {projectId,title,objectId});
+      expect(result.ok).toBe(true);
+      const node=bench.locator(`[data-object-id="${objectId}"][data-node-kind="topic"]`);
+      await expect(node).toBeVisible();
+      return node;
+    };
+    await expect(undo).toBeDisabled();
+    await expect(redo).toBeDisabled();
+    const results=bench.getByText('生图结果',{exact:true});
+    await results.click();
+    const card=bench.locator('.m-image-results').getByRole('article',{name:'图像任务'});
+    await expect(card).toContainText('没有任务 ID，无法查询原任务');
+    await expect(card.getByRole('button',{name:/查询原任务|恢复保存/})).toHaveCount(0);
+    await expect(card.getByRole('button',{name:/确认重新生成/})).toBeVisible();
+    await results.click();
+    const a=await create('A');
+    const blockUndo="CREATE TRIGGER reject_undo BEFORE UPDATE ON objects BEGIN SELECT RAISE(FAIL,'undo blocked'); END";
+    db.exec(blockUndo);
+    await undo.click();
+    await expect(warning).toContainText('undo blocked');
+    db.exec("CREATE TRIGGER reject_view BEFORE INSERT ON view_settings WHEN NEW.key='canvas' BEGIN SELECT RAISE(FAIL,'view blocked'); END");
+    await bench.getByRole('button',{name:'100%',exact:true}).click();
+    const viewRetry=warning.getByRole('button',{name:'重试保存视口'});
+    await expect(viewRetry).toBeVisible();
+    db.exec('DROP TRIGGER reject_view; DROP TRIGGER reject_undo');
+    await viewRetry.click();
+    await expect(viewRetry).toHaveCount(0);
+    await expect(warning).toContainText('undo blocked');
+    const b=await create('B');
+    await retry.click();
+    await expect(page.getByTestId('project-message')).toContainText('放弃此项后重新操作');
+    await expect(a).toBeVisible();
+    await expect(b).toBeVisible();
+    await warning.getByRole('button',{name:'放弃此未保存操作'}).click();
+    await expect(warning).toHaveCount(0);
+    db.exec(blockUndo);
+    await undo.click();
+    await expect(retry).toBeVisible();
+    db.exec('DROP TRIGGER reject_undo');
+    await retry.click();
+    await expect(warning).toHaveCount(0);
+    await expect(b).toHaveCount(0);
+    await expect(a).toBeVisible();
+    await expect(redo).toBeEnabled();
+    await redo.click();
+    await expect(warning).toContainText('操作结果未确认');
+    await expect(b).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await warning.getByRole('button',{name:'已核对，移除提示'}).click();
+    await expect(warning).toHaveCount(0);
+    await expect(redo).toBeDisabled();
+  } finally {
+    db.close();
+    await cleanup(app,app?.process(),profile);
+  }
+});
 
 test('M0-Fix-01 keeps project drafts through close cancellation, switching and real host disconnect', async ({}, info) => {
   test.skip(info.project.name === 'dev', 'Uses the real built and packaged Electron window close');

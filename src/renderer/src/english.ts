@@ -1062,6 +1062,8 @@ export const english: Readonly<Record<string, string>> = {
   "摘录当前不在画布上。": "This clip is no longer on the canvas.",
   "摘录已隐藏，可在资源的隐藏页恢复。": "This clip is hidden. Restore it from Hidden in Resources.",
   "摘录未摆放，可从资源的内容页放置。": "This clip is unplaced. Place it from Content in Resources.",
+  "未确认保存结果，请重新打开交付稿核对最新文字。": "Save unconfirmed. Reopen the deliverable to check its latest text.",
+  "正在保存新修订…": "Saving a new revision…",
   "已保存新修订，可撤销。": "New revision saved. You can undo this.",
   "来源已隐藏或不在画布": "Source is hidden or absent from the canvas",
   "分区已移除，请重新搜索。": "This area was removed. Search again.",
