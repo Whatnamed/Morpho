@@ -115,7 +115,7 @@ export function ImageEditResults({ projectId, card, getWorkPoint, targetForObjec
             setActive(slot.id); setBlend(undefined); setError('');
           }}>
             {item?.assetId && <img src={materialUrl(projectId, { kind: 'asset', id: item.assetId }, 'thumb')!} alt="" />}
-            <span>{t("第")}{' '} {slot.position + 1} {' '}{t("张")}{item?.saved ? '' : slot.cancelled ? t(" · 已取消") : t(" · 待处理")}</span>
+            <span>{t("第 {0} 张", slot.position + 1)}{item?.saved ? '' : slot.cancelled ? t(" · 已取消") : t(" · 待处理")}</span>
           </button>
           {item?.saved && <label><input type="checkbox" checked={picked.includes(item.id)} onChange={e =>
             setPicked(prev => e.target.checked ? [...prev, item.id] : prev.filter(id => id !== item.id))} />{t("选中")}</label>}

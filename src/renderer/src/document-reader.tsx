@@ -121,7 +121,7 @@ export function DocumentReader(props:Props) {
   const pending=useRef(new Set<number>()), heights=useRef(new Map<number,number>());
   const info=read?.info, pdf=info?.mime==='application/pdf', unitLabel=documentUnit(info?.mime ?? '');
   const pinned=target.source.kind==='asset', targetVersion=target.version;
-  const unitName=(unit:number)=>`第 ${unit} ${unitLabel}`;
+  const unitName=(unit:number)=>t("第 {0} {1}", unit, t(unitLabel));
 
   useLayoutEffect(()=>{
     props.captureLocation?.(()=>{
@@ -487,12 +487,12 @@ export function DocumentReader(props:Props) {
     {props.changed&&<div className="m-document-feedback" role="status">{t("原文件已有变更，当前阅读使用打开时的字节。")}{' '} <button onClick={()=>props.onRefresh(position.unit)}>{t("同步文件新版")}</button></div>}
     {!read&&!error&&<p role="status" className="m-document-feedback">{t("正在打开原文…")}</p>}
     {info&&<div className="m-document-tools">
-      <button aria-label={t("上一")+unitLabel} disabled={position.unit<=1} onClick={()=>jump(position.unit-1)}>‹</button>
+      <button aria-label={t("上一{0}", t(unitLabel))} disabled={position.unit<=1} onClick={()=>jump(position.unit-1)}>‹</button>
       <form onSubmit={e=>{e.preventDefault();jump(Number(pageInput)||position.unit);}}>
-        <input aria-label={pdf?t("页码"):unitLabel+t("号")} type="number" min={1} max={info.total} value={pageInput||position.unit}
-          onChange={e=>setPageInput(e.target.value)}/> <span>/ {info.total} {unitLabel}</span>
+        <input aria-label={pdf?t("页码"):t("{0}号", t(unitLabel))} type="number" min={1} max={info.total} value={pageInput||position.unit}
+          onChange={e=>setPageInput(e.target.value)}/> <span>/ {info.total} {t(unitLabel)}</span>
       </form>
-      <button aria-label={t("下一")+unitLabel} disabled={position.unit>=info.total} onClick={()=>jump(position.unit+1)}>›</button>
+      <button aria-label={t("下一{0}", t(unitLabel))} disabled={position.unit>=info.total} onClick={()=>jump(position.unit+1)}>›</button>
       <button aria-pressed={search} onClick={()=>search?closeSearch():showSearch()}>{t("搜索")}</button>
       {!target.readOnly&&<button aria-expanded={aiMenu} onClick={()=>{setAiMenu(!aiMenu);setRange(false);}}>{t("问 AI ▾")}</button>}
       {pdf&&<button aria-pressed={regionMode} onClick={()=>{clearSelection();setRegionMode(!regionMode);}}>{regionMode?t("选择文字"):t("区域截图")}</button>}
@@ -514,13 +514,13 @@ export function DocumentReader(props:Props) {
       <button type="button" onClick={closeSearch}>{t("关闭搜索")}</button>
     </form>}
     {aiMenu&&info&&<div className="m-document-tools" aria-label={t("文档 AI 范围")}>
-      <button onClick={()=>ask(currentScope)}>{t("当前")}{unitLabel}</button>
+      <button onClick={()=>ask(currentScope)}>{t("当前{0}", t(unitLabel))}</button>
       {pdf&&<button onClick={()=>ask({...currentScope,visual:true})}>{t("当前页像素")}</button>}
       <button onClick={()=>{setRange(!range);setRangeStart(position.unit);setRangeEnd(position.unit);}}>{t("指定范围")}</button>
       <button onClick={()=>ask({kind:'whole'})}>{t("整份文档")}</button>
       {range&&<form onSubmit={event=>{event.preventDefault();ask({kind:'range',start:rangeStart,end:rangeEnd});}}>
-        <label>{t("起始")}{unitLabel} <input type="number" min={1} max={info.total} value={rangeStart} onChange={e=>setRangeStart(Number(e.target.value))}/></label>
-        <label>{t("结束")}{unitLabel} <input type="number" min={1} max={info.total} value={rangeEnd} onChange={e=>setRangeEnd(Number(e.target.value))}/></label>
+        <label>{t("起始{0}", t(unitLabel))} <input type="number" min={1} max={info.total} value={rangeStart} onChange={e=>setRangeStart(Number(e.target.value))}/></label>
+        <label>{t("结束{0}", t(unitLabel))} <input type="number" min={1} max={info.total} value={rangeEnd} onChange={e=>setRangeEnd(Number(e.target.value))}/></label>
         <button>{t("带入范围")}</button>
       </form>}
     </div>}

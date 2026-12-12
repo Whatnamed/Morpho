@@ -279,7 +279,7 @@ export function SlotActions({
   return (
     <>
       <div>
-        {t("第")}{' '} {s.position + 1} {' '}{t("张")}{' '} {s.cancelled ? t("已取消") : ''}
+        {t("第 {0} 张", s.position + 1)} {s.cancelled ? t("已取消") : ''}
         {card.archived && !s.cancelled && !s.attempts.length && <small>{t("未提交")}</small>}
         {!card.archived && !s.cancelled && !s.attempts.length && (
           <>

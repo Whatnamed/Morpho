@@ -50,7 +50,7 @@ export function HtmlTextEditor({target,close,ask,saved,saveError,onDirty}:{
       {source && !source.blocks.length && <p>{t("此版本没有可直接修改的文字块。可以把所选稿件带入会话。")}</p>}
       <div style={{maxHeight:'55vh',overflow:'auto'}}>
         {source?.blocks.map((block,index)=><label key={block.id} className="m-label">
-          <span>{t("第")}{' '} {block.page} {' '}{t("页 · 文字")}{' '} {index+1}</span>
+          <span>{t("第 {0} 页 · 文字 {1}", block.page, index + 1)}</span>
           <textarea rows={3} value={values[block.id]??block.text} maxLength={4000} disabled={saving}
             onChange={e=>{const value=e.target.value;setValues(prev=>({...prev,[block.id]:value}));}}/>
         </label>)}
