@@ -79,7 +79,7 @@ textarea { display: block; width: 100%; resize: vertical; }
 .m-project-tab.is-active { background: var(--surface); border-color: light-dark(#c5c9c0, var(--dark-border)); }
 .m-project-tab .m-tab { overflow: hidden; text-overflow: ellipsis; max-width: 180px; white-space: nowrap; }
 .m-tab-close { border: 0; background: transparent; padding: 1px 6px; }
-.m-tab-activity { color: #476655; white-space: nowrap; padding-right: 4px; }
+.m-tab-activity { color: light-dark(#476655, var(--dark-accent)); white-space: nowrap; padding-right: 4px; }
 .m-status-pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: light-dark(#dfe3dc, var(--dark-muted-surface)); color: light-dark(#2a332e, var(--dark-text)); }
 .m-status-pill[data-status="disconnected"], .m-status-pill[data-status="error"] { background: light-dark(#f8dcd9, var(--dark-error-surface)); color: light-dark(#8c1f19, var(--dark-error-text)); }
 
@@ -383,7 +383,7 @@ textarea { display: block; width: 100%; resize: vertical; }
 .m-node.is-ai-reading { box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.55); animation: morpho-reading-pulse 1.2s ease-in-out infinite; }
 @keyframes morpho-reading-pulse { 0%, 100% { box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35); } 50% { box-shadow: 0 0 0 5px rgba(37, 99, 235, 0.75); } }
 .m-memory-panel { border-bottom: 1px solid light-dark(#e2e2dd, var(--dark-border)); padding: 8px; background: light-dark(#fbfbf9, var(--dark-surface)); }
-.m-memory-reader pre, .m-memory-conflict pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; background: #f3f3ef; padding: 6px; border-radius: 4px; font-size: 12px; }
+.m-memory-reader pre, .m-memory-conflict pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; background: light-dark(#f3f3ef, var(--dark-muted-surface)); padding: 6px; border-radius: 4px; font-size: 12px; }
 .m-memory-receipt { background: light-dark(#eef6ff, #263746); border: 1px solid light-dark(#bfdbfe, #4a697e); padding: 6px 8px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
 .m-memory-conflict { border: 1px solid #f59e0b; background: light-dark(#fffbeb, var(--dark-warning-surface)); padding: 6px; margin-top: 6px; }
 .m-skills-section > .actions { align-items: start; }
