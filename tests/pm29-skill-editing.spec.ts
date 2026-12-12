@@ -178,8 +178,18 @@ test('PM-29 republishes saved Skills across windows and prevents losing local dr
     await expect(select.locator('option[value="' + ownId + '"]')).toHaveCount(0);
     const draft = (await field.inputValue()) + '\nDo not lose this draft';
     await field.fill(draft);
-    await confirm(page, () => button(settings, '收起').click(), false);
-    await confirm(page, () => field.press('Escape'), false);
+    // A native confirm can close in a background Electron window before CDP can respond.
+    // The single-window case above verifies the real dialog; here assert both workbench entry points.
+    await page.evaluate(() => {
+      const messages: string[] = [];
+      Reflect.set(window, 'pm29Confirmations', messages);
+      window.confirm = message => { messages.push(message ?? ''); return false; };
+    });
+    await button(settings, '收起').click();
+    await field.press('Escape');
+    expect(await page.evaluate(() => Reflect.get(window, 'pm29Confirmations'))).toEqual([
+      expect.stringContaining('未保存的编辑'), expect.stringContaining('未保存的编辑')
+    ]);
     await goHome(page);
     await button(page.getByTestId('project-tab'), alpha.name).click();
     await expect(field).toHaveValue(draft);

@@ -13,7 +13,9 @@
 
 - [领域测试](../../src/backend/skills/service.test.ts)：自管文本保存、同路径内容修改及同字节替换拒绝、UTF-8 与文件大小约束、作用域和事件、有效集合即时更新、修复无效正文。沿用 PM-17 既有测试。
 - [Electron 定向回归](../../tests/pm29-skill-editing.spec.ts)：从主页和项目设置入口验证新建/复制、保存/取消、文件变化与草稿、切换保护；双窗验证 Agent 可选项更新、标签迁移及关闭、独立窗口关闭与全局退出。
-- 真实付费调用 0。结果随本分支 Windows Quality 记录回填；不把未执行项记为通过。
+- 本机 lint、typecheck、build 通过。初次高并发 Vitest 220/225，五个旧用例等待失败；降低并发按文件定向复测通过 89/89（包括全部初次失败项和两条新增领域用例）。
+- 首轮受测 [`cfd83f6`](https://github.com/Whatnamed/Morpho/commit/cfd83f61125c90a0bf56056234dfa451795ae5bf) 的 [Windows Quality 48951311267](https://github.com/Whatnamed/Morpho/actions/runs/48951311267) 部分通过：Vitest 225/225、dev 1/1、built 40/42，PM-17 及第一条 PM-29 通过。旧 M0-Fix-01 在 `tests/local-reliability.spec.ts:102` 的测试触发器创建时报 SQLite `database is locked`；PM-29 多窗用例中 Playwright 应答原生确认框时收到 `No dialog is showing`。远端 package 和 packaged 未执行。
+- 仅调整多窗测试的确认夹具：仍点击真的「收起」和按 Esc，断言两处调用确认且取消后草稿保留；单窗用例继续用真实 Electron 确认框。业务代码不变。修正后本机定向 built 多窗用例 1/1。真实付费调用 0。
 
 ## 人工与后续边界
 
