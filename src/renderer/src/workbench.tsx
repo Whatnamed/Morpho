@@ -1,4 +1,4 @@
-import type { CanvasSelection } from '../../shared/contracts';
+import type { WorkbenchSelection } from '../../shared/contracts';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { deliveryMime,deliveryPath } from '../../shared/deliverables';
@@ -74,10 +74,10 @@ import { MatrixView, type MatrixBridge, type MatrixFocus } from './matrix-view';
 import { useMatrix } from './use-matrix';
 import { HtmlTextEditor } from './html-text-editor';
 
-export type FlushWorkbench = (reason?: 'switch' | 'close' | 'backup' | 'move') => Promise<CanvasSelection | undefined>;
+export type FlushWorkbench = (reason?: 'switch' | 'close' | 'backup' | 'move') => Promise<WorkbenchSelection | undefined>;
 
 export interface ProjectUiState {
-  initialSelection?: CanvasSelection;
+  initialSelection?: WorkbenchSelection;
   instructionsDirty?: boolean;
   htmlDirty?: boolean;
   view?: WorkLocation['view'];
@@ -162,7 +162,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const matrix = useMatrix(project.id,ready,active&&(inMatrix||resourcesOpen),onMessage);
   const matrixBridge = useRef<MatrixBridge|null>(null);
   const registerMatrix = useCallback((bridge:MatrixBridge|null)=>{matrixBridge.current=bridge;},[]);
-  const [matrixFocus,setMatrixFocus] = useState<MatrixFocus>();
+  const [matrixFocus,setMatrixFocus] = useState<MatrixFocus | undefined>(() =>
+    uiState.initialSelection?.matrix ? { location: uiState.initialSelection.matrix } : undefined);
   const [matrixDetails,setMatrixDetails] = useState<string>();
   const evolution = useEvolution(project.id,active&&ready&&inEvolution,onMessage);
   const evolutionBridge = useRef<EvolutionBridge|null>(null);
@@ -512,8 +513,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     if (presented && reason === 'switch') restorePresentation();
     const failure = results.find(result => result.status === 'rejected');
     if (failure && reason !== 'switch') throw failure.reason;
-    return reason === 'move' ? viewportBridgeRef.current?.captureSelection() : undefined;
-  }, [flushChat,inEvolution,inMatrix,flushEvolution,flushMatrix,flushPresentation,restorePresentation,
+    if (reason !== 'move') return;
+    const canvas = viewportBridgeRef.current?.captureSelection();
+    const matrixLocation = inMatrix && matrix.loaded ? matrixBridge.current?.location() : undefined;
+    if (!canvas || (inMatrix && !matrixLocation)) throw new Error('工作台尚未就绪，请稍后再移动。');
+    return { canvas, matrix: matrixLocation };
+  }, [flushChat,inEvolution,inMatrix,matrix.loaded,flushEvolution,flushMatrix,flushPresentation,restorePresentation,
     imageSurface,htmlText,delivery,fileBusy,chat.busy,pendingAttributes]);
 
   useEffect(() => registerBeforeLeave(project.id, flushBeforeLeave), [project.id, registerBeforeLeave, flushBeforeLeave]);
@@ -1897,7 +1902,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           {projection ? (
             <ReactFlowProvider key={project.id}>
               <CanvasView
-                initialSelection={uiState.initialSelection}
+                initialSelection={uiState.initialSelection?.canvas}
                 capturePanels={capturePanels}
                 back={back} pushBack={pushBack} onEvolution={enterEvolution}
                 onMessage={onMessage} modalOpen={settingsOpen || !!imageSurface || !!viewer || !!exportSelection}

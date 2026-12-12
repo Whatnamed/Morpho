@@ -8,7 +8,7 @@ import { SearchRequest, SearchResponse } from './search';
 import { BackupHostRequest, BackupHostResult, type BackupAction, type BackupResult } from './backup';
 import { DesktopExport, DesktopExportResult, ExportHostRequest, ExportHostResult, type ExportChoices } from './exports';
 import { z } from 'zod';
-import { Change, CommandDiscards, ProjectInfo, SelectionIdentity, Geometry, MAX_BATCH_ACTIONS, Id, ProjectRequest, ProjectResult } from './projects';
+import { Change, CommandDiscards, ProjectInfo, MatrixLocation, SelectionIdentity, Geometry, MAX_BATCH_ACTIONS, Id, ProjectRequest, ProjectResult } from './projects';
 import { type CredentialRequest, DiagnosticEvent, HostCapability, HostCapabilityResult, ModelRequest, ModelResult } from './model-config';
 
 export const ConnectionState = z.strictObject({
@@ -32,16 +32,20 @@ export const CanvasSelection = z.strictObject({
   instances: z.array(Id), group: Id.nullable(), expanded: z.array(Id)
 });
 export type CanvasSelection = z.infer<typeof CanvasSelection>;
+const WorkbenchSelection = z.strictObject({
+  canvas: CanvasSelection, matrix: MatrixLocation.optional()
+});
+export type WorkbenchSelection = z.infer<typeof WorkbenchSelection>;
 export const FlushRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('close') }),
   z.strictObject({ type: z.enum(['backup', 'move']), projectId: Id })
 ]);
 export type FlushRequest = z.infer<typeof FlushRequest>;
 export const FlushResult = z.strictObject({
-  risks: z.array(z.string()), discard: CommandDiscards, selection: CanvasSelection.optional()
+  risks: z.array(z.string()), discard: CommandDiscards, selection: WorkbenchSelection.optional()
 });
 export const WorkbenchNotice = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('activate'), project: ProjectInfo, selection: CanvasSelection.optional() }),
+  z.strictObject({ type: z.literal('activate'), project: ProjectInfo, selection: WorkbenchSelection.optional() }),
   z.strictObject({ type: z.literal('removed'), projectId: Id }),
   z.strictObject({ type: z.enum(['catalog', 'release']) })
 ]);

@@ -241,6 +241,36 @@ test('PM-28 routes real entries and live preferences, moves a single workbench w
   } finally { await cleanup(); }
 });
 
+test('PM-28 moves selected matrix images and cells without persisting the selection', async ({}, info) => {
+  test.skip(info.project.name === 'dev');
+  const { app, page, cleanup } = await setup(info.project.name === 'packaged');
+  try {
+    const name = '示例 · 便携工作灯';
+    const image = (w: Page) => w.getByRole('region', { name: '方案矩阵' }).getByRole('button', { name: '可折叠工作灯 · 侧视草图' });
+    const cell = (w: Page, role: string) => w.getByRole('article', { name: '灯臂 · ' + role });
+    await card(page, name).click();
+    await button(page, '矩阵').click();
+    await button(page, '+ 路线').click();
+    await page.getByLabel('行列名称').fill('灯臂');
+    await button(page, '添加').click();
+    await button(page, '待归位 (1)').click();
+    await image(page).dragTo(cell(page, '背面'));
+    await expect(cell(page, '背面')).toHaveAttribute('data-empty', 'false');
+    await button(page, '灯臂').click();
+    const checkSelection = async (w: Page, selected: 'true' | 'false') => {
+      await expect(image(w)).toHaveAttribute('aria-pressed', selected);
+      await expect(cell(w, '背面')).toHaveAttribute('data-selected', selected);
+      await expect(cell(w, '细节')).toHaveAttribute('data-selected', selected);
+    };
+    await checkSelection(page, 'true');
+    const moved = await moveTab(app, page, name);
+    await checkSelection(moved, 'true');
+    await button(moved, '关闭项目').click();
+    await card(moved, name).click();
+    await checkSelection(moved, 'false');
+  } finally { await cleanup(); }
+});
+
 test('PM-28 pointer drag, live image handoff, isolated window close and original task recovery', async ({}, info) => {
   test.skip(info.project.name === 'dev');
   test.setTimeout(90_000);
