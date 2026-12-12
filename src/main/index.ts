@@ -699,7 +699,12 @@ if (!app.requestSingleInstanceLock()) {
       return backend.skills(request);
     });
     ipcMain.handle(channels.manageSkill, (event, input: unknown) => {
-      return backend.manageSkill(owned(event, SkillManagementRequest.parse(input)));
+      const window = trusted(event), request = SkillManagementRequest.parse(input);
+      // The Skill inspector can still be waiting for a response as its project closes.
+      if (request.projectId && !windows.owns(window, request.projectId)) {
+        return { ok: false, error: { code: 'closed', message: '项目未在此窗口打开。' } };
+      }
+      return backend.manageSkill(request);
     });
     ipcMain.handle(channels.openSkill, async (event, input: unknown): Promise<SkillOpenResult> => {
       const target = await backend.openSkill(owned(event, SkillOpenRequest.parse(input)));

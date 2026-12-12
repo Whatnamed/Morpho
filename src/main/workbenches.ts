@@ -109,8 +109,12 @@ export class Workbenches {
     this.requireOwner(window, request.projectId);
   }
 
+  owns(window: BrowserWindow, id: string) {
+    return this.owners.get(id) === window;
+  }
+
   requireOwner(window: BrowserWindow, id: string) {
-    if (this.owners.get(id) !== window) throw new Error('请在项目所属的工作台窗口中操作。');
+    if (!this.owns(window, id)) throw new Error('请在项目所属的工作台窗口中操作。');
   }
 
   private notice(window: BrowserWindow, notice: WorkbenchNotice) {

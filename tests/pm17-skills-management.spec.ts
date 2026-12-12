@@ -227,6 +227,8 @@ test('PM-17 manages and previews Skill packages and streams scoped invalidation 
     const projectSkill = project.getByTestId('skill-item').and(project.locator('[data-skill-id="' + skillId + '"]'));
     const alphaExternalOption = (await menu(await openChat())).locator('option[value="' + skillId + '"]');
     await expect(alphaExternalOption).toHaveCount(0);
+    // Wait for the newly opened settings panel's own initial read before bypassing notifications.
+    await expect(projectSkill).toContainText('未生效');
     changeOnDisk('enabled');
     await expect(projectSkill).toContainText('未生效');
     await refresh(project);
@@ -270,7 +272,14 @@ test('PM-17 manages and previews Skill packages and streams scoped invalidation 
     await expect(diskRow).toHaveCount(0);
     await writeFile(file, content('Back on disk', 'Replacement body'));
     await expect(diskRow).toHaveCount(1);
-    await rename(external, external + '-moved');
+    // Windows may briefly deny the fixture rename while another workbench reads the replacement.
+    await expect.poll(async () => {
+      try { await rename(external, external + '-moved'); return true; }
+      catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+        throw error;
+      }
+    }, { timeout: 2000 }).toBe(true);
     await expect(global.getByText(/挂载目录已移除/).first()).toBeVisible();
     await switchProject(homeProjectNames[1], beta);
     await expect(chat.getByTestId('selected-skill-chip')).toContainText('当前不可用');
