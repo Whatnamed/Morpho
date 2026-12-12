@@ -199,7 +199,7 @@ export function SkillsPanel({ projectId, ready, editor, draft, onDraft }: {
 
   function create(event: FormEvent) {
     event.preventDefault();
-    void manage({ type: 'create', name, description, projectId });
+    if (confirmLeave()) manage({ type: 'create', name, description, projectId });
   }
 
   function rows(skills: SkillSummary[]) {

@@ -122,6 +122,24 @@ test('PM-29 edits new or copied Skills and retains a draft after a disk conflict
     await field.fill('Discard this draft');
     await confirm(page, () => button(panel, '取消编辑').click(), true);
     await expect(preview(panel)).toHaveText('Reference saved');
+
+    // An open create form does not own the later edit to an existing file.
+    await button(panel, '新建').click();
+    const newName = panel.getByLabel('名称', { exact: true });
+    await newName.fill('PM29 Pending');
+    await panel.getByLabel('触发描述', { exact: true }).fill('Pending trigger');
+    await button(detail, '编辑').click();
+    await field.fill('Keep this existing file draft');
+    await confirm(page, () => button(panel, '创建 Skill').click(), false);
+    await expect(field).toHaveValue('Keep this existing file draft');
+    await expect(newName).toHaveValue('PM29 Pending');
+    await expect(rows(panel, /^PM29 Pending/)).toHaveCount(0);
+    expect(await readFile(reference, 'utf8')).toBe('Reference saved');
+
+    await confirm(page, () => button(panel, '创建 Skill').click(), true);
+    await expect(field).toHaveValue(/name: PM29 Pending/);
+    await expect(rows(panel, /^PM29 Pending/)).toHaveCount(1);
+    expect(await readFile(reference, 'utf8')).toBe('Reference saved');
   } finally { await cleanup(); }
 });
 
