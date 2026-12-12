@@ -56,6 +56,7 @@ function App() {
   const openedRef = useRef(opened);
   const entriesReady = useRef(false);
   const activeRef = useRef(activeId);
+  const switchRevision = useRef(0);
   const drag = useRef<{ id: string; pointer: number; x: number; y: number; moving: boolean } | null>(null);
   const cancelDrag = () => { drag.current = null; };
   const listRevision = useRef(0);
@@ -161,6 +162,7 @@ function App() {
 
   useEffect(() => {
     ++listRevision.current;
+    ++switchRevision.current;
     // Keep per-project in-memory drafts/pending commands so rescue data is preserved across disconnects/reopens.
     activeRef.current = null;
     setActiveId(null);
@@ -208,10 +210,14 @@ function App() {
   }, [preferences.appearance.locale, t]);
 
   const switchProject = useCallback(async (nextId: string | null) => {
+    if (nextId && !openedRef.current.some(item => item.id === nextId)) return;
+    // Clicking the current tab cancels an older switch still waiting for a flush.
+    const revision = ++switchRevision.current;
     const previous = activeRef.current;
-    if (nextId === previous || nextId && !openedRef.current.some(item => item.id === nextId)) return;
+    if (nextId === previous) return;
     if (!previous && homeSkillEditor.current?.confirmLeave() === false) return;
     if (previous) await beforeLeaveRef.current.get(previous)?.();
+    if (revision !== switchRevision.current) return;
     if (nextId && !openedRef.current.some(item => item.id === nextId)) return;
     activeRef.current = nextId;
     setActiveId(nextId);
@@ -248,6 +254,7 @@ function App() {
       return next;
     });
     if (activeRef.current === projectId) {
+      ++switchRevision.current;
       activeRef.current = (openedRef.current[tabIndex] ?? openedRef.current[tabIndex - 1])?.id ?? null;
       setActiveId(activeRef.current);
     }
