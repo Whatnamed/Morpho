@@ -69,7 +69,8 @@ kind 为 `image/document/topic/link/deliverable`。当前 Content 为 `{version:
 - 后续复用边界：
   - **PM-06（Runtime）**：通过同一 `command` 提交画布变更、借助 `onProjectChange` 驱动工作台刷新，直接消费 `ExplicitAiRef`（显式带入的 `objectId/revisionId/isFixedRevision/assetId/fileId`），经后端核验后冻结。
   - **PM-08（ImageService）**：由 `AssetService.publishResult` 发布到 attempt 预分配的路径。资产、对象、可选摆放和物化记录在同一 Workspace 事务内提交。
-  - **PM-10**：应用壳按项目 ID 保持工作台挂载和窗口内标签顺序，隐藏工作台隔离交互。关闭与退出使用各自工作台的 flush 和同一后端关闭检查。标签提示由会话活动与图像观察/待恢复状态驱动。
+  - **PM-10 / PM-28**：应用壳只挂载本窗口拥有的前台项目。切换标签保留工作台，隐藏工作台隔离交互。移动标签只改变 [Main 窗口归属](desktop.md)，项目注册表、SQLite 连接、Workspace 撤销栈及运行任务继续由原后端持有。标签提示由会话活动与图像观察/待恢复状态驱动。
+  - 关闭单窗先收集该窗的未保存内容，Host 的 `inspectClose` 在停止首个任务前检查所有涉及项目的抢救数据、失败命令与 checkpoint，再按原协议逐项目关闭。退出应用时聚合各窗的 flush，Host 检查全部连接（含后台恢复项目），确认后执行一次 `prepareShutdown` 和 Backend 停止。断连后保留原窗口的本地草稿与归属线索，重新打开时按项目身份返回原窗，不自动重放命令。
 
 冲突返回 `error={code:'conflict',message,baseline,current}`，current 为冲突时实体；整笔事务回滚。对象、摆放和容器各自使用 OCC，无关实体互不冲突。成功返回 change 及适用的 undoToken；COMMIT 后发送 Change，包含 projectId、受影响 objects/instances/groups 的 id/rowVersion 和 assets ID，消费者按需查询。
 

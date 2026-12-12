@@ -38,10 +38,10 @@ npm.cmd run dev
 
 ## 宿主诊断与边界
 
-- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange`、`skills/mountSkillDirectory/manageSkill/openSkill/onSkillChange`、`session/onSession`、`search` 及 `image/onImage`。主窗口通过 `settingsWindow` 打开或定位独立设置窗，设置窗使用[单独的 preload](../architecture/desktop.md)。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
+- `window.morpho` 提供 `getState/getRuntime/reconnect/onState`、`project/chooseDirectory/onProjectChange`、`desktopProject/droppedProject/takeProjectEntries/onProjectEntry/onWorkbench/onFlush`、`asset/importFiles`、`importDroppedFiles/pasteClipboard/openExternal`、`model/credential/onDiagnostic`、`preferences/memory/exportMemoryMarkdown/onMemoryChange`、`skills/mountSkillDirectory/manageSkill/openSkill/onSkillChange`、`session/onSession`、`search` 及 `image/onImage`。各工作台通过 `settingsWindow` 打开或定位独立设置窗，设置窗使用[单独的 preload](../architecture/desktop.md)。订阅返回 unsubscribe，目录和导出路径来源为系统对话框、受信拖放、宿主默认父目录或已登记项目，外部链接仅允许 `http(s):`。
 - 状态来自真实后端握手，包含连接中、已连接、断开、错误、关闭中。普通请求 5 秒超时，Skill 详情与文件管理请求 30 秒，资料请求 300 秒，PDF worker 60 秒，文本/Office worker 15 秒。启动握手上限 15 秒，模型诊断推理上限 45 秒，获取模型列表上限 25 秒。后端断开时拒绝在途请求，重连清理旧宿主且不重放请求。
 - 正常关闭停止接收新请求，通知后端关闭后退出；未响应时等待 2 秒再终止，并有额外 2 秒退出上限。关闭项目和窗口时先等待聊天草稿与画布视口保存结果，若存在未保存工作或待抢救后台图像，提示对应项目与处理入口。异常会在 Main 日志中明确报告。
-- 默认单窗口、单后端。重复启动聚焦已有窗口，并交付有效的 `.morpho` 入口。`morpho-asset://thumb|original/<projectId>/<assetId>` 依打开项目、真实资产记录与有效源文件授权。`morpho-asset://cover/<projectId>/<revision>` 支持已关闭项目的指定封面，校验真实列表和库身份。非法路径参数返回 400。[资产服务](../architecture/asset-services.md)
+- 默认启动一个工作台。所有窗口共用一个后端。重复启动交付有效的 `.morpho` 入口，已打开项目会还原并聚焦所属窗口与标签。`morpho-asset://thumb|original/<projectId>/<assetId>` 依打开项目、真实资产记录与有效源文件授权。`morpho-asset://cover/<projectId>/<revision>` 支持已关闭项目的指定封面，校验真实列表和库身份。非法路径参数返回 400。[资产服务](../architecture/asset-services.md)
 - `--compatibility-probe` 是显式离线诊断参数：在真实 utilityProcess 中导入 Pi、创建临时 SQLite 文件库、验证后删除；报告位于 `getRuntime().probe`，日常启动没有该字段。例：`npm.cmd run dev -- -- --compatibility-probe`，或 `.\dist\win-unpacked\Morpho.exe --compatibility-probe`。零 Provider 请求。
 - 测试只使用隔离 profile、临时数据库；故障控制、临时 test preload 和 Main 调试注入均留在测试侧，不进入发布 IPC。
 
@@ -49,7 +49,9 @@ npm.cmd run dev
 
 下列组合键是默认值。设置、项目搜索、问 AI、返回工作位置可在「设置 → 操作与快捷键」中改绑；阅读器和会话各自的 `Ctrl+F` 查找不在这组改绑项内。
 
-- **项目与工作台**支持从主页或标签栏 `+` 新建。用「导入 → 本地文件夹」或拖入目录打开项目或确认原地初始化。主页可搜索、排序、置顶、归档、重定位、改名、更换封面、移出列表和回收项目。单窗口内可切换与拖动标签，右键可关闭其他或右侧标签。资料、画布与问 AI 保留在各自工作台。
+- **项目与工作台**支持从主页或标签栏 `+` 新建。用「导入 → 本地文件夹」或拖入目录打开项目或确认原地初始化。主页可搜索、排序、置顶、归档、重定位、改名、更换封面、移出列表和回收项目。可在本窗拖动排序，右键关闭其他或右侧标签。
+- **独立窗口**从主页项目菜单选择「在新窗口打开」。已有标签可以拖出窗口或右键「移至新窗口」，Esc 取消拖动。移动会接续工作视图、选区、资料面板、会话和草稿，并保留撤销记录及运行任务。未完成的编辑按提示先保存或取消。移动最后一个项目后原窗回到主页。
+- **关闭与退出**关闭一个工作台窗口只处理其项目。关闭最后一个工作台窗口会退出应用，所有工作台一起检查未保存内容及后台任务。活动会话将停止，已提交图像保留任务身份，重开后继续观察。其他窗口可以发起备份与复制，若所属窗口有未保存内容，先完成保存或抢救。移除已打开的项目要先在所属窗口关闭。详见 [PM-28 验证](pm-28-multi-window-validation.md)。
 - **阅读与摘录**可从文档节点、资源内容/文件页、保留版本和摘录的「查看原文」打开。阅读器内 `Ctrl+F` 检索，`Alt+←` 返回上次跨区工作位置。PDF 可选原页文字或截图，Markdown、DOCX 和 PPTX 使用可选择的文本视图。外部打开所读版本时使用临时副本。[PM-13 实施验证](pm-13-document-reader-validation.md)
 - **项目搜索**用工作台「搜索」或 `Ctrl+K`。按画布、资源、探索、记忆、交付和命令筛选，回车打开结果，`Alt+←` 返回。扫描期间可先使用已有结果；正文索引失败时仍可按文件名查找，也可在浮层重新索引，不需要配置模型。[PM-14 实施验证](pm-14-project-search-validation.md)
 - **全局设置**可通过主页或 `Ctrl+,` 打开同一个独立窗，关闭后返回调用现场。「操作与快捷键」可改画布导航、框选、会话发送方式和常用快捷键。区域工具启用时，按住 `Space` 再左键拖动可临时平移；松开后仍可绘制分区。「存储与诊断」可修改默认项目父目录及调试开关。「通用」可重新创建独立示例项目。默认父目录优先使用可写的非系统固定盘，回退至用户目录的 `Morpho Projects`，手动选择存入 `preferences.json`。[PM-16 实施验证](pm-16-settings-and-network-validation.md)

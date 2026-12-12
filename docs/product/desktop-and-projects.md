@@ -2,7 +2,7 @@
 
 > 桌面端目标规格已确认。正式视觉以未来设计规范为准。来源：[产品收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-28-desktop-feature-completeness.md)。
 
-**当前实现**：项目主页、单窗口多项目标签、目录导入与项目入口见 [PM-10 验收](../operations/pm-10-desktop-projects-validation.md)；全局设置窗见 [PM-16 验收](../operations/pm-16-settings-and-network-validation.md)，不等于项目可独立开窗。项目备份、恢复和复制见 [PM-22 验收](../operations/pm-22-project-backup-validation.md)。独立项目窗口与完整本地个人资料按 [Program Map](../operations/program-map.md) 实施。Windows 默认应用选择和资源管理器双击仍需[人工验收](../operations/pm-10-desktop-projects-validation.md#windows-文件关联人工验收)。
+**当前实现**：项目主页、目录导入与项目入口见 [PM-10 验收](../operations/pm-10-desktop-projects-validation.md)；全局设置窗见 [PM-16 验收](../operations/pm-16-settings-and-network-validation.md)。项目备份、恢复和复制见 [PM-22 验收](../operations/pm-22-project-backup-validation.md)。独立窗口与标签迁移见 [PM-28 验证](../operations/pm-28-multi-window-validation.md)。完整本地个人资料按 [Program Map](../operations/program-map.md) 实施。Windows 默认应用选择和资源管理器双击仍需[人工验收](../operations/pm-10-desktop-projects-validation.md#windows-文件关联人工验收)。
 
 ## 应用与主页
 
@@ -13,7 +13,7 @@
   - 右侧承接已打开的项目标签页与 `+` 新建入口（直接呼出新建项目弹窗），支持切换、拖动排序与关闭；切换保留各项目工作现场及后台任务，关闭最后一个项目标签回到主页；
   - 项目标签右键菜单：`移至新窗口`、`打开所在文件夹`；分隔后为 `关闭标签页`、`关闭其他标签页`、`关闭右侧标签页`（不关闭固定主页）；
   - **后台任务轻反馈**：后台项目标签页正在执行 Agent 或图像生成时，在标签上显示极轻的运行/就绪提示，不设全局任务中心；
-  - **多窗口支持**：默认单窗口多标签页；支持将项目标签拖出或通过菜单「在新窗口打开」以适配双屏。同一项目目录受单实例保护，重复打开时直接聚焦已有标签页/窗口；标签页拖出或 `移至新窗口` 移动现有工作台而非复制，避免本地 SQLite 双开冲突。仅在关闭涉及正在执行的任务时说明影响，已提交的付费图像任务保留恢复状态。
+  - **多窗口支持**：默认单窗口多标签页；支持将项目标签拖出或通过菜单「在新窗口打开」以适配双屏。同一项目目录受单实例保护，重复打开时直接聚焦已有标签页/窗口；标签页拖出或 `移至新窗口` 移动现有工作台而非复制，避免本地 SQLite 双开冲突。移出最后一个项目后，原窗口保留主页。关闭窗口只影响本窗项目，关闭最后一个工作台窗口或退出应用时检查全部项目。涉及运行中或待处理任务时说明影响，已提交的付费图像任务保留恢复状态。
   - **未保存工作**：关闭项目时检查该项目，退出应用时检查各项目保留的编辑、草稿与失败命令。用户可取消并继续处理，或明确放弃普通未提交内容。待保存的会话、记忆和图像抢救数据会阻止退出，反馈指出对应项目及处理入口。
 - **独立全局设置浮窗**：通过主页左下角「设置」或应用快捷键（默认 `Ctrl+,`，可在「操作与快捷键」改绑）呼出，关闭即回到当前画布，不打断项目上下文。
 
