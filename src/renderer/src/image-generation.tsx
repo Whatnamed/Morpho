@@ -303,12 +303,14 @@ export function SlotActions({
               <img alt={t("生成结果 ") + (s.position + 1)} src={'morpho-asset://thumb/' + projectId + '/' + a.assetId} />
             )}
             {a.error && <small>{a.error}</small>}
-            {!card.archived && !a.saved && a.remote !== 'failed' && (
+            {a.recovery === 'noTask' && <small>{t("没有任务 ID，无法查询原任务。")}</small>}
+            {a.recovery === 'connection' && <small>{t("请恢复原服务商、模型与凭证后查询。")}</small>}
+            {(a.recovery === 'query' || a.recovery === 'save') && (
               <button disabled={busy} onClick={() => void act({ type: 'recover', projectId, attemptId: a.id })}>
-                {a.remote === 'submitted' ? t("继续查询原任务") : t("查询 / 恢复保存")}
+                {a.recovery === 'query' ? t("继续查询原任务") : t("恢复保存")}
               </button>
             )}
-            {!card.archived && i === s.attempts.length - 1 && ['failed', 'unknown'].includes(a.remote) && (
+            {!card.archived && a.recovery !== 'save' && i === s.attempts.length - 1 && ['failed', 'unknown'].includes(a.remote) && (
               <button disabled={busy} onClick={() => void act({ type: 'regenerate', projectId, attemptId: a.id })}>
                 {a.remote === 'unknown' ? t("确认重新生成（可能重复扣费）") : t("重新生成此张")}
               </button>

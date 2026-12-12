@@ -77,10 +77,11 @@ export class ResourceFiles {
   }
   assertTask(p: Project, object?: string, assetIds: string[] = [], scoped = false) {
     if (this.activeRun(p)) throw new Error('当前项目有运行中的 AI 会话，请完成或停止会话后重试。');
-    if (p.imageRescue.size || (!scoped && imageRecoveryPending(p.db,p.info.id)))
+    if (p.imageRescue.size || (!scoped && imageRecoveryPending(p.db,p.info.id,true)))
       throw new Error('当前项目有待恢复或保存的图像结果，请在图像任务中处理后重试。');
     const refs = p.db.prepare(`SELECT DISTINCT r.objectId,r.assetId,r.operationId FROM (
       SELECT objectId,assetId,operationId FROM image_operation_refs UNION ALL
+      SELECT NULL,assetId,operationId FROM image_edit_assets UNION ALL
       SELECT direction_id,NULL,operation_id FROM exploration_images WHERE direction_id IS NOT NULL
     ) r
       JOIN image_operations o ON o.id=r.operationId WHERE o.archived=0 AND (o.status='pending' OR

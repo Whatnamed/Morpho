@@ -187,7 +187,7 @@ export async function imageDesktop(
       expect(await readFile(join(result.value.project!.path, 'deliverables', pendingAsset + '.png'))).toEqual(fixture.bytes);
       expect(fixture.queries.filter(id => id === agentTask)).toHaveLength(121);
       store.exec('DROP TRIGGER pm08_fixture');
-      await card.getByRole('button', { name: '查询 / 恢复保存' }).click();
+      await card.getByRole('button', { name: '恢复保存' }).click();
     } finally {
       store.close();
     }

@@ -18,7 +18,7 @@ import type { AssetService } from '../assets/service';
 import type { ProjectService } from '../projects/service';
 import type { ModelService } from '../models/service';
 import { ProjectError, transaction } from '../storage/database';
-import { canApprovePlan, attempt, cards, imageRecoveryPending, insertPlan, operation, slot } from './store';
+import { canApprovePlan, attempt, cards, imageRecoveryPending, insertPlan, operation, queryProfiles, slot } from './store';
 import { GrsProvider, namespace, parameters, raster, type Receipt } from './provider';
 import { ImageEditor, targetImage } from './editor';
 import { MemoryService } from '../memory/service';
@@ -284,6 +284,8 @@ export class ImageService {
         op = operation(db, r.projectId, s.operationId);
       if (r.type === 'recover' || r.type === 'regenerate') this.executable(op);
       if (r.type === 'recover') {
+        if (!a.taskId && a.remote === 'unknown' && !p.imageRescue.has(a.id))
+          throw new Error('没有任务 ID，无法查询原任务。');
         this.track(p, a.id, op.id, async (signal) => {
           const bytes = p.imageRescue.get(a.id)?.bytes;
           this.retryWrite(p, a.id);
@@ -300,10 +302,15 @@ export class ImageService {
           p.workspace.execute({ type: 'batch', actions: [this.placement(p, op, s.position, a.objectId, randomUUID(), r.workPoint)] });
       }
     }
+    const connections = new Map<string,string>();
+    for (const profile of queryProfiles(db,r.projectId)) {
+      try { connections.set(profile,namespace(await this.models.imageConnection(profile))); }
+      catch { /* The card explains how to restore the original connection. */ }
+    }
     return {
       kind: 'images',
-      cards: cards(db, r.projectId),
-      saveError: p.imageRescue.size ? p.info.saveError : null,
+      cards: cards(db, r.projectId, {connections, rescue: p.imageRescue}),
+      saveError: p.imageRescue.size ? saveError : null,
       unsavedApprovals: [...p.imageRescue]
         .filter(([, v]) => v.fact && typeof v.fact === 'object' && 'plan' in v.fact)
         .map(([id]) => id)
@@ -589,11 +596,11 @@ export class ImageService {
       await this.onSettled?.(p, op);
       return;
     }
-    if (!a.taskId || p.imageRescue.has(id)) return;
+    if (p.imageRescue.has(id) || !a.taskId && a.remote !== 'succeeded') return;
     let message = '查询失败。可查询原任务，最终结果可能已超过两小时有效期。';
     try {
       if (a.remote === 'succeeded' && a.digest && a.format && await this.materialize(p, op, s, a, recoveredBytes)) return;
-      if (a.remote !== 'succeeded' || !a.locator || a.digest || a.error) {
+      if (a.taskId && (a.remote !== 'succeeded' || !a.locator || a.digest || a.error)) {
         const c = await this.models.imageConnection(op.plan.parameters.profileId);
         if (namespace(c) !== a.identity) {
           message = '请恢复原服务商、模型与凭证后查询。';
@@ -725,7 +732,8 @@ export class ImageService {
         this.write(p, id, { remote: 'unknown' }, () =>
           p.db.prepare("UPDATE image_attempts SET remote='unknown',error=? WHERE id=?").run(unresolved, id)
         );
-      if (row.taskId) this.track(p, id, String(row.operationId), (signal) => this.observe(p, id, signal));
+      if (row.taskId || row.remote === 'succeeded' && (row.digest || row.locator))
+        this.track(p, id, String(row.operationId), (signal) => this.observe(p, id, signal));
     }
   }
   async pause(p: Project) {

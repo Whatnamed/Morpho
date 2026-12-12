@@ -1014,12 +1014,40 @@ it('V04 intent failure sends nothing and response loss requires an explicit new 
   await request({ type: 'continue', projectId, slotId: String(rows('image_slots')[0].id) });
   await expect.poll(() => rows('image_attempts')[0]?.remote).toBe('unknown');
   const id = String(rows('image_attempts')[0].id);
-  await recover(id);
+  expect(await request({type:'list',projectId})).toMatchObject({cards:[{slots:[{attempts:[{id,recovery:'noTask'}]}]}]});
+  await expect(recover(id)).rejects.toThrow('没有任务 ID');
+  expect(fixture.queries).toEqual([]);
   expect(fixture.posts).toHaveLength(1);
   fixture.setNext('succeeded');
   await request({ type: 'regenerate', projectId, attemptId: id });
   await results(1);
   expect(rows('image_attempts')).toHaveLength(2);
+  expect(fixture.posts).toHaveLength(2);
+  const path=p().info.path;
+  await images.pause(p());
+  await projects.request({type:'close',projectId});
+  expect(await projects.request({type:'open',path})).toMatchObject({ok:true});
+  images.resume(p());
+  expect(rows('image_attempts')[0]).toMatchObject({id,remote:'unknown',taskId:null});
+  expect(imageRecoveryPending(p().db,projectId)).toBe(true);
+  expect(imageRecoveryPending(p().db,projectId,true)).toBe(false);
+  expect(connectionRecovery(p().db,projectId,config.read().providers[0])).toEqual({count:1,uncertain:1});
+  expect(await request({type:'list',projectId})).toMatchObject({cards:[{slots:[{attempts:[
+    {id,recovery:'noTask',saved:false},{remote:'succeeded',saved:true}
+  ]}]}]});
+  const objectId=randomUUID();
+  p().workspace.execute({type:'batch',actions:[{type:'create',objectId,revisionId:randomUUID(),kind:'topic',
+    content:{version:1,title:'Unrelated',text:''},assets:[],inputs:[]}]});
+  expect(await assets.request({type:'trashObject',projectId,objectId,expectedRowVersion:1})).toMatchObject({ok:true});
+  await writeFile(join(path,'sources','note.md'),'unrelated');
+  const note=(await assets.scan(projectId)).find(file=>file.name==='note.md')!;
+  const trash=await assets.request({type:'trashFiles',projectId,targets:[{kind:'file',id:note.id}]});
+  expect(trash).toMatchObject({ok:true,value:{outcomes:[{name:'sources/note.md'}]}});
+  await expect(readFile(join(path,'sources','note.md'))).rejects.toMatchObject({code:'ENOENT'});
+  expect(await assets.request({type:'purgeTrash',projectId,confirmed:true})).toMatchObject({ok:true});
+  expect(rows('resource_trash').every(row=>row.purged)).toBe(true);
+  expect(rows('image_attempts')[0]).toMatchObject({id,remote:'unknown',taskId:null});
+  expect(rows('image_results')).toHaveLength(1);
   expect(fixture.posts).toHaveLength(2);
 });
 
@@ -1105,6 +1133,9 @@ it('V06 retains published bytes, rescue and result IDs across a failed Workspace
   expect(await readFile(join(p().info.path, 'generated', name))).toEqual(fixture.bytes);
   expect(rows('objects')).toHaveLength(0);
   expect(rows('assets')).toHaveLength(0);
+  expect(await request({type:'list',projectId})).toMatchObject({cards:[{slots:[{attempts:[{recovery:'save'}]}]}]});
+  const trash=await assets.request({type:'trashFiles',projectId,targets:[{kind:'folder',path:'generated'}]});
+  expect(trash).toMatchObject({ok:true,value:{outcomes:[{error:expect.stringContaining('图像结果')}]}});
   const rescue = await projects.request({ type: 'rescue', projectId, directory: root });
   if (!rescue.ok) throw new Error();
   expect(await readFile(join(rescue.value.exportPath!, a.id + '.image'))).toEqual(fixture.bytes);
@@ -1201,6 +1232,7 @@ it('V04/V06 retains an uncommitted provider ID and blocks further payment until 
   const a = rows('image_attempts')[0];
   expect(a.remote).toBe('intent');
   expect(a.taskId).toBeNull();
+  expect(await request({type:'list',projectId})).toMatchObject({cards:[{slots:[{attempts:[{recovery:'save'}]}]}]});
   expect(fixture.posts).toHaveLength(1);
   expect(fixture.queries).toHaveLength(0);
   await expect(direct()).rejects.toThrow();
@@ -1261,7 +1293,7 @@ it('F01/F02 ends observation at 120 running receipts and recovers the same attem
   const stopped = '本轮查询已结束，服务商最后报告仍在生成。';
   const list = () => request({ type: 'list', projectId });
   await expect.poll(list, { timeout: 10000 }).toMatchObject({ cards: [{ id: operationId, status: 'approved', slots: [{
-    id: original.slotId, cancelled: false, attempts: [{ id, remote: 'submitted', saved: false, error: stopped }]
+    id: original.slotId, cancelled: false, attempts: [{ id, remote: 'submitted', recovery: 'query', saved: false, error: stopped }]
   }] }] });
   expect(notified).toEqual({ projectId, operationId });
   expect(rows('image_attempts')).toEqual([{ ...original, error: stopped }]);
@@ -1304,7 +1336,9 @@ it('V07 restores a known ID in its registered background project, checks credent
   expect(fixture.queries).toHaveLength(n);
   expect(await projects.request({ type: 'list' })).toMatchObject({ ok: true, value: { opened: [] } });
   await projects.request({ type: 'open', path: p().info.path, expectedId: projectId });
+  expect(await request({type:'list',projectId})).toMatchObject({cards:[{slots:[{attempts:[{recovery:'connection'}]}]}]});
   key = canary;
+  expect(await request({type:'list',projectId})).toMatchObject({cards:[{slots:[{attempts:[{recovery:'query'}]}]}]});
   fixture.outcomes.set(String(a.taskId), 'succeeded');
   await recover(String(a.id));
   await results(1);

@@ -165,6 +165,7 @@ export const ImageEvent = z.strictObject({ projectId: Id, operationId: Id });
 export type ImageEvent = z.infer<typeof ImageEvent>;
 export const ImageAttempt = z.strictObject({
   id: Id,
+  recovery: z.enum(['query','save','noTask','connection']).optional(),
   remote: z.enum(['intent', 'submitted', 'unknown', 'failed', 'succeeded']),
   saved: z.boolean(),
   error: z.string().nullable(),

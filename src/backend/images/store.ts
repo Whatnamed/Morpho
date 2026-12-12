@@ -173,7 +173,15 @@ export function canApprovePlan(db: DatabaseSync, runId: string | null, operation
     AND json_extract(e.payload,'$.message.details.operationId')=?
   `).get(runId, operationId);
 }
-export function cards(db: DatabaseSync, projectId: string): ImageCard[] {
+export function queryProfiles(db: DatabaseSync, projectId: string) {
+  return db.prepare(`SELECT DISTINCT json_extract(o.approved,'$.parameters.profileId') AS profile
+    ${unresolvedAttempts(db)} AND a.taskId IS NOT NULL AND
+    (a.remote!='succeeded' OR (a.digest IS NULL AND a.locator IS NULL))`).all(projectId)
+    .flatMap(row => typeof row.profile === 'string' ? [row.profile] : []);
+}
+export function cards(db: DatabaseSync, projectId: string, context?: {
+  connections: ReadonlyMap<string,string>; rescue: ReadonlyMap<string,unknown>
+}): ImageCard[] {
   return db
     .prepare(
       `SELECT o.id,s.deleted FROM image_operations o LEFT JOIN sessions s ON s.id=o.sessionId LEFT JOIN runs r ON r.id=o.runId
@@ -191,12 +199,19 @@ export function cards(db: DatabaseSync, projectId: string): ImageCard[] {
             .all(s.id)
             .map((row) => {
               const a = attempt(db, String(row.id));
+              let recovery: ImageCard['slots'][number]['attempts'][number]['recovery'];
+              if (context && !archived && !a.saved && a.remote !== 'failed') {
+                if (context.rescue.has(a.id) || a.remote === 'succeeded' && (a.digest || a.locator)) recovery = 'save';
+                else if (a.taskId) recovery = context.connections.get(plan.parameters.profileId) === a.identity ? 'query' : 'connection';
+                else if (a.remote !== 'intent') recovery = 'noTask';
+              }
               const preserved = a.saved && plan.editor?.partial && db.prepare(`SELECT entry.asset_id FROM objects o
                 JOIN revision_assets source ON source.revision_id=o.head_revision_id AND source.role='edit-natural'
                 JOIN revision_assets entry ON entry.revision_id=o.head_revision_id AND entry.role='entry'
                 WHERE o.id=? AND o.active=1 AND source.asset_id=?`).get(a.objectId, a.assetId);
               return {
                 id: a.id,
+                recovery,
                 remote: a.remote,
                 saved: a.saved,
                 error: a.error,
