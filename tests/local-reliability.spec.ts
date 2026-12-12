@@ -50,7 +50,7 @@ async function cleanup(app: ElectronApplication | undefined, child: ChildProcess
     await app.evaluate(({ app }) => { setImmediate(() => app.exit(0)); }).catch(() => child.kill());
     await exit;
   }
-  await rm(profile, { recursive: true, force: true });
+  await rm(profile, { recursive: true, force: true, maxRetries: 5 });
 }
 
 test('GR-01 keeps the original undo target and clears only the retried save warning', async ({}, info) => {
