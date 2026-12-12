@@ -24,7 +24,6 @@ export function ImageClassificationFields({value,change}:{
 export function useImages(projectId: string, ready: boolean) {
   const [cards, setCards] = useState<ImageCard[]>([]);
   const [unsavedApprovals, setUnsaved] = useState<string[]>([]);
-  const [warning, setWarning] = useState<string | null>(null);
   useEffect(() => {
     if (!ready) return;
     let current = true,
@@ -36,7 +35,6 @@ export function useImages(projectId: string, ready: boolean) {
         if (current && version === seq && result.kind === 'images') {
           setUnsaved(result.unsavedApprovals);
           setCards(result.cards);
-          setWarning(result.saveError);
         }
       } catch {
         /* Backend reconnect reloads the committed cards. */
@@ -46,12 +44,16 @@ export function useImages(projectId: string, ready: boolean) {
     const off = window.morpho.onImage((event) => {
       if (event.projectId === projectId) void refresh();
     });
+    const offSettings = window.morpho.onSettingsNotice(notice => {
+      if (notice === 'models') void refresh();
+    });
     return () => {
       current = false;
       off();
+      offSettings();
     };
   }, [projectId, ready]);
-  return { cards, warning, unsavedApprovals };
+  return { cards, unsavedApprovals };
 }
 type Settings = ModelSettings | null;
 export async function requestImage(request: ImageRequest) {

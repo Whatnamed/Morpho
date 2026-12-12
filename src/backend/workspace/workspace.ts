@@ -25,6 +25,7 @@ import {
 } from '../../shared/projects';
 import { ProjectError, transaction } from '../storage/database';
 import { explorationBatches } from './exploration';
+import { matrixName } from '../../shared/matrix';
 import { pathKey, projectDatabaseFiles, projectPath, materialPath } from '../storage/project-paths';
 
 function hashPublished(path: string) {
@@ -33,7 +34,9 @@ function hashPublished(path: string) {
 }
 type Entity = WorkspaceObject | CanvasInstance | CanvasGroup;
 type Saved = { table: 'objects' | 'instances' | 'canvas_groups'; before: Entity; after: Entity; expected: number };
-type History = { token: string; changes: Saved[] };
+type History = { token: string; historyId: string; changes: Saved[] };
+type HistoryCommand = Exclude<WorkspaceCommand, { type: 'batch' }>;
+type RetiredValue = { axis: keyof MatrixConfig['retired']; name: string };
 type TrashedPlacement = { placement: CanvasInstance; stack?: CanvasGroup };
 type SavedStack = {stack:CanvasGroup;version:number;survivor?:CanvasInstance};
 function containsCenter(box: Geometry, placement: Geometry) {
@@ -57,13 +60,14 @@ export class WorkspaceService {
   explorationChanged() {
     this.notify({projectId:this.projectId,objects:[],instances:[],assets:[],exploration:true});
   }
-  saveMatrix(config: MatrixConfig, actions: WorkspaceAction[]) {
+  saveMatrix(config: MatrixConfig, actions: WorkspaceAction[], retired?: RetiredValue) {
     const register = () => this.db.prepare("INSERT INTO view_settings VALUES ('matrix',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at")
       .run(JSON.stringify(config),Date.now());
-    if (actions.length) this.execute({type:'batch',actions},undefined,{register,outsideUndo:true,matrix:true});
+    if (actions.length) this.execute({type:'batch',actions},undefined,{register,outsideUndo:true,matrix:true,retired});
     else {
       register();
-      this.notify({projectId:this.projectId,objects:[],instances:[],assets:[]});
+      if (retired) this.discardHistoryFor(new Set(),retired);
+      this.notify({projectId:this.projectId,objects:[],instances:[],assets:[],history:!!retired});
     }
   }
   close() { this.closed = true; this.listeners.clear(); this.undo = []; this.redo = []; }
@@ -118,10 +122,19 @@ export class WorkspaceService {
     }
     return [...ids];
   }
-  private discardHistoryFor(ids: Set<string>) {
-    const valid = (history: History) => !history.changes.some(change=>ids.has(change.after.id));
-    this.undo=this.undo.filter(valid);
-    this.redo=this.redo.filter(valid);
+  private discardHistoryFor(ids: Set<string>, retired?: RetiredValue) {
+    const obsolete = (entity: Entity) => retired && 'headRevisionId' in entity && entity.kind === 'image' &&
+      matrixName(entity.attributes?.[retired.axis]) === retired.name;
+    for (const stack of [this.undo, this.redo]) {
+      const blocked = new Set(ids);
+      // Skipping a group also breaks the version chain of every entity it would have restored.
+      for (let i = stack.length - 1; i >= 0; --i) {
+        const { changes } = stack[i];
+        if (!changes.some(c => blocked.has(c.after.id) || obsolete(c.before) || obsolete(c.after))) continue;
+        for (const c of changes) blocked.add(c.after.id);
+        stack.splice(i, 1);
+      }
+    }
   }
   private updateSectionMembership(sectionIds: Set<string>, changed: Set<string>) {
     for (const id of sectionIds) {
@@ -375,7 +388,8 @@ export class WorkspaceService {
         primaryFile
       });
     });
-    return CanvasProjection.parse({ groups: this.groups(true), nodes, contents, viewState: this.viewState(), exploration });
+    return CanvasProjection.parse({ groups: this.groups(true), nodes, contents, viewState: this.viewState(), exploration,
+      canUndo: this.undo.length > 0, canRedo: this.redo.length > 0 });
   }
   private contentOrigin(objectId: string): NonNullable<WorkspaceContentSummary['origin']> {
     const recorded=this.db.prepare('SELECT origin FROM resource_origins WHERE object_id=?').get(objectId);
@@ -602,8 +616,19 @@ export class WorkspaceService {
     this.write(updated,'instances',before.rowVersion);
     changes.push({ table: 'instances', before, after: this.instance(before.id), expected: before.rowVersion + 1 });
   }
+  private selectHistory(command: HistoryCommand) {
+    const item = command.type === 'redo' ? this.redo.at(-1) :
+      command.token ? this.undo.find(entry => entry.token === command.token) : this.undo.at(-1);
+    if (command.historyId && command.historyId !== item?.historyId)
+      throw new ProjectError('conflict', '原操作已失效或不是当前历史项。请核对画布，放弃此项后重新操作。');
+    if (!item) throw new ProjectError('invalid', command.type === 'redo' ? '没有可重做的操作。' : '没有可撤销的操作。');
+    return item;
+  }
+  bindHistory(command: HistoryCommand): HistoryCommand {
+    return { ...command, historyId: this.selectHistory(command).historyId };
+  }
   execute(raw: WorkspaceCommand, prepared = new Map<string, { asset: Asset; mtime: number; ctime:number; metadata: unknown; file?: ProjectFile }>(), generated?: {
-    objectId?:string; register?:()=>void; outsideUndo?: boolean; matrix?:boolean; deliveryPlacements?: ReadonlyMap<string,string>
+    objectId?:string; register?:()=>void; outsideUndo?: boolean; matrix?:boolean; retired?: RetiredValue; deliveryPlacements?: ReadonlyMap<string,string>
   }): { change: Change; undoToken?: string } {
     this.assertOpen();
     const command = WorkspaceCommand.parse(raw);
@@ -617,8 +642,7 @@ export class WorkspaceService {
         if (!proof || JSON.stringify(Asset.parse(proof.asset)) !== JSON.stringify(action.asset) || info!.mtimeMs !== proof.mtime || info!.ctimeMs !== proof.ctime || info!.size !== action.asset.bytes) this.validateAsset(action.asset);
       }
     } else {
-      history = command.type === 'redo' ? this.redo.at(-1) : command.token ? this.undo.find(item => item.token === command.token) : this.undo.at(-1);
-      if (!history) throw new ProjectError('invalid', 'Undo/redo item is unavailable');
+      history = this.selectHistory(command);
     }
     try { transaction(this.db, () => {
       if (command.type === 'batch') {
@@ -703,11 +727,13 @@ export class WorkspaceService {
       }
       if (merged.size) {
         token = randomUUID();
-        this.undo.push({ token, changes: [...merged.values()] });
+        this.undo.push({ token, historyId: token, changes: [...merged.values()] });
         this.undo = this.undo.slice(-100);
         this.redo = [];
       }
-    } else if (command.type !== 'batch') {
+    } else if (command.type === 'batch') {
+      this.discardHistoryFor(new Set(changes.map(c => c.after.id)), generated?.retired);
+    } else {
       const source = command.type === 'undo' ? this.undo : this.redo;
       source.splice(source.indexOf(history!), 1);
       for (const changed of changes) {
@@ -722,6 +748,7 @@ export class WorkspaceService {
         original.expected = changed.after.rowVersion;
         destination.rowVersion = changed.after.rowVersion;
       }
+      history!.historyId = randomUUID();
       (command.type === 'undo' ? this.redo : this.undo).push(history!);
     }
     const change: Change = { projectId: this.projectId,

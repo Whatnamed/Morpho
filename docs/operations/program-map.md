@@ -1,9 +1,11 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-12 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24～PM-29 及[阶段复审整改](v1-stage-review-validation.md)已通过网页端最终复审（accepted）。
+> 2026-12-12 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24～PM-30 及[阶段复审整改](v1-stage-review-validation.md)已通过网页端最终复审（accepted）。
 > 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
+
+阶段复审后的 GR-01～08 见[全局审查整改 Map](morpho-global-review-remediation-map-2026-12-12.md)。
 
 产品行为以 [产品规格](../product/README.md) 为准，实现边界以 [技术架构](../architecture/README.md) 为准；分期沿用 [初步路线](https://github.com/Whatnamed/Morpho-Notes/blob/7b847851fe7d6800e4d171d2187d74d11e9d6aa3/drafts/2026-11-30-desktop-development-roadmap.md)。本文负责工作分配、依赖和进度，不复制全部交互规则，不替代任务开展时的 Implementation Plan。
 

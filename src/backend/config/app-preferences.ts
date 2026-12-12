@@ -74,9 +74,7 @@ export class AppPreferencesService {
   private clearProjectFailure(projectId: string) {
     if (!this.projects) return;
     const p = this.projects.context(projectId);
-    if (p.failures.delete('project-settings')) {
-      p.info.saveError = [...p.failures.values()].at(-1) ?? null;
-    }
+    p.setFailure('project-settings', null);
   }
 
   discardProjectFailure(projectId: string): ProjectInstructions {
@@ -137,8 +135,7 @@ export class AppPreferencesService {
     } catch (error) {
       if (error instanceof ProjectError) throw error;
       const message = `项目指令保存失败：${error instanceof Error ? error.message : String(error)}`;
-      p.failures.set('project-settings', message);
-      p.info.saveError = message;
+      p.setFailure('project-settings', message);
       throw new ProjectError('storage', message);
     }
     this.clearProjectFailure(projectId);

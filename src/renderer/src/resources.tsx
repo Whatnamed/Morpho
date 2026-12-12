@@ -35,7 +35,6 @@ interface Props {
   onCopyContent:(content:WorkspaceContentSummary)=>Promise<void>;
   onRenameContent:(content:WorkspaceContentSummary,title:string)=>Promise<boolean>;
   onAskAi:(refs:ExplicitAiRef[])=>void;
-  onSaveFailure:(message:string)=>void;
   onReadDocument:(target:DocumentTarget)=>void;
   onPreviewImages:(items:ImageViewerItem[])=>void;
   onExport:ExportItems;
@@ -56,7 +55,7 @@ export function ResourcesPanel(props:Props) {
   const t = useText();
   const locale = useAppLocale();
   const {open,projectId,files,imports,contents,busy,error,onRefreshFiles,onImportFiles,
-    onPlaceFiles,onPlaceContents,onCopyContent,onAskAi,onSaveFailure,onReadDocument,onPreviewImages,onClose}=props;
+    onPlaceFiles,onPlaceContents,onCopyContent,onAskAi,onReadDocument,onPreviewImages,onClose}=props;
   const { tab,focus }=props.location;
   const setTab=(tab:ResourceLocation['tab'])=>props.onLocation({tab});
   const root=useRef<HTMLElement>(null), visitedFiles=useRef(false);
@@ -87,7 +86,6 @@ export function ResourcesPanel(props:Props) {
     try {
       const response=await window.morpho.asset({...request,projectId} as AssetRequest);
       if (!response.ok) {
-        if(response.saveFailed)onSaveFailure(response.error);
         setFeedback(response.error);
         return false;
       }

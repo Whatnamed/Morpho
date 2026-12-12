@@ -70,6 +70,8 @@ export class Backend extends EventEmitter {
             fail(message.error);
           } else if (message.type === 'change') {
             this.emit('project-change', message.value);
+          } else if (message.type === 'saveStatus') {
+            this.emit('saveStatus', message);
           } else if (message.type === 'imageEvent') { this.emit('imageEvent',message.value);
           } else if (message.type === 'sessionEvent') {
             this.emit('sessionEvent', message.value);

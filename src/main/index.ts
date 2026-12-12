@@ -24,7 +24,7 @@ import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame, materialExtensions } from './security';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, PasteResult, RuntimeInfo, SettingsAction, type SettingsLocation, type SettingsNotice, type ProjectEntries } from '../shared/contracts';
+import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, PasteResult, RuntimeInfo, SettingsAction, type SettingsLocation, type SettingsNotice, type ProjectEntries, type SaveStatus } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, type ProjectResult } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult, tavily } from '../shared/model-config';
 import { Credentials } from './credentials';
@@ -812,6 +812,7 @@ if (!app.requestSingleInstanceLock()) {
       if (event.projectId) windows.projectEvent(event.projectId, channels.skillChanged, event);
       else windows.broadcast(channels.skillChanged, event);
     });
+    backend.on('saveStatus', (notice: SaveStatus) => windows.projectEvent(notice.projectId, channels.workbench, notice));
     backend.on('project-change', (change: Change) => {
       windows.projectEvent(change.projectId, channels.projectChanged, change);
       windows.catalogChanged();

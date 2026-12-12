@@ -37,6 +37,40 @@ async function project(request: ProjectRequest) {
   if (!result.ok) throw new Error(result.error.message);
   return result.value;
 }
+it('GR-01 clears only the covered view failure and reopens matrix and backup after both saves', async () => {
+  const projectId = source.id, p = active(), viewport = { x: 280, y: 290, zoom: 1.2 };
+  const view = { type: 'saveViewState', projectId, viewState: { version: 1, viewport, tool: 'select',
+    resourcesOpen: false, workLocation: { view: 'canvas', viewport, focusInstanceId: null } } } as const;
+  const command = { type: 'command', projectId, command: { type: 'batch', actions: [{
+    type: 'create', objectId: randomUUID(), revisionId: randomUUID(), kind: 'topic',
+    assets: [], inputs: [], content: { version: 1, title: 'Card', text: 'Draft' }
+  }] } } satisfies ProjectRequest;
+  const matrix = { type: 'matrixCommand', projectId, command: { type: 'add', axis: 'route', name: 'Route' } } as const;
+  p.db.exec('PRAGMA query_only=ON');
+  for (const request of [command,view]) expect(await projects.request(request)).toMatchObject({ok:false,error:{code:'storage'}});
+  p.db.exec('PRAGMA query_only=OFF');
+  expect((await project({...command,retry:true})).project!.saveError).toBeTruthy();
+  expect(await exportTo('blocked.zip')).toMatchObject({status:'failed',message:expect.stringContaining('未保存')});
+  expect((await projects.request(matrix)).ok).toBe(false);
+  expect((await project(view)).project!.saveError).toBeNull();
+  expect((await project({type:'canvas',projectId})).canvas!.viewState).toEqual(view.viewState);
+  expect((await project(matrix)).matrix!.config.axes.route[0].name).toBe('Route');
+  completed(await exportTo('saved.zip'));
+  p.db.exec('PRAGMA query_only=ON');
+  expect((await projects.request(view)).ok).toBe(false);
+  p.db.exec('PRAGMA query_only=OFF');
+  expect((await project(view)).project!.saveError).toBeNull();
+  p.db.exec('PRAGMA query_only=ON');
+  const undo = {type:'command',projectId,command:{type:'undo'}} as const;
+  for (const request of [view,undo]) expect((await projects.request(request)).ok).toBe(false);
+  p.db.exec('PRAGMA query_only=OFF');
+  expect((await project(view)).project!.saveError).toBeTruthy();
+  projects.recordAssetFailure(projectId,'sources/held.md','unregistered asset');
+  const [failure] = (await project({type:'canvas',projectId})).failedCommands!;
+  await project({type:'discardFailedCommand',projectId,command:failure.command});
+  expect((await project(view)).project!.saveError).toBe('unregistered asset');
+});
+
 function completed(result: BackupHostResult) {
   if (result.status !== 'complete') throw new Error(JSON.stringify(result));
   return result;

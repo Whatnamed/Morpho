@@ -78,6 +78,8 @@ import { HtmlTextEditor } from './html-text-editor';
 
 export type FlushWorkbench = (reason?: 'switch' | 'close' | 'backup' | 'move') => Promise<WorkbenchSelection | undefined>;
 
+export type PendingCommand = FailedCommand & { unconfirmed?: boolean };
+
 export interface ProjectUiState {
   initialSelection?: WorkbenchSelection;
   instructionsDirty?: boolean;
@@ -88,6 +90,7 @@ export interface ProjectUiState {
   unsavedChat: { sessionId: string; draft: ChatDraft } | null;
   unsavedMemory: UnsavedMemoryDraft | null;
   unsavedView: CanvasViewState | null;
+  viewError?: string;
   imageDraftDirty?: boolean;
   aiOpen: boolean;
   chatWindow: ChatWindow;
@@ -121,14 +124,12 @@ interface ProjectWorkbenchProps {
   busy: boolean;
   uiState: ProjectUiState;
   onUpdateUiState: (projectId: string, updater: (prev: ProjectUiState) => ProjectUiState) => void;
-  unresolved: FailedCommand[];
+  unresolved: PendingCommand[];
   onFailedCommands: (commands: FailedCommand[]) => void;
-  extraFailure?: string;
   onExecuteCommand: (projectId: string, command: WorkspaceCommand, retry?: boolean) => Promise<boolean>;
   onDiscardFailed: (projectId: string, command: WorkspaceCommand) => Promise<void>;
   onBackup: (action: BackupDialog) => void;
   onRescue: (projectId: string) => Promise<void>;
-  onSaveFailure: (projectId: string, message: string) => void;
   onRename: (name: string) => Promise<boolean>;
   onCloseProject: (projectId: string) => Promise<void>;
   onGoHome: () => Promise<void>;
@@ -144,8 +145,8 @@ interface ProjectWorkbenchProps {
 export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const t = useText();
   const {
-    active, project, ready, busy, uiState, onUpdateUiState, unresolved, onFailedCommands, extraFailure,
-    onExecuteCommand, onDiscardFailed, onRescue, onSaveFailure, onCloseProject, onGoHome, onMessage, registerBeforeLeave, shortcuts
+    active, project, ready, busy, uiState, onUpdateUiState, unresolved, onFailedCommands,
+    onExecuteCommand, onDiscardFailed, onRescue, onCloseProject, onGoHome, onMessage, registerBeforeLeave, shortcuts
   } = props;
 
   const { editing, aiOpen, chatWindow, settingsOpen, resourcesOpen, resourcesTouched, tool, imports, unsavedMemory } = uiState;
@@ -237,6 +238,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const scanSeqRef = useRef(0);
   const initializedRef = useRef<string | null>(null);
   const initialUnsavedView = useRef(uiState.unsavedView);
+  const [saveError, setSaveError] = useState(project.saveError);
+  const saveStatusVersion = useRef(0);
   const chatWindowKey = JSON.stringify([aiOpen, chatWindow]);
   const lastChatWindow = useRef(chatWindowKey);
   const resourcesTouchedRef = useRef(resourcesTouched);
@@ -322,6 +325,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const flushChat = chat.flush;
   const loadCanvas = useCallback(async () => {
     const seq = ++requestSeqRef.current;
+    const statusVersion = saveStatusVersion.current;
     const targetId = project.id;
     const res = await window.morpho.project({ type: 'canvas', projectId: targetId });
     if (seq !== requestSeqRef.current || activeProjectIdRef.current !== targetId) return;
@@ -329,11 +333,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       onMessage(`${res.error.code}: ${res.error.message}`);
       return;
     }
-    if (res.value.failedCommands?.length) onFailedCommands(res.value.failedCommands);
+    if (statusVersion === saveStatusVersion.current && res.value.project) setSaveError(res.value.project.saveError);
     if (res.value.canvas) {
       const canvas = res.value.canvas;
       if (initializedRef.current !== targetId) {
         initializedRef.current = targetId;
+        if (res.value.failedCommands?.length) onFailedCommands(res.value.failedCommands);
         const saved = initialUnsavedView.current ?? canvas.viewState;
         setProjection({ ...canvas, viewState: saved });
         if (saved?.activeView) updateUi(prev=>({...prev,view:prev.view ?? saved.activeView}));
@@ -356,7 +361,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       const res = await window.morpho.asset({ type: scan?'scan':'listFiles', projectId: targetId });
       if (seq !== scanSeqRef.current || activeProjectIdRef.current !== targetId) return;
       if (!res.ok) {
-        if (res.saveFailed) onSaveFailure(targetId, res.error);
         setFileError(res.error);
         return;
       }
@@ -366,7 +370,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } catch (err) {
       if (seq === scanSeqRef.current && activeProjectIdRef.current === targetId) setFileError(String(err));
     }
-  }, [project.id, onSaveFailure]);
+  }, [project.id]);
 
   useEffect(() => {
     if (!ready) return;
@@ -385,6 +389,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     };
   }, [project.id, ready, loadCanvas, scanFiles, reloadSkills]);
 
+  useEffect(() => window.morpho.onWorkbench(notice => {
+    if (notice.type !== 'saveStatus' || notice.projectId !== project.id) return;
+    ++saveStatusVersion.current;
+    setSaveError(notice.saveError);
+  }), [project.id]);
+
   // Project-scoped commit subscription: reflects changes from UI and any other domain caller (e.g. future Agent tools).
   useEffect(() => {
     if (!ready) return;
@@ -394,7 +404,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       else if (change.resources || change.assets.length) void scanFiles(false);
       if (change.resourceAdded) setFileNotice('发现 '+change.resourceAdded+' 个新文件。');
       if (change.media) setMediaNonce(v=>Math.max(v+1,Date.now()));
-      if (change.exploration || change.media || change.objects.length || change.instances.length || change.groups?.length) void loadCanvas();
+      if (change.history || change.exploration || change.media || change.objects.length || change.instances.length || change.groups?.length) void loadCanvas();
     });
   }, [project.id, ready, loadCanvas, scanFiles]);
 
@@ -402,12 +412,11 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     try {
       const res=await window.morpho.project({type:'explore',projectId:project.id,batchId,command});
       if (!res.ok) {
-        if (res.error.code==='storage') onSaveFailure(project.id,res.error.message);
         onMessage(res.error.message);return false;
       }
       return true;
     } catch (err) {onMessage(String(err));return false;}
-  },[project.id,onMessage,onSaveFailure]);
+  },[project.id,onMessage]);
   const changeTray = useCallback((next:Tray|null)=>{
     trayRef.current=next;setTray(next);
   },[]);
@@ -473,12 +482,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     updateUi(prev => ({ ...prev, unsavedView: viewState }));
     try {
       const res = await window.morpho.project({ type: 'saveViewState', projectId: project.id, viewState });
-      if (res.ok) updateUi(prev => prev.unsavedView === viewState ? { ...prev, unsavedView: null } : prev);
-      else onSaveFailure(project.id, res.error.message);
+      updateUi(prev => prev.unsavedView !== viewState ? prev : res.ok
+        ? { ...prev, unsavedView: null, viewError: undefined } : { ...prev, viewError: res.error.message });
     } catch {
-      // Ignore transient view state errors if disconnected during shutdown.
+      updateUi(prev => prev.unsavedView !== viewState ? prev : { ...prev, viewError: t("画布视口保存未确认。") });
     }
-  }, [project.id, ready, onSaveFailure, updateUi, aiOpen, chatWindow, settingsOpen]);
+  }, [project.id, ready, updateUi, aiOpen, chatWindow, settingsOpen, t]);
 
   useEffect(() => {
     if (!ready || !active || !viewportBridgeRef.current) return;
@@ -701,9 +710,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       const results = await window.morpho.importFiles(project.id);
       if (results.length === 0) return;
       updateUi(prev => ({ ...prev, imports: [...prev.imports, ...results] }));
-      for (const r of results) {
-        if (!r.ok && r.saveFailed) onSaveFailure(project.id, r.error);
-      }
       const failures = results.flatMap(r => r.ok ? [] : [r.error]);
       if (failures.length) onMessage(failures.join('；'));
       const dropPoint = anchor ?? viewportBridgeRef.current?.center() ?? { x: 240, y: 180 };
@@ -714,7 +720,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } finally {
       setFileBusy(false);
     }
-  }, [project.id, updateUi, onSaveFailure, onMessage, placeImportedResults, scanFiles]);
+  }, [project.id, updateUi, onMessage, placeImportedResults, scanFiles]);
 
   const handleDropExternalFiles = useCallback(async (droppedFiles: File[], anchor: { x: number; y: number }) => {
     const target=dropDeliveryTarget(anchor);
@@ -723,9 +729,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     try {
       const results = await window.morpho.importDroppedFiles(project.id, droppedFiles);
       updateUi(prev => ({ ...prev, imports: [...prev.imports, ...results] }));
-      for (const r of results) {
-        if (!r.ok && r.saveFailed) onSaveFailure(project.id, r.error);
-      }
       if (results.some(r => !r.ok)) {
         const failed = results.filter(r => !r.ok).map(r => r.error).join('；');
         onMessage(t("部分文件拖入失败：{0}", (failed)));
@@ -739,7 +742,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } finally {
       setFileBusy(false);
     }
-  }, [project.id, updateUi, onSaveFailure, onMessage, placeImportedResults, scanFiles,dropDeliveryTarget]);
+  }, [project.id, updateUi, onMessage, placeImportedResults, scanFiles,dropDeliveryTarget]);
 
   const placeResources = useCallback(async (selected: Array<ProjectFile | WorkspaceContentSummary>, anchor?: {x:number;y:number}, folder = false) => {
     if (!selected.length) { onMessage(t("没有可放置的文件。")); return; }
@@ -853,7 +856,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if (pasted.kind === 'image') {
         updateUi(prev => ({ ...prev, imports: [...prev.imports, pasted.result] }));
         if (!pasted.result.ok) {
-          if (pasted.result.saveFailed) onSaveFailure(project.id, pasted.result.error);
           onMessage(t("粘贴图片失败：{0}", (pasted.result.error)));
           return;
         }
@@ -890,7 +892,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } catch (err) {
       onMessage(t("粘贴失败：{0}", (String(err))));
     }
-  }, [project.id, updateUi, onSaveFailure, onMessage, placeImportedResults, scanFiles, runCommand]);
+  }, [project.id, updateUi, onMessage, placeImportedResults, scanFiles, runCommand]);
 
   const handleStartEdit = useCallback((node: CanvasNodeProjection) => {
     // Fixed historical placements are read-only in PM-04; never allow ordinary head edits on them.
@@ -1068,7 +1070,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       updateUi(prev => ({ ...prev, imports: [...prev.imports, ...results] }));
       const selected = results.flatMap(r => {
         if (!r.ok) {
-          if (r.saveFailed) onSaveFailure(project.id, r.error);
           onMessage(r.error); return [];
         }
         return r.value.file ? refForFile(r.value.file) : [];
@@ -1773,7 +1774,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const detailNode=evolution.data?.nodes.find(node=>node.id===evolutionDetails);
   const detailRevision=detailNode && evolution.mediaFor(detailNode);
   const matrixDetail = matrix.data?.images.find(image=>image.objectId===matrixDetails);
-  const alertMessage = images.warning || chat.view?.saveError || unresolved[0]?.message || project.saveError || extraFailure;
+  const alertMessage = saveError || uiState.viewError || unresolved[0]?.message;
 
   return (
     <section ref={root} className="m-workbench" data-presentation={presentationMode}
@@ -1855,15 +1856,19 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       {alertMessage && (
         <div className="m-save-alert" role="alert" data-testid="save-failure">
           <div>
-            <strong>{t("保存失败：")}</strong>{alertMessage}
+            {(saveError || unresolved.some(item => !item.unconfirmed)) && <strong>{t("保存失败：")}</strong>}{alertMessage}
           </div>
           <div className="actions">
+            {uiState.unsavedView && uiState.viewError && <button type="button" disabled={!ready || busy}
+              onClick={() => void viewportBridgeRef.current?.flush()}>{t("重试保存视口")}</button>}
             {images.unsavedApprovals.map(operationId=><button key={operationId} onClick={()=>void window.morpho.image({type:'retryApproval',projectId:project.id,operationId})}>{t("重试保存图像计划")}</button>)}
             {unresolved.map((item, index) => (
               <span key={index} className="m-failed-item">
-                {t("未保存操作")}{' '} {index + 1}
-                <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onExecuteCommand(project.id, item.command, true)}>{t("重试保存")}</button>
-                <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onDiscardFailed(project.id, item.command)}>{t("放弃此未保存操作")}</button>
+                {item.unconfirmed ? t("操作结果未确认，请核对项目后再操作。") : t("未保存操作")}{' '} {index + 1}
+                {!item.unconfirmed && <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onExecuteCommand(project.id, item.command, true)}>{t("重试保存")}</button>}
+                <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onDiscardFailed(project.id, item.command)}>
+                  {item.unconfirmed ? t("已核对，移除提示") : t("放弃此未保存操作")}
+                </button>
               </span>
             ))}
             <button type="button" className="m-btn-sm" disabled={!ready || busy} onClick={() => void onRescue(project.id)}>{t("抢救导出")}</button>
@@ -1900,7 +1905,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onRenameContent={(item,title)=>runCommand({type:'batch',actions:[{type:'editText',objectId:item.objectId,
             expectedRowVersion:item.rowVersion,revisionId:crypto.randomUUID(),title}]})}
           onAskAi={handleAskAi}
-          onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onReadDocument={openReader}
           onPreviewImages={items => openImageViewer(items, 'resources')}
           matrixExcluded={matrix.loaded?matrix.data?.config.excluded:undefined}
@@ -2080,7 +2084,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           onShare={() => setExportSelection('share')}
           onBackup={type => props.onBackup({ type, projectId: project.id, name: project.name })}
           ready={ready}
-          onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onClose={closeProjectSettings}
         />
 
@@ -2123,7 +2126,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           memoryView={memoryView} onMemoryView={setMemoryView}
           memorySourceJump={memorySourceJump} onMemoryEvolution={id=>enterEvolution(undefined,id)}
           onUnsavedMemoryChange={next => updateUi(prev => ({ ...prev, unsavedMemory: next }))}
-          onSaveFailure={msg => onSaveFailure(project.id, msg)}
           onSettings={props.onModelSettings}
           onLocate={locateResult}
           getWorkPoint={()=>viewportBridgeRef.current?.center()}
@@ -2158,7 +2160,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             const source=projection?.nodes.find(n=>n.instanceId===reader.target.identity?.instanceId&&!n.hidden);
             const view=viewportBridgeRef.current?.center()??{x:400,y:260};
             return source?{x:source.geometry.x+source.geometry.width+155,y:source.geometry.y+85}:view;
-          }} onFailure={message=>onSaveFailure(project.id,message)} registerFlush={registerReaderFlush}/>}
+          }} registerFlush={registerReaderFlush}/>}
       </div>
       {active&&searchOpen&&<ProjectSearch projectId={project.id} close={closeSearch} onHit={openSearchHit} onCommand={runSearchCommand}/>}
       {active&&deliverySelection&&<JoinDeliveryDialog groups={deliveryGroups} count={deliverySelection.length}
@@ -2197,7 +2199,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       />}
       {exportSelection && <DeliveryExportDialog projectId={project.id} selection={exportSelection} close={() => setExportSelection(undefined)} />}
       {htmlText && <HtmlTextEditor onDirty={htmlDirty} key={htmlText.revisionId} target={htmlText} close={()=>setHtmlText(undefined)}
-        ask={()=>{if(askHtml(htmlText))setHtmlText(undefined);}} saveError={message=>onSaveFailure(project.id,message)}
+        ask={()=>{if(askHtml(htmlText))setHtmlText(undefined);}}
         saved={()=>{setHtmlText(undefined);onMessage(t("已保存新修订，可撤销。"));}}/>}
     </section>
   );

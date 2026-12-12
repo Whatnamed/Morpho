@@ -13,7 +13,6 @@ export function MemoryPanel({
   unsavedDraft,
   onReload,
   onUnsavedChange,
-  onSaveFailure,
   onMemorySaved,
   onClose,onEvolution
 }: {
@@ -23,7 +22,6 @@ export function MemoryPanel({
   unsavedDraft: UnsavedMemoryDraft | null;
   onReload: () => Promise<void>;
   onUnsavedChange: (draft: UnsavedMemoryDraft | null) => void;
-  onSaveFailure: (message: string) => void;
   onMemorySaved: (info: { version: number; summary: string; undoToken?: string }) => void;
   onClose: () => void;
   onEvolution:(revisionId?:string)=>void;
@@ -86,7 +84,6 @@ export function MemoryPanel({
           return;
         }
         if (res.error.code === 'storage') {
-          onSaveFailure(res.error.message);
           onUnsavedChange({ expectedVersion: targetVersion, content: draft });
         }
         setFeedback(res.error.message);
@@ -95,7 +92,6 @@ export function MemoryPanel({
       setConflictCurrent(null);
       setEditing(false);
       onUnsavedChange(null);
-      onSaveFailure('');
       if (res.value.unchanged) {
         setFeedback('内容无变化，未创建新修订。');
       } else if (res.value.state) {
@@ -143,7 +139,6 @@ export function MemoryPanel({
         return;
       }
       onUnsavedChange(null);
-      onSaveFailure('');
       setFeedback('已清除项目记忆保存失败标记。');
       await onReload();
     } catch (err) {

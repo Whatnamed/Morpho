@@ -52,7 +52,6 @@ export function AskAiPanel({
   unsavedMemory,
   memoryView,onMemoryView,onMemoryEvolution,memorySourceJump,
   onUnsavedMemoryChange,
-  onSaveFailure,
   onClose,
   onSettings,
   onLocate, onExport,
@@ -93,7 +92,6 @@ export function AskAiPanel({
   onMemoryEvolution:(revisionId?:string)=>void;
   memorySourceJump?:{sessionId:string;seq:number};
   onUnsavedMemoryChange: (draft: UnsavedMemoryDraft | null) => void;
-  onSaveFailure: (message: string) => void;
   onClose: () => void;
   onSettings: () => void;
   onLocate: (instanceId: string) => void;
@@ -277,7 +275,6 @@ export function AskAiPanel({
       summary: '用户从消息显式记入项目记忆'
     });
     if (!res.ok) {
-      if (res.error.code === 'storage') onSaveFailure(res.error.message);
       setMemoryFeedback(res.error.message);
       return;
     }
@@ -428,7 +425,6 @@ export function AskAiPanel({
           unsavedDraft={unsavedMemory}
           onReload={loadMemory}
           onUnsavedChange={onUnsavedMemoryChange}
-          onSaveFailure={onSaveFailure}
           onMemorySaved={(info) => setMemoryReceipt(info)}
           onEvolution={onMemoryEvolution}
           onClose={() => onMemoryView(null)}

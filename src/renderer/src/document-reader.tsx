@@ -21,7 +21,7 @@ type Props = {
   shortcuts:ShortcutOverrides;
   onClose:()=>void; onBack:()=>void; onRefresh:(unit:number)=>void; onOpen:(target:DocumentTarget)=>void;
   onAsk:(refs:ExplicitAiRef[])=>boolean; onLocate:(objectId:string,placement:ExcerptEntry['placement'])=>void;
-  anchor:()=>{x:number;y:number}; onFailure:(error:string)=>void; registerFlush:(flush:()=>Promise<void>)=>void;
+  anchor:()=>{x:number;y:number}; registerFlush:(flush:()=>Promise<void>)=>void;
   captureLocation?:(read:()=>DocumentTarget)=>void;
 };
 type Match = {unit:number;from:number;to:number};
@@ -417,7 +417,6 @@ export function DocumentReader(props:Props) {
     setOperation(true);setNotice('');
     try {
       const res=await window.morpho.asset(request);
-      if (!res.ok && res.saveFailed) props.onFailure(res.error);
       if (!current.current) return;
       if (!res.ok) {setNotice(res.error);return;}
       setNotice(res.value.notice??'');

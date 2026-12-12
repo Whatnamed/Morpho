@@ -5,13 +5,13 @@ import type { ConnectionState, DesktopProjectValue, FlushResult, RuntimeInfo } f
 import type { ModelSettings as Settings } from '../../shared/model-config';
 import { defaultNavigation } from '../../shared/preferences';
 import { matchesShortcut } from '../../shared/shortcuts';
-import { WorkspaceCommand, type CatalogItem, type Content, type FailedCommand, type ProjectActivity, type ProjectInfo, type ProjectRequest, type ProjectValue } from '../../shared/projects';
+import { type WorkspaceCommand, type CatalogItem, type Content, type ProjectActivity, type ProjectInfo, type ProjectRequest, type ProjectValue } from '../../shared/projects';
 import { ProjectBackupDialog, type BackupDialog } from './project-backup';
 import { HomeView } from './home';
 import { AppPreferencesProvider, useAppPreferences } from './app-preferences';
 import { ModelSettings } from './model-settings';
 import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
-import { ProjectWorkbench, defaultProjectUiState, type FlushWorkbench, type ProjectUiState } from './workbench';
+import { ProjectWorkbench, defaultProjectUiState, type PendingCommand, type FlushWorkbench, type ProjectUiState } from './workbench';
 import { isSkillDraftDirty, type SkillDraft, type SkillEditor } from './skill-file-editor';
 import './style.css';
 
@@ -34,8 +34,7 @@ function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
-  const [pending, setPending] = useState<FailedCommand[]>([]);
-  const [extraFailures, setExtraFailures] = useState<Record<string, string>>({});
+  const [pending, setPending] = useState<PendingCommand[]>([]);
   const [sessions, setSessions] = useState<Record<string, ProjectUiState>>({});
   const [location, setLocation] = useState<DesktopProjectValue>();
   const [choosingLocation, setChoosingLocation] = useState(false);
@@ -77,12 +76,12 @@ function App() {
     } catch { setActivity(previous => ({ ...previous, [projectId]: undefined })); }
   }, []);
 
-  const updatePending = useCallback((update: (items: FailedCommand[]) => FailedCommand[]) => {
+  const updatePending = useCallback((update: (items: PendingCommand[]) => PendingCommand[]) => {
     pendingRef.current = update(pendingRef.current);
     setPending(pendingRef.current);
   }, []);
 
-  const mergeFailedCommands = useCallback((commands: FailedCommand[]) => {
+  const mergeFailedCommands = useCallback((commands: PendingCommand[]) => {
     updatePending(items => {
       const merged = new Map(items.map(item => [`${item.projectId}:${JSON.stringify(item.command)}`, item]));
       for (const item of commands) merged.set(`${item.projectId}:${JSON.stringify(item.command)}`, item);
@@ -125,13 +124,10 @@ function App() {
   const callProject = useCallback(async (request: ProjectRequest): Promise<ProjectValue | undefined> => {
     const result = await window.morpho.project(request);
     if (!result.ok) {
-      setMessage(`${result.error.code}: ${result.error.message}`);
-      if (result.error.code === 'storage' && 'projectId' in request) {
-        if (request.type === 'command') {
-          mergeFailedCommands([{ projectId: request.projectId, command: WorkspaceCommand.parse(request.command), message: result.error.message }]);
-        } else if (request.type === 'saveViewState' || request.type === 'close') {
-          setExtraFailures(prev => ({ ...prev, [request.projectId]: result.error.message }));
-        }
+      setMessage(request.type === 'command' && request.command.type !== 'batch'
+        ? result.error.message : `${result.error.code}: ${result.error.message}`);
+      if (request.type === 'command' && result.error.failedCommand) {
+        mergeFailedCommands([{ projectId: request.projectId, command: result.error.failedCommand, message: result.error.message }]);
       }
       return undefined;
     }
@@ -185,7 +181,8 @@ function App() {
     for (const id of ids) {
       const ui = sessionsRef.current[id];
       const edit = ui?.editing;
-      const commands = pendingRef.current.filter(item => item.projectId === id).map(item => item.command);
+      const actions = pendingRef.current.filter(item => item.projectId === id);
+      const unconfirmed = actions.filter(item => item.unconfirmed).length;
       const reasons: string[] = [];
       if (edit && (edit.title !== edit.originalTitle || edit.text !== edit.originalText)) reasons.push(t('主题卡编辑'));
       if (ui?.unsavedChat) reasons.push(t('聊天草稿'));
@@ -195,9 +192,10 @@ function App() {
       if (isSkillDraftDirty(ui?.skillDraft)) reasons.push(t('Skill 编辑'));
       if (ui?.htmlDirty) reasons.push(t('交付稿文字'));
       if (ui?.imageDraftDirty) reasons.push(t('图像编辑'));
-      if (commands.length) {
-        reasons.push(t('{0} 条失败命令', commands.length));
-        report.discard.push({ projectId: id, commands });
+      if (actions.length) {
+        if (actions.length > unconfirmed) reasons.push(t('{0} 条失败命令', actions.length - unconfirmed));
+        if (unconfirmed) reasons.push(t('{0} 条结果未确认的命令', unconfirmed));
+        report.discard.push({ projectId: id, commands: actions.map(item => item.command) });
       }
       if (reasons.length) {
         const project = knownProjects.current.get(id);
@@ -248,11 +246,6 @@ function App() {
     delete next[projectId];
     sessionsRef.current = next;
     setSessions(next);
-    setExtraFailures(prev => {
-      const next = { ...prev };
-      delete next[projectId];
-      return next;
-    });
     if (activeRef.current === projectId) {
       ++switchRevision.current;
       activeRef.current = (openedRef.current[tabIndex] ?? openedRef.current[tabIndex - 1])?.id ?? null;
@@ -314,15 +307,18 @@ function App() {
       }
       return true;
     } catch (error) {
-      setMessage(t("请求未确认，请重新查询项目状态：{0}", (String(error))));
+      const message = t("请求未确认，请重新查询项目状态：{0}", String(error));
+      mergeFailedCommands([{projectId, command, message, unconfirmed: true}]);
+      setMessage(message);
       return false;
     } finally {
       setBusy(false);
     }
-  }, [callProject, updatePending]);
+  }, [callProject, mergeFailedCommands, updatePending, t]);
 
   const discardFailed = useCallback(async (projectId: string, command: WorkspaceCommand) => {
     setBusy(true);
+    setMessage('');
     try {
       const value = await callProject({ type: 'discardFailedCommand', projectId, command });
       if (!value) return;
@@ -331,10 +327,12 @@ function App() {
       if (value.project) {
         setOpened(items => items.map(item => (item.id === projectId ? value.project! : item)));
       }
+    } catch (error) {
+      setMessage(t("请求未确认，请重新查询项目状态：{0}", String(error)));
     } finally {
       setBusy(false);
     }
-  }, [callProject, updatePending]);
+  }, [callProject, updatePending, t]);
 
   const chooseDirectory = useCallback(async (action: (path: string) => Promise<void>) => {
     try {
@@ -346,18 +344,21 @@ function App() {
   }, []);
 
   const rescueProject = useCallback(async (projectId: string) => {
-    const commands = pending.filter(item => item.projectId === projectId).map(item => item.command);
     await chooseDirectory(async directory => {
       const ui = sessionsRef.current[projectId];
+      const actions = pendingRef.current.filter(item => item.projectId === projectId);
+      const unconfirmed = actions.filter(item => item.unconfirmed).map(item => item.command);
       const draft: Content = { version: 1, title: ui?.editing?.title ?? '', text: ui?.editing?.text ?? '' };
       await runHomeRequest({ type: 'rescue', projectId, directory, uncommitted: {
-        commands,
+        commands: actions.filter(item => !item.unconfirmed).map(item => item.command),
+        unconfirmedCommands: unconfirmed.length ? unconfirmed : undefined,
+        viewState: ui?.unsavedView ?? undefined,
         draft,
         chatDraft: ui?.unsavedChat ?? undefined,
         memoryDraft: ui?.unsavedMemory ?? undefined
       } });
     });
-  }, [pending, chooseDirectory, runHomeRequest]);
+  }, [chooseDirectory, runHomeRequest]);
 
   const closeOne = useCallback(async (projectId: string) => {
     try {await beforeLeaveRef.current.get(projectId)?.('close');}
@@ -382,10 +383,6 @@ function App() {
     if (!await runHomeRequest({ ...removal, checkOnly: true }) || !await closeTabs([item.id])) return false;
     return runHomeRequest(removal);
   }, [runHomeRequest, closeTabs]);
-
-  const handleSaveFailure = useCallback((projectId: string, msg: string) => {
-    setExtraFailures(prev => ({ ...prev, [projectId]: msg }));
-  }, []);
 
   const handleGoHome = useCallback(() => switchProject(null), [switchProject]);
 
@@ -670,12 +667,10 @@ function App() {
             onUpdateUiState={updateProjectSession}
             unresolved={pending.filter(item => item.projectId === project.id)}
             onFailedCommands={mergeFailedCommands}
-            extraFailure={extraFailures[project.id]}
             onExecuteCommand={executeCommand}
             onDiscardFailed={discardFailed}
             onRescue={rescueProject}
             onBackup={setBackupDialog}
-            onSaveFailure={handleSaveFailure}
             onRename={name => runHomeRequest({ type: 'rename', projectId: project.id, name })}
             onCloseProject={closeProject}
             onGoHome={handleGoHome}

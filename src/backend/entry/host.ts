@@ -31,7 +31,7 @@ let shutdownDiscards: CommandDiscards | undefined;
 const projects = new ProjectService(process.env.MORPHO_DATA_DIRECTORY, async path => {
   const result = await capability({ type: 'trashProject', path });
   if (result.kind !== 'trash' || result.error) throw new ProjectError('storage', result.kind === 'trash' ? result.error! : '无法调用系统回收站。');
-});
+}, (projectId, saveError) => send({ type: 'saveStatus', projectId, saveError }));
 const assets: AssetService = new AssetService(projects, p => agent.hasRunningProject(p));
 const delivery = new ExportService(projects, assets);
 const backups = new ProjectBackupService(projects, assets, (path, expectedId) => projectRequest({ type: 'open', path, expectedId }, true));

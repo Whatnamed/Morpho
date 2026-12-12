@@ -548,8 +548,7 @@ export class ImageService {
   }
   private hold(p: Project, id: string, fact: unknown, retry: () => void, bytes?: Buffer) {
     p.imageRescue.set(id, { fact, bytes });
-    p.failures.set('image:' + id, saveError);
-    p.info.saveError = saveError;
+    p.setFailure('image:' + id, saveError);
     const writes = this.writes.get(p) ?? new Map();
     writes.set(id, retry);
     this.writes.set(p, writes);
@@ -568,10 +567,7 @@ export class ImageService {
       retry();
       this.writes.get(p)!.delete(id);
     }
-    if (p.imageRescue.delete(id)) {
-      p.failures.delete('image:' + id);
-      p.info.saveError = [...p.failures.values()].at(-1) ?? null;
-    }
+    if (p.imageRescue.delete(id)) p.setFailure('image:' + id, null);
   }
   private receipt(p: Project, id: string, r: Receipt) {
     this.write(p, id, r, () =>

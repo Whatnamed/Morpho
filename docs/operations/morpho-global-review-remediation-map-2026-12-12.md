@@ -4,7 +4,7 @@
 
 ## 1. 用途、依据与维护
 
-- 本文是本次整改的唯一任务与处置记录，补充 [Program Map](program-map.md)，不替代 [产品规格](../product/README.md)、[技术架构](../architecture/README.md) 或 [AGENTS.md](../../AGENTS.md)。建议存为 `docs/operations/global-review-remediation-map.md`，在 operations README 和 Program Map 中建立入口；首次实施时同步修正 Program Map 顶部 PM-30 状态遗漏。历史 PM 的验收状态不重复抄录。
+- 本文是本次整改的唯一任务与处置记录，补充 [Program Map](program-map.md)，不替代 [产品规格](../product/README.md)、[技术架构](../architecture/README.md) 或 [AGENTS.md](../../AGENTS.md)。历史 PM 的验收状态不重复抄录。
 - A：`temp/reviews/morpho-product-documentation-review-2026-12-12.md`（Antigravity / Neon，静态产品、规格、文档审查）；B：`temp/reviews/morpho-global-engineering-review-2026-12-12.md`（Codex / Astra，工程审查，含 SQLite、生产服务、隔离 Electron 复现和投影测量）。两份原报告保留原样，作为证据而非新的正式规格。A-Fxx 对应原 F-xx；A-P2.n 对应八组 P2；B-Fn、B-E1 沿用原编号。A 的静态分析与 B 的实测不混为同等证据；B 的既有 Electron 构建未独立证明 SHA。本 Map 采用报告、网页端源码复核和负责人后续决定，未重新运行这些实验。
 - 编号 GR-01～08 稳定。各任务默认 `pending`，按实际开工、候选验证和最终 accepted 更新；允许拆为后缀子任务。在对应条目记录最终 SHA、有效验证或实际 blocker；不另写重复的进度表。不把未来实施的猜测固化为 API、Schema 或文件清单。复杂任务开工时再写 `temp/prompts/` Plan，小任务直接 Prompt。
 - 正式文档中的行为、实现边界在**每批**随实际变更同步；GR-08 完成全局删重、入口与遗留漂移整理。Map 只记录阶段决定、分工、处置与验收，不长期维护第二套产品规则。全部 accepted 后保留为阶段历史记录，长期现状以 canonical 文档及代码为准。
@@ -29,7 +29,7 @@
 
 | ID | 工作包 / 状态 | 主要依赖 | 建议宿主与模型 | 难度 |
 | --- | --- | --- | --- | --- |
-| GR-01 | 共享命令、保存故障、任务恢复 · pending | 审查基线 | Codex · GPT-6.3 Astra XHigh | 高 |
+| GR-01 | 共享命令、保存故障、任务恢复 · 实施中 | 审查基线 | Codex · GPT-6.3 Astra XHigh | 高 |
 | GR-02 | 媒体身份、Agent 引用、真实版本关系 · pending | GR-01 | Codex · Astra High/XHigh | 高 |
 | GR-03 | 编辑草稿与离开生命周期 · pending | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
 | GR-04 | 主流模型协议与图像 Provider 接入 · pending | GR-02、03 | Codex · Astra High/XHigh | 高 |

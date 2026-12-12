@@ -1079,8 +1079,8 @@ export function CanvasView(props: CanvasViewProps) {
         <span className="m-sep" />
         <button type="button" disabled={disabled} onClick={() => void onImportFiles(getViewportCenter())}>{t("导入")}</button>
         <span className="m-sep" />
-        <button type="button" disabled={disabled} onClick={() => void onCommand({ type: 'undo' })}>{t("撤销")}</button>
-        <button type="button" disabled={disabled} onClick={() => void onCommand({ type: 'redo' })}>{t("重做")}</button>
+        <button type="button" disabled={disabled || !projection.canUndo} onClick={() => void onCommand({ type: 'undo' })}>{t("撤销")}</button>
+        <button type="button" disabled={disabled || !projection.canRedo} onClick={() => void onCommand({ type: 'redo' })}>{t("重做")}</button>
         <span className="m-sep" />
         <span className="m-zoom-readout" data-testid="zoom-readout">{zoomPercent}%</span>
         <button type="button" onClick={() => void fitAll()}>{t("适应全画布")}</button>

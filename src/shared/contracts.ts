@@ -50,7 +50,10 @@ export const ProjectEntries = z.strictObject({
   warnings: z.array(z.string())
 });
 export type ProjectEntries = z.infer<typeof ProjectEntries>;
+const SaveStatus = z.strictObject({ type: z.literal('saveStatus'), projectId: Id, saveError: ProjectInfo.shape.saveError });
+export type SaveStatus = z.infer<typeof SaveStatus>;
 export const WorkbenchNotice = z.discriminatedUnion('type', [
+  SaveStatus,
   z.strictObject({ type: z.literal('activate'), project: ProjectInfo, selection: WorkbenchSelection.optional() }),
   z.strictObject({ type: z.literal('removed'), projectId: Id }),
   z.strictObject({ type: z.enum(['catalog', 'release']) })
@@ -96,6 +99,7 @@ export const HostMessage = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('skillEvent'), value: SkillChangeEvent }),
   z.strictObject({ type: z.literal('diagnostic'), value: DiagnosticEvent }),
   z.strictObject({ type: z.literal('change'), value: Change }),
+  SaveStatus,
   z.strictObject({ type: z.literal('failure'), id: z.string(), error: z.string() }),
   z.strictObject({ type: z.literal('closed'), id: z.string() })
 ]);

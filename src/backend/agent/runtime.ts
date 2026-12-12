@@ -230,8 +230,7 @@ export class AgentRuntime {
     if (!pending.length) this.emit({ type: 'warning', projectId: p.info.id, sessionId: id, value: saveWarning });
     pending.push(data);
     p.sessionRescue.set(id, pending);
-    p.failures.set('session:' + id, saveWarning);
-    p.info.saveError = saveWarning;
+    p.setFailure('session:' + id, saveWarning);
     const bySession = this.retries.get(p) ?? new Map<string, Array<() => void>>();
     const writes = bySession.get(id) ?? [];
     if (retry) writes.push(retry);
@@ -396,9 +395,8 @@ export class AgentRuntime {
           }
           this.retries.get(p)?.delete(s.id);
           p.sessionRescue.delete(s.id);
-          p.failures.delete('session:' + s.id);
-          p.info.saveError = [...p.failures.values()].at(-1) ?? null;
-          this.emit({ type: 'warning', projectId: p.info.id, sessionId: s.id, value: p.info.saveError ?? '' });
+          p.setFailure('session:' + s.id, null);
+          this.emit({ type: 'warning', projectId: p.info.id, sessionId: s.id, value: '' });
         }
         return this.view(p, s.id);
       }

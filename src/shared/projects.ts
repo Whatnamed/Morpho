@@ -244,6 +244,7 @@ const ExplorationCommand = z.discriminatedUnion('action', [
 ]);
 export type ExplorationCommand = z.infer<typeof ExplorationCommand>;
 export const CanvasProjection = z.strictObject({
+  canUndo: z.boolean(), canRedo: z.boolean(),
   groups: z.array(CanvasGroup).optional(), nodes: z.array(CanvasNodeProjection),
   contents: z.array(WorkspaceContentSummary),
   viewState: CanvasViewState.nullable(),
@@ -276,11 +277,13 @@ export const WorkspaceAction = z.discriminatedUnion('type', [
 ]);
 export const WorkspaceCommand = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('batch'), actions: z.array(WorkspaceAction).min(1).max(MAX_BATCH_ACTIONS) }),
-  z.strictObject({ type: z.literal('undo'), token: Id.optional() }),
-  z.strictObject({ type: z.literal('redo') })
+  z.strictObject({ type: z.literal('undo'), token: Id.optional(), historyId: Id.optional() }),
+  z.strictObject({ type: z.literal('redo'), historyId: Id.optional() })
 ]);
 export const Uncommitted = z.strictObject({
   commands: z.array(WorkspaceCommand),
+  unconfirmedCommands: z.array(WorkspaceCommand).optional(),
+  viewState: CanvasViewState.optional(),
   draft: Content,
   chatDraft: z.strictObject({
     sessionId: Id,
@@ -307,7 +310,7 @@ export const CatalogRecord = z.strictObject({
 export const CatalogItem = CatalogRecord.extend({ availability: z.enum(['available', 'missing', 'unavailable']) });
 export const ProjectActivity = z.enum(['running', 'attention', 'idle']);
 export type ProjectActivity = z.infer<typeof ProjectActivity>;
-export const Change = z.strictObject({ groups: z.array(z.strictObject({ id: Id, rowVersion: Version })).optional(), projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id), exploration:z.boolean().optional(), resources: z.boolean().optional(), media: z.boolean().optional(), resourceError: z.string().optional(), resourceAdded:z.number().int().positive().optional() });
+export const Change = z.strictObject({ history: z.boolean().optional(), groups: z.array(z.strictObject({ id: Id, rowVersion: Version })).optional(), projectId: Id, objects: z.array(z.strictObject({ id: Id, rowVersion: Version })), instances: z.array(z.strictObject({ id: Id, rowVersion: Version })), assets: z.array(Id), exploration:z.boolean().optional(), resources: z.boolean().optional(), media: z.boolean().optional(), resourceError: z.string().optional(), resourceAdded:z.number().int().positive().optional() });
 export const SelectionIdentity = z.strictObject({projectId:Id,objectId:Id,revisionId:Id,instanceId:Id.optional()});
 export type SelectionIdentity = z.infer<typeof SelectionIdentity>;
 const HtmlTextBlock = z.strictObject({ id: z.string().min(1).max(80), page: z.number().int().positive(), text: z.string().max(4000) });
@@ -421,7 +424,7 @@ export const ProjectValue = z.strictObject({
 });
 export const ProjectResult = z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), value: ProjectValue }),
-  z.strictObject({ ok: z.literal(false), error: z.strictObject({ code: z.enum(['conflict', 'invalid', 'closed', 'corrupt', 'newer-schema', 'storage', 'identity', 'not-project']), message: z.string(), baseline: z.number().optional(), current: z.union([WorkspaceObject, CanvasInstance, CanvasGroup]).optional() }) })
+  z.strictObject({ ok: z.literal(false), error: z.strictObject({ code: z.enum(['conflict', 'invalid', 'closed', 'corrupt', 'newer-schema', 'storage', 'identity', 'not-project']), message: z.string(), failedCommand: WorkspaceCommand.optional(), baseline: z.number().optional(), current: z.union([WorkspaceObject, CanvasInstance, CanvasGroup]).optional() }) })
 ]);
 export type ExplicitAiRef = z.infer<typeof ExplicitAiRef>;
 export type ObjectAiRef = z.infer<typeof ObjectAiRef>;

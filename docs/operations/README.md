@@ -2,6 +2,7 @@
 
 当前根工程为 Electron 桌面工程。运行和复现从运行手册进入；阶段、依赖及任务状态统一看 [Program Map](program-map.md)，这里不另维护状态表。
 
+- [全局审查整改 Map](morpho-global-review-remediation-map-2026-12-12.md) 记录 GR-01～08 的范围、进度与验收证据。
 - [桌面运行手册](runbook.md)：环境与命令、宿主诊断与边界、当前桌面操作入口、旧 Web 隔离状态及 M0 验收索引。
 - [M0 阶段验收记录](m0-validation.md)：PM-01～PM-09 与 M0-Fix-01～03 的详细验收证据与复审修复记录。
 - [PM-08 图像服务验证](pm-08-image-validation.md)：ImageService 离线/宿主验收及 GrsAI 国内节点真实实测、回执与样图。

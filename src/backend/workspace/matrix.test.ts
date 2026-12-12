@@ -7,6 +7,57 @@ import type { DesignClassification, MatrixCommand, ProjectRequest } from '../../
 import { matrixCoverKey, matrixKey, matrixMembership } from '../../shared/matrix';
 import { ProjectService } from '../projects/service';
 
+it('GR-01 invalidates whole history chains only after axis commit, including retired values in redo',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'morpho-axis-')), projects=new ProjectService(join(root,'catalog'));
+  try {
+    const created=await projects.request({type:'create',parent:root,name:'Studio'});
+    if (!created.ok) throw new Error(created.error.message);
+    const projectId=created.value.project!.id, {workspace:ws,db}=projects.context(projectId);
+    const seed=(kind:'image'|'topic')=>{
+      const ids={objectId:randomUUID(),revisionId:randomUUID()};
+      ws.execute({type:'batch',actions:[{type:'create',kind,...ids,assets:[],inputs:[],content:{version:1,title:kind,text:''}}]});
+      return ids;
+    };
+    const a=seed('image'), b=seed('image'), independent=seed('topic');
+    const axis=(command:MatrixCommand)=>projects.request({type:'matrixCommand',projectId,command});
+    const added=await axis({type:'add',axis:'route',name:'Old'});
+    if (!added.ok) throw new Error(added.error.message);
+    const {route,role}=added.value.matrix!.config.axes, id=route[0].id;
+    const place=()=>axis({type:'place',dimension:'role',cell:{routeId:id,columnId:role[0].id},
+      images:[a,b].map(({objectId})=>({objectId,rowVersion:ws.object(objectId).rowVersion}))});
+    expect((await place()).ok).toBe(true);
+    const rename={type:'rename',axis:'route',id,name:'New'} as const;
+    expect((await axis({...rename,name:'Old'})).ok).toBe(true);
+    expect(ws.object(a.objectId).rowVersion).toBe(2);
+    db.exec("CREATE TRIGGER reject_axis BEFORE INSERT ON view_settings WHEN NEW.key='matrix' BEGIN SELECT RAISE(FAIL,'axis'); END");
+    expect((await axis(rename)).ok).toBe(false);
+    db.exec('DROP TRIGGER reject_axis');
+    ws.execute({type:'undo'});
+    expect(ws.object(a.objectId).attributes?.route).toBeUndefined();
+    ws.execute({type:'redo'});
+    expect((await axis(rename)).ok).toBe(true);
+    expect(ws.historyRevisions()).toEqual([independent.revisionId]);
+    ws.execute({type:'undo'});
+    expect(ws.object(independent.objectId).active).toBe(false);
+    for (const image of [a,b]) expect(ws.object(image.objectId).attributes?.route).toBe('New');
+    ws.execute({type:'redo'});
+    ws.execute({type:'batch',actions:[a,b].map(({objectId})=>({type:'attributes',objectId,
+      expectedRowVersion:ws.object(objectId).rowVersion,attributes:{route:null}}))});
+    const other=seed('topic');
+    await place();
+    ws.execute({type:'undo'});
+    ws.execute({type:'undo'});
+    expect((await axis({type:'remove',axis:'route',id})).ok).toBe(true);
+    ws.execute({type:'redo'});
+    expect(ws.object(other.objectId).active).toBe(true);
+    expect(()=>ws.execute({type:'redo'})).toThrow('没有可重做');
+    ws.execute({type:'undo'});
+    ws.execute({type:'undo'});
+    expect(ws.object(independent.objectId).active).toBe(false);
+    for (const image of [a,b]) expect(ws.object(image.objectId).attributes?.route).toBeUndefined();
+  } finally { await projects.shutdown(); await rm(root,{recursive:true,force:true}); }
+});
+
 it('PM-25 derives membership from active objects and keeps multi-image placement atomic with Workspace OCC and undo',async()=>{
   const root = await mkdtemp(join(tmpdir(),'morpho-matrix-'));
   const projects = new ProjectService(join(root,'catalog'));

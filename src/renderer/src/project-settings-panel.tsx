@@ -11,7 +11,7 @@ export function ProjectSettingsPanel({
   onRename,
   ready,
   onShare, onBackup,
-  onSaveFailure, onDirty,
+  onDirty,
   onClose, skillEditor, skillDraft, onSkillDraft
 }: {
   open: boolean;
@@ -21,7 +21,6 @@ export function ProjectSettingsPanel({
   onShare: () => void;
   onBackup: (type: 'backup' | 'copy') => void;
   onDirty: (dirty: boolean) => void;
-  onSaveFailure: (message: string) => void;
   onClose: () => void;
   skillEditor: Ref<SkillEditor>;
   skillDraft: SkillDraft | null;
@@ -68,7 +67,6 @@ export function ProjectSettingsPanel({
         instructions
       });
       if (!res.ok) {
-        if (res.error.code === 'storage') onSaveFailure(res.error.message);
         if (res.error.code === 'conflict' && res.error.current) {
           setInfo(res.error.current);
           setStatus(t("项目指令已有新版，请核对后再保存。"));
@@ -82,7 +80,6 @@ export function ProjectSettingsPanel({
         setOverview(res.value.project.overview);
         setInstructions(res.value.project.instructions);
       }
-      onSaveFailure('');
       setStatus(t("已保存项目指令。"));
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err));
@@ -155,8 +152,8 @@ export function ProjectSettingsPanel({
                 void window.morpho
                   .preferences({ type: 'discardProjectFailure', projectId })
                   .then((res) => {
-                    if (res.ok && res.value.project) setInfo(res.value.project);
-                    onSaveFailure('');
+                    if (!res.ok) { setStatus(res.error.message); return; }
+                    if (res.value.project) setInfo(res.value.project);
                     setStatus(t("已清除项目指令保存失败标记。"));
                   })
                   .finally(() => setBusy(false));

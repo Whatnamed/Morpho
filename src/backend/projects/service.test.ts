@@ -144,6 +144,48 @@ it('V08/V10: mid-batch conflict rolls back revisions, heads, versions and all ev
   ] } });
   expect(result).toMatchObject({ ok: false, error: { code: 'conflict', current: before.objects[0] } }); expect(events).toHaveLength(0); expect(await state()).toEqual(before);
 });
+it('GR-01 binds failed undo and redo to one turn of the selected history entry', async () => {
+  const p = service.context(id), a = create(), b = create();
+  const canvas = () => ok({ type: 'canvas', projectId: id });
+  const move = (type: 'undo' | 'redo') => ok({ type: 'command', projectId: id, command: { type } });
+  const fail = async (type: 'undo' | 'redo') => {
+    p.db.exec('PRAGMA query_only=ON');
+    expect(await service.request({ type: 'command', projectId: id, command: { type } })).toMatchObject({ ok: false, error: { code: 'storage' } });
+    p.db.exec('PRAGMA query_only=OFF');
+    const command = (await canvas()).failedCommands!.at(-1)!.command;
+    return { type: 'command' as const, projectId: id, command, retry: true };
+  };
+  await batch([a]);
+  const undo = await fail('undo');
+  await batch([b]);
+  expect(await service.request(undo)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  expect(p.workspace.object(b.objectId).active).toBe(true);
+  expect(p.workspace.object(a.objectId).active).toBe(true);
+  await move('undo');
+  const redo = await fail('redo');
+  await ok(undo);
+  expect(p.workspace.object(a.objectId).active).toBe(false);
+  expect(await service.request(redo)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  await move('redo');
+  await ok(redo);
+  expect((await canvas()).failedCommands).toEqual([]);
+  expect(p.workspace.object(b.objectId).active).toBe(true);
+  const old = await fail('undo');
+  await move('undo');
+  await move('redo');
+  expect(await service.request(old)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  await ok({ type: 'discardFailedCommand', projectId: id, command: old.command });
+  await ok({ type: 'close', projectId: id });
+  await ok({ type: 'open', path: projectPath });
+  expect((await canvas()).canvas).toMatchObject({ canUndo: false, canRedo: false });
+  await expect(move('undo')).rejects.toThrow('没有可撤销');
+  const fresh = create();
+  await batch([fresh]);
+  expect((await service.request(old)).ok).toBe(false);
+  expect((await service.request({ ...old, command: { type: 'undo' } })).ok).toBe(false);
+  expect(service.context(id).workspace.object(fresh.objectId).active).toBe(true);
+});
+
 it('V09: continuous undo and redo advance versions and retain immutable history', async () => {
   const a = create() as Extract<WorkspaceAction, { type: 'create' }>; await batch([a]);
   for (const version of [1, 2]) await batch([{ type: 'edit', objectId: a.objectId, revisionId: randomUUID(), expectedRowVersion: version, content: content(String(version)), assets: [], inputs: [] }]);

@@ -156,9 +156,7 @@ export class MemoryService {
   private clearMemoryFailure(projectId: string) {
     const p = this.projects.context(projectId);
     if (p.memoryRescue.length > 0) p.memoryRescue.length = 0;
-    if (p.failures.delete('memory')) {
-      p.info.saveError = [...p.failures.values()].at(-1) ?? null;
-    }
+    p.setFailure('memory', null);
   }
 
   discardFailure(projectId: string): MemoryState {
@@ -199,8 +197,7 @@ export class MemoryService {
     const p = this.projects.context(projectId);
     const message = `项目记忆保存失败：${error instanceof Error ? error.message : String(error)}`;
     p.memoryRescue.push({ timestamp: Date.now(), ...((payload && typeof payload === 'object') ? payload : { payload }) });
-    p.failures.set('memory', message);
-    p.info.saveError = message;
+    p.setFailure('memory', message);
     throw new ProjectError('storage', message);
   }
 

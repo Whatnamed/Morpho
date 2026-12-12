@@ -22,7 +22,7 @@ import { rescueFiles } from './rescue-files';
 import { externalDirectory } from '../delivery/export-files';
 import { createCanvas } from '@napi-rs/canvas';
 
-type OpenProject = { databaseIdentity: { dev: bigint; ino: bigint }; internalDirectory: string; background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: Map<string, string> };
+type OpenProject = { databaseIdentity: { dev: bigint; ino: bigint }; internalDirectory: string; background:boolean; imageRescue:Map<string,{fact:unknown;bytes?:Buffer}>; info: ProjectInfo; file: string; db: DatabaseSync; workspace: WorkspaceService; unsubscribe: () => void; sessionRescue: Map<string, unknown[]>; memoryRescue: unknown[]; failures: ReadonlyMap<string, string>; setFailure: (key: string, message: string | null) => void };
 export type ReadableProject = Pick<OpenProject, 'info' | 'db' | 'workspace'>;
 const Catalog = z.array(CatalogRecord);
 type Record = z.infer<typeof CatalogRecord>;
@@ -38,7 +38,8 @@ export class ProjectService {
   private listeners = new Set<(change: Change) => void>();
   private tail: Promise<unknown> = Promise.resolve();
   private stopped = false;
-  constructor(readonly dataDirectory = join(homedir(), '.morpho'), private trashDirectory?: (root: string) => Promise<void>) {}
+  constructor(readonly dataDirectory = join(homedir(), '.morpho'), private trashDirectory?: (root: string) => Promise<void>,
+    private onSaveStatus?: (projectId: string, saveError: string | null) => void) {}
   subscribe(listener: (change: Change) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   request(raw: ProjectRequest, requireCatalog = false): Promise<ProjectResult> {
     const run = this.tail.then(async (): Promise<ProjectResult> => {
@@ -49,14 +50,18 @@ export class ProjectService {
         return ProjectResult.parse({ ok: true, value: await this.dispatch(request, requireCatalog) });
       } catch (error) {
         const failure = error instanceof ProjectError ? error : error instanceof z.ZodError ? new ProjectError('invalid', error.message) : new ProjectError('storage', error instanceof Error ? error.message : String(error));
+        let failedCommand: WorkspaceCommand | undefined;
         if (failure.code === 'storage' && request && (request.type === 'command' || request.type === 'saveViewState')) {
           const project = this.opened.get(request.projectId);
           if (project) {
-            project.info.saveError = failure.message;
-            if (request.type === 'command') project.failures.set(JSON.stringify(request.command), failure.message);
+            if (request.type === 'saveViewState') project.setFailure('view:canvas', failure.message);
+            else if (request.command.type === 'batch' || request.command.historyId) {
+              failedCommand = request.command;
+              project.setFailure(JSON.stringify(failedCommand), failure.message);
+            }
           }
         }
-        return ProjectResult.parse({ ok: false, error: { code: failure.code, message: failure.message, baseline: failure.baseline, current: failure.current } });
+        return ProjectResult.parse({ ok: false, error: { code: failure.code, message: failure.message, failedCommand, baseline: failure.baseline, current: failure.current } });
       }
     });
     this.tail = run; return run;
@@ -245,7 +250,15 @@ export class ProjectService {
       if (!background && catalog) this.register(info, db);
       const workspace = new WorkspaceService(db, id, root);
       const unsubscribe = workspace.subscribe(change => { for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error(error); } } });
-      this.opened.set(id, { databaseIdentity: statSync(file, { bigint: true }), internalDirectory: projectPath(root, '.morpho'), background,imageRescue:new Map(),info, file, db, workspace, unsubscribe, sessionRescue: new Map(), memoryRescue: [], failures: new Map() });
+      const failures = new Map<string, string>();
+      const setFailure = (source: string, message: string | null) => {
+        if (message === null && !failures.has(source)) return;
+        failures.delete(source);
+        if (message !== null) failures.set(source, message);
+        info.saveError = [...failures.values()].at(-1) ?? null;
+        this.onSaveStatus?.(id, info.saveError);
+      };
+      this.opened.set(id, { databaseIdentity: statSync(file, { bigint: true }), internalDirectory: projectPath(root, '.morpho'), background,imageRescue:new Map(),info, file, db, workspace, unsubscribe, sessionRescue: new Map(), memoryRescue: [], failures, setFailure });
       return { ...info };
     } catch (error) { db.close(); throw error; }
   }
@@ -306,8 +319,7 @@ export class ProjectService {
   }
   recordAssetFailure(id: string, path: string, message: string) {
     const p = this.get(id);
-    p.failures.set(`published:${path}`, message);
-    p.info.saveError = message;
+    p.setFailure(`published:${path}`, message);
   }
   context(id: string) { return this.get(id); }
   async readProject<T>(id: string, allowClosed: boolean, read: (p: ReadableProject, open?: OpenProject) => Promise<T>, snapshot = false) {
@@ -480,7 +492,7 @@ export class ProjectService {
     return p.db;
   }
   private resolveFailure(project: OpenProject, command: unknown) {
-    if (project.failures.delete(JSON.stringify(command))) project.info.saveError = [...project.failures.values()].at(-1) ?? null;
+    project.setFailure(JSON.stringify(command), null);
   }
   private failedCommands(p: OpenProject): FailedCommand[] {
     return [...p.failures].filter(([key]) => key.startsWith('{')).map(([key, message]) => ({
@@ -717,10 +729,21 @@ export class ProjectService {
         if (p.info.saveError) throw new ProjectError('storage',p.info.saveError);
         return explore(p.db,p.workspace,request.batchId,request.command);
       }
-      case 'saveViewState': { const p = this.get(request.projectId); return { project: { ...p.info }, viewState: p.workspace.saveViewState(request.viewState) }; }
+      case 'saveViewState': {
+        const p = this.get(request.projectId);
+        const viewState = p.workspace.saveViewState(request.viewState);
+        p.setFailure('view:canvas', null);
+        return { project: { ...p.info }, viewState };
+      }
       case 'revision': return { revision: this.get(request.projectId).workspace.revision(request.revisionId) };
       case 'command': {
-        const p = this.get(request.projectId), result = p.workspace.execute(request.command);
+        const p = this.get(request.projectId);
+        if (request.command.type !== 'batch') {
+          if (request.retry && (!request.command.historyId || !p.failures.has(JSON.stringify(request.command))))
+            throw new ProjectError('conflict', '无法确认原历史操作仍未提交。请核对画布，放弃此项后重新操作。');
+          request.command = p.workspace.bindHistory(request.command);
+        }
+        const result = p.workspace.execute(request.command);
         if (request.retry) this.resolveFailure(p, request.command);
         return { project: { ...p.info }, ...result };
       }

@@ -91,6 +91,7 @@ export function changeMatrix(project: ReadableProject, command: MatrixCommand) {
   if (project.info.saveError) throw new ProjectError('storage',project.info.saveError);
   const {config,images} = readMatrix(project);
   const actions:WorkspaceAction[] = [];
+  let retired: {axis: keyof MatrixConfig['retired']; name: string} | undefined;
   if (command.type==='pin') {
     if (command.routeId && !config.axes.route.some(item=>item.id===command.routeId))
       throw new ProjectError('invalid','找不到该路线。');
@@ -137,8 +138,12 @@ export function changeMatrix(project: ReadableProject, command: MatrixCommand) {
         if (before<0) throw new ProjectError('invalid','排序目标已移除。');
         items.splice(before,0,item);
       } else {
+        if (command.type === 'rename' && command.name === item.name) return;
         const previous = matrixName(item.name);
-        if (command.type==='remove' || matrixName(command.name)!==previous) config.retired[axis].push(previous);
+        if (command.type==='remove' || matrixName(command.name)!==previous) {
+          config.retired[axis].push(previous);
+          retired = {axis,name:previous};
+        }
         for (const image of imageAttributes(project,false)) if (matrixName(image.attributes?.[axis])===previous)
           actions.push({type:'attributes',objectId:image.id,expectedRowVersion:image.rowVersion,
             attributes:{[axis]:command.type==='rename'?command.name:null}});
@@ -151,5 +156,5 @@ export function changeMatrix(project: ReadableProject, command: MatrixCommand) {
       }
     }
   }
-  project.workspace.saveMatrix(config,actions);
+  project.workspace.saveMatrix(config,actions,retired);
 }

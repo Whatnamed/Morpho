@@ -3,13 +3,12 @@ import { useEffect, useState } from 'react';
 import type { ProjectValue, SelectionIdentity } from '../../shared/projects';
 import { ProjectDialog } from './project-dialog';
 
-export function HtmlTextEditor({target,close,ask,saved,saveError,onDirty}:{
+export function HtmlTextEditor({target,close,ask,saved,onDirty}:{
   onDirty: (dirty: boolean) => void;
   target:SelectionIdentity;
   close:()=>void;
   ask:()=>void;
   saved:(revisionId:string)=>void;
-  saveError:(message:string)=>void;
 }) {
   const t = useText();
   const [source,setSource]=useState<ProjectValue['htmlText']>();
@@ -36,7 +35,6 @@ export function HtmlTextEditor({target,close,ask,saved,saveError,onDirty}:{
     try {
       const result=await window.morpho.project({type:'saveHtmlText',...target,expectedRowVersion:source.rowVersion,edits});
       if (!result.ok) {
-        if (result.error.code==='storage') saveError(result.error.message);
         setError(result.error.message);
       } else if (result.value.revision) saved(result.value.revision.id);
       else setError(t("未收到新修订。"));

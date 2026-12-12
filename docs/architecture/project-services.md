@@ -64,7 +64,7 @@ PM-03 增加 1→2 加表迁移（`project_files`、`asset_metadata`），PM-04 
 
 kind 为 `image/document/topic/link/deliverable`。当前 Content 为 `{version:1,title,text,url?}`，link 必须有 URL；类型专属载荷随消费者增量扩展。geometry 为 `{x,y,width,height,order}`。布局不推进对象版本。
 
-- `{type:'canvas',projectId}` 返回精简 `CanvasProjection`（仅活动摆放的解析后修订 `nodes`、活动空间容器 `groups`、内容摘要 `contents` 与 `viewState`），不将完整修订史或图片 Base64 发送给 React Flow。`fixedRevisionId` 摆放只解析该固定修订与不可变资产，绝不回退到可变普通文件。
+- `{type:'canvas',projectId}` 返回精简 `CanvasProjection`（仅活动摆放的解析后修订 `nodes`、活动空间容器 `groups`、内容摘要 `contents`、`viewState` 与实时历史可用性 `canUndo/canRedo`），不将完整修订史或图片 Base64 发送给 React Flow。`fixedRevisionId` 摆放只解析该固定修订与不可变资产，绝不回退到可变普通文件。
 - `{type:'saveViewState',projectId,viewState}` 低频写入 `view_settings`，不推进对象/摆放 `rowVersion`，不进入撤销栈，不广播内容变更事件。
 - 后续复用边界：
   - **PM-06（Runtime）**：通过同一 `command` 提交画布变更、借助 `onProjectChange` 驱动工作台刷新，直接消费 `ExplicitAiRef`（显式带入的 `objectId/revisionId/isFixedRevision/assetId/fileId`），经后端核验后冻结。
@@ -75,6 +75,8 @@ kind 为 `image/document/topic/link/deliverable`。当前 Content 为 `{version:
 冲突返回 `error={code:'conflict',message,baseline,current}`，current 为冲突时实体；整笔事务回滚。对象、摆放和容器各自使用 OCC，无关实体互不冲突。成功返回 change 及适用的 undoToken；COMMIT 后发送 Change，包含 projectId、受影响 objects/instances/groups 的 id/rowVersion 和 assets ID，消费者按需查询。
 
 `command={type:'undo',token?}` 撤销最近一项或指定令牌，`{type:'redo'}` 重做最近撤销项。对象、实例与空间容器共用同一历史，最多 100 项，关闭即清除。每组检查全部预期版本后写入，COMMIT 前校验受影响关系的最终状态：活动摆放必须关联活动对象；非法恢复整组回滚，版本与栈均不推进。同批对象/摆放恢复合法，不按中间写入顺序误拒。连续栈操作只重定位已知相邻版本，不替后续修改解除冲突；仅包含可撤销对象/摆放变更的新 batch 才清空 redo，纯资产登记或快照固化不破坏已有 redo。资产登记本身不提供物理删除撤销。
+
+Workspace 首次选择历史项时绑定 `historyId`，初值复用 `undoToken`，每次成功移动到另一栈后更新。明确指定的撤销令牌仍定位同一组。失败记录保留方向、原选择方式及当次身份。历史重试必须命中当前连接的确切失败记录，并按原方式仍能选中同一项，再执行原有 OCC 检查。相对重试不能跳过新栈顶。
 
 ## 已发布资产（PM-03）
 
@@ -90,9 +92,11 @@ Asset 为 `{id,path,ownership,mime,bytes,sha256}`；ownership 为 `user_file/mor
 
 Renderer 使用 `window.morpho.project/chooseDirectory/onProjectChange`。Main 校验可信 frame、Zod 请求及路径是否经系统选择或来自真实索引；backend 再检查打开归属、引用和版本。Preload 无 SQL、文件写入、Shell 或测试故障开关。
 
-真实存储错误返回 storage，保留打开项目的 saveError。Renderer 在内存逐项保留未保存命令；无关成功操作不清除它们或保存告警。用户明确重试时发送原 command 和 `retry:true`，只有该命令成功才清除对应失败；`discardFailedCommand(projectId,command)` 是明确放弃该未保存操作，仅清除相应进程内失败状态，不撤回已提交数据。两端均无持久化队列或自动重放。断开/超时报告请求未确认，重连查询实际状态。
+打开的项目按 Workspace 命令、画布视口、已发布未登记路径、会话、记忆、项目设置和图像写入身份登记实际存储故障。各写入方保有待保存内容，通过 `setFailure` 更新或解除自己的记录。`ProjectInfo.saveError` 取最近一条未解决故障，全部解除后为 `null`。Host 通过所属窗口的 `onWorkbench` 发送 `saveStatus`，保存状态变化不触发内容提交事件。普通校验失败与 OCC 冲突不登记。
 
-rescue(projectId,directory,uncommitted?) 写入唯一新目录，包含可读 workspace.json、一致 SQLite 副本及 report.json；读取/备份失败列入 missing。可选 uncommitted 写入 uncommitted.json 并标记 `status:'uncommitted'`。其中 `commands` 保留该项目未解决的 Workspace 命令，`draft` 保留主题卡编辑，`chatDraft` 保存 Renderer 仍持有的未落盘会话草稿（`{ sessionId, draft: { text, refs, skills? } }`），`memoryDraft` 保留未落盘的项目记忆编辑草稿（`{ expectedVersion, content }`）。即使草稿超出日常保存的字数或引用数量限制，也可导出。后端握有的未落盘 Session 与 Memory 数据分别写 `sessions.json` 与 `memory.json`。抢救导出只读取已有数据，不执行命令。PM-03 的发布后登记失败也进入同一进程内 saveError/failures；report.json.saveFailures 列出各项失败及已发布未登记路径，无关成功命令不会清除这些失败。内部路径拒绝访问时，仍可导出未提交数据并列出不可读内容。已提交的可读资料及可核对的已发布未登记产物收集至 `files/`。`report.json` 列出缺失或拒读项。该目录用于抢救工作与诊断。rescueRaw(path,directory) 仅对未打开目录导出原始 DB/WAL/SHM 与说明，先核对全部源路径，越界则拒绝，保留原库。备份、直接复制及恢复由 `ProjectBackupService` 处理。Main 取得 ZIP 与目标位置，后端读取 SQLite 一致快照与实际文件，复核后发布。复制及恢复通过 ProjectService 登记和打开，再进入常规资源、检索和图像初始化。详情见 [PM-22 格式与发布](project-storage.md#pm-22-备份格式与发布)。
+命令写入失败返回 `error.failedCommand`。Renderer 原样传回该命令并标记 `retry:true`，成功后仅解除这一项。`discardFailedCommand` 只放弃对应失败记录，不撤回已提交数据。视口成功覆盖后只解除画布视口故障，Renderer 仅清除与该响应对应的本地输入。超时或断连保留未确认操作，重连后查询实际状态，不自动重放。
+
+rescue(projectId,directory,uncommitted?) 写入唯一新目录，包含可读 workspace.json、一致 SQLite 副本及 report.json；读取/备份失败列入 missing。可选 uncommitted 写入 uncommitted.json 并标记 `status:'uncommitted'`。其中 `commands` 保留已知失败命令，`unconfirmedCommands` 单列结果未确认的请求，`viewState` 保留未保存的画布视口，`draft` 保留主题卡编辑，`chatDraft` 保存 Renderer 仍持有的未落盘会话草稿（`{ sessionId, draft: { text, refs, skills? } }`），`memoryDraft` 保留未落盘的项目记忆编辑草稿（`{ expectedVersion, content }`）。即使草稿超出日常保存的字数或引用数量限制，也可导出。后端握有的未落盘 Session 与 Memory 数据分别写 `sessions.json` 与 `memory.json`。抢救导出只读取已有数据，不执行命令。PM-03 的发布后登记失败也进入同一进程内 saveError/failures；report.json.saveFailures 列出各项失败及已发布未登记路径，无关成功命令不会清除这些失败。内部路径拒绝访问时，仍可导出未提交数据并列出不可读内容。已提交的可读资料及可核对的已发布未登记产物收集至 `files/`。`report.json` 列出缺失或拒读项。该目录用于抢救工作与诊断。rescueRaw(path,directory) 仅对未打开目录导出原始 DB/WAL/SHM 与说明，先核对全部源路径，越界则拒绝，保留原库。备份、直接复制及恢复由 `ProjectBackupService` 处理。Main 取得 ZIP 与目标位置，后端读取 SQLite 一致快照与实际文件，复核后发布。复制及恢复通过 ProjectService 登记和打开，再进入常规资源、检索和图像初始化。详情见 [PM-22 格式与发布](project-storage.md#pm-22-备份格式与发布)。
 
 ## PM-11 画布组织与读取
 
