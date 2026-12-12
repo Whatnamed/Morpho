@@ -75,7 +75,7 @@ async function setup(packaged: boolean, imageOrigin?: string) {
     }
     await rm(profile, { recursive: true, force: true });
   };
-  return { app, page, a, b, c, config, cleanup, args, env };
+  return { app, page, a, b, c, cleanup, args, env };
 }
 
 async function openWindow(app: ElectronApplication, page: Page, name: string) {
@@ -245,16 +245,18 @@ test('PM-28 pointer drag, live image handoff, isolated window close and original
   test.skip(info.project.name === 'dev');
   test.setTimeout(90_000);
   const fixture = await imageFixture();
-  const { app, page, a, b, config, cleanup } = await setup(info.project.name === 'packaged', fixture.origin);
+  const { app, page, a, b, cleanup } = await setup(info.project.name === 'packaged', fixture.origin);
   try {
+    await expect(card(page, '示例 · 便携工作灯')).toBeVisible();
     const settings = await openSettingsWindow(page, app);
-    const form = app.waitForEvent('window');
-    const saved = settings.evaluate(providerId => window.morpho.credential({ providerId, action: 'enter' }), config.read().providers[0].id);
-    const credential = await form;
+    await expect(settings.getByTestId('credential-status')).toContainText('未录入');
+    const [credential] = await Promise.all([
+      app.waitForEvent('window'), button(settings, '录入凭证').click()
+    ]);
     await credential.getByLabel('API Key', { exact: true }).fill(canary);
     await credential.getByLabel('仅当次使用').check();
     await button(credential, '保存凭证').click();
-    await saved;
+    await expect(settings.getByTestId('credential-status')).toContainText('仅当次使用');
     await button(settings, '关闭设置').click();
 
     const start = async (w: Page) => {
