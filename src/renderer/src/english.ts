@@ -1044,6 +1044,7 @@ export const english: Readonly<Record<string, string>> = {
   "重试保存图像计划": "Retry saving image plan",
   "画布视口保存未确认。": "Canvas viewport save is unconfirmed.",
   "重试保存视口": "Retry saving viewport",
+  "关闭提示": "Dismiss notice",
   "操作结果未确认，请核对项目后再操作。": "Outcome unknown. Check the project before acting again.",
   "未保存操作": "Unsaved actions",
   "重试保存": "Retry save",

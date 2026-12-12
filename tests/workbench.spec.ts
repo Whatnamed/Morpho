@@ -617,6 +617,8 @@ test('PM-04 review fixes: fixed-revision read-only, close failure & per-project 
       await page.getByRole('button', { name: '确认仍关闭', exact: true }).click();
       // Close MUST fail, keep ReviewA open & active, and preserve its unsaved draft for rescue!
       await expect(activeWorkbench(page).getByTestId('save-failure')).toContainText('仍有读取者');
+      expect(await page.evaluate(projectId => window.morpho.project({type:'canvas', projectId}), projectA.id))
+        .toMatchObject({ok:true,value:{project:{saveError:null}}});
       await expect(activeWorkbench(page)).toContainText('ReviewA');
       await expect(activeWorkbench(page).getByLabel('主题卡正文', { exact: true })).toHaveValue('Draft based on stale rowVersion');
 
@@ -639,6 +641,8 @@ test('PM-04 review fixes: fixed-revision read-only, close failure & per-project 
 
       // Release SQLite reader transaction -> real close now succeeds and removes ReviewA from opened
       dbA.exec('COMMIT');
+      await activeWorkbench(page).getByRole('button', { name: '关闭提示', exact: true }).click();
+      await expect(activeWorkbench(page).getByTestId('save-failure')).toHaveCount(0);
       await page.getByRole('button', { name: '关闭项目', exact: true }).click();
       await expect(page.getByTestId('unsaved-close-confirm')).toBeVisible();
       await page.getByRole('button', { name: '确认仍关闭', exact: true }).click();

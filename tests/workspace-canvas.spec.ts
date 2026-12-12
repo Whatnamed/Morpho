@@ -319,7 +319,8 @@ test('PM-11 persists stack and section member positions, isolates two projects a
     await bench.getByRole('button', { name: '主页', exact: true }).click();
     await pick([profile]);
     await createProject(page, '组织 B', true);
-    await expect(bench.getByRole('button', { name: '撤销', exact: true })).toBeEnabled();
+    await expect(bench.getByRole('button', { name: '撤销', exact: true })).toBeDisabled();
+    await expect(bench.getByRole('button', { name: '重做', exact: true })).toBeDisabled();
     await bench.getByTestId('canvas-host').focus();
     await page.keyboard.press('Control+a');
     await page.keyboard.press('Delete');

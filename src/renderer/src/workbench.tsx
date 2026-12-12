@@ -126,6 +126,8 @@ interface ProjectWorkbenchProps {
   onUpdateUiState: (projectId: string, updater: (prev: ProjectUiState) => ProjectUiState) => void;
   unresolved: PendingCommand[];
   onFailedCommands: (commands: FailedCommand[]) => void;
+  closeFailure?: string;
+  dismissCloseFailure: () => void;
   onExecuteCommand: (projectId: string, command: WorkspaceCommand, retry?: boolean) => Promise<boolean>;
   onDiscardFailed: (projectId: string, command: WorkspaceCommand) => Promise<void>;
   onBackup: (action: BackupDialog) => void;
@@ -1774,7 +1776,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const detailNode=evolution.data?.nodes.find(node=>node.id===evolutionDetails);
   const detailRevision=detailNode && evolution.mediaFor(detailNode);
   const matrixDetail = matrix.data?.images.find(image=>image.objectId===matrixDetails);
-  const alertMessage = saveError || uiState.viewError || unresolved[0]?.message;
+  const alertMessage = saveError || uiState.viewError || unresolved[0]?.message || props.closeFailure;
 
   return (
     <section ref={root} className="m-workbench" data-presentation={presentationMode}
@@ -1859,6 +1861,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             {(saveError || unresolved.some(item => !item.unconfirmed)) && <strong>{t("保存失败：")}</strong>}{alertMessage}
           </div>
           <div className="actions">
+            {props.closeFailure && <button type="button" onClick={props.dismissCloseFailure}>{t("关闭提示")}</button>}
             {uiState.unsavedView && uiState.viewError && <button type="button" disabled={!ready || busy}
               onClick={() => void viewportBridgeRef.current?.flush()}>{t("重试保存视口")}</button>}
             {images.unsavedApprovals.map(operationId=><button key={operationId} onClick={()=>void window.morpho.image({type:'retryApproval',projectId:project.id,operationId})}>{t("重试保存图像计划")}</button>)}

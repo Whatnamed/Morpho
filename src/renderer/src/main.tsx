@@ -33,6 +33,7 @@ function App() {
   const [backupDialog, setBackupDialog] = useState<BackupDialog>();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [message, setMessage] = useState('');
+  const [closeFailure, setCloseFailure] = useState<{projectId: string; message: string}>();
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingCommand[]>([]);
   const [sessions, setSessions] = useState<Record<string, ProjectUiState>>({});
@@ -124,11 +125,20 @@ function App() {
   const callProject = useCallback(async (request: ProjectRequest): Promise<ProjectValue | undefined> => {
     const result = await window.morpho.project(request);
     if (!result.ok) {
-      setMessage(request.type === 'command' && request.command.type !== 'batch'
-        ? result.error.message : `${result.error.code}: ${result.error.message}`);
       if (request.type === 'command' && result.error.failedCommand) {
         mergeFailedCommands([{ projectId: request.projectId, command: result.error.failedCommand, message: result.error.message }]);
+      } else if (request.type === 'close') {
+        const {projectId} = request;
+        const current = await window.morpho.project({ type: 'canvas', projectId });
+        if (current.ok && current.value.failedCommands?.length) mergeFailedCommands(current.value.failedCommands);
+        // A busy checkpoint leaves the project open for rescue without making its committed data unsaved.
+        if (result.error.code === 'storage' && current.ok && !current.value.project?.saveError) {
+          setCloseFailure({projectId, message: result.error.message});
+          if (activeRef.current === projectId) return undefined;
+        }
       }
+      setMessage(request.type === 'command' && request.command.type !== 'batch'
+        ? result.error.message : `${result.error.code}: ${result.error.message}`);
       return undefined;
     }
     return result.value;
@@ -165,6 +175,7 @@ function App() {
     openedRef.current = [];
     setOpened([]);
     setActivity({});
+    setCloseFailure(undefined);
     if (ready) void refreshList().catch(err => setMessage(String(err)));
   }, [ready, refreshList]);
 
@@ -260,18 +271,13 @@ function App() {
     setMessage('');
     try {
       if (request.type==='close') {
+        setCloseFailure(undefined);
         const activity = await callProject({ type: 'activity', projectId: request.projectId });
         if (!activity) return false;
         if (activity.taskRisks?.length && !window.confirm(activity.taskRisks.join('\n') + t("\n继续关闭项目？"))) return false;
       }
       const value = await callProject(request);
-      if (!value) {
-        if (request.type === 'close') {
-          const result = await window.morpho.project({ type: 'canvas', projectId: request.projectId });
-          if (result.ok && result.value.failedCommands?.length) mergeFailedCommands(result.value.failedCommands);
-        }
-        return false;
-      }
+      if (!value) return false;
       if (value.exportPath) setMessage(t("已导出可抢救数据：{0}", (value.exportPath)));
       if (request.type === 'close') {
         forgetProject(request.projectId);
@@ -290,7 +296,7 @@ function App() {
     } finally {
       setBusy(false);
     }
-  }, [callProject, forgetProject, mergeFailedCommands, refreshList, switchProject, t]);
+  }, [callProject, forgetProject, refreshList, switchProject, t]);
 
   const executeCommand = useCallback(async (projectId: string, command: WorkspaceCommand, retry = false): Promise<boolean> => {
     setBusy(true);
@@ -667,6 +673,8 @@ function App() {
             onUpdateUiState={updateProjectSession}
             unresolved={pending.filter(item => item.projectId === project.id)}
             onFailedCommands={mergeFailedCommands}
+            closeFailure={closeFailure?.projectId === project.id ? closeFailure.message : undefined}
+            dismissCloseFailure={() => setCloseFailure(undefined)}
             onExecuteCommand={executeCommand}
             onDiscardFailed={discardFailed}
             onRescue={rescueProject}
