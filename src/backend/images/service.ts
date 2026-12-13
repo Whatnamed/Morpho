@@ -19,7 +19,7 @@ import type { ProjectService } from '../projects/service';
 import type { ModelService } from '../models/service';
 import { ProjectError, transaction } from '../storage/database';
 import { canApprovePlan, attempt, cards, imageRecoveryPending, insertPlan, operation, queryProfiles, slot } from './store';
-import { falIdentity, ImageProvider, namespace, parameters, raster, type Receipt } from './provider';
+import { ImageProvider, namespace, parameters, raster, type Receipt } from './provider';
 import { ImageEditor, targetImage } from './editor';
 import { MemoryService } from '../memory/service';
 import { normalizeEditorImage, preserveOutside } from './edit';
@@ -618,17 +618,15 @@ export class ImageService {
       return;
     }
     if (p.imageRescue.has(id) || !a.taskId && a.remote !== 'succeeded') return;
-    let message = falIdentity(a.identity)
-      ? 'fal 查询失败，原任务结果可能已过期。可继续查询原任务。'
-      : '查询失败。可查询原任务，最终结果可能已超过两小时有效期。';
+    let message = '请恢复原服务商、模型与凭证后查询。';
     try {
       if (a.remote === 'succeeded' && a.digest && a.format && await this.materialize(p, op, s, a, recoveredBytes)) return;
       if (a.taskId && (a.remote !== 'succeeded' || !a.locator || a.digest || a.error)) {
         const c = await this.models.imageConnection(op.plan.parameters.profileId);
-        if (namespace(c) !== a.identity) {
-          message = '请恢复原服务商、模型与凭证后查询。';
-          throw new Error();
-        }
+        if (namespace(c) !== a.identity) throw new Error();
+        message = c.provider.protocol === 'fal'
+          ? 'fal 查询失败，原任务结果可能已过期。可继续查询原任务。'
+          : '查询失败。可查询原任务，最终结果可能已超过两小时有效期。';
         for (let query = 1; query <= maxQueries; query++) {
           signal.throwIfAborted();
           const receipt = await this.provider.request(c, signal, { id: a.taskId! });

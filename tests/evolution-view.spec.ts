@@ -91,13 +91,15 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     const page=await app.firstWindow();
     await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
     const settings=await openSettingsWindow(page,app);
-    const popup=app.waitForEvent('window');
-    const saved=settings.evaluate(id=>window.morpho.credential({providerId:id,action:'enter'}),provider.id);
-    const form=await popup;
-    await form.getByLabel('API Key',{exact:true}).fill(canary);
-    await form.getByLabel('仅当次使用').check();
-    await form.getByRole('button',{name:'保存凭证'}).click();
-    expect(await saved).toMatchObject({kind:'settings',settings:{credentials:{[provider.id]:'temporary'}}});
+    for (const connection of [provider, imageProvider]) {
+      const popup=app.waitForEvent('window');
+      const saved=settings.evaluate(id=>window.morpho.credential({providerId:id,action:'enter'}),connection.id);
+      const form=await popup;
+      await form.getByLabel('API Key',{exact:true}).fill(canary);
+      await form.getByLabel('仅当次使用').check();
+      await form.getByRole('button',{name:'保存凭证'}).click();
+      expect(await saved).toMatchObject({kind:'settings',settings:{credentials:{[connection.id]:'temporary'}}});
+    }
     await settings.close();
     await page.bringToFront();
 
