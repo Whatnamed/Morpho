@@ -31,7 +31,7 @@
 | --- | --- | --- | --- | --- |
 | GR-01 | 共享命令、保存故障、任务恢复 · accepted | 审查基线 | Codex · GPT-6.3 Astra XHigh | 高 |
 | GR-02 | 媒体身份、Agent 引用、真实版本关系 · accepted | GR-01 | Codex · Astra High/XHigh | 高 |
-| GR-03 | 编辑草稿与离开生命周期 · pending | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
+| GR-03 | 编辑草稿与离开生命周期 · candidate（待网页端复审） | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
 | GR-04 | 主流模型协议与图像 Provider 接入 · pending | GR-02、03 | Codex · Astra High/XHigh | 高 |
 | GR-05 | 自由扩图、自动命名与生成发布 · pending | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
 | GR-06 | 画布/矩阵投影与刷新性能 · pending | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
@@ -100,6 +100,14 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 - 缺模型后完成配置，快速生图、编辑器、矩阵补图等已打开表单能获取新可用默认值；用户已显式修改的有效参数不被覆盖。处理设置 Esc 在画布焦点下、Skill 编辑 Esc 冒泡、未保存与运行任务重复关闭提示；仍保留双方独立的真实风险判断。重构仅限已证明的生命周期职责，避免新建通用表单系统。
 
 **验收**：真实 Electron 对项目设置收起/重开/切标签、HTML 轻改关闭或转问 AI、隔离后端断连/重连、设置窗 Esc/关闭、窗口迁移/退出/备份前真实 owner 汇总进行定向组合验证。输入必须实际保留或用户明确放弃；恢复不覆盖较新的已保存版本。模型补配后原表单可用且保留手调参数。沿用 PM-28/29/30 草稿和窗口约束，不重复全套历史测试。
+
+**2026-12-13 候选（待网页端复审）**　`codex/gr-03-draft-lifecycle` 基于 `38615ef`。全局设置与离开协调 `8de2bcf`，最终产品实现 [`fa94750`](https://github.com/Whatnamed/Morpho/commit/fa9475090481fc67082873ee27b033198674077c)，组合回归 `4cf2491`，同步规格、架构与运行手册后的受测候选 [`3c68515`](https://github.com/Whatnamed/Morpho/commit/3c685157bda29ca7dd9df0a589596897d59f23cc)。
+
+- B-F3、A-F08 草稿部分。用原项目会话保留输入与基线，名称和概况/指令分别保存；收起、切标签、断连重开后仍能找回。外部更新指令后旧草稿须核对才可写回。HTML 轻改可继续编辑、放弃或保存新修订再带入问 AI；实测重连后输入仍在、带入的是保存后的修订，外部推进 head 后旧稿不能覆盖。
+- 图像断连疑点在整改前的真实 Electron 复现：旋转后终止后端，重开回到 80 × 40。改为按修订、对象版本与图像字节基线核对并获取新编辑句柄。实测保留旋转、批注、选区与指令，源文件改写时阻止误用，恢复原字节后保存出 40 × 80 的新修订和原批注。只承诺原窗口进程内恢复，不保留临时句柄、像素或撤销栈。
+- A-P2.6、A-P2.3、A-P2.8 与 P3 相关部分。全局设置各表单保留实际输入，Main 仅聚合未保存范围与保存状态。实测外部导航、重连、退出取消和 Skill Esc；跨窗备份及迁移同时识别主题卡与设置草稿。关闭时合并列出编辑与运行任务风险，取消后输入仍在，确认后按原任务恢复，回环服务无重复提交。快速生图、图像编辑与矩阵补图均验证打开后再补配模型；手调参数和目标不随默认值漂移。真实付费请求 0 次。
+- 本机实施中并发 `npm test` 212/234，另记录一条项目关闭错误；8 个失败文件用原时限、`--maxWorkers=2` 定向复测 158/158。最终本机 lint、typecheck、构建及打包通过，PM-18/25 图像单测 7/7。[Windows Quality 49078419578](https://github.com/Whatnamed/Morpho/actions/runs/49078419578)（`3c68515`）**未全绿**：lint、typecheck 通过，Vitest 233/234，旧 GR-01 矩阵历史用例超过 5 秒，后续 dev、构建、built、打包和 packaged 均跳过。同 SHA 本机 `npm test -- --maxWorkers=1 src/backend/workspace/matrix.test.ts` 原时限 2/2 通过。
+- 本机 Electron built 分批覆盖设置、项目草稿、HTML、图像、矩阵、跨窗、Skill 及启动恢复。实施中矩阵重连回到旧维度，已按打开的补图目标恢复；最终构建 `playwright test --project=built -g "PM-25 matrix|PM-28 routes real entries"` 2/2。相同产品打包后 `--project=packaged` 定向 7 项均有通过证据，非一次跑完：中断前 PM-27 与项目草稿 2 项通过；余下 5 项中跨窗、全局设置与 Skill 4 项通过，矩阵用例总计时超 110 秒，未定位具体步骤，单独按原时限复测 1/1（30.4 秒）。不据此声称完整 Electron 套件通过；未修改 CI 或放宽门禁。
 
 ### GR-04 · 主流模型协议与图像 Provider 接入
 
