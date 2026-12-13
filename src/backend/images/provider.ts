@@ -3,7 +3,7 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import type { ModelService } from '../models/service';
 import type { ImageParameters } from '../../shared/images';
-import type { ModelProfile, Provider } from '../../shared/model-config';
+import { falModelId, type ModelProfile, type Provider } from '../../shared/model-config';
 
 type Connection = Awaited<ReturnType<ModelService['imageConnection']>>;
 const pixels: Record<string, string> = {
@@ -44,6 +44,11 @@ function testedReferences(provider: Provider, modelId: string) {
   return modelId === 'gpt-image-2.6' ? 1 : modelId === 'nano-banana-2.1' ? 2 : 0;
 }
 export function imagePreset(provider: Provider, modelId: string): ModelProfile | null {
+  if (provider.protocol === 'fal' && modelId === falModelId) return {
+    id: provider.id, providerId: provider.id, kind: 'image', modelId,
+    edits: true, maxReferences: 8, mask: false, outpaint: false,
+    ratios: ['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3'], resolutions: ['1K', '2K', '4K']
+  };
   if (!testedReferences(provider, modelId)) return null;
   return {
     id: provider.id,
@@ -59,7 +64,9 @@ export function imagePreset(provider: Provider, modelId: string): ModelProfile |
   };
 }
 export function referenceCapacity(profile: Extract<ModelProfile, { kind: 'image' }>, provider: Provider) {
-  return profile.edits ? (profile.maxReferences ?? testedReferences(provider, profile.modelId)) : 0;
+  if (!profile.edits) return 0;
+  if (provider.protocol === 'fal') return Math.min(8, profile.maxReferences ?? 0);
+  return profile.maxReferences ?? testedReferences(provider, profile.modelId);
 }
 export function parameters(
   profile: Extract<ModelProfile, { kind: 'image' }>,
@@ -71,6 +78,11 @@ export function parameters(
     throw new Error('模型档案未启用所选比例或分辨率。');
   if (references > referenceCapacity(profile, provider))
     throw new Error('模型未确认支持这些参考图，请调整模型或档案。');
+  if (provider.protocol === 'fal') {
+    if (profile.modelId !== falModelId || !bananaRatios.has(p.ratio) || !['1K','2K','4K'].includes(p.resolution))
+      throw new Error('fal Nano Banana 2 不支持此模型或参数组合。');
+    return { aspect_ratio: p.ratio, resolution: p.resolution, output_format: 'png', num_images: 1, limit_generations: true };
+  }
   if (
     ['gpt-image-2', 'gpt-image-2.6'].includes(profile.modelId) &&
     p.resolution === '1K' &&
@@ -126,22 +138,79 @@ export async function raster(bytes: Buffer) {
   await image.stats();
   return meta;
 }
-export class GrsProvider {
+type Submission = { prompt: string; images: string[]; fields: ReturnType<typeof parameters> };
+type Request = Submission | { id: string };
+
+export function falIdentity(identity: string) {
+  return JSON.parse(identity)[1] === 'fal';
+}
+
+async function falRequest(c: Connection, fetch: typeof globalThis.fetch, input: Request): Promise<Receipt> {
+  const root = c.provider.baseUrl + '/' + falModelId;
+  const headers = { Authorization: 'Key ' + c.key };
+  const base = { locator: null, credits: null, error: null };
+  if (!('id' in input)) {
+    const { prompt, images, fields } = input;
+    const response = await fetch(root + (images.length ? '/edit' : ''), {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json', 'X-Fal-No-Retry': '1',
+        'X-Fal-Store-IO': '0', 'X-App-Fal-Disable-Fallback': 'true' },
+      body: JSON.stringify({ ...fields, prompt, ...(images.length && { image_urls: images }) })
+    });
+    if (!response.ok) throw new Error('fal 未确认提交。');
+    const receipt = z.object({ request_id: taskId }).parse(JSON.parse((await bounded(response, 65536)).toString()));
+    // Do not follow provider-supplied status_url / response_url. Persist the ID before any polling.
+    return { ...base, taskId: receipt.request_id, remote: 'submitted' };
+  }
+
+  const id = taskId.parse(input.id);
+  const url = root + '/requests/' + id;
+  const response = await fetch(url + '/status', { headers });
+  if (!response.ok) throw new Error('fal 未返回任务状态。');
+  const status = z.object({ request_id: z.literal(id), status: z.enum(['IN_QUEUE','IN_PROGRESS','COMPLETED']),
+    error: z.string().nullish(), error_type: z.string().nullish() }).parse(JSON.parse((await bounded(response, 65536)).toString()));
+  if (status.status !== 'COMPLETED') return { ...base, taskId: id, remote: 'submitted' };
+  if (status.error || status.error_type) return { ...base, taskId: id, remote: 'failed', error: 'fal 报告生成失败或已取消。' };
+
+  const result = await fetch(url, { headers });
+  if (!result.ok || result.status === 202) throw new Error('fal 未确认生成结果。');
+  const payload = z.object({ images: z.tuple([z.object({ url: z.url().max(8192) })]) })
+    .safeParse(JSON.parse((await bounded(result, 65536)).toString()));
+  if (!payload.success) throw new Error('fal 未返回有效的单图结果。');
+  return { ...base, taskId: id, remote: 'succeeded', locator: payload.data.images[0].url };
+}
+
+export class ImageProvider {
   constructor(
     private models: ModelService,
     private fixtureOrigin?: string
   ) {}
-  async request(c: Connection, signal: AbortSignal, input: { body: object } | { id: string }): Promise<Receipt> {
+  async cancel(c: Connection, id: string, signal: AbortSignal) {
+    if (c.provider.protocol !== 'fal') throw new Error('该服务商不支持远程取消。');
+    await this.models.outbound.withRoute(c.network, AbortSignal.any([signal, AbortSignal.timeout(45000)]), async fetch => {
+      const response = await fetch(c.provider.baseUrl + '/' + falModelId + '/requests/' + taskId.parse(id) + '/cancel', {
+        method: 'PUT', headers: { Authorization: 'Key ' + c.key }
+      });
+      if (!response.ok) throw new Error('取消未确认。');
+      z.object({ status: z.enum(['CANCELLATION_REQUESTED','ALREADY_COMPLETED']) })
+        .parse(JSON.parse((await bounded(response, 65536)).toString()));
+    });
+  }
+
+  async request(c: Connection, signal: AbortSignal, input: Request): Promise<Receipt> {
     const base = c.provider.baseUrl.replace(/\/v1$/, '') + '/v1/api/';
     const query = 'id' in input;
     return this.models.outbound.withRoute(
       c.network,
       AbortSignal.any([signal, AbortSignal.timeout(45000)]),
       async (fetch) => {
+        if (c.provider.protocol === 'fal') return falRequest(c, fetch, input);
         const response = await fetch(base + (query ? 'result?id=' + encodeURIComponent(input.id) : 'generate'), {
           method: query ? 'GET' : 'POST',
           headers: { Authorization: 'Bearer ' + c.key, 'Content-Type': 'application/json' },
-          ...(!query && { body: JSON.stringify(input.body) })
+          ...(!query && { body: JSON.stringify({
+            model: c.profile.modelId, prompt: input.prompt, images: input.images, ...input.fields, replyType: 'async'
+          }) })
         });
         const data: unknown = JSON.parse((await bounded(response, 65536)).toString());
         const parsed = statusSchema.safeParse(data);
@@ -180,7 +249,8 @@ export class GrsProvider {
       }
     );
   }
-  async download(locator: string, signal: AbortSignal) {
+  async download(locator: string, signal: AbortSignal, identity: string) {
+    const fal = falIdentity(identity);
     const network = this.models.imageConfig().network;
     return this.models.outbound.withRoute(
       network,
@@ -189,10 +259,13 @@ export class GrsProvider {
         let url = new URL(locator);
         for (let hop = 0; hop <= 3; hop++) {
           const fixture = this.fixtureOrigin === url.origin && url.protocol === 'http:' && url.hostname === '127.0.0.1';
+          const allowed = fal
+            ? /^v3[a-z]?\.fal\.media$/.test(url.hostname) && url.pathname.startsWith('/files/')
+            : /^file\d+\.aitohumanize\.com$/.test(url.hostname);
           if (
             url.username ||
             url.password ||
-            (!fixture && !(url.protocol === 'https:' && !url.port && /^file\d+\.aitohumanize\.com$/.test(url.hostname)))
+            (!fixture && !(url.protocol === 'https:' && !url.port && allowed))
           )
             throw new Error('结果下载地址不在允许的图像主机内。');
           const response = await fetch(url, {

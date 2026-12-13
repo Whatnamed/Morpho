@@ -1,3 +1,5 @@
+import { modelTarget } from '../../src/backend/models/protocols';
+import type { ChatProtocol } from '../../src/shared/model-config';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -25,7 +27,7 @@ import { scripted } from '../../tests/scripted-agent';
 export class LabError extends Error {}
 export type LabOptions = {
   root: string; mode: 'inspect' | 'scripted' | 'live'; scenario: string; trace: boolean; signal: AbortSignal;
-  live?: { prompt: string; model: string; baseUrl?: string; key: string; budget: number; thinking: (typeof Thinking.options)[number] | null;
+  live?: { protocol?: ChatProtocol; prompt: string; model: string; baseUrl?: string; key: string; budget: number; thinking: (typeof Thinking.options)[number] | null;
     profile: 'vision' | 'text' | 'aijws-sol'; network: NetworkProfile; compact: boolean };
 };
 const geometry = { x: 20, y: 20, width: 260, height: 150, order: 0 };
@@ -80,7 +82,7 @@ async function seed(
   const config = new ModelConfigService(projects.dataDirectory);
   const baseUrl = options.live?.baseUrl ?? responseServer!.baseUrl;
   const modelId = options.live?.model ?? 'offline-responses';
-  const provider = config.change({ type: 'provider', provider: { protocol: 'openai-responses', baseUrl, name: 'Lab Responses' } }).providers[0];
+  const provider = config.change({ type: 'provider', provider: { protocol: options.live?.protocol ?? 'openai-responses', baseUrl, name: 'Lab' } }).providers[0];
   const imageProvider = config.change({ type: 'provider', provider: { protocol: 'grsai', baseUrl: pictureServer.origin, name: 'Lab Images' } }).providers[1];
   const textOnly = options.scenario === 'no-vision' || options.live?.profile === 'text';
   const profile: Extract<ModelProfile, { kind: 'reasoning' }> = {
@@ -102,20 +104,21 @@ async function seed(
   const traces = new DebugTraces(projects.dataDirectory, () => preferences.readGlobal().debugTraces);
 
   let requests = 0, blockedRequests = 0;
-  const modelTarget = provider.baseUrl + '/responses';
+  const targetUrl = modelTarget(provider, modelId);
   const models = new ModelService(config, async input => {
     if (input.type !== 'credential') return { kind: 'unavailable' };
     if (input.provider.id === provider.id) return { kind: 'credential', status: 'temporary', key: options.live?.key ?? canary };
-    if (input.provider.id === imageProvider.id && options.mode === 'scripted') return { kind: 'credential', status: 'temporary', key: canary };
+    // Image proposals check the local fixture credential. Only scripted mode can dispatch to it below.
+    if (input.provider.id === imageProvider.id) return { kind: 'credential', status: 'temporary', key: canary };
     return { kind: 'unavailable' };
   }, () => {}, undefined, {
     traces,
     beforeFetch: target => {
       options.signal.throwIfAborted();
-      if (target.href === modelTarget && options.mode === 'live' && options.live) {
+      if (target.href === targetUrl && options.mode === 'live' && options.live) {
         if (requests >= options.live.budget) {
           blockedRequests++;
-          throw new ModelError('budget', '已达到 Lab Responses 实际请求上限。');
+          throw new ModelError('budget', '已达到 Lab 模型实际请求上限。');
         }
         requests++;
         return;

@@ -179,7 +179,20 @@ export function AskAiPanel({
   const effectiveSkills =
     skillCatalog?.skills.filter((s) => s.effectiveEnabled && !s.conflict && s.status === 'valid') ?? [];
   const selectedSkills = draft.skills ?? [];
-  const needsVision = draft.refs.some(imageRef) && model && !model.supportsVision;
+  const needsVision = draft.refs.some(imageRef) && (!model?.supportsVision || !available);
+  const toolNeeds = (kind: 'vision' | 'image') => view?.entries.some(e => e.runId === run?.id && e.modelRequired === kind);
+  const visionChoices = profiles.filter(m => m.supportsVision && ['saved','temporary'].includes(settings!.credentials[m.providerId]));
+  const showVision = needsVision || (toolNeeds('vision') && (!model?.supportsVision || !available));
+  const modelLabel = (item: typeof profiles[number]) =>
+    (item.name ?? item.modelId) + ' · ' + settings?.config.providers.find(p => p.id === item.providerId)?.name;
+  function selectModel(modelId: string | null) {
+    const next = modelId ? profiles.find(p => p.id === modelId) : defaultModel;
+    if (view?.live?.requiresVision && !next?.supportsVision) {
+      setFeedback(t("本轮已含图片或视觉读取。请等待本轮完成后切换到纯文本模型。")); return;
+    }
+    setFeedback('');
+    void action({ ...id, type: 'settings', modelId, thinking: null });
+  }
   const preparing = !active && !!view?.live;
   const budget = model ? inputBudget(model) : 0;
   const ratio = budget > 0 && view ? view.estimate / budget : null;
@@ -588,18 +601,10 @@ export function AskAiPanel({
           <button disabled={!session || busy} aria-label={t("添加内容")} aria-expanded={menu === 'add'} onClick={() => setMenu(menu === 'add' ? null : 'add')}>+</button>
         <label>
           {t("对话模型")}{' '}
-          <select
+          <select aria-label={t("对话模型")}
             disabled={busy || !session}
             value={session?.modelId ?? ''}
-            onChange={e => {
-              const modelId = e.target.value || null;
-              const next = modelId ? profiles.find(p => p.id === modelId) : defaultModel;
-              if (view?.live?.requiresVision && !next?.supportsVision) {
-                setFeedback('本轮已含图片或视觉读取。请等待本轮完成后切换到纯文本模型。'); return;
-              }
-              setFeedback('');
-              void action({ ...id, type: 'settings', modelId, thinking: null });
-            }}
+            onChange={e => selectModel(e.target.value || null)}
           >
             <option value="">{t("继承默认")}{defaultModel ? ' · ' + (defaultModel.name ?? defaultModel.modelId) : ''}</option>
             {session?.modelId && !profiles.some((m) => m.id === session.modelId) && (
@@ -607,7 +612,7 @@ export function AskAiPanel({
             )}
             {profiles.map((m) => (
               <option value={m.id} key={m.id}>
-                {m.name ?? m.modelId}{m.supportsVision ? t(" · 视觉") : ''}
+                {modelLabel(m)}{m.supportsVision ? t(" · 视觉") : ''}
               </option>
             ))}
           </select>
@@ -675,7 +680,18 @@ export function AskAiPanel({
           {lastUsage && <small>{t("最近服务商用量 · 输入")}{' '} {lastUsage.input ?? t("未知")} {' '}{t("/ 输出")}{' '} {lastUsage.output ?? t("未知")}</small>}
           <button disabled={!session || busy || active || preparing || !available} onClick={() => void action({ ...id, type: 'compact' })}>{t("压缩历史")}</button>
         </div>}
-        {!!needsVision && <small role="status">{t("当前附件包含像素，请在对话模型中切换带「视觉」的可用模型。")}</small>}
+        {showVision && <div className="actions" role="status">
+          <small>{needsVision ? t("附件需要可用的视觉对话模型，输入已保留。") : t("工具未能读取图片，请切换视觉对话模型后再试。")}</small>
+          {visionChoices.length ? <select aria-label={t("切换视觉对话模型")} disabled={!session || busy || preparing}
+            value="" onChange={e => { if (e.target.value) selectModel(e.target.value); }}>
+            <option value="">{t("切换视觉对话模型")}</option>
+            {visionChoices.map(m => <option key={m.id} value={m.id}>{modelLabel(m)}</option>)}
+          </select> : <button onClick={onSettings}>{t("配置视觉对话模型")}</button>}
+        </div>}
+        {toolNeeds('image') && <div className="actions" role="status">
+          <small>{t("本次未生成图片。请检查图像生成模型和凭证，并在 AI 偏好中选择默认图像模型。")}</small>
+          <button onClick={onSettings}>{t("配置图像生成模型")}</button>
+        </div>}
         {active && (draft.refs.length > 0 || selectedSkills.length > 0) && <small>{t("补充仅支持文字。附件与 Skill 会保留在草稿中。")}</small>}
         {model && !model.supportsVision && view?.hasHistoricalPixels && <small>{t("此模型可延续历史文字和引用，本次请求不会重新送达历史像素。")}</small>}
       </div>

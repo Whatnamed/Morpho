@@ -34,7 +34,11 @@ export async function compact(
     .filter((e) => !e.queued)
     .map(({ message, inputs, skills, pixels }) => ({
       role: message.role,
-      content: message.content,
+      // Compaction serializes history as user text, outside Pi's provider-aware replay transform.
+      content: message.role !== 'assistant' ? message.content : message.content
+        .filter(part => part.type !== 'thinking')
+        .map(part => part.type === 'text' ? { type: part.type, text: part.text }
+          : { type: part.type, id: part.id, name: part.name, arguments: part.arguments }),
       inputs,
       ...(skills?.length ? { skills: skills.map((s) => ({ id: s.id, name: s.name })) } : {}),
       pixels

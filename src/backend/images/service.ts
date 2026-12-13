@@ -19,7 +19,7 @@ import type { ProjectService } from '../projects/service';
 import type { ModelService } from '../models/service';
 import { ProjectError, transaction } from '../storage/database';
 import { canApprovePlan, attempt, cards, imageRecoveryPending, insertPlan, operation, queryProfiles, slot } from './store';
-import { GrsProvider, namespace, parameters, raster, type Receipt } from './provider';
+import { falIdentity, ImageProvider, namespace, parameters, raster, type Receipt } from './provider';
 import { ImageEditor, targetImage } from './editor';
 import { MemoryService } from '../memory/service';
 import { normalizeEditorImage, preserveOutside } from './edit';
@@ -31,12 +31,12 @@ import { deliveryLanding } from '../workspace/delivery';
 
 type Project = ReturnType<ProjectService['context']>;
 type Op = ReturnType<typeof operation>;
-const unresolved = '任务状态待确认。GrsAI 的最终结果仅保留两小时，重新生成可能重复扣费。';
+const unresolved = '任务状态待确认。重新生成可能重复扣费。';
 const saveError = '图像保存失败。请重试保存或导出抢救副本。';
 const maxQueries = 120;
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 export class ImageService {
-  private provider: GrsProvider;
+  private provider: ImageProvider;
   private editor: ImageEditor;
   private jobs = new Map<Project, Map<string, Promise<void>>>();
   private submissions = new WeakMap<Project, Promise<void>>();
@@ -54,7 +54,7 @@ export class ImageService {
     private pollMs = 2000,
     memory = new MemoryService(projects)
   ) {
-    this.provider = new GrsProvider(models, fixtureOrigin);
+    this.provider = new ImageProvider(models, fixtureOrigin);
     this.editor = new ImageEditor(assets, models, memory);
   }
   planReady(p: Project, runId: string) {
@@ -73,13 +73,18 @@ export class ImageService {
     if (this.closing.has(p.info.id) || this.projects.context(p.info.id) !== p) throw new Error('项目正在关闭。');
     if (p.info.saveError) throw new ProjectError('storage', p.info.saveError);
   }
-  defaults(): ImageParameters | undefined {
+  async proposalDefaults(): Promise<ImageParameters | undefined> {
     const { defaults, models } = this.models.imageConfig();
     const profile = models.find((m) => m.id === defaults.image);
     if (profile?.kind !== 'image') return;
     const ratio = defaults.ratio ?? profile.ratios[0],
       resolution = defaults.resolution ?? profile.resolutions[0];
-    if (ratio && resolution) return { profileId: profile.id, ratio, resolution, count: 1 };
+    if (!ratio || !resolution) return;
+    const selected = { profileId: profile.id, ratio, resolution, count: 1 };
+    const connection = await this.models.imageConnection(profile.id);
+    try { parameters(connection.profile, selected, 0, connection.provider); }
+    catch { return; }
+    return selected;
   }
   private async references(p: Project, refs: FrozenReference[], newPlan = false) {
     const images: string[] = [];
@@ -287,8 +292,21 @@ export class ImageService {
       const a = attempt(db, r.attemptId),
         s = slot(db, a.slotId),
         op = operation(db, r.projectId, s.operationId);
-      if (r.type === 'recover' || r.type === 'regenerate') this.executable(op);
-      if (r.type === 'recover') {
+      if (r.type !== 'place') this.executable(op);
+      if (r.type === 'cancelRemote') {
+        const c = await this.models.imageConnection(op.plan.parameters.profileId);
+        this.guard(p);
+        const current = attempt(db, a.id);
+        if (!current.taskId || !['submitted','unknown'].includes(current.remote) || c.provider.protocol !== 'fal' ||
+            namespace(c) !== current.identity) throw new Error('原任务或连接不可用于取消。');
+        const controller = this.controllers.get(p) ?? new AbortController();
+        this.controllers.set(p, controller);
+        try {
+          await this.provider.cancel(c, current.taskId, controller.signal);
+        } catch { throw new Error('远程取消未确认，请继续查询原任务。'); }
+        // A cancellation request is not a terminal result. Polling still owns the outcome.
+        this.track(p, a.id, op.id, signal => this.observe(p, a.id, signal));
+      } else if (r.type === 'recover') {
         if (!a.taskId && a.remote === 'unknown' && !p.imageRescue.has(a.id))
           throw new Error('没有任务 ID，无法查询原任务。');
         this.track(p, a.id, op.id, async (signal) => {
@@ -533,9 +551,7 @@ export class ImageService {
             .run(next, slotId, op.identity, randomUUID(), randomUUID(), randomUUID(), randomUUID());
         });
         id = next;
-        const receipt = await this.provider.request(c, signal, {
-          body: { model: c.profile.modelId, prompt, images, ...fields, replyType: 'async' }
-        });
+        const receipt = await this.provider.request(c, signal, { prompt, images, fields });
         this.receipt(p, id, receipt);
       } catch (e) {
         if (id && !p.imageRescue.has(id))
@@ -602,7 +618,9 @@ export class ImageService {
       return;
     }
     if (p.imageRescue.has(id) || !a.taskId && a.remote !== 'succeeded') return;
-    let message = '查询失败。可查询原任务，最终结果可能已超过两小时有效期。';
+    let message = falIdentity(a.identity)
+      ? 'fal 查询失败，原任务结果可能已过期。可继续查询原任务。'
+      : '查询失败。可查询原任务，最终结果可能已超过两小时有效期。';
     try {
       if (a.remote === 'succeeded' && a.digest && a.format && await this.materialize(p, op, s, a, recoveredBytes)) return;
       if (a.taskId && (a.remote !== 'succeeded' || !a.locator || a.digest || a.error)) {
@@ -629,7 +647,7 @@ export class ImageService {
       }
       if (a.remote !== 'succeeded' || !a.locator) return;
       message = '结果下载未完成。请恢复原结果，过期后可能无法找回。';
-      const { bytes, format } = await this.provider.download(a.locator, signal);
+      const { bytes, format } = await this.provider.download(a.locator, signal, a.identity);
       const sha = digest(bytes);
       if (a.digest && (a.digest !== sha || a.format !== format)) {
         message = '下载结果与原任务记录的摘要或格式不符，未保存。';

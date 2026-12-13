@@ -2,7 +2,15 @@ import { z } from 'zod';
 
 const Id = z.uuid();
 const Name = z.string().trim().min(1).max(300);
-export const Protocol = z.enum(['openai-responses', 'grsai']);
+export const ChatProtocol = z.enum(['openai-responses', 'openai-completions', 'anthropic-messages', 'google-generative-ai']);
+export type ChatProtocol = z.infer<typeof ChatProtocol>;
+export const Protocol = z.enum([...ChatProtocol.options, 'grsai', 'fal']);
+export const isImageProtocol = (protocol: z.infer<typeof Protocol>) => protocol === 'grsai' || protocol === 'fal';
+export const hasModelList = (protocol: z.infer<typeof Protocol>) =>
+  protocol === 'openai-responses' || protocol === 'openai-completions';
+export const geminiModelId = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+export const falBaseUrl = 'https://queue.fal.run';
+export const falModelId = 'fal-ai/nano-banana-2';
 export function isLoopback(hostname: string) { return ['localhost', '127.0.0.1', '[::1]'].includes(hostname); }
 export const Endpoint = z.string().trim().max(2048).transform((raw, ctx) => {
   try {
@@ -49,7 +57,7 @@ export const ModelProfile = z.discriminatedUnion('kind', [
   z.strictObject({
     ...ModelFields, kind: z.literal('reasoning'), contextWindow: Limit, maxOutputTokens: Limit.min(16),
     supportsVision: z.boolean(), supportsToolResultImages: z.boolean(), supportsReasoning: z.boolean(),
-    thinkingLevels: z.array(Thinking).max(Thinking.options.length), promptCacheMode: z.enum(['unknown', 'implicit', 'disabled'])
+    thinkingLevels: z.array(Thinking).max(Thinking.options.length), promptCacheMode: z.enum(['unknown', 'implicit', 'explicit', 'disabled'])
   }),
   z.strictObject({
     ...ModelFields, kind: z.literal('image'),

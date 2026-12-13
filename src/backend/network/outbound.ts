@@ -43,7 +43,8 @@ export class OutboundNetwork {
       }
       combined.throwIfAborted();
       const address = 'address' in route ? route.kind + '://' + route.address : 'direct';
-      if (target.protocol === 'http:' && new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).has('authorization')) {
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+      if (target.protocol === 'http:' && ['authorization', 'x-api-key', 'x-goog-api-key'].some(name => headers.has(name))) {
         if (!isLoopback(target.hostname)) throw new ModelError('protocol', '发送凭证需要 HTTPS 或本机 HTTP。');
         if (route.kind !== 'direct' && !isLoopback(new URL(address).hostname)) {
           throw new ModelError('proxy', '带凭证的本机 HTTP 请求只允许直连或本机代理。');

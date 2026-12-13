@@ -1,3 +1,4 @@
+import { isImageProtocol } from '../shared/model-config';
 import { Workbenches } from './workbenches';
 import { selectionAction } from './delivery-preview';
 import { BackupAction, type BackupResult } from '../shared/backup';
@@ -357,7 +358,7 @@ if (!app.requestSingleInstanceLock()) {
       const provider = request.providerId === tavily.id ? tavily : config.config.providers.find(provider => provider.id === request.providerId);
       if (!provider) return { kind: 'error', code: 'invalid-provider', message: '服务商已移除。' };
       async function recoveryCheck() {
-        if (provider?.protocol !== 'grsai' || request.confirmRecovery) return { kind: 'ack' } as const;
+        if (!provider || provider.protocol === 'tavily' || !isImageProtocol(provider.protocol) || request.confirmRecovery) return { kind: 'ack' } as const;
         return backend.model({ type: 'checkImageRecovery', providerId: provider.id, credentialRef: provider.credentialRef });
       }
       const warning = await recoveryCheck();

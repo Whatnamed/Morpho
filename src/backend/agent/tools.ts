@@ -155,7 +155,6 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
     }
   }
 
-  const defaults=host.images?.defaults();
   return [
     ...[
     tool('read_html_delivery',
@@ -231,11 +230,18 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         }
       })
     ].map((entry):RuntimeTool=>({...entry,htmlDelivery:true})),
-    ...(defaults && host.images ? [tool('propose_image','提出待用户确认的图像生成计划。仅当原任务要求生成后评阅或比较才设 review。引用须为本轮已读取的图片，保留用户指定用途。多版本或局部用 refKey 指定。局部发送整图及坐标文字提示。',
+    ...(host.images ? [tool('propose_image','提出待用户确认的图像生成计划。需要生成时调用，缺少生成模型时提示用户配置，不得声称已生成。仅当原任务要求生成后评阅或比较才设 review。引用须为本轮已读取的图片，保留用户指定用途。多版本或局部用 refKey 指定。局部发送整图及坐标文字提示。',
       z.strictObject({prompt:ImagePrompt,refs:z.array(ImageReference).max(8),count:z.number().int().min(1).max(16),review:z.boolean(),
         destination:ImagePlan.shape.destination.describe('仅在用户明确指定主画布或样品盘时设置。'),
         classification:ImagePlan.shape.classification.describe('填写用户或任务明确的路线、视角、CMF 和设计轮次。任务明确要求沿用迭代主体路线时，填写已读取的路线。仅作材质或风格等辅助参考的图片不提供路线归属。不要从 Prompt 猜测分类，也不要把 Revision 当作设计轮次。'),
         output:ImagePlan.shape.output.describe('用户明确要求成品图、展板图或作品集视觉时设为 deliverable，用户可在确认卡选择交付区。')}),host,async args=>{
+        const defaults = await host.images!.proposalDefaults().catch(error => {
+          if (error instanceof ModelError && ['credential','model-unavailable'].includes(error.code)) return undefined;
+          throw error;
+        });
+        host.guard();
+        if (!defaults) return { ...result('未生成图片。请在模型与服务中配置图像生成模型、凭证、比例和分辨率，在 AI 偏好中选择默认图像模型。可继续文字任务。',
+          { modelRequired: 'image' }), isError: true };
         const refs=[];
         for (const ref of args.refs) refs.push(await materials.image(ref,'paid-input'));
         const source=explorationAnchor(ws.canvas(),refs.map(r=>r.revisionId),refs.flatMap(r=>r.instanceId??[]));
@@ -512,7 +518,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       }),
       host,
       async (args, callId) => {
-        if (!host.vision()) throw new ProjectError('invalid', '当前模型不支持视觉能力，无法读取图片像素。');
+        if (!host.vision()) return { ...result('未读取像素。请切换支持视觉的对话模型。', { modelRequired: 'vision' }), isError: true };
         if ((args.mode === 'region') !== !!args.region) {
           throw new ProjectError('invalid', 'region 模式必须提供原图像素坐标 { x, y, width, height }。');
         }

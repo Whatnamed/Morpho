@@ -339,6 +339,8 @@ export function entryView(
         : undefined,
     tool: isTool ? message.toolName : undefined,
     isError: isTool && message.isError,
+    ...(isTool && message.isError && (details?.modelRequired === 'vision' || details?.modelRequired === 'image') &&
+      { modelRequired: details.modelRequired }),
     instanceId: details && typeof details.instanceId === 'string' ? details.instanceId : undefined,
     resultObjectId: changed?.objects?.length === 1 ? changed.objects[0].id : undefined,
     ...(isTool && message.toolName==='save_html_delivery' && !message.isError ? {htmlResult:details?.htmlResult as SessionView['entries'][number]['htmlResult']} : {}),

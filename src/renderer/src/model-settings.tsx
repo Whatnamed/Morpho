@@ -2,7 +2,7 @@ import { useAppPreferences } from './app-preferences';
 import { useText } from "./text";
 import { cloneElement, useCallback, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import {
-  Defaults, DiagnosticInput, ModelProfile, NetworkProfile, ProviderInput, tavily, Thinking,
+  Defaults, DiagnosticInput, falBaseUrl, falModelId, hasModelList, isImageProtocol, ModelProfile, NetworkProfile, ProviderInput, tavily, Thinking,
   type ModelRequest, type ModelResult, type ModelSettings as Settings, type Provider, type UsageReport
 } from '../../shared/model-config';
 import { SettingsEdits, useSettingsEdit } from './settings-edits';
@@ -22,7 +22,16 @@ function submit(run: (fields: FormData) => void) {
 const statusLabel = {
   missing: '未录入', saved: '已加密保存', temporary: '仅当次使用', unavailable: '系统安全存储不可用', unreadable: '无法解密，请重新录入'
 };
-const protocolLabel = { 'openai-responses': 'OpenAI-compatible Responses', grsai: 'GrsAI 图像' };
+const protocolLabel = {
+  'openai-responses': 'OpenAI-compatible Responses', 'openai-completions': 'OpenAI Chat Completions / compatible',
+  'anthropic-messages': 'Anthropic Messages', 'google-generative-ai': 'Google Gemini Developer API',
+  grsai: 'GrsAI 图像', fal: 'fal Queue · Nano Banana 2'
+};
+const exampleUrls = {
+  'openai-responses': 'https://api.openai.com/v1', 'openai-completions': 'https://api.openai.com/v1',
+  'anthropic-messages': 'https://api.anthropic.com', 'google-generative-ai': 'https://generativelanguage.googleapis.com/v1beta',
+  grsai: 'https://grsai.dakka.com.cn', fal: falBaseUrl
+};
 
 function ProviderForm({ provider, request, close, conflict }: { conflict?: boolean; provider?: Provider; request: Request; close: () => void }) {
   const t = useText();
@@ -49,7 +58,8 @@ function ProviderForm({ provider, request, close, conflict }: { conflict?: boole
     <Field title={t("协议")}><select name="protocol" value={protocol} onChange={event => setProtocol(event.target.value as Provider['protocol'])}>
       {Object.entries(protocolLabel).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
     </select></Field>
-    <Field title="Base URL"><input name="url" placeholder="https://example.com/v1" value={url} onChange={event => setUrl(event.target.value)} required /></Field>
+    <Field title="Base URL"><input name="url" placeholder={exampleUrls[protocol]} value={url} onChange={event => setUrl(event.target.value)} required /></Field>
+    <small>{t("地址示例")} · {exampleUrls[protocol]}</small>
     {error && <p role="alert">{error}</p>}
     <div className="actions"><button type="submit" disabled={conflict}>{t("保存服务商")}</button><button type="button" onClick={close}>{t("取消编辑")}</button></div>
   </form>;
@@ -58,7 +68,9 @@ function ProviderForm({ provider, request, close, conflict }: { conflict?: boole
 function ModelForm({ provider, profile, request, close, active, conflict }: { conflict?: boolean; provider: Provider; profile?: ModelProfile; request: Request; close: () => void; active: boolean }) {
   const t = useText();
   const id = useRef(profile?.id ?? crypto.randomUUID());
-  const [modelId, setModelId] = useState(profile?.modelId ?? '');
+  const fal = provider.protocol === 'fal';
+  const initialId = profile?.modelId ?? (fal ? falModelId : '');
+  const [modelId, setModelId] = useState(initialId);
   const modelIdRef = useRef(modelId);
   const [preset, setPreset] = useState<ModelProfile | undefined>(profile);
   const [fieldVersion, setFieldVersion] = useState(0);
@@ -73,7 +85,7 @@ function ModelForm({ provider, profile, request, close, active, conflict }: { co
   const original = useRef<string>(undefined);
   const lastPreset = useRef('');
   const [fieldsDirty,setFieldsDirty] = useState(false);
-  useSettingsEdit('model', fieldsDirty || modelId !== (profile?.modelId ?? ''));
+  useSettingsEdit('model', fieldsDirty || modelId !== initialId);
   function capabilities() {
     const fields = new FormData(form.current!);
     fields.delete('displayName');
@@ -88,7 +100,7 @@ function ModelForm({ provider, profile, request, close, active, conflict }: { co
     lastPreset.current = capabilities();
     compareFields();
   }, [fieldVersion]);
-  const reasoningProtocol = provider.protocol === 'openai-responses';
+  const reasoningProtocol = !isImageProtocol(provider.protocol);
   useEffect(() => {
     if (!active) { setListBusy(false); return; }
     return () => {
@@ -118,7 +130,7 @@ function ModelForm({ provider, profile, request, close, active, conflict }: { co
       if (capabilities() !== lastPreset.current && !window.confirm(t("用预设替换手动修改的模型能力？"))) return;
       setPreset(result.model);
       setFieldVersion(version => version + 1);
-      setPresetMessage(reasoningProtocol?'已套用 pi-ai 目录参考值，请按实际端点核对。':'已套用 PM-08 实测参数。参考图上限未知，默认仅发送实测张数以内的参考。');
+      setPresetMessage(reasoningProtocol?'已套用 pi-ai 目录参考值，请按实际端点核对。':fal?'已套用 fal 接口参数，仅经离线验证。':'已套用 PM-08 实测参数。参考图上限未知，默认仅发送实测张数以内的参考。');
     });
   }
   function getIds() {
@@ -160,16 +172,20 @@ function ModelForm({ provider, profile, request, close, active, conflict }: { co
     setError('');
     void request({ type: 'model', model: parsed.data }).then(result => { if (result?.kind === 'settings') close(); });
   })}>
-    <Field title={t("模型 ID")}><input value={modelId} onChange={event => updateModelId(event.target.value)} required maxLength={300} /></Field>
+    <Field title={t("模型 ID")}><input readOnly={fal} value={modelId} onChange={event => updateModelId(event.target.value)} required maxLength={300} /></Field>
     {reasoningProtocol && <div className="actions">
-      <button type="button" onClick={getIds} disabled={listBusy}>{listBusy ? t("正在获取…") : t("获取模型列表")}</button>
+      {hasModelList(provider.protocol)
+        ? <button type="button" onClick={getIds} disabled={listBusy}>{listBusy ? t("正在获取…") : t("获取模型列表")}</button>
+        : <small>{t("此协议未接入在线列表，请手填模型 ID。")}</small>}
       {ids.length > 0 && <Field title={t("服务商模型")}><select value={ids.includes(modelId) ? modelId : ''} onChange={event => updateModelId(event.target.value)}>
         <option value="">{t("选择列表中的 ID")}</option>{ids.map(item => <option key={item}>{item}</option>)}
       </select></Field>}
       <button type="button" onClick={applyPreset}>{t("套用目录能力")}</button>
     </div>}
-    {!reasoningProtocol&&<><p>{t("GrsAI 使用手填模型 ID。")}</p><button type="button" onClick={applyPreset}>{t("套用实测图像档案")}</button></>}
-    {presetMessage && <p>{presetMessage}</p>}
+    {fal && <><p>{t("支持文字生图和参考编辑。参考图随请求发送给 fal，生成结果限时取回。")}</p>
+      <button type="button" onClick={applyPreset}>{t("套用 fal 接口参数")}</button></>}
+    {provider.protocol === 'grsai' && <><p>{t("GrsAI 使用手填模型 ID。")}</p><button type="button" onClick={applyPreset}>{t("套用实测图像档案")}</button></>}
+    {presetMessage && <p>{t(presetMessage)}</p>}
     <Field title={t("模型显示名（可选）")}><input name="displayName" defaultValue={profile?.name} maxLength={300} /></Field>
     <details open={!profile || fieldVersion > 0}>
     <summary>{t("高级能力")}</summary>
@@ -178,12 +194,15 @@ function ModelForm({ provider, profile, request, close, active, conflict }: { co
         <Field title={t("上下文窗口")}><input name="context" type="number" min="16" defaultValue={reasoning?.contextWindow ?? 8192} required /></Field>
         <Field title={t("最大输出 Token")}><input name="output" type="number" min="16" defaultValue={reasoning?.maxOutputTokens ?? 1024} required /></Field>
         <label><input name="vision" type="checkbox" defaultChecked={reasoning?.supportsVision} /> {' '}{t("支持视觉")}</label>
-        <label><input name="toolImages" type="checkbox" defaultChecked={reasoning?.supportsToolResultImages} /> {' '}{t("原生支持工具结果带图")}</label>
+        {provider.protocol === 'openai-completions' ? <small>{t("工具图片在同批结果后作为只读观察发送。")}</small> :
+        <label><input name="toolImages" type="checkbox" defaultChecked={reasoning?.supportsToolResultImages} /> {' '}{t("原生支持工具结果带图")}</label>}
         <label><input name="reasoning" type="checkbox" defaultChecked={reasoning?.supportsReasoning} /> {' '}{t("支持思考")}</label>
         <fieldset><legend>{t("已知可用思考档位")}</legend>{Thinking.options.map(level =>
           <label key={level}><input type="checkbox" name="thinking" value={level} defaultChecked={reasoning?.thinkingLevels.includes(level)} /> {level} </label>)}</fieldset>
         <Field title={t("提示缓存")}><select name="cache" defaultValue={reasoning?.promptCacheMode ?? 'unknown'}>
-          <option value="unknown">{t("未知")}</option><option value="implicit">{t("隐式前缀缓存")}</option><option value="disabled">{t("禁用客户端缓存选项")}</option>
+          <option value="unknown">{t("未知")}</option>{provider.protocol === 'anthropic-messages'
+            ? <option value="explicit">{t("显式临时缓存")}</option>
+            : <option value="implicit">{t("隐式前缀缓存")}</option>}<option value="disabled">{t("禁用客户端缓存选项")}</option>
         </select></Field>
       </> : <>
         <p className="m-muted">{t("图像能力由用户声明。比例、分辨率留空表示未知。")}</p>
@@ -739,7 +758,9 @@ export function ModelSettings() {
               }}>{t("删除")}{' '} {model.modelId}</button>
             </li>)}</ul>
             <button type="button" onClick={() => selectEditor({kind:'model',provider})}>{t("添加模型")}</button>
-            {provider.protocol === 'grsai' ? <p>{t("GrsAI 当前无已接入的独立连接测试。录入后可查看本地凭证状态。")}</p>
+            {isImageProtocol(provider.protocol) ? <p>{t(provider.protocol === 'fal'
+              ? "fal 未接入独立连接测试。录入后可查看本地凭证状态。"
+              : "GrsAI 当前无已接入的独立连接测试。录入后可查看本地凭证状态。")}</p>
               : section === 'models' && <Diagnostics key={provider.id + provider.credentialRef} providerId={provider.id} config={config} request={request} ready={ready} />}
           </>}
         </fieldset>

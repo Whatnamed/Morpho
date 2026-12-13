@@ -2,10 +2,11 @@ import { imagePreset } from '../images/provider';
 import type { Context } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 import sharp from 'sharp';
-import { type DiagnosticInput, type DiagnosticEvent, type HostCapability, type HostCapabilityResult, type ModelRequest, type ModelResult, type Provider } from '../../shared/model-config';
+import { hasModelList, isImageProtocol, type DiagnosticInput, type DiagnosticEvent, type HostCapability, type HostCapabilityResult, type ModelRequest, type ModelResult, type Provider } from '../../shared/model-config';
 import { ModelConfigService, ModelError } from '../config/model-config';
 import { OutboundNetwork } from '../network/outbound';
-import { ModelAdapter, redactDeltas, requestFailure, responsePreset } from './adapter';
+import { ModelAdapter, redactDeltas, requestFailure } from './adapter';
+import { chatPreset } from './protocols';
 import type { DebugTraces } from './debug-traces';
 import { WebSearchService } from '../search/web';
 
@@ -91,7 +92,7 @@ export class ModelService {
     const config = this.config.read();
     const profile = config.models.find(model => model.id === profileId);
     const provider = config.providers.find(provider => provider.id === profile?.providerId);
-    if (profile?.kind !== 'image' || provider?.protocol !== 'grsai') throw new ModelError('model-unavailable', '请配置 GrsAI 图像模型。');
+    if (profile?.kind !== 'image' || !provider || !isImageProtocol(provider.protocol)) throw new ModelError('model-unavailable', '请在模型与服务中配置图像生成模型，并选择默认图像模型。');
     return { profile, provider, network: config.network, key: await this.key(provider) };
   }
 
@@ -100,7 +101,7 @@ export class ModelService {
     const id = (auxiliary && config.defaults.auxiliary) || modelId || config.defaults.chat;
     const profile = config.models.find(model => model.id === id);
     const provider = config.providers.find(provider => provider.id === profile?.providerId);
-    if (profile?.kind !== 'reasoning' || provider?.protocol !== 'openai-responses') throw new ModelError('model-unavailable', '请在模型设置中选择可用的对话模型。');
+    if (profile?.kind !== 'reasoning' || !provider || isImageProtocol(provider.protocol)) throw new ModelError('model-unavailable', '请在模型设置中选择可用的对话模型。');
     return { profile, provider, network: config.network, key: await this.key(provider) };
   }
 
@@ -110,7 +111,7 @@ export class ModelService {
         case 'get': return { kind: 'config', config: this.config.read() };
         case 'catalog': {
           const provider = this.config.read().providers.find(provider => provider.id === request.providerId);
-          return { kind: 'preset', model: provider?.protocol === 'openai-responses' ? responsePreset(provider.id, request.modelId) : provider ? imagePreset(provider,request.modelId) : null };
+          return { kind: 'preset', model: !provider ? null : isImageProtocol(provider.protocol) ? imagePreset(provider, request.modelId) : chatPreset(provider, request.modelId) };
         }
         case 'listModels': return { kind: 'modelIds', ids: await this.cancellable(request.requestId, signal => this.list(request.providerId, signal)) };
         case 'testSearch':
@@ -161,7 +162,7 @@ export class ModelService {
   private async list(providerId: string, cancellation: AbortSignal) {
     const config = this.config.read();
     const provider = config.providers.find(provider => provider.id === providerId);
-    if (!provider || provider.protocol !== 'openai-responses') throw new ModelError('model-list', '该服务商协议没有已接入的模型目录。');
+    if (!provider || !hasModelList(provider.protocol)) throw new ModelError('model-list', '该服务商协议没有已接入的模型目录。');
     const timeout = AbortSignal.timeout(25_000);
     const signal = AbortSignal.any([timeout, cancellation]);
     try {
@@ -201,7 +202,8 @@ export class ModelService {
         received[type]=true;filter(type,chunk);
       };
       const { message, usage } = await this.adapter.run({ provider, profile, network: config.network, key }, context, {
-        signal, thinking: input.thinking, maxTokens: 256, onDelta: delta
+        signal, thinking: input.thinking,
+        maxTokens: input.thinking && provider.protocol === 'anthropic-messages' ? 2048 : 256, onDelta: delta
       });
       if (!received.text) {
         delta('text', message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join(''));

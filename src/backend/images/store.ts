@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { falIdentity } from './provider';
 import { ImageCard, ImagePlan } from '../../shared/images';
 
 const unresolvedAttempts = (db: DatabaseSync) => `FROM image_attempts a JOIN image_slots s ON s.id=a.slotId
@@ -212,6 +213,7 @@ export function cards(db: DatabaseSync, projectId: string, context?: {
               return {
                 id: a.id,
                 recovery,
+                ...(recovery === 'query' && a.remote !== 'succeeded' && falIdentity(a.identity) && { canCancelRemote: true }),
                 remote: a.remote,
                 saved: a.saved,
                 error: a.error,

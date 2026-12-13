@@ -1,3 +1,4 @@
+import { isImageProtocol } from '../../shared/model-config';
 import { ImagePlan } from '../../shared/images';
 import { recover } from '../agent/store';
 import { DatabaseSync } from 'node:sqlite';
@@ -275,7 +276,7 @@ export class ProjectService {
   }
   async settleRequests() { await this.tail; }
   imageConnectionWarning(provider: Provider, modelId?: string) {
-    if (provider.protocol !== 'grsai') return null;
+    if (!isImageProtocol(provider.protocol)) return null;
     let records: Record[] = [];
     const unknown: string[] = [];
     const affected: string[] = [];

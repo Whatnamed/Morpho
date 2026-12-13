@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ModelConfig, tavily, type ModelRequest } from '../../shared/model-config';
+import { falBaseUrl, falModelId, geminiModelId, isImageProtocol, isLoopback, ModelConfig, tavily, type ModelRequest } from '../../shared/model-config';
 import { writeAtomicJson } from './atomic-json';
 
 export class ModelError extends Error {
@@ -17,11 +17,21 @@ function validate(config: ModelConfig) {
       config.providers.some(provider => provider.id === tavily.id || provider.credentialRef === tavily.credentialRef)) {
     throw new ModelError('invalid-config', '配置中存在重复标识。');
   }
+  for (const provider of config.providers) {
+    if (provider.protocol === 'fal' && provider.baseUrl !== falBaseUrl && !isLoopback(new URL(provider.baseUrl).hostname))
+      throw new ModelError('invalid-provider', 'fal Queue 请使用 ' + falBaseUrl + '。');
+    if (provider.protocol === 'anthropic-messages' && provider.baseUrl.endsWith('/v1'))
+      throw new ModelError('invalid-provider', 'Anthropic Base URL 不含 /v1。');
+  }
   for (const model of config.models) {
     const provider = providers.get(model.providerId);
-    if (!provider || (model.kind === 'image') !== (provider.protocol === 'grsai')) {
+    if (!provider || (model.kind === 'image') !== isImageProtocol(provider.protocol)) {
       throw new ModelError('invalid-provider', '服务商协议与模型类型不匹配。');
     }
+    if (provider.protocol === 'google-generative-ai' && !geminiModelId.test(model.modelId))
+      throw new ModelError('invalid-provider', '请填写 Gemini 模型 ID，不含 models/ 或请求路径。');
+    if (provider.protocol === 'fal' && model.modelId !== falModelId)
+      throw new ModelError('invalid-provider', '当前 fal Queue 仅支持 ' + falModelId + '。');
   }
   const { chat, image, auxiliary, ratio, resolution } = config.defaults;
   for (const id of [chat, auxiliary]) {

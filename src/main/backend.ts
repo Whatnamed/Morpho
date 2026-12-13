@@ -45,7 +45,7 @@ export class Backend extends EventEmitter {
     try {
       await new Promise<void>((resolve, reject) => {
         const env = { ...process.env };
-        for (const name of Object.keys(env)) if (name.toUpperCase().startsWith('OPENAI_')) delete env[name];
+        for (const name of Object.keys(env)) if (/^(?:OPENAI_|ANTHROPIC_|GOOGLE_(?:GENAI_|VERTEX_|GEMINI_|API_KEY$)|GEMINI_API_KEY$)/i.test(name)) delete env[name];
         env.OPENAI_LOG = 'off';
         const child = utilityProcess.fork(hostPath, process.argv.includes('--compatibility-probe') ? ['--compatibility-probe'] : [], { serviceName: 'Morpho Backend', env });
         this.child = child;

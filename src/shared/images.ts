@@ -162,7 +162,7 @@ export const ImageRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('approve'), projectId: Id, operationId: Id, parameters: ImageParameters, deliverySectionId:Id.optional() }),
   z.strictObject({ type: z.literal('cancel'), projectId: Id, operationId: Id, slotId: Id.optional() }),
   z.strictObject({ type: z.literal('continue'), projectId: Id, slotId: Id }),
-  z.strictObject({ type: z.enum(['recover', 'regenerate']), projectId: Id, attemptId: Id }),
+  z.strictObject({ type: z.enum(['recover', 'regenerate', 'cancelRemote']), projectId: Id, attemptId: Id }),
   z.strictObject({ type: z.literal('place'), projectId: Id, attemptId: Id, workPoint: CanvasPoint.optional() })
 ]);
 export type ImageRequest = z.infer<typeof ImageRequest>;
@@ -170,6 +170,7 @@ export const ImageEvent = z.strictObject({ projectId: Id, operationId: Id });
 export type ImageEvent = z.infer<typeof ImageEvent>;
 export const ImageAttempt = z.strictObject({
   id: Id,
+  canCancelRemote: z.boolean().optional(),
   recovery: z.enum(['query','save','noTask','connection']).optional(),
   remote: z.enum(['intent', 'submitted', 'unknown', 'failed', 'succeeded']),
   saved: z.boolean(),

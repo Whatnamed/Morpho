@@ -79,6 +79,7 @@ const EntryView = z.object({
   operationId: Id.optional(),
   tool: z.string().optional(),
   isError: z.boolean().optional(),
+  modelRequired: z.enum(['vision','image']).optional(),
   instanceId: Id.optional(),
   resultObjectId: Id.optional(),
   htmlResult: z.object({objectId:Id,revisionId:Id,title:z.string(),placementNote:z.string().optional()}).optional(),

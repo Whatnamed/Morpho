@@ -1,6 +1,6 @@
 import { build } from 'vite';
 
-for (const name of Object.keys(process.env)) if (name.toUpperCase().startsWith('OPENAI_')) delete process.env[name];
+for (const name of Object.keys(process.env)) if (/^(?:OPENAI_|ANTHROPIC_|GOOGLE_(?:GENAI_|VERTEX_|GEMINI_|API_KEY$)|GEMINI_API_KEY$)/i.test(name)) delete process.env[name];
 process.env.OPENAI_LOG = 'off';
 
 await build({

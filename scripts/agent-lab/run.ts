@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { Endpoint, NetworkProfile, Thinking } from '../../src/shared/model-config';
+import { ChatProtocol, Endpoint, NetworkProfile, Thinking } from '../../src/shared/model-config';
 import { sanitize } from '../../src/backend/models/debug-traces';
 import { canary, modelId as fixtureModel } from '../../tests/model-fixtures';
 import { LabError, withFixture, type LabOptions } from './fixture';
@@ -12,7 +12,7 @@ const help = `Usage: npm run agent:lab -- <inspect|scripted|live> [options]
   inspect  [--scenario pdf|no-vision|history-budget]
   scripted [--scenario all|${scriptedScenarios.join('|')}]
   live     --allow-network --max-requests N --loopback [--compact]
-  live     --allow-network --max-requests N --base-url URL --model ID
+  live     --allow-network --max-requests N --base-url URL --model ID [--protocol API]
            --profile vision|text|aijws-sol --thinking off|LEVEL
            --network direct|http|socks5 [--proxy HOST:PORT] --prompt TEXT
 
@@ -21,14 +21,14 @@ const help = `Usage: npm run agent:lab -- <inspect|scripted|live> [options]
   --help         Show this help
 
 External live requires MORPHO_LAB_API_KEY in the current process environment.
---max-requests limits actual Responses requests, including compaction (1–20).
+--max-requests limits actual model requests, including compaction (1–20).
 Each run keeps an isolated Studio project, input, app-data and result.json.`;
 
 function argumentsFor(args: string[]): Pick<LabOptions, 'mode' | 'trace' | 'live'> & { scenarios: readonly string[]; output: string } | undefined {
   const { values: v, positionals } = parseArgs({ args, allowPositionals: true, options: {
     help: { type: 'boolean', short: 'h' }, scenario: { type: 'string' }, output: { type: 'string' }, trace: { type: 'boolean' },
     'allow-network': { type: 'boolean' }, loopback: { type: 'boolean' }, compact: { type: 'boolean' },
-    'base-url': { type: 'string' }, model: { type: 'string' }, profile: { type: 'string' }, thinking: { type: 'string' },
+    protocol: { type: 'string' }, 'base-url': { type: 'string' }, model: { type: 'string' }, profile: { type: 'string' }, thinking: { type: 'string' },
     network: { type: 'string' }, proxy: { type: 'string' }, prompt: { type: 'string' }, 'max-requests': { type: 'string' }
   } });
   const [mode] = positionals;
@@ -44,9 +44,10 @@ function argumentsFor(args: string[]): Pick<LabOptions, 'mode' | 'trace' | 'live
     const key = v.loopback ? canary : process.env.MORPHO_LAB_API_KEY;
     delete process.env.MORPHO_LAB_API_KEY;
     if (!key?.trim() || /[\r\n]/.test(key)) throw new LabError('请在当前进程环境中提供 MORPHO_LAB_API_KEY。');
-    if (v.loopback && (v['base-url'] || v.model || v.profile || v.thinking || v.network || v.proxy)) {
+    if (v.loopback && (v.protocol || v['base-url'] || v.model || v.profile || v.thinking || v.network || v.proxy)) {
       throw new LabError('--loopback 使用固定回环端点、模型档案与直连。');
     }
+    const protocol = ChatProtocol.safeParse(v.protocol ?? 'openai-responses');
     const endpoint = v.loopback ? undefined : Endpoint.safeParse(v['base-url']);
     const profile = v.profile ?? (v.loopback ? 'vision' : '');
     const thinking = v.thinking ?? (v.loopback ? 'off' : '');
@@ -54,7 +55,7 @@ function argumentsFor(args: string[]): Pick<LabOptions, 'mode' | 'trace' | 'live
     const network = v.network ?? (v.loopback ? 'direct' : '');
     const parsedNetwork = NetworkProfile.safeParse(v.proxy ? { mode: network, address: v.proxy } : { mode: network });
     if (network === 'system') throw new LabError('无 UI 的 Lab 无法解析系统代理。请选择 direct 或显式手动代理。');
-    if (!parsedNetwork.success || (endpoint && !endpoint.success) ||
+    if (!protocol.success || (profile === 'aijws-sol' && protocol.data !== 'openai-responses') || !parsedNetwork.success || (endpoint && !endpoint.success) ||
       (profile !== 'vision' && profile !== 'text' && profile !== 'aijws-sol') ||
       (thinking !== 'off' && !Thinking.safeParse(thinking).success) ||
       (!v.loopback && !v.model?.trim()) || !prompt.trim() || prompt.length > 64_000 || (v.model?.length ?? 0) > 300) {
@@ -63,9 +64,9 @@ function argumentsFor(args: string[]): Pick<LabOptions, 'mode' | 'trace' | 'live
     if (!v.loopback && Object.values(v).some(value => typeof value === 'string' && value.includes(key))) {
       throw new LabError('命令参数中含凭证，已拒绝运行。');
     }
-    live = { baseUrl: endpoint?.data, key, model: v.model ?? fixtureModel, profile, thinking: thinking === 'off' ? null : Thinking.parse(thinking),
+    live = { protocol: protocol.data, baseUrl: endpoint?.data, key, model: v.model ?? fixtureModel, profile, thinking: thinking === 'off' ? null : Thinking.parse(thinking),
       network: parsedNetwork.data, prompt, compact: !!v.compact, budget: Number(limit) };
-    scenarios = [v.loopback ? 'responses-loopback' : 'external-responses'];
+    scenarios = [v.loopback ? 'responses-loopback' : 'external-' + (protocol.data === 'openai-responses' ? 'responses' : protocol.data)];
   } else {
     if (Object.keys(v).some(name => !['scenario', 'output', 'trace'].includes(name))) throw new LabError('此模式只接受 --scenario、--output、--trace。');
     const valid: readonly string[] = mode === 'inspect' ? inspectScenarios : scriptedScenarios;
@@ -92,9 +93,9 @@ async function main() {
       const options = { mode, scenario, trace, live, root, signal: controller.signal };
       const checks: string[] = [];
       const report: Record<string, unknown> = { mode, scenario, root, checks, status: 'PASS',
-        provider: live?.baseUrl ? 'external-responses' : 'loopback-fixture',
+        provider: live?.baseUrl ? scenario : 'loopback-fixture',
         usage: mode === 'scripted' ? 'simulated; no provider usage' : mode === 'inspect' ? 'unavailable' : 'provider reports only',
-        modelExecution: mode === 'inspect' ? 'none' : mode === 'scripted' ? 'scripted' : 'responses',
+        modelExecution: mode === 'inspect' ? 'none' : mode === 'scripted' ? 'scripted' : live?.protocol === 'openai-responses' ? 'responses' : live?.protocol,
         deliveryEvidence: mode === 'scripted' ? 'simulated' : mode === 'inspect' ? 'none' : 'provider HTTP response and session records' };
       try {
         await withFixture(options, async fixture => {

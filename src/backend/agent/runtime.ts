@@ -945,7 +945,7 @@ export class AgentRuntime {
               return pixels?.length || bytes ? [{ seq: messageSeq.get(original) ?? past?.seq, pixels, bytes, includesPixels: bytes > 0 }] : [];
             });
           }
-          const effective = convertToLlm(connection.profile, { messages: projected }).messages;
+          const effective = convertToLlm(connection.profile, { messages: projected }, connection.provider.protocol).messages;
           const limit = inputBudget(connection.profile);
           const measure = (tail: UserMessage) => estimate([...effective, tail]);
           let tail = stepTail();

@@ -331,6 +331,9 @@ export function SlotActions({
               <img alt={t("生成结果 ") + (s.position + 1)} src={'morpho-asset://thumb/' + projectId + '/' + a.assetId} />
             )}
             {a.error && <small>{a.error}</small>}
+            {a.canCancelRemote && <button disabled={busy} onClick={() => void act({ type: 'cancelRemote', projectId, attemptId: a.id })}>
+              {t("请求远程取消（以查询结果为准）")}
+            </button>}
             {a.recovery === 'noTask' && <small>{t("没有任务 ID，无法查询原任务。")}</small>}
             {a.recovery === 'connection' && <small>{t("请恢复原服务商、模型与凭证后查询。")}</small>}
             {(a.recovery === 'query' || a.recovery === 'save') && (

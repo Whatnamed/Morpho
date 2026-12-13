@@ -48,14 +48,16 @@ export function sanitize(value: unknown, secrets: string[], images?:ReadonlyMap<
     }
     if (input && typeof input === 'object') {
       const fields = input as Record<string, unknown>;
-      if (fields.type === 'image' || fields.type === 'input_image') {
-        const data = typeof fields.data === 'string' ? fields.data :
-          typeof fields.image_url === 'string' && fields.image_url.startsWith('data:') ? fields.image_url.split(',', 2)[1] : undefined;
+      if (fields.type === 'image' || fields.type === 'input_image' || fields.type === 'image_url' || fields.inlineData) {
+        const source = (fields.inlineData ?? fields.source ?? fields) as Record<string, unknown>;
+        const url = typeof fields.image_url === 'string' ? fields.image_url : (fields.image_url as { url?: string })?.url;
+        const data = typeof source.data === 'string' ? source.data :
+          typeof url === 'string' && url.startsWith('data:') ? url.split(',', 2)[1] : undefined;
         const sha256=data && images ? imageHash(data) : undefined;
-        return { type: fields.type, sha256, mimeType: visit(fields.mimeType, depth + 1),
+        return { type: fields.type ?? 'inlineData', sha256, mimeType: visit(source.mimeType ?? source.media_type, depth + 1),
           bytes: data ? Buffer.byteLength(data, 'base64') : undefined, pixels: 'omitted', source: (sha256 && images?.get(sha256)) ?? 'unknown-at-wire' };
       }
-      const rejected = /^(headers?|authorization|proxy[-_]?authorization|cookies?|set[-_]?cookie|(?:api|access)[-_]?key|key|(?:(?:access|refresh|id)[-_]?)?token|password|(?:client[-_]?)?secret|credentials?|credentialRef|ciphertext|base64|data|encrypted[-_]?content|.*signature|errorMessage|argumentsError)$/i;
+      const rejected = /^(headers?|authorization|proxy[-_]?authorization|cookies?|set[-_]?cookie|(?:api|access)[-_]?key|key|(?:(?:access|refresh|id)[-_]?)?token|password|(?:client[-_]?)?secret|credentials?|credentialRef|ciphertext|base64|data|encrypted[-_]?content|.*signature|reasoning_details|errorMessage|argumentsError)$/i;
       return Object.fromEntries(Object.entries(fields).filter(([key]) => !rejected.test(key)).map(([key, field]) => {
         if (key === 'arguments' && typeof field === 'string') {
           try { return [key, visit(JSON.parse(field), depth + 1)]; }
