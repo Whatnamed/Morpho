@@ -211,7 +211,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         if (args.target && host.inputs.some(input=>input.kind==='deliverable' && input.objectId===args.target!.objectId &&
             (input.fixed || input.revisionId!==args.target!.revisionId)))
           throw new ProjectError('conflict','用户选择了固定交付修订，请先独立复制。');
-        const sources=await materials.sources(args.sources);
+        const sources=(await materials.sources(args.sources)).refs();
         const attachments=args.attachments ? args.attachments.map(({id,path,refKey})=>{
           const material=materials.attachment(id,refKey);
           return {path,source:materialSourceOf(material),sha256:material.sha256,
@@ -718,7 +718,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         const revisionId = randomUUID();
         const instanceId = randomUUID();
         const memoryRef = host.currentMemoryDelivery();
-        const {assets,inputs}=await materials.sources(args.sources);
+        const {assets,inputs}=(await materials.sources(args.sources)).refs();
         return commit(
           [
             {
@@ -751,32 +751,36 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           attachments:z.array(ImageReference.omit({objectId:true})).max(2).optional()
         })).min(2).max(16)
       }),host,async args=>{
-        const {inputs:batchRevisions,assets:batchAssets,instances}=await materials.sources(args.sources);
-        const allRevisions = new Set(batchRevisions.map(ref=>ref.revisionId));
+        const batch=await materials.sources(args.sources);
+        const allRevisions = new Set<string>();
         const actions:Extract<WorkspaceAction,{type:'create'}>[] = [];
         const memoryRef = host.currentMemoryDelivery();
         for (const direction of args.directions) {
-          const assets=[...batchAssets], inputs=[...batchRevisions], seen=new Set<string>();
+          const assets:typeof actions[number]['assets']=[], inputs:typeof actions[number]['inputs']=[];
+          const seen=new Set<string>(), previews=new Set<string>();
           for (const [preview,ref] of (direction.attachments ?? []).entries()) {
             const image=await materials.image(ref,'attachment');
             if (image.region) throw new ProjectError('invalid','附图需要整图，请选择完整图片的 refKey。');
             if (seen.has(image.sha256)) throw new ProjectError('invalid','方向附图重复。');
             seen.add(image.sha256);
-            if(image.instanceId)instances.push(image.instanceId);
+            previews.add(image.refKey);
+            if(image.instanceId)batch.instances.push(image.instanceId);
             const assetId=image.assetId;
             assets.push({assetId,role:'preview:'+ref.revisionId});
             inputs.push({revisionId:ref.revisionId,purpose:ref.purpose,intent:'sourced_from',media:[{assetId,preview}]});
-            allRevisions.add(ref.revisionId);
           }
+          const sources=batch.refs(previews);
+          const combined=mergeSources(sources.inputs,inputs);
+          for (const ref of combined) allRevisions.add(ref.revisionId);
           const body=direction.summary+(direction.text===direction.summary?'':'\n\n'+direction.text);
           if (body.length>16000) throw new ProjectError('invalid','方向摘要与正文共最多 16000 字符。');
           actions.push({type:'create',origin:'ai',kind:'topic',objectId:randomUUID(),revisionId:randomUUID(),
             content:{version:1,title:direction.title,text:body},
-            assets,inputs:mergeSources(inputs),memoryRef});
+            assets:[...assets,...sources.assets],inputs:combined,memoryRef});
         }
         host.guard();
         const id = randomUUID(), revisions = [...allRevisions], canvas=ws.canvas();
-        const anchor = explorationAnchor(canvas,revisions,instances);
+        const anchor = explorationAnchor(canvas,revisions,batch.instances);
         try {
           ws.execute({type:'batch',actions},undefined,{outsideUndo:true,register:()=>{
             insertExploration(p.db,{id,title:args.title,revisions,anchor,sessionId:host.sessionId,runId:host.runId,
@@ -816,7 +820,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         )
           throw new ProjectError('invalid', '请先读取可编辑的当前版本，固定历史只读。');
         const { assets, files, inputs, excerpt, content: base } = ws.revision(args.revisionId);
-        const used = await materials.sources(args.sources);
+        const used = (await materials.sources(args.sources)).refs();
         const memoryRef = host.currentMemoryDelivery();
         const edit: Extract<WorkspaceAction, { type: 'edit' }> = {
           type: 'edit', objectId: obj.id, revisionId: randomUUID(), expectedRowVersion: args.expectedRowVersion,

@@ -122,18 +122,21 @@ export class TurnMaterials {
   }
 
   async sources(ids:z.infer<typeof citations>=[]) {
-    const inputs:Revision['inputs']=[], assets:Revision['assets']=[];
-    const used=new Set<string>(),instances:string[]=[];
+    const uses=new Map<string,Revision['inputs'][number]>(),instances:string[]=[];
     for (const target of ids) {
       const item=unique(this.known.filter(i=>i.revisionId && i.kind!=='attachment' && (i.revisionId===target || i.refKey===target)));
-      if (used.has(item.refKey)) continue;
-      used.add(item.refKey);
+      if (uses.has(item.refKey)) continue;
       if (item.instanceId) instances.push(item.instanceId);
       const asset=item.assetId || item.fileId ? await this.freeze(item) : undefined;
-      if (asset && !assets.some(a=>a.assetId===asset.id)) assets.push({assetId:asset.id,role:'source'});
-      inputs.push({revisionId:item.revisionId!,purpose:item.purpose || 'source',intent:'sourced_from',
+      uses.set(item.refKey,{revisionId:item.revisionId!,purpose:item.purpose || 'source',intent:'sourced_from',
         media:asset ? [{assetId:asset.id,region:item.region,scope:item.scope}] : undefined});
     }
-    return {assets,inputs:mergeSources(inputs),instances};
+    // A preview supplies the purpose of that use. Keep every other source, even on the same revision.
+    const refs=(previews?:ReadonlySet<string>)=>{
+      const inputs=mergeSources([...uses].flatMap(([key,ref])=>previews?.has(key)?[]:[ref]));
+      const ids=new Set(inputs.flatMap(i=>i.media?.map(m=>m.assetId)??[]));
+      return {inputs,assets:[...ids].map(assetId=>({assetId,role:'source'}))};
+    };
+    return {instances,refs};
   }
 }

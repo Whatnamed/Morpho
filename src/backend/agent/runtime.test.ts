@@ -190,6 +190,8 @@ it('P19-02/P19-06 saves real directions, validates references and protects consu
   const items=batch!.items;
   expect(items).toHaveLength(6);
   expect(items[5].attachments).toEqual([expect.objectContaining({objectId:source,revisionId:original,purpose:'参考材质'})]);
+  expect(p().workspace.revision(items[5].originalRevisionId).inputs).toEqual([
+    {revisionId:original,purpose:'参考材质',intent:'sourced_from',media:[{assetId:items[5].attachments[0].assetId,preview:0}]}]);
   expect(p().workspace.canvas().nodes).toHaveLength(2);
   expect(p().workspace.canvas().contents.filter(c=>c.explorationOnly)).toHaveLength(6);
   expect(p().db.prepare('SELECT id FROM discoverable_objects').all()).toHaveLength(2);
@@ -382,7 +384,7 @@ it('GR-02 binds proposals, HTML and exploration to the selected frozen bytes for
     const refs=picks.map(({key,purpose})=>({objectId,revisionId,purpose,refKey:key}));
     const propose=(refs:Record<string,string>[])=>call('propose_image',{prompt:'按图',refs,count:1,review:false});
     const region={x:2,y:4,width:16,height:8};
-    const directions=[{title:'A',summary:'色卡',text:'验证',attachments:refs.map(({revisionId,purpose,refKey})=>({revisionId,purpose,refKey}))},{title:'B',summary:'空',text:'空',attachments:[]}];
+    const directions=[{title:'A',summary:'色卡',text:'验证',attachments:refs.map(({revisionId,purpose,refKey})=>({revisionId,purpose,refKey}))},{title:'B',summary:'保留另一份来源',text:'红色附图',attachments:[{revisionId,refKey:'red',purpose:'参考材质'}]}];
     for(const reverse of [false,true]) {
       const sid=await session();
       let step=0;
@@ -399,7 +401,7 @@ it('GR-02 binds proposals, HTML and exploration to the selected frozen bytes for
             return [propose([{...refs[0],purpose:refs[1].purpose}]),propose([refs[0],refs[0]]),
               call('create_topic',{...create,sources:[revisionId]}),
               call('create_topic',{...create,sources:seen}),
-              call('create_exploration',{title:'配色',directions}),
+              call('create_exploration',{title:'配色',sources:['blue'],directions}),
               call('save_html_delivery',{title:'色板',html:'<body><section data-morpho-page><img src="b.png"><img src="r.png"></section></body>',
                 attachments:[{id:revisionId,refKey:'blue',path:'b.png'},{id:revisionId,refKey:'red',path:'r.png'}]})];
           }
@@ -423,11 +425,14 @@ it('GR-02 binds proposals, HTML and exploration to the selected frozen bytes for
       const op=db.prepare('SELECT * FROM image_operations WHERE runId=?').get(runId)!;
       expect(JSON.parse(String(op.plan)).refs).toMatchObject(ordered.map(r=>({...r,
         sha256:createHash('sha256').update(r.refKey==='blue'?blue:red).digest('hex')})));
-      const direction=workspace.canvas().exploration!.find(b=>b.runId===runId)!.items[0];
+      const [direction,second]=workspace.canvas().exploration!.find(b=>b.runId===runId)!.items;
+      expect(workspace.revision(second.originalRevisionId).inputs).toMatchObject([
+        {revisionId,purpose:'主体',media:[{assetId:pair[0].assetId}]},
+        {revisionId,purpose:'参考材质',media:[{assetId:pair[1].assetId,preview:0}]}]);
       const again=await freezeInputs(p(),assets,direction.attachments.map(a=>({...a,key:a.assetId,
         kind:'image',isFixedRevision:true,previewRevisionId:direction.originalRevisionId})),true,()=>{});
       expect(again.inputs.map(i=>i.assetId)).toEqual(pair.map(i=>i.assetId));
-      expect(workspace.canvas().exploration!.find(b=>b.runId===runId)!.items[0].attachments)
+      expect(direction.attachments)
         .toMatchObject(pair.map(r=>({assetId:r.assetId,revisionId,purpose:r.purpose})));
       const topic=workspace.canvas().nodes.find(n=>n.content.title===create.title)!;
       expect(topic.inputs).toMatchObject([{revisionId,media:[{assetId:pair[0].assetId,region},{assetId:pair[0].assetId,region:{...region,x:20}}]}]);
