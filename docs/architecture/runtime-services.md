@@ -6,7 +6,7 @@ PM-06（[`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe4
 
 ## 运行服务与存储所有权
 
-当前项目库为 Schema 15。其中 PM-07 的 Schema 5 通过加表迁移（4→5）在原项目 SQLite 中追加：`project_settings`（项目概况与项目指令，含 `row_version` OCC）、`project_skill_overrides`（项目级 Skill `inherit/enable/disable`）、`memory_revisions`（不可变记忆修订与来源存根）、`memory_state`（唯一当前指针与 OCC `row_version`）、`revision_memory_refs`（产物修订实际带入的记忆版本/覆盖范围，不可变触发器保护）、`run_deliveries`（单次 Run 实际送达模型的最大消息序号及记忆送达范围）。全局自定义指令与 Skill 全局配置/外部挂载目录存于应用数据目录 `preferences.json`，独立于 `model-config.json` 与安全凭证。
+当前项目库见[项目存储](project-storage.md)。 PM-07 的 Schema 5 通过加表迁移（4→5）在原项目 SQLite 中追加：`project_settings`（项目概况与项目指令，含 `row_version` OCC）、`project_skill_overrides`（项目级 Skill `inherit/enable/disable`）、`memory_revisions`（不可变记忆修订与来源存根）、`memory_state`（唯一当前指针与 OCC `row_version`）、`revision_memory_refs`（产物修订实际带入的记忆版本/覆盖范围，不可变触发器保护）、`run_deliveries`（单次 Run 实际送达模型的最大消息序号及记忆送达范围）。全局自定义指令与 Skill 全局配置/外部挂载目录存于应用数据目录 `preferences.json`，独立于 `model-config.json` 与安全凭证。
 
 | 入口 | 行为与边界 |
 | --- | --- |
@@ -35,11 +35,15 @@ Windows 仅对已授权来源根递归监听，对上级监听命名条目的创
 
 ## 工具、Tier 1 授权与 PM-08/09 接口
 
-`workspaceTools` 提供 `list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（读取项目保存的链接信息）、`search_project`（**Tier 0** 项目内检索）、`read_material`（真实 PDF 页、Markdown/DOCX 段和 PPTX 幻灯片，PDF 可读原页像素）、`read_image`（`overview` ≤512px / `detail` ≤1536px / `region` 原图坐标裁切，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
+`workspaceTools` 提供 `list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（读取项目保存的链接信息）、`search_project`（**Tier 0** 项目内检索）、`read_material`（真实 PDF 页、Markdown/DOCX 段和 PPTX 幻灯片，PDF 可读原页像素）、`read_image`（`overview` 默认 512px / `detail` 默认 1536px / `region` 原图坐标裁切，`maxSide` 参数上限 2048px，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
 
 Tavily 已启用且应用能取得相应凭证时，Runtime 注册 Tier 0 的 `search_web` 和 `read_link`。前者只发送查询和结果限制，返回至多 10 条真实 URL、标题和有界摘要。后者向固定 Extract API 发送单条公开 URL，保留实际来源和最多 4,000 字符的 Markdown，并标记截断。工具执行前复核当前配置与凭证，出站使用 Run 的取消信号。网页资料使用现有 ToolResult 持久化、预算和送达记录，在会话执行过程可打开或复制 URL。
 
 `search_project` 与桌面项目搜索共用后端核心；Agent 单次最多 20 条，默认排除全隐藏对象、回收及其他会话正文。版本、位置及索引覆盖仅是发现线索，不登记为已读。使用返回的身份、版本和偏移调用 `read_material`，源已变更则要求重新检索；已有冻结输入仍按实际冻结版本和授权范围读取。
+
+[TurnMaterials](../../src/backend/agent/materials.ts) 只保留本轮冻结引用和实际读取结果。对象发现和 `read_object` 的图片元数据不能授权执行。读取返回可复用的 `refKey`，同一素材的不同区域保留独立选择。无歧义时仍可用修订 ID。多个匹配项会返回选择信息，选择器各字段必须一致。文件读取后用于持久来源或付费计划时核对观察到的 SHA-256。
+
+`create_topic`、`edit_topic`、`create_exploration` 和 `save_html_delivery` 的 `sources` 接受修订 ID 或本轮引用标识。方向附图、HTML 图片附件和 `propose_image` 可带 `refKey`。整图附件不能用区域观察代替。方向再次带入时核对原方向修订和具体附图。
 
 阅读器在会话草稿内记录实际版本及期望范围。发送时从文件或已固定资产冻结，普通原件已变则要求重新带入。同源的多个范围按 `refKey` 分别解析。`read_material` 仍支持 `assetId/fileId/objectId`，一次最多读取 8 个单元、合计 4000 字符，返回真实送达及 `next.unit/offset`，全文请求可逐批补读。显式文字选区随冻结引用送达。页图及区域截图走现有像素预算和会话重放，以实际送达宽高标识。纯文本模型不会接收显式图片，历史像素可沿用已验收的文字化继续路径。
 

@@ -239,7 +239,7 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 
 PM-09 已通过最终复审。**桌面工作台与独立 Node Agent Lab 共用同一 Runtime**，沿用实际 Context、领域工具与权限。Lab 的外部 Responses 验证覆盖 Skill 结果送达、主题卡写入和回复。[PM-09 验收](../operations/pm-09-agent-lab-validation.md)
 
-- **轻量调试观测**：`ModelAdapter` 捕获实际 SDK `fetch` 的请求正文、HTTP 接受事实与已解析的终止事件。Runtime 关联实际送达、工具结果和 Run 终态。对话请求及辅助摘要共用脱敏和滚动写入器，连接诊断沿用已有增量界面。全局「调试记录」默认关闭，写入 `~/.morpho/debug-traces/`。
+- **轻量调试观测**：`ModelAdapter` 捕获实际 SDK `fetch` 的请求正文、HTTP 接受事实与已解析的终止事件。Runtime 关联实际送达、工具结果和 Run 终态。按本步实际图片的 SHA-256 匹配脱敏引用、范围及用途。无法唯一匹配时保留未知状态，不记录原始像素、Base64 或凭证。对话请求及辅助摘要共用脱敏和滚动写入器，连接诊断沿用已有增量界面。全局「调试记录」默认关闭，写入 `~/.morpho/debug-traces/`。
 - **Agent Lab 三种实用模式**：
   - `inspect` 直接复用实际输入准备、预算和像素投影，展示三段 Context、Skill、工具定义及图片预算。只读检查沿用已固定的资产和现有历史。需要摘要时展示阈值或预算错误。
   - `scripted` 注入固定 Pi 模型流，实际 `ImageService` 使用回环 Provider。场景覆盖 Tier 2 挂起恢复、OCC、单槽位重试、PDF 按页读取、无视觉拦截及失败停机。

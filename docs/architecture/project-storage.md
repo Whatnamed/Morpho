@@ -1,6 +1,6 @@
 # 本地项目存储与文件管理
 
-当前宿主使用每项目独立的 SQLite，Schema 16。已实施的项目管理、资源与版本、文档阅读和项目检索分别见 [PM-10](../operations/pm-10-desktop-projects-validation.md)、[PM-12](../operations/pm-12-resources-validation.md)、[PM-13](../operations/pm-13-document-reader-validation.md) 与 [PM-14](../operations/pm-14-project-search-validation.md) 的验收记录；基础存储和资产接口见[当前项目服务](project-services.md)及[资产服务](asset-services.md)。项目复制、可编辑备份及恢复见 [PM-22](../operations/pm-22-project-backup-validation.md)。
+当前宿主使用每项目独立的 SQLite，版本和迁移以 [database.ts](../../src/backend/storage/database.ts) 为准。已实施的项目管理、资源与版本、文档阅读和项目检索分别见 [PM-10](../operations/pm-10-desktop-projects-validation.md)、[PM-12](../operations/pm-12-resources-validation.md)、[PM-13](../operations/pm-13-document-reader-validation.md) 与 [PM-14](../operations/pm-14-project-search-validation.md) 的验收记录；基础存储和资产接口见[当前项目服务](project-services.md)及[资产服务](asset-services.md)。项目复制、可编辑备份及恢复见 [PM-22](../operations/pm-22-project-backup-validation.md)。
 
 > 以下描述已确认的桌面端架构，现有实现与后续能力按上方边界区分。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)；探针结论仅适用于原验证环境。
 
@@ -88,6 +88,8 @@ Electron Main Process 注册特权自定义协议 **`morpho-asset://`**：
 Schema 13 增加编辑计划保留材料与 AI 草稿冻结材料的外键表，继续读取 Schema 12 的既有图像计划。裁剪、镜像、旋转与回贴采用独立不可变有效像素资产，原图以 `revision_assets` 保留真实引用。编辑器原图预览使用受项目保护的临时正向 PNG，离开编辑器或关闭项目时释放。本地编辑仍由同一 Workspace 事务提交资产与内容变更，固定摆放更换所绑定的独立内容时保留同一摆放身份。
 
 Schema 15 为继承的图像操作增加持久化只读历史标记。原项目迁移时既有操作保持可按原规则恢复。
+
+Schema 17 为 `revision_inputs` 增加可空的 `media` JSON 列，保留同一条来源边上各次选用的资产、范围或方向附图次序。写入时检查资产也在同一修订的 `revision_assets` 中，沿用资产外键、回收保护与一致性备份。旧行保持空值，不推算历史媒体或改写旧边。该增列迁移按现有可逆迁移规则执行。
 
 Schema 16 将交付区标记加入 `canvas_groups`，迁移后的既有分区默认为普通分区。交付来源表随数据库快照保留，固定素材继续通过 `revision_assets` 和摘录引用进入文件清单。演示编排随 `view_settings` 一同保留。
 
