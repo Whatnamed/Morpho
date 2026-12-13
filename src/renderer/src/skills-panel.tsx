@@ -57,12 +57,15 @@ function ReferenceTree({ files, chosen, prefix = '', select }: {
   </ul>;
 }
 
-export function SkillsPanel({ projectId, ready, editor, draft, onDraft }: {
+export type NewSkill = { name: string; description: string };
+export function SkillsPanel({ projectId, ready, editor, draft, onDraft, creation, onCreation }: {
   projectId?: string;
   ready: boolean;
   editor: Ref<SkillEditor>;
   draft: SkillDraft | null;
   onDraft: (draft: SkillDraft | null) => void;
+  creation?: NewSkill;
+  onCreation: (value?: NewSkill) => void;
 }) {
   const t = useText();
   const { catalog, error: catalogError, reload, adopt } = useSkillCatalog(projectId, ready);
@@ -74,9 +77,7 @@ export function SkillsPanel({ projectId, ready, editor, draft, onDraft }: {
   const [error, setError] = useState('');
   const [saveError, setSaveError] = useState('');
   const dirty = isSkillDraftDirty(draft);
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
+  const { name = '', description = '' } = creation ?? {};
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
   const words = query.trim().toLowerCase().split(/\s+/);
@@ -181,7 +182,7 @@ export function SkillsPanel({ projectId, ready, editor, draft, onDraft }: {
       if (result.value.kind !== 'changed') return;
       adopt(result.value.catalog);
       if (request.type === 'delete') setDeleteId(null);
-      if (request.type === 'create') { setName(''); setDescription(''); setCreating(false); }
+      if (request.type === 'create') onCreation();
       if (request.type !== 'delete') {
         const skillId = result.value.skillId;
         const target = { id: skillId, file: mainFile };
@@ -231,7 +232,7 @@ export function SkillsPanel({ projectId, ready, editor, draft, onDraft }: {
     }}>
     <div className="actions">
       <button type="button" disabled={unavailable} onClick={() => {
-        if (confirmLeave()) { setCreating(true); setError(''); }
+        if (!creation && confirmLeave()) { onCreation({ name:'', description:'' }); setError(''); }
       }}>{t("新建")}</button>
       <button type="button" disabled={unavailable} onClick={() => void act(async () => {
         const result = await window.morpho.mountSkillDirectory(projectId);
@@ -249,13 +250,13 @@ export function SkillsPanel({ projectId, ready, editor, draft, onDraft }: {
     </div>
     {projectId && <small className="m-muted">{t("外部目录的挂载与解除对所有项目生效。")}</small>}
     {(error || catalogError) && <p role="alert">{error || catalogError}</p>}
-    {creating && <form className="m-skill-form" onSubmit={create}>
+    {creation && <form className="m-skill-form" onSubmit={create}>
       <strong>{t("新建到")}{t(own)}</strong>
-      <label>{t("名称")}<input autoFocus required value={name} onChange={event => setName(event.target.value)} maxLength={120} /></label>
-      <label>{t("触发描述")}<textarea required value={description} onChange={event => setDescription(event.target.value)} maxLength={1000} /></label>
+      <label>{t("名称")}<input autoFocus required disabled={busy} value={name} onChange={event => onCreation({name:event.target.value,description})} maxLength={120} /></label>
+      <label>{t("触发描述")}<textarea required disabled={busy} value={description} onChange={event => onCreation({name,description:event.target.value})} maxLength={1000} /></label>
       <div className="actions">
         <button type="submit" disabled={unavailable}>{t("创建 Skill")}</button>
-        <button type="button" disabled={busy} onClick={() => setCreating(false)}>{t("取消创建")}</button>
+        <button type="button" disabled={busy} onClick={() => onCreation()}>{t("取消创建")}</button>
       </div>
     </form>}
     {!catalog && ready && !catalogError && <p role="status">{t("正在加载 Skills…")}</p>}

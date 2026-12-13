@@ -414,6 +414,7 @@ textarea { display: block; width: 100%; resize: vertical; }
 .m-skills-section.is-compact .m-skill-sidebar { max-height: 220px; overflow: auto; margin-bottom: 10px; }
 @media (max-width: 660px) { .m-skill-layout { grid-template-columns: minmax(0, 1fr); } }
 .m-project-settings-panel { width: 320px; overflow-y: auto; }
+.m-project-settings-panel pre, .m-edit-load pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; }
 .m-project-settings-panel > * { flex-shrink: 0; }
 .m-project-settings-panel[hidden] { display: none; }
 

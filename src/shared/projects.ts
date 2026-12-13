@@ -391,7 +391,7 @@ export const ProjectRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('open'), path: z.string().min(1), expectedId: Id.optional() }),
   z.strictObject({ type: z.literal('initialize'), path: z.string().min(1), name: z.string().min(1).max(200) }),
   z.strictObject({ type: z.literal('classify'), path: z.string().min(1) }),
-  z.strictObject({ type: z.literal('rename'), projectId: Id, name: z.string().trim().min(1).max(200) }),
+  z.strictObject({ type: z.literal('rename'), projectId: Id, expectedName: z.string().optional(), name: z.string().trim().min(1).max(200) }),
   z.strictObject({ type: z.literal('catalogFlags'), projectId: Id, pinned: z.boolean().optional(), archived: z.boolean().optional() }),
   z.strictObject({ type: z.literal('remove'), projectId: Id, expectedPath: z.string().min(1), trash: z.boolean(), checkOnly: z.boolean().optional() }),
   z.strictObject({ type: z.literal('folder'), projectId: Id }),

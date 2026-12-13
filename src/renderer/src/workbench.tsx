@@ -36,15 +36,15 @@ import type { ModelSettings } from '../../shared/model-config';
 import type { CanvasNavigation, SendShortcut } from '../../shared/preferences';
 import { matchesShortcut, shortcuts as shortcutDefaults, type ShortcutOverrides } from '../../shared/shortcuts';
 import { useSkillCatalog } from './use-skill-catalog';
-import { ImageOperationCard,QuickImage,useImages } from './image-generation';
-import { ImageEditor, type EditorReferenceOption } from './image-editor';
+import { ImageOperationCard,QuickImage,useImages,type QuickDraft } from './image-generation';
+import { ImageEditor, type ImageEditorDraft, type EditorReferenceOption } from './image-editor';
 import { ImageEditResults } from './image-edit-results';
 import type { EditorTarget } from '../../shared/images';
 import type { ChatEntry } from './chat-history';
 import { AskAiPanel } from './ask-ai';
 import type { MemoryMatch, UnsavedMemoryDraft } from './memory-panel';
 import type { BackupDialog } from './project-backup';
-import { ProjectSettingsPanel } from './project-settings-panel';
+import { ProjectSettingsPanel, type ProjectSettingsDraft } from './project-settings-panel';
 import { isSkillDraftDirty, type SkillDraft, type SkillEditor } from './skill-file-editor';
 import { DeliveryExportDialog, type ExportDialogSelection, type ExportItems } from './delivery-export';
 import { CanvasView, type CanvasTool, type EditingTopic, type ViewportBridge } from './canvas/CanvasView';
@@ -75,7 +75,7 @@ import { ObjectDetails } from './canvas/ObjectDetails';
 import { EvolutionMemory } from './evolution-memory';
 import { MatrixView, type MatrixBridge, type MatrixFocus } from './matrix-view';
 import { useMatrix } from './use-matrix';
-import { HtmlTextEditor } from './html-text-editor';
+import { HtmlTextEditor, type HtmlDraft } from './html-text-editor';
 
 export type FlushWorkbench = (reason?: 'switch' | 'close' | 'backup' | 'move') => Promise<WorkbenchSelection | undefined>;
 
@@ -83,16 +83,19 @@ export type PendingCommand = FailedCommand & { attemptId?: string; unconfirmed?:
 
 export interface ProjectUiState {
   initialSelection?: WorkbenchSelection;
-  instructionsDirty?: boolean;
+  settingsDraft?: ProjectSettingsDraft;
   skillDraft?: SkillDraft | null;
-  htmlDirty?: boolean;
+  htmlDraft?: HtmlDraft;
   view?: WorkLocation['view'];
   editing: EditingTopic | null;
   unsavedChat: { sessionId: string; draft: ChatDraft } | null;
   unsavedMemory: UnsavedMemoryDraft | null;
   unsavedView: CanvasViewState | null;
   viewError?: string;
-  imageDraftDirty?: boolean;
+  imageDraft?: ImageEditorDraft;
+  quickDraft?: QuickDraft;
+  evolutionDraft?: QuickDraft;
+  fillDraft?: import('./matrix-fill').FillDraft;
   aiOpen: boolean;
   chatWindow: ChatWindow;
   settingsOpen: boolean;
@@ -133,7 +136,7 @@ interface ProjectWorkbenchProps {
   onDiscardFailed: (item: PendingCommand) => Promise<void>;
   onBackup: (action: BackupDialog) => void;
   onRescue: (projectId: string) => Promise<void>;
-  onRename: (name: string) => Promise<boolean>;
+  onRename: (name: string, expectedName: string) => Promise<boolean>;
   onCloseProject: (projectId: string) => Promise<void>;
   onGoHome: () => Promise<void>;
   onMessage: (message: string) => void;
@@ -178,7 +181,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const registerEvolution = useCallback((bridge:EvolutionBridge|null)=>{evolutionBridge.current=bridge;},[]);
   const [evolutionFocus,setEvolutionFocus] = useState<EvolutionFocus>();
   const [evolutionDetails,setEvolutionDetails] = useState<string>();
-  const [evolutionGenerate,setEvolutionGenerate] = useState<EvolutionRevision>();
+  const [evolutionGenerate,setEvolutionGenerate] = useState<Pick<QuickDraft,'sourceTarget'|'sourceTitle'>|undefined>(uiState.evolutionDraft);
   const [evolutionMemory,setEvolutionMemory] = useState<string>();
   const [memorySourceJump,setMemorySourceJump] = useState<{sessionId:string;seq:number}>();
   const history = useRef<(() => void)[]>([]);
@@ -191,9 +194,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   const [explorationReady,setExplorationReady] = useState<string>();
   const seenExploration = useRef<Set<string> | null>(null);
   const awaitingExploration = useRef(new Map<string,number>());
-  const [imageSurface, setImageSurface] = useState<{ target: EditorTarget; resetCrop?: boolean } | { operationId: string }>();
+  const [imageSurface, setImageSurface] = useState<{ target: EditorTarget; resetCrop?: boolean } | { operationId: string } | undefined>(() => uiState.imageDraft && { target: uiState.imageDraft.target });
   const [delivery,setDelivery]=useState<{entry:ProjectFile;anchor:{x:number;y:number};target?:CanvasGroup}|null>(null);
-  const [htmlText,setHtmlText]=useState<SelectionIdentity>();
+  const [htmlText,setHtmlTarget]=useState<SelectionIdentity | undefined>(uiState.htmlDraft?.target);
+  const setHtmlText = (target: SelectionIdentity) => {
+    if (!imageSurface) setHtmlTarget(previous => previous ?? target);
+  };
   const [exportSelection, setExportSelection] = useState<ExportDialogSelection>();
   const exportItems: ExportItems = (items, multiple) => setExportSelection({ items, multiple });
   const [attachments,setAttachments]=useState<string[]>([]);
@@ -295,8 +301,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     updateUi(prev => ({ ...prev, settingsOpen: false }));
     return true;
   };
-  const instructionsDirty = useCallback((dirty: boolean) => updateUi(prev => ({ ...prev, instructionsDirty: dirty })), [updateUi]);
-  const htmlDirty = useCallback((dirty: boolean) => updateUi(prev => ({ ...prev, htmlDirty: dirty })), [updateUi]);
+  const savingSettings = useRef(false), savingHtml = useRef(false), savingImage = useRef(false);
+  const rememberQuick = useCallback((quickDraft?:QuickDraft)=>updateUi(prev=>({...prev,quickDraft})),[updateUi]);
+  const rememberEvolution = useCallback((evolutionDraft?:QuickDraft)=>updateUi(prev=>({...prev,evolutionDraft})),[updateUi]);
+  const rememberFill = useCallback((fillDraft?:ProjectUiState['fillDraft'])=>updateUi(prev=>({...prev,fillDraft})),[updateUi]);
+  const changeHtml = (htmlDraft?: HtmlDraft) => updateUi(prev => ({ ...prev, htmlDraft }));
+  function closeHtml() { changeHtml(); setHtmlTarget(undefined); }
+  const changeImage = useCallback((imageDraft?: ImageEditorDraft) =>
+    updateUi(prev => ({ ...prev, imageDraft })), [updateUi]);
   const rememberChat = useCallback((local:ProjectUiState['unsavedChat'])=>updateUi(prev=>({...prev,unsavedChat:local})),[updateUi]);
   const chat = useChat(project.id,uiState.unsavedChat,rememberChat);
   const canFocusAi = Boolean(chat.view?.session && !chat.busy);
@@ -519,6 +531,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     presentationScene.current=null;
   },[cancelSuggestion]);
   const flushBeforeLeave = useCallback<FlushWorkbench>(async (reason = 'switch') => {
+    if (reason !== 'switch' && (savingSettings.current || savingHtml.current || savingImage.current))
+      throw new Error('编辑尚在保存，请稍后重试。');
     if (reason === 'move') {
       if (presentationScene.current) throw new Error('请先退出演示，再移动标签。');
       if (imageSurface && 'target' in imageSurface || htmlText || delivery || document.querySelector('dialog[open]')) {
@@ -1010,9 +1024,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const kind = materialKind(file);
     return kind ? [{ key: 'file:' + file.id, fileId: file.id, kind, title: file.name, isFixedRevision: false }] : [];
   };
-  function askHtml(target:SelectionIdentity,fixed=false) {
-    const placement=projection?.nodes.find(node=>node.instanceId===target.instanceId && node.revisionId===target.revisionId);
-    const object=projection?.contents.find(item=>item.objectId===target.objectId && item.headRevisionId===target.revisionId);
+  function askHtml(target:SelectionIdentity,fixed=false,canvas=projection) {
+    const placement=canvas?.nodes.find(node=>node.instanceId===target.instanceId && node.revisionId===target.revisionId);
+    const object=canvas?.contents.find(item=>item.objectId===target.objectId && item.headRevisionId===target.revisionId);
     const reference=placement ?? (!fixed && !target.instanceId ? object : undefined);
     return handleAskAi([reference ? toExplicitAiRef(reference) : {key:'html:'+target.revisionId,kind:'deliverable',
       title:'HTML 交付稿',objectId:target.objectId,revisionId:target.revisionId,isFixedRevision:true,historical:true}]);
@@ -1615,9 +1629,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }
 
   const images=useImages(project.id,ready);
-  const imageDirty = useCallback((value: boolean) => {
-    updateUi(prev => prev.imageDraftDirty === value ? prev : { ...prev, imageDraftDirty: value });
-  }, [updateUi]);
   const workPoint = () => viewportBridgeRef.current?.center();
   const imageTarget = (id: string): EditorTarget | undefined => {
     const content = projection?.contents.find(item => item.objectId === id && item.kind === 'image');
@@ -1625,7 +1636,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const node = projection?.nodes.find(item => item.objectId === id && !item.fixedRevisionId && !item.hidden);
     return { objectId: id, revisionId: content.headRevisionId, instanceId: node?.instanceId };
   };
-  const openImageEditor = (target: EditorTarget, resetCrop?: boolean) => setImageSurface({ target, resetCrop });
+  const openImageEditor = (target: EditorTarget, resetCrop?: boolean) => {
+    if (uiState.imageDraft) changeImage();
+    setImageSurface({ target, resetCrop });
+  };
   const matrixTarget = (image:MatrixImage):EditorTarget =>
     ({objectId:image.objectId,revisionId:image.headRevisionId,instanceId:image.instanceId});
   function matrixReference(image:MatrixImage):ExplicitAiRef {
@@ -1755,6 +1769,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     }
   };
   const closeImageSurface = () => {
+    changeImage();
     setImageSurface(undefined);
     requestAnimationFrame(() => {
       if (focusAiWhenReady.current && aiInput.current) { focusAiWhenReady.current = false; aiInput.current.focus(); }
@@ -1802,6 +1817,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       }} onKeyDown={e=>{
       if(presentationMode)return;
       if(!active||imageSurface||viewer||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
+      if(e.key==='Escape' && settingsOpen && !reader && !exportSelection && !(e.target as HTMLElement).closest(
+        '.m-resources-panel,[data-testid="ask-ai-panel"],.m-menu,.m-quick-image,[data-focus-panel]')) {
+        e.preventDefault();
+        if(closeProjectSettings()) focusWork();
+        return;
+      }
       if(e.key==='Escape'&&tray&&inCanvas){e.preventDefault();closeTray();return;}
       if(matchesShortcut(e.nativeEvent, 'back', shortcuts)){e.preventDefault();back();return;}
       const el=e.target as HTMLElement;
@@ -1809,7 +1830,6 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       if(e.key==='Escape'&&el.closest('aside')){
         if(el.closest('.m-resources-panel'))updateUi(prev=>({...prev,resourcesOpen:false}));
         else if(el.closest('[data-testid="ask-ai-panel"]'))updateUi(prev=>({...prev,aiOpen:false}));
-        else if(settingsOpen&&!closeProjectSettings()){e.preventDefault();return;}
         e.preventDefault();focusWork();
       }
     }} aria-label={t("项目工作台：{0}", (project.name))} data-testid="project-workbench" data-project-id={project.id}>
@@ -1947,7 +1967,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 presentation={presentationMode&&{mode:presentationMode,steps:workingSteps,pick:pickPresentation}}
                 onLocatePresentation={enterPresentation}
                 navigation={props.navigation} shortcuts={shortcuts}
-                imageSettings={props.modelSettings} imageCards={images.cards}
+                quickDraft={uiState.quickDraft} rememberQuick={rememberQuick} imageSettings={props.modelSettings} imageCards={images.cards}
                 explorationTray={tray} explorationActions={explorationActions}
                 onDropExploration={(batchId,ids,at)=>{
                   const current=projectionRef.current;
@@ -2031,7 +2051,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           {inEvolution&&<EvolutionView projectId={project.id} graph={evolution} mediaNonce={mediaNonce} request={evolutionFocus}
             active={active&&!reader&&!settingsOpen&&!viewer&&!imageSurface&&!exportSelection} navigation={props.navigation} shortcuts={shortcuts}
             onOpen={openEvolutionNode} onDetails={node=>setEvolutionDetails(node.id)} onRegister={registerEvolution}
-            onEdit={node=>openImageEditor(evolutionTarget(node))} onGenerate={setEvolutionGenerate}
+            onEdit={node=>openImageEditor(evolutionTarget(node))} onGenerate={node=>setEvolutionGenerate({sourceTarget:evolutionTarget(node),sourceTitle:node.title})}
             onCompare={compareEvolution} onAsk={nodes=>handleAskAi(nodes.map(evolutionRef))}
             onLocate={locateResult} onPlace={node=>void placeEvolutionNode(node).catch(error=>onMessage(String(error)))}
             onExplore={openEvolutionTray} onMemory={info=>setEvolutionMemory(info.id)} message={onMessage}
@@ -2049,7 +2069,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               onClose={()=>{setEvolutionMemory(undefined);focusWork();}} onSource={info=>void openEvolutionMemorySource(info)}
               onEdit={()=>{rememberLocation();setEvolutionMemory(undefined);setMemoryView({});updateUi(prev=>({...prev,aiOpen:true}));}}/>}
           </EvolutionView>}
-          {(inMatrix||matrix.loaded)&&<MatrixView projectId={project.id} matrix={matrix} request={matrixFocus} active={inMatrix}
+          {(inMatrix||matrix.loaded)&&<MatrixView projectId={project.id} draft={uiState.fillDraft} remember={rememberFill} matrix={matrix} request={matrixFocus} active={inMatrix}
             interactive={active&&ready&&!reader&&!settingsOpen&&!viewer&&!imageSurface&&!exportSelection}
             navigation={props.navigation} shortcuts={shortcuts} mediaNonce={mediaNonce} cards={images.cards} settings={props.modelSettings}
             onRegister={registerMatrix} onPreview={previewMatrix} onCompare={items=>{
@@ -2074,15 +2094,19 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               onLocateSection={id=>{rememberLocation();revealCanvas();viewportBridgeRef.current?.locateSection(id,false);}}/>}
           </MatrixView>}
           {inEvolution&&evolutionGenerate&&<dialog aria-label={t("从所选修订生图")} ref={el=>{if(el&&!el.open)el.showModal();}}
-            onClose={()=>{setEvolutionGenerate(undefined);focusWork();}}>
-            <QuickImage projectId={project.id} sourceTarget={evolutionTarget(evolutionGenerate)}
-              sourceTitle={evolutionGenerate.title} getWorkPoint={()=>workPoint()??{x:240,y:180}}
+            onCancel={event=>{
+              if(uiState.evolutionDraft?.edited && !window.confirm(t("放弃未提交的生图输入？"))) event.preventDefault();
+            }} onClose={()=>{rememberEvolution();setEvolutionGenerate(undefined);focusWork();}}>
+            <QuickImage projectId={project.id} sourceTarget={evolutionGenerate.sourceTarget}
+              draft={uiState.evolutionDraft} remember={rememberEvolution} sourceTitle={evolutionGenerate.sourceTitle} getWorkPoint={()=>workPoint()??{x:240,y:180}}
               settings={props.modelSettings} deliverySections={deliveryGroups} close={()=>{setEvolutionGenerate(undefined);focusWork();}}/>
           </dialog>}
         </div>
 
         <ProjectSettingsPanel
-          onDirty={instructionsDirty}
+          draft={uiState.settingsDraft}
+          change={patch => updateUi(prev => ({ ...prev, settingsDraft: { ...prev.settingsDraft, ...patch } }))}
+          saving={value => { savingSettings.current = value; }}
           skillEditor={skillEditor}
           skillDraft={uiState.skillDraft ?? null}
           onSkillDraft={updateSkillDraft}
@@ -2179,7 +2203,8 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         projectId={project.id} target={imageSurface.target} resetCrop={imageSurface.resetCrop} cards={images.cards} settings={props.modelSettings}
         options={imageOptions} navigation={props.navigation} getWorkPoint={workPoint} openSettings={props.onModelSettings}
         returnLabel={inMatrix?'返回矩阵':undefined}
-        close={closeImageSurface} edit={openImageEditor} targetForObject={imageTarget} dirty={imageDirty}
+        close={closeImageSurface} edit={openImageEditor} reopen={target=>setImageSurface({target})} targetForObject={imageTarget} draft={uiState.imageDraft}
+        change={changeImage} saving={savingImage}
         importFiles={async () => {
           const imported = await window.morpho.importFiles(project.id);
           await scanFiles(false);
@@ -2206,9 +2231,17 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         onLocateInstance={instanceId => { closeImageViewer(false); locateResult(instanceId); }}
       />}
       {exportSelection && <DeliveryExportDialog projectId={project.id} selection={exportSelection} close={() => setExportSelection(undefined)} />}
-      {htmlText && <HtmlTextEditor onDirty={htmlDirty} key={htmlText.revisionId} target={htmlText} close={()=>setHtmlText(undefined)}
-        ask={()=>{if(askHtml(htmlText))setHtmlText(undefined);}}
-        saved={()=>{setHtmlText(undefined);onMessage(t("已保存新修订，可撤销。"));}}/>}
+      {htmlText && <HtmlTextEditor key={htmlText.revisionId} target={htmlText} draft={uiState.htmlDraft}
+        change={changeHtml} savingChanged={value => { savingHtml.current = value; }} close={closeHtml}
+        ask={()=>askHtml(htmlText)}
+        saved={(revisionId,ask)=>{
+          closeHtml();
+          onMessage(t("已保存新修订，可撤销。"));
+          if (ask) void window.morpho.project({type:'canvas',projectId:project.id}).then(result=>{
+            if (!result.ok || !result.value.canvas) throw new Error('已保存，请重新选择交付稿。');
+            askHtml({...htmlText,revisionId},false,result.value.canvas);
+          }).catch(error=>onMessage(String(error)));
+        }}/> }
     </section>
   );
 }

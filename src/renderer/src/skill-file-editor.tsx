@@ -29,7 +29,12 @@ export function SkillFileEditor({ draft, ready, busy, error, onChange, save, can
   const field = useRef<HTMLTextAreaElement>(null);
   const dirty = isSkillDraftDirty(draft);
   useEffect(() => { if (ready) field.current?.focus(); }, [ready]);
-  return <div className="m-skill-editor">
+  return <div className="m-skill-editor" onKeyDown={event => {
+    if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!busy) cancel();
+  }}>
     <label>
       {t("编辑")}{' '} {draft.file}
       <textarea ref={field} aria-label={t("Skill 文件内容")} rows={12} spellCheck={false} readOnly={busy}

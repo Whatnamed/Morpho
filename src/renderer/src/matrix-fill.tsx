@@ -1,11 +1,11 @@
 import { useText } from "./text";
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CanvasPoint, MatrixImage, MatrixTarget } from '../../shared/projects';
-import type { ImageCard } from '../../shared/images';
+import type { ImageCard, ImageParameters } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
 import { dimensionLabel, matrixName } from '../../shared/matrix';
 import { hasMedia, materialUrl, projectedMaterial } from './canvas/placement';
-import { imageDefaults, ImageParams, requestImage, SlotActions } from './image-generation';
+import { useImageParameters, ImageParams, requestImage, SlotActions } from './image-generation';
 
 function preferredReference(images:MatrixImage[], target:MatrixTarget) {
   const available = images.filter(image=>hasMedia(image) && matrixName(image.attributes?.route)===matrixName(target.route));
@@ -14,18 +14,36 @@ function preferredReference(images:MatrixImage[], target:MatrixTarget) {
     ?? available.find(image=>image.visibility==='normal');
 }
 
-export function MatrixFill({projectId,targets,images,defaultsFrom,settings,at,close,workPoint,onSettings,onAccepted}:{
+type FillEntry = {
+  operationId:string; target:MatrixTarget; reference?:MatrixImage; initialId?:string; skip:boolean; error:string;
+};
+type Proofs = Record<string,{image:MatrixImage;sha256:string|null}>;
+export type FillDraft = {
+  entries:FillEntry[]; parameters:ImageParameters; prompt:string; edited:boolean;
+  proofs:Proofs;
+};
+
+export function MatrixFill({draft,remember,projectId,targets,images,defaultsFrom,settings,at,close,workPoint,onSettings,onAccepted}:{
+  draft?:FillDraft; remember:(draft?:FillDraft)=>void;
   projectId:string;targets:MatrixTarget[];images:MatrixImage[];defaultsFrom:MatrixImage[];settings:ModelSettings|null;
   at?:{x:number;y:number};close:()=>void;workPoint:()=>CanvasPoint|undefined;onSettings:()=>void;onAccepted:(text:string)=>void;
 }) {
   const t = useText();
-  const [entries,setEntries] = useState(()=>targets.map(target=>({
-    operationId:crypto.randomUUID(),target,reference:preferredReference(defaultsFrom,target),skip:false,error:''
-  })));
-  const [proofs,setProofs] = useState<Record<string,{image:MatrixImage;sha256:string|null}>>({});
-  const [prompt,setPrompt] = useState(''), [parameters,change] = useState(()=>imageDefaults(settings));
+  const [entries,setEntries] = useState<FillEntry[]>(()=>draft?.entries ?? targets.map(target=>{
+    const reference = preferredReference(defaultsFrom,target);
+    return {operationId:crypto.randomUUID(),target,reference,initialId:reference?.objectId,skip:false,error:''};
+  }));
+  // Re-read mutable references before enabling a resumed form.
+  const [previous] = useState(draft?.proofs);
+  const [proofs,setProofs] = useState<Proofs>({});
+  const [prompt,setPrompt] = useState(draft?.prompt ?? ''), [parameters,change] = useImageParameters(settings,true,draft?.parameters);
+  const edited = !!prompt || entries.some(entry=>entry.skip || entry.reference?.objectId !== entry.initialId);
+  useLayoutEffect(()=>{
+    remember({entries,parameters,prompt,edited,proofs:{...previous,...proofs}});
+  },[remember,entries,parameters,prompt,edited,proofs,previous]);
   const [busy,setBusy] = useState(false), [error,setError] = useState('');
   const lock = useRef(false);
+  useLayoutEffect(()=>()=>{lock.current=false;},[]);
   const options = images.filter(hasMedia);
   const unchanged = (reference?:MatrixImage) => reference && options.some(image=>image.objectId===reference.objectId && image.headRevisionId===reference.headRevisionId);
   const fileSource = (entry:typeof entries[number]) => entry.reference && projectedMaterial(entry.reference)?.kind==='file';
@@ -40,11 +58,18 @@ export function MatrixFill({projectId,targets,images,defaultsFrom,settings,at,cl
       void window.morpho.asset({type:'fileVersion',projectId,fileId:source.id}).then(result=>
         result.ok ? result.value.fileVersion?.current?.sha256 ?? null : null
       ).catch(()=>null).then(sha256=>{
-        if (live) setProofs(old=>({...old,[operationId]:{image:reference,sha256}}));
+        if (!live) return;
+        const expected = previous?.[operationId];
+        if (expected?.image===reference && expected.sha256 && expected.sha256!==sha256) {
+          setEntries(old=>old.map(entry=>entry.operationId===operationId && entry.reference===reference
+            ? {...entry,reference:undefined,error:'参考文件已变化，请重新选择。'} : entry));
+          return;
+        }
+        setProofs(old=>({...old,[operationId]:{image:reference,sha256}}));
       });
     }
     return ()=>{live=false;};
-  },[entries,projectId]);
+  },[entries,projectId,previous]);
   const model = settings?.config.models.find(model=>model.id===parameters.profileId);
   const credential = model && settings?.credentials[model.providerId];
   const compatible = model?.kind==='image' && model.edits && (model.maxReferences===null || model.maxReferences>=1) &&
@@ -62,6 +87,7 @@ export function MatrixFill({projectId,targets,images,defaultsFrom,settings,at,cl
             objectId:entry.reference!.objectId,revisionId:entry.reference!.headRevisionId,
             fileSha256:proof(entry)?.sha256 ?? undefined
           }}))});
+        if (!lock.current) return;
         if (result.kind!=='matrixSubmitted') throw new Error('未收到补图回执。');
         const receipts = new Map(result.entries.map(entry=>[entry.operationId,entry.error]));
         const accepted = result.entries.filter(entry=>!entry.error).length;
@@ -69,11 +95,11 @@ export function MatrixFill({projectId,targets,images,defaultsFrom,settings,at,cl
         const remaining = entries.filter(entry=>!receipts.has(entry.operationId) || receipts.get(entry.operationId)!==null)
           .map(entry=>({...entry,error:receipts.get(entry.operationId) ?? ''}));
         if (remaining.some(entry=>entry.error)) setEntries(remaining);
-        else close();
+        else { remember(); close(); }
       } catch (error) {setError(error instanceof Error ? error.message : String(error));}
       finally {lock.current=false;setBusy(false);}
     }}>
-    <header><strong>{targets.length===1?t("补图"):t("批量补图")}</strong><button type="button" disabled={busy} onClick={close}>{t("关闭")}</button></header>
+    <header><strong>{targets.length===1?t("补图"):t("批量补图")}</strong><button type="button" disabled={busy} onClick={()=>{if(!edited || window.confirm(t("放弃未提交的生图输入？"))) {remember();close();}}}>{t("关闭")}</button></header>
     <fieldset disabled={busy}>
       <div className="m-matrix-fill-targets">
         {entries.map(entry=>{

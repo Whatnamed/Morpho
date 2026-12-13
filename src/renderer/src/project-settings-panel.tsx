@@ -2,8 +2,14 @@ import { useText } from "./text";
 import { useEffect, useState, type Ref } from 'react';
 import type { ProjectInstructions } from '../../shared/preferences';
 import type { ProjectInfo } from '../../shared/projects';
-import { SkillsPanel } from './skills-panel';
+import { SkillsPanel, type NewSkill } from './skills-panel';
 import type { SkillDraft, SkillEditor } from './skill-file-editor';
+
+export type ProjectSettingsDraft = {
+  creation?: NewSkill;
+  name?: { base: string; value: string };
+  details?: { base: ProjectInstructions; overview: string; instructions: string };
+};
 
 export function ProjectSettingsPanel({
   open,
@@ -11,16 +17,18 @@ export function ProjectSettingsPanel({
   onRename,
   ready,
   onShare, onBackup,
-  onDirty,
+  draft = {}, change, saving,
   onClose, skillEditor, skillDraft, onSkillDraft
 }: {
   open: boolean;
   project: ProjectInfo;
-  onRename: (name: string) => Promise<boolean>;
+  onRename: (name: string, expectedName: string) => Promise<boolean>;
   ready: boolean;
   onShare: () => void;
   onBackup: (type: 'backup' | 'copy') => void;
-  onDirty: (dirty: boolean) => void;
+  draft?: ProjectSettingsDraft;
+  change: (patch: Partial<ProjectSettingsDraft>) => void;
+  saving: (value: boolean) => void;
   onClose: () => void;
   skillEditor: Ref<SkillEditor>;
   skillDraft: SkillDraft | null;
@@ -28,34 +36,37 @@ export function ProjectSettingsPanel({
 }) {
   const t = useText();
   const projectId = project.id;
-  const [name, setName] = useState(project.name);
-  useEffect(() => { setName(project.name); }, [project.name, open]);
   const [info, setInfo] = useState<ProjectInstructions | null>(null);
-  const [overview, setOverview] = useState('');
-  const [instructions, setInstructions] = useState('');
-  const [busy, setBusy] = useState(false);
+  const name = draft.name?.value ?? project.name;
+  const overview = draft.details?.overview ?? info?.overview ?? '';
+  const instructions = draft.details?.instructions ?? info?.instructions ?? '';
+  const nameConflict = draft.name && draft.name.base !== project.name;
+  const conflict = draft.details && info && draft.details.base.rowVersion !== info.rowVersion;
+  function updateDetails(nextOverview: string, nextInstructions: string, base = draft.details?.base ?? info) {
+    if (!base) return;
+    setStatus('');
+    change({ details: nextOverview === base.overview && nextInstructions === base.instructions ? undefined :
+      { base, overview: nextOverview, instructions: nextInstructions } });
+  }
+  const [busy, markBusy] = useState(false);
+  function setBusy(value: boolean) { saving(value); markBusy(value); }
   const [status, setStatus] = useState('');
 
   useEffect(() => {
+    if (!open || !ready || busy) return;
     setInfo(null);
-    if (!open || !ready) return;
     let cancelled = false;
     void window.morpho.preferences({ type: 'getProject', projectId }).then(res => {
       if (cancelled) return;
       if (res.ok && res.value.project) {
         setInfo(res.value.project);
-        setOverview(res.value.project.overview);
-        setInstructions(res.value.project.instructions);
       } else if (!res.ok) setStatus(res.error.message);
     }).catch(error => { if (!cancelled) setStatus(String(error)); });
     return () => { cancelled = true; };
-  }, [open, ready, projectId]);
-
-  const dirty = open && (name !== project.name || !!info && (overview !== info.overview || instructions !== info.instructions));
-  useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
+  }, [open, ready, projectId, busy]);
 
   const save = async () => {
-    if (!info) return;
+    if (!info || conflict || busy) return;
     setBusy(true);
     setStatus('');
     try {
@@ -69,7 +80,6 @@ export function ProjectSettingsPanel({
       if (!res.ok) {
         if (res.error.code === 'conflict' && res.error.current) {
           setInfo(res.error.current);
-          setStatus(t("项目指令已有新版，请核对后再保存。"));
           return;
         }
         setStatus(res.error.message);
@@ -77,8 +87,8 @@ export function ProjectSettingsPanel({
       }
       if (res.value.project) {
         setInfo(res.value.project);
-        setOverview(res.value.project.overview);
-        setInstructions(res.value.project.instructions);
+        setStatus('');
+    change({ details: undefined });
       }
       setStatus(t("已保存项目指令。"));
     } catch (err) {
@@ -98,15 +108,25 @@ export function ProjectSettingsPanel({
         </button>
       </div>
       <div className="m-panel-section">
-        <form key={project.name} onSubmit={event => {
+        <form onSubmit={event => {
           event.preventDefault();
-          if (name.trim() && name.trim() !== project.name) {
+          if (name.trim() && !nameConflict && !busy) {
             setBusy(true);
-            void onRename(name.trim()).then(ok => { if (ok) setStatus(t("已更新项目名称。")); }).finally(() => setBusy(false));
+            void onRename(name.trim(), project.name).then(ok => {
+              if (ok) { change({ name: undefined }); setStatus(t("已更新项目名称。")); }
+            }).finally(() => setBusy(false));
           }
         }}>
-          <label>{t("项目名称")}<input name="name" required maxLength={200} value={name} onChange={event => setName(event.target.value)} disabled={!ready || busy} /></label>
-          <button type="submit" className="m-btn-sm" disabled={!ready || busy}>{t("保存名称")}</button>
+          <label>{t("项目名称")}<input name="name" required maxLength={200} value={name} onChange={event => {
+            const value = event.target.value, base = draft.name?.base ?? project.name;
+            setStatus('');
+            change({ name: value === base ? undefined : { base, value } });
+          }} disabled={!ready || busy} /></label>
+          <button type="submit" className="m-btn-sm" disabled={!ready || busy || !!nameConflict}>{t("保存名称")}</button>
+          {nameConflict && <p role="alert">{t("当前项目名称")} · {project.name}
+            <button type="button" onClick={() => change({ name: name === project.name ? undefined :
+              { base: project.name, value: name } })}>{t("已核对，保留输入")}</button></p>}
+          {draft.name && <button type="button" disabled={busy} onClick={() => change({ name: undefined })}>{t("放弃名称修改")}</button>}
         </form>
         <div className="m-label">
           <span>{t("项目位置")}</span><small>{project.path}</small>
@@ -123,7 +143,7 @@ export function ProjectSettingsPanel({
             maxLength={8000}
             disabled={!ready || busy || !info}
             value={overview}
-            onChange={(e) => setOverview(e.target.value)}
+            onChange={(e) => updateDetails(e.target.value, instructions)}
           />
         </label>
         <label>
@@ -134,14 +154,20 @@ export function ProjectSettingsPanel({
             maxLength={16000}
             disabled={!ready || busy || !info}
             value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
+            onChange={(e) => updateDetails(overview, e.target.value)}
           />
         </label>
+        {conflict && <div role="alert">
+          <p>{t("项目指令已有新版，请核对后再保存。")}</p>
+          <pre>{info.overview}{'\n'}{info.instructions}</pre>
+          <button type="button" onClick={() => updateDetails(overview, instructions, info)}>{t("已核对，保留输入")}</button>
+        </div>}
         {status && <p role="status" data-testid="project-instructions-status">{status}</p>}
         <div className="actions">
-          <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy || !info} onClick={() => void save()}>
+          <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy || !info || !!conflict} onClick={() => void save()}>
             {t("保存项目指令")}
           </button>
+          {draft.details && <button type="button" disabled={busy} onClick={() => change({ details: undefined })}>{t("放弃概况和指令修改")}</button>}
           {info?.hasUnsavedFailure && (
             <button
               type="button"
@@ -174,7 +200,8 @@ export function ProjectSettingsPanel({
       </section>
       </>}
       <div className="m-panel-section">
-        <SkillsPanel key={projectId} projectId={projectId} ready={ready && open} editor={skillEditor} draft={skillDraft} onDraft={onSkillDraft} />
+        <SkillsPanel key={projectId} projectId={projectId} ready={ready && open} creation={draft.creation} onCreation={creation=>change({creation})}
+          editor={skillEditor} draft={skillDraft} onDraft={onSkillDraft} />
       </div>
     </aside>
   );

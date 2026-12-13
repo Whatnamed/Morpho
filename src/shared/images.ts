@@ -53,9 +53,11 @@ const editorPrompt = {
   extra: z.array(EditorReference).max(7),
   expand: Expansion.optional()
 };
+const EditorBaseline = z.strictObject({ rowVersion: z.number().int().positive(), sha256: z.hash('sha256'), rootSha256: z.hash('sha256') });
 const EditorSource = z.strictObject({
   id: Id, target: EditorTarget, name: z.string(), root: PixelSize, transform: PixelTransform,
-  notes: ImageNotes, source: Source, fixed: z.boolean()
+  notes: ImageNotes, source: Source, fixed: z.boolean(),
+  baseline: EditorBaseline
 });
 export type EditorSource = z.infer<typeof EditorSource>;
 const FrozenEdit = z.strictObject({
@@ -202,7 +204,7 @@ export type ImageCard = z.infer<typeof ImageCard>;
 export const ImageResult = z.discriminatedUnion('kind', [
   z.strictObject({kind:z.literal('matrixSubmitted'),entries:z.array(z.strictObject({operationId:Id,error:z.string().nullable()}))}),
   z.strictObject({ kind: z.literal('editor'), editor: EditorSource }),
-  z.strictObject({ kind: z.literal('editApplied'), target: EditorTarget.optional(), source: Source.optional() }),
+  z.strictObject({ kind: z.literal('editApplied'), target: EditorTarget.optional(), baseline: EditorBaseline.optional(), source: Source.optional() }),
   z.strictObject({ kind: z.literal('editDraft'), text: z.string(), refs: z.array(ExplicitAiRef) }),
   z.strictObject({
     kind: z.literal('images'),

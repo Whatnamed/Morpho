@@ -39,7 +39,7 @@ export function targetImage(p: Project, target: EditorTarget) {
   return { object, instance, revision, source };
 }
 
-type OpenImage = { view: EditorSource; version: string; rowVersion: number; rootAsset?: string; originalSource?: Source };
+type OpenImage = { view: EditorSource; rootAsset?: string; originalSource?: Source };
 
 export class ImageEditor {
   private opened = new WeakMap<Project, Map<string, OpenImage>>();
@@ -57,10 +57,11 @@ export class ImageEditor {
       const version = rootAsset ? hash(await this.read(p, source, true)) : original.version;
       const preview = await this.assets.stageImage(p, original.data, pixelSource);
       const view: EditorSource = { id: randomUUID(), target, name: revision.content.title, root: original.size,
+        baseline: { rowVersion: object.rowVersion, sha256: version, rootSha256: original.version },
         transform: meta?.transform ?? identityTransform, notes: meta?.notes ?? [], source: preview, fixed: !!(target.historical || instance?.fixedRevisionId) };
       const open = this.opened.get(p) ?? new Map();
       this.opened.set(p, open);
-      open.set(view.id, { view, version, rowVersion: object.rowVersion, rootAsset, originalSource: original.retained });
+      open.set(view.id, { view, rootAsset, originalSource: original.retained });
       return view;
     } catch (error) {
       if (original.retained) await this.releaseSource(p, original.retained);
@@ -111,8 +112,8 @@ export class ImageEditor {
   private async verify(p: Project, entry: OpenImage, independent = false) {
     if (independent && !entry.view.fixed) return;
     const current = targetImage(p, entry.view.target);
-    if ((!entry.view.target.historical && current.object.rowVersion !== entry.rowVersion) ||
-      hash(await this.read(p, current.source, !!entry.rootAsset)) !== entry.version)
+    if ((!entry.view.target.historical && current.object.rowVersion !== entry.view.baseline.rowVersion) ||
+      hash(await this.read(p, current.source, !!entry.rootAsset)) !== entry.view.baseline.sha256)
       throw new ProjectError('conflict', '来源已有新版。请刷新或另存独立图片。');
   }
 
@@ -155,11 +156,11 @@ export class ImageEditor {
       }
       const title = extract ? revision.content.title.slice(0, 990) + ' · 局部' : revision.content.title;
       const target: EditorTarget = { objectId, revisionId, instanceId: extract ? randomUUID() : independent && !detach ? undefined : instance?.id };
-      await this.assets.publishEditorImages(p, entries, ([current, root, original]) => {
+      const [saved, savedRoot] = await this.assets.publishEditorImages(p, entries, ([current, root, original]) => {
         if (view.target.historical) targetImage(p, view.target);
         if (!view.target.historical && (!independent || detach)) {
           const live = targetImage(p, view.target);
-          if (live.object.rowVersion !== entry.rowVersion) throw new ProjectError('conflict', '来源已有新版。请刷新或另存独立图片。');
+          if (live.object.rowVersion !== entry.view.baseline.rowVersion) throw new ProjectError('conflict', '来源已有新版。请刷新或另存独立图片。');
         }
         const change = {
           objectId, revisionId, files: [], assets: [
@@ -181,7 +182,7 @@ export class ImageEditor {
         };
         const actions: WorkspaceAction[] = objectId !== object.id
           ? [{ ...change, type: 'create', kind: 'image', origin: 'manual' }]
-          : [{ ...change, type: 'edit', expectedRowVersion: entry.rowVersion }];
+          : [{ ...change, type: 'edit', expectedRowVersion: entry.view.baseline.rowVersion }];
         if (detach) actions.push({ type: 'rebindImage', instanceId: instance!.id, expectedRowVersion: instance!.rowVersion, objectId });
         if (extract) {
           const plan = { sourceInstanceId: instance?.id, workPoint: r.workPoint, parameters: { ratio: size.width + ':' + size.height } } as ImagePlan;
@@ -191,7 +192,8 @@ export class ImageEditor {
         }
         return actions;
       });
-      return target;
+      return { target, baseline: { rowVersion: p.workspace.object(objectId).rowVersion,
+        sha256: saved.sha256, rootSha256: extract ? saved.sha256 : savedRoot.sha256 } };
     } finally {
       await this.releaseSource(p, result);
     }

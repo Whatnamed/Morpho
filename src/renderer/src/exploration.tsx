@@ -4,7 +4,7 @@ import type { AssetValue } from '../../shared/assets';
 import type { CanvasPoint, CanvasProjection, ExplorationBatch, ExplorationCommand, Geometry, WorkspaceContentSummary } from '../../shared/projects';
 import type { ImageCard } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
-import { imageDefaults, ImageParams, requestImage, SlotActions } from './image-generation';
+import { useImageParameters, ImageParams, requestImage, SlotActions } from './image-generation';
 import { materialUrl, projectedMaterial, toExplicitAiRef, type ExplicitAiRef } from './canvas/placement';
 import type { ImageViewerItem } from './image-viewer';
 import { validateCompareSelection } from './image-viewer-coords';
@@ -119,7 +119,7 @@ function GeneratePreview({batch,item,projectId,settings,at,openSettings}:{
   openSettings():void;
 }) {
   const t = useText();
-  const [parameters,setParameters] = useState(()=>imageDefaults(settings));
+  const [parameters,setParameters] = useImageParameters(settings,false);
   const [prompt,setPrompt] = useState('根据该方向绘制一张概念预览。');
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');

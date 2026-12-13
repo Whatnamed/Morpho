@@ -599,6 +599,8 @@ export class ProjectService {
       case 'rename': return this.updateClosedOrOpen(request.projectId, async p => {
         const { name } = request;
         if (name === p.info.name) return;
+        if (request.expectedName !== undefined && request.expectedName !== p.info.name)
+          throw new ProjectError('conflict', '项目名称已变化，请核对后再保存。');
         this.entry(p.info.path, p.info.name);
         transaction(p.db, () => { p.db.prepare('UPDATE project SET name=? WHERE id=?').run(name, request.projectId); });
         p.info.name = name;

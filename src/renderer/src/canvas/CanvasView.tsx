@@ -14,7 +14,7 @@ import { layoutPlacementGeometries } from './placement';
 import { autoPlaceImage, resultGeometry, type ImageCard } from '../../../shared/images';
 import { canvasWorkPoint, deliveryAt, explorationAnchorGeometry, explorationGeometry, presentationSubject } from '../../../shared/canvas-placement';
 import { ExplorationTray, readExplorationDrag, traySize, type ExplorationActions, type Tray } from '../exploration';
-import { QuickImage,SlotActions } from '../image-generation';
+import { QuickImage,SlotActions,type QuickDraft } from '../image-generation';
 import type { ModelSettings } from '../../../shared/model-config';
 import type { CanvasNavigation } from '../../../shared/preferences';
 import { matchesShortcut, shortcuts as shortcutDefaults, type ShortcutOverrides } from '../../../shared/shortcuts';
@@ -73,6 +73,7 @@ interface CanvasViewProps {
   capturePanels:()=>()=>void;
   onMessage:(text:string)=>void; modalOpen:boolean;
   imageSettings:ModelSettings|null;
+  quickDraft?: QuickDraft; rememberQuick:(draft?:QuickDraft)=>void;
   imageCards:ImageCard[];
   explorationTray:Tray | null;
   explorationActions:ExplorationActions;
@@ -183,7 +184,17 @@ export function CanvasView(props: CanvasViewProps) {
   const snapDelta=useRef({x:0,y:0});
   const groups=projection.groups??[];
   const group=groups.find(g=>g.id===groupId);
-  const [quick,setQuick]=useState<{instanceId?:string;revisionId?:string;x:number;y:number}|null>(null);
+  type QuickTarget = {instanceId?:string;revisionId?:string;x:number;y:number};
+  const [quick,showQuick]=useState<QuickTarget|null>(()=>props.quickDraft ? {
+    x:24,y:80,instanceId:props.quickDraft.instanceId,revisionId:props.quickDraft.revisionId
+  } : null);
+  function setQuick(next:QuickTarget|null) {
+    if (next && quick && next.instanceId===quick.instanceId && next.revisionId===quick.revisionId) return true;
+    if (props.quickDraft?.edited && !window.confirm(t("放弃未提交的生图输入？"))) return false;
+    props.rememberQuick();
+    showQuick(next);
+    return true;
+  }
   const rf = useReactFlow<MorphoFlowNode>();
   const panKeyPressed = useKeyPress(panActivationKey, { target: window, preventDefault: false });
   const containerRef = useRef<HTMLDivElement>(null);
@@ -881,7 +892,8 @@ export function CanvasView(props: CanvasViewProps) {
             if(mode){if(mode==='free'&&!props.modalOpen&&node.data.projection.kind==='image')props.onPreviewImages([node.data.projection]);return;}
             if (!disabled && !props.modalOpen && node.data.projection.kind === 'image') {
               if (tray) props.explorationActions.close();
-              setQuick(null); setMenu(null); props.onEditImage(node.data.projection);
+              if (!setQuick(null)) return;
+              setMenu(null); props.onEditImage(node.data.projection);
             }
           }}
           onMoveStart={event=>{if(spaceTapRef.current)spaceTapRef.current.panned=true;if(event && !(event.target instanceof Element && event.target.closest('.m-exploration-tray')))leave();}}
@@ -1022,10 +1034,10 @@ export function CanvasView(props: CanvasViewProps) {
         </>}
       </div>}
       {!mode&&quick&&<div className="m-quick-image" style={{left:Math.max(8,Math.min(quick.x,window.innerWidth-310)),top:Math.max(8,Math.min(quick.y,window.innerHeight-270))}}>
-        <QuickImage key={quick.instanceId??'text'} projectId={projectId} instanceId={quick.instanceId} revisionId={quick.revisionId}
+        <QuickImage key={quick.revisionId+':'+quick.instanceId} draft={props.quickDraft} remember={props.rememberQuick} projectId={projectId} instanceId={quick.instanceId} revisionId={quick.revisionId}
           sourceTitle={projection.nodes.find(node => node.instanceId === quick.instanceId)?.content.title}
           deliverySections={groups.filter(g=>g.delivery)}
-          settings={props.imageSettings} getWorkPoint={getViewportCenter} close={()=>setQuick(null)}/></div>}
+          settings={props.imageSettings} getWorkPoint={getViewportCenter} close={()=>showQuick(null)}/></div>}
       {mode==='free'&&compareState.ok&&<div className="m-selection-bar"><button onClick={triggerCompare}>{t("对比图片")}</button></div>}
       {!mode&&selected.length > 0 && (
         <div className="m-selection-bar" role="toolbar" aria-label={t("选中操作")} data-testid="selection-bar">
@@ -1050,7 +1062,7 @@ export function CanvasView(props: CanvasViewProps) {
           {selected.length===1&&selected[0].kind==='image'&&<button disabled={disabled} onClick={()=>{
             const n=selected[0],point=rf.flowToScreenPosition({x:n.geometry.x+n.geometry.width,y:n.geometry.y});setQuick({...point,instanceId:n.instanceId,revisionId:n.revisionId});}}>{t("生图")}</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button disabled={disabled}
-            onClick={()=>{setQuick(null);props.onEditImage(selected[0]);}}>{t("编辑")}</button>}
+            onClick={()=>{if(setQuick(null))props.onEditImage(selected[0]);}}>{t("编辑")}</button>}
           {selected.length===1&&selected[0].kind==='image'&&<button type="button" className={`m-btn-sm${selected[0].attributes?.benchmark?' is-active':''}`}
             aria-pressed={!!selected[0].attributes?.benchmark} disabled={disabled||props.pendingAttributes.has(selected[0].objectId)}
             onClick={()=>void props.onToggleAttribute(selected[0].objectId,'benchmark',!selected[0].attributes?.benchmark)}>{t("基准")}</button>}

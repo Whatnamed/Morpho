@@ -12,6 +12,7 @@ import { AppPreferencesProvider, useAppPreferences } from './app-preferences';
 import { ModelSettings } from './model-settings';
 import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
 import { ProjectWorkbench, defaultProjectUiState, type PendingCommand, type FlushWorkbench, type ProjectUiState } from './workbench';
+import type { NewSkill } from './skills-panel';
 import { isSkillDraftDirty, type SkillDraft, type SkillEditor } from './skill-file-editor';
 import './style.css';
 
@@ -45,12 +46,13 @@ function App() {
   const [choosingLocation, setChoosingLocation] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [sampleError, setSampleError] = useState('');
-  const [confirmClose, setConfirmClose] = useState<{ report: FlushResult; resolve: (accepted: boolean) => void }>();
+  const [confirmClose, setConfirmClose] = useState<{ report: FlushResult; tasks: string[]; resolve: (accepted: boolean) => void }>();
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; actions: MenuAction[] }>();
   const [activity, setActivity] = useState<Partial<Record<string, ProjectActivity>>>({});
 
   const beforeLeaveRef = useRef(new Map<string, FlushWorkbench>());
   const homeSkillEditor = useRef<SkillEditor>(null);
+  const [creation,setCreation] = useState<NewSkill>();
   const homeSkillDraftRef = useRef<SkillDraft | null>(null);
   const [homeSkillDraft, setHomeSkillDraft] = useState<SkillDraft | null>(null);
   const updateHomeSkillDraft = useCallback((draft: SkillDraft | null) => {
@@ -65,6 +67,7 @@ function App() {
   const cancelDrag = () => { drag.current = null; };
   const listRevision = useRef(0);
   const closing = useRef(false);
+  const [closingTabs,setClosingTabs] = useState<string[]>([]);
   const locationRevision = useRef(0);
   const sessionsRef = useRef(sessions);
   const pendingRef = useRef(pending);
@@ -195,7 +198,7 @@ function App() {
 
   const closeReport = useCallback((only?: string): FlushResult => {
     const report: FlushResult = { risks: [], discard: [] };
-    if (!only && isSkillDraftDirty(homeSkillDraftRef.current)) report.risks.push(t('主页有未保存的 Skill 编辑'));
+    if (!only && (isSkillDraftDirty(homeSkillDraftRef.current) || creation?.name || creation?.description)) report.risks.push(t('主页有未保存的 Skill 编辑'));
     const ids = only ? [only] : new Set([...Object.keys(sessionsRef.current), ...pendingRef.current.map(item => item.projectId)]);
     for (const id of ids) {
       const ui = sessionsRef.current[id];
@@ -207,10 +210,12 @@ function App() {
       if (ui?.unsavedChat) reasons.push(t('聊天草稿'));
       if (ui?.unsavedMemory) reasons.push(t('项目记忆草稿'));
       if (ui?.unsavedView) reasons.push(t('画布视口'));
-      if (ui?.instructionsDirty) reasons.push(t('项目设置'));
-      if (isSkillDraftDirty(ui?.skillDraft)) reasons.push(t('Skill 编辑'));
-      if (ui?.htmlDirty) reasons.push(t('交付稿文字'));
-      if (ui?.imageDraftDirty) reasons.push(t('图像编辑'));
+      if (ui?.settingsDraft?.name || ui?.settingsDraft?.details) reasons.push(t('项目设置'));
+      if (isSkillDraftDirty(ui?.skillDraft) || ui?.settingsDraft?.creation?.name || ui?.settingsDraft?.creation?.description) reasons.push(t('Skill 编辑'));
+      if (ui?.htmlDraft) reasons.push(t('交付稿文字'));
+      if (ui?.imageDraft) reasons.push(t('图像编辑'));
+      if (ui?.quickDraft?.edited || ui?.evolutionDraft?.edited) reasons.push(t('快速生图'));
+      if (ui?.fillDraft?.edited) reasons.push(t('矩阵补图'));
       if (actions.length) {
         if (actions.length > unconfirmed) reasons.push(t('{0} 条失败命令', actions.length - unconfirmed));
         if (unconfirmed) reasons.push(t('{0} 条结果未确认的命令', unconfirmed));
@@ -224,7 +229,7 @@ function App() {
       }
     }
     return report;
-  }, [preferences.appearance.locale, t]);
+  }, [preferences.appearance.locale, t, creation]);
 
   const switchProject = useCallback(async (nextId: string | null) => {
     if (nextId && !openedRef.current.some(item => item.id === nextId)) return;
@@ -278,12 +283,7 @@ function App() {
     setBusy(true);
     setMessage('');
     try {
-      if (request.type==='close') {
-        setCloseFailure(undefined);
-        const activity = await callProject({ type: 'activity', projectId: request.projectId });
-        if (!activity) return false;
-        if (activity.taskRisks?.length && !window.confirm(activity.taskRisks.join('\n') + t("\n继续关闭项目？"))) return false;
-      }
+      if (request.type==='close') setCloseFailure(undefined);
       const value = await callProject(request);
       if (!value) return false;
       if (value.exportPath) setMessage(t("已导出可抢救数据：{0}", (value.exportPath)));
@@ -382,22 +382,33 @@ function App() {
     });
   }, [chooseDirectory, runHomeRequest]);
 
-  const closeOne = useCallback(async (projectId: string) => {
-    try {await beforeLeaveRef.current.get(projectId)?.('close');}
-    catch(error){setMessage(String(error));return false;}
-    const report = closeReport(projectId);
-    if (report.risks.length && !await new Promise<boolean>(resolve => setConfirmClose({ report, resolve }))) return false;
-    return runHomeRequest({ type: 'close', projectId, discard: report.discard[0]?.commands });
-  }, [closeReport, runHomeRequest]);
-
   const closeTabs = useCallback(async (ids: string[]) => {
     if (closing.current) return false;
     closing.current = true;
+    const targets = ids.filter(id => openedRef.current.some(item => item.id === id));
+    setClosingTabs(targets);
+    const tasks: string[] = [];
     try {
-      for (const id of ids) if (openedRef.current.some(item => item.id === id) && !await closeOne(id)) return false;
+      for (const projectId of targets) {
+        await beforeLeaveRef.current.get(projectId)?.('close');
+        const activity = await callProject({ type:'activity', projectId });
+        if (!activity) return false;
+        tasks.push(...activity.taskRisks ?? []);
+      }
+      const reports = targets.map(id => closeReport(id));
+      const risks = reports.flatMap(report => report.risks);
+      const discard = reports.flatMap(report => report.discard);
+      if (risks.length) {
+        const report = { risks, discard };
+        if (!await new Promise<boolean>(resolve => setConfirmClose({ report, tasks, resolve }))) return false;
+      } else if (tasks.length && !window.confirm(tasks.join('\n') + t("\n继续关闭项目？"))) return false;
+      for (const projectId of targets) {
+        if (!await runHomeRequest({ type:'close', projectId, discard: discard.find(item => item.projectId === projectId)?.commands })) return false;
+      }
       return true;
-    } finally { closing.current = false; }
-  }, [closeOne]);
+    } catch(error) { setMessage(String(error)); return false; }
+    finally { closing.current = false; setClosingTabs([]); }
+  }, [callProject, closeReport, runHomeRequest]);
   const closeProject = useCallback(async (id: string) => { await closeTabs([id]); }, [closeTabs]);
 
   const removeProject = useCallback(async (item: CatalogItem, trash: boolean) => {
@@ -667,7 +678,8 @@ function App() {
       {message && <p className="m-banner-info" aria-live="polite" data-testid="project-message">{message}</p>}
       {confirmClose && <ProjectDialog title={t("关闭项目")} onCancel={() => { confirmClose.resolve(false); setConfirmClose(undefined); }}>
         <div data-testid="unsaved-close-confirm">
-          <span>{confirmClose.report.risks[0]}{t("。确认后将放弃这些内容。")}</span>
+          {confirmClose.report.risks.map((risk,index) => <div key={index}>{risk}{t("。确认后将放弃这些内容。")}</div>)}
+          {confirmClose.tasks.map((risk,index) => <div key={index}>{risk}</div>)}
           <div className="actions">
             <button type="button" className="m-btn-sm m-btn-primary" disabled={!ready || busy} onClick={() => {
               confirmClose.resolve(true);
@@ -679,7 +691,7 @@ function App() {
       </ProjectDialog>}
 
       <main className="m-shell-main">
-        {opened.map(project => <div key={project.id} className="m-project-surface" data-active={project.id === activeId} inert={project.id !== activeId}>
+        {opened.map(project => <div key={project.id} className="m-project-surface" data-active={project.id === activeId} inert={project.id !== activeId || closingTabs.includes(project.id)}>
           <ProjectWorkbench
             active={project.id === activeId && !newOpen && !confirmClose && !tabMenu}
             project={project}
@@ -695,7 +707,7 @@ function App() {
             onDiscardFailed={discardFailed}
             onRescue={rescueProject}
             onBackup={setBackupDialog}
-            onRename={name => runHomeRequest({ type: 'rename', projectId: project.id, name })}
+            onRename={(name, expectedName) => runHomeRequest({ type: 'rename', projectId: project.id, name, expectedName })}
             onCloseProject={closeProject}
             onGoHome={handleGoHome}
             onMessage={setMessage}
@@ -707,6 +719,7 @@ function App() {
         </div>)}
         <div className="m-project-surface" data-active={!activeProject} inert={!!activeProject}>
           <HomeView
+            creation={creation} onCreation={setCreation}
             skillEditor={homeSkillEditor}
             skillDraft={homeSkillDraft}
             onSkillDraft={updateHomeSkillDraft}

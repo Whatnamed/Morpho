@@ -210,7 +210,7 @@ export class ImageService {
       return { kind: 'editApplied' };
     } else if (r.type === 'editApply' || r.type === 'editExtract') {
       this.guard(p);
-      return { kind: 'editApplied', target: await this.editor.apply(p, r) };
+      return { kind: 'editApplied', ...await this.editor.apply(p, r) };
     } else if (r.type === 'editAsk') {
       return { kind: 'editDraft', ...await this.editor.ask(p, r, () => this.guard(p)) };
     } else if (r.type === 'editCancel') {

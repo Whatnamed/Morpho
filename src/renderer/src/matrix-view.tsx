@@ -7,7 +7,7 @@ import type { ModelSettings } from '../../shared/model-config';
 import type { CanvasNavigation } from '../../shared/preferences';
 import { keyChord, matchesShortcut, type ShortcutOverrides } from '../../shared/shortcuts';
 import { isEditableTarget, materialUrl, projectedMaterial } from './canvas/placement';
-import { MatrixFill, MatrixTask, matrixTaskStatus } from './matrix-fill';
+import { MatrixFill, MatrixTask, matrixTaskStatus, type FillDraft } from './matrix-fill';
 import type { useMatrix } from './use-matrix';
 import './matrix.css';
 
@@ -24,6 +24,7 @@ const visible = (image:MatrixImage, display:MatrixDisplay) =>
   (image.visibility==='normal' || display[image.visibility]) && (!display.starred || image.attributes?.starred);
 const sameCell = (a:MatrixCell,b:MatrixCell) => a.routeId===b.routeId && a.columnId===b.columnId;
 type Props = {
+  draft?:FillDraft;remember:(draft?:FillDraft)=>void;
   projectId:string;matrix:ReturnType<typeof useMatrix>;active:boolean;interactive:boolean;navigation:CanvasNavigation;shortcuts:ShortcutOverrides;
   mediaNonce:number;request?:MatrixFocus;settings:ModelSettings|null;cards:ImageCard[];
   onRegister:(bridge:MatrixBridge|null)=>void;onPreview:(images:MatrixImage[])=>void;onCompare:(images:MatrixImage[])=>void;
@@ -56,7 +57,20 @@ export function MatrixView(props:Props) {
   const selected = selection.selected.flatMap(id=>visibility.get(id) ?? []).filter(image=>!config?.excluded.includes(image.objectId));
   const one = selected.length===1 ? selected[0] : undefined;
   const [unplaced,setUnplaced] = useState(false), [task,setTask] = useState<string|null>(null);
-  const [fill,setFill] = useState<{targets:MatrixTarget[];at?:GridPoint}>();
+  const [fill,setFill] = useState<{targets:MatrixTarget[];at?:GridPoint}|undefined>(()=>
+    props.draft && {targets:props.draft.entries.map(entry=>entry.target)});
+  // A crash can precede the debounced view save. The open form owns its target dimension.
+  const fillDimension = fill?.targets[0]?.dimension;
+  useEffect(()=>{
+    if (loaded && fillDimension && fillDimension!==dimension) patch(old=>({...old,dimension:fillDimension}));
+  },[loaded,fillDimension,dimension,patch]);
+  function leaveFill() {
+    if (!fill) return true;
+    if (props.draft?.edited && !window.confirm(t("放弃未提交的生图输入？"))) return false;
+    props.remember();
+    setFill(undefined);
+    return true;
+  }
   const [edit,setEdit] = useState<{axis:MatrixAxis;id?:string;name:string}>();
   const [cycle,setCycle] = useState<Record<string,string>>({});
   const [expandedCells,setExpandedCells] = useState<string[]>([]);
@@ -113,13 +127,13 @@ export function MatrixView(props:Props) {
   function showFill(cells:MatrixCell[],anchor?:HTMLElement) {
     const targets = cells.filter(canFill).map(cell=>({...cell,dimension,route:routes.find(route=>route.id===cell.routeId)!.name,
       column:columns.find(column=>column.id===cell.columnId)!.name}));
-    if (!targets.length) return;
+    if (!targets.length || JSON.stringify(targets)===JSON.stringify(fill?.targets)) return;
     const bounds = root.current?.getBoundingClientRect(), rect = anchor?.getBoundingClientRect();
     const at = bounds && rect ? {
       x:Math.max(12,Math.min(rect.left-bounds.left,bounds.width-375)),
       y:Math.max(12,Math.min(rect.top-bounds.top,bounds.height-440))
     } : undefined;
-    setTask(null);setFill({targets,at});
+    if (leaveFill()) {setTask(null);setFill({targets,at});}
   }
   const zoomTo = (value:number,anchor?:GridPoint) => {
     const scroll = scroller.current;
@@ -303,7 +317,7 @@ export function MatrixView(props:Props) {
       {fillable && <button type="button" className="m-matrix-plus" aria-label={t("补图 {0}", (label))}
         onClick={event=>{event.stopPropagation();showFill([target],event.currentTarget);}}>{t("+ 补图")}</button>}
       {card && <button type="button" className="m-matrix-status" title={matrixTaskStatus(card)}
-        onClick={event=>{event.stopPropagation();setFill(undefined);setTask(card.id);}}>{matrixTaskStatus(card)}</button>}
+        onClick={event=>{event.stopPropagation();if (leaveFill()) setTask(card.id);}}>{matrixTaskStatus(card)}</button>}
     </article>;
   }
   const selectedCell = selection.cells.length===1 && validCell(selection.cells[0]) ? selection.cells[0] : undefined;
@@ -341,7 +355,7 @@ export function MatrixView(props:Props) {
       if (matchesShortcut(event.nativeEvent,'resetZoom',shortcuts)) {event.preventDefault();zoomTo(1);}
       if (event.key==='Escape' && (fill || task || edit || unplaced || props.onCloseDetails || selected.length || selection.cells.length)) {
         event.preventDefault();
-        if (fill) setFill(undefined);else if (task) setTask(null);else if (edit) setEdit(undefined);
+        if (fill) leaveFill();else if (task) setTask(null);else if (edit) setEdit(undefined);
         else if (props.onCloseDetails) props.onCloseDetails();
         else if (unplaced) setUnplaced(false);else select([],[]);
         root.current?.focus();
@@ -377,11 +391,11 @@ export function MatrixView(props:Props) {
       width:Math.abs(box.end.x-box.start.x),height:Math.abs(box.end.y-box.start.y)}}/>}
     <div className="m-matrix-tools">
       {Object.entries(dimensionLabel).map(([key,label])=><button key={key} type="button" aria-pressed={key===dimension}
-        onClick={()=>{setEdit(undefined);setFill(undefined);setTask(null);patch(old=>({...old,dimension:key as typeof dimension}));}}>{t(label)}</button>)}
+        onClick={()=>{if (!leaveFill()) return;setEdit(undefined);setTask(null);patch(old=>({...old,dimension:key as typeof dimension}));}}>{t(label)}</button>)}
       {!!unassigned.length && <button type="button" aria-expanded={unplaced} onClick={()=>setUnplaced(!unplaced)}>{t("待归位 (")}{unassigned.length})</button>}
       <button type="button" disabled={selected.length<2} onClick={()=>props.onCompare(selected)}>{t("对比")}</button>
       {gaps.length>0 && <button type="button" onClick={()=>showFill(gaps)}>{t("补图 (")}{gaps.length} {' '}{t("格)")}</button>}
-      {cards.length>0 && <button type="button" onClick={()=>{setFill(undefined);setTask(task?'':cards[0].id);}}>{t("补图结果")}</button>}
+      {cards.length>0 && <button type="button" onClick={()=>{if (leaveFill()) setTask(task?'':cards[0].id);}}>{t("补图结果")}</button>}
       <button type="button" onClick={fit}>{t("适应画面")}</button>
       <button type="button" aria-label={t("缩小矩阵")} onClick={()=>zoomTo(zoom/1.2)}>−</button>
       <output aria-label={t("矩阵缩放")}>{Math.round(zoom*100)}%</output>
@@ -434,7 +448,7 @@ export function MatrixView(props:Props) {
           .then(result=>{if (result) setEdit(undefined);})}>{t("移除")}{edit.axis==='route'?t("路线"):t("列")}</button>
       </div>}
     </form>}
-    {fill && <MatrixFill projectId={projectId} targets={fill.targets} images={data?.images ?? []}
+    {fill && <MatrixFill key={JSON.stringify(fill.targets)} draft={props.draft} remember={props.remember} projectId={projectId} targets={fill.targets} images={data?.images ?? []}
       defaultsFrom={data?.images.filter(image=>!config?.excluded.includes(image.objectId)) ?? []}
       settings={props.settings} at={fill.at} close={()=>setFill(undefined)} workPoint={props.workPoint}
       onSettings={props.onSettings} onAccepted={props.message}/>}

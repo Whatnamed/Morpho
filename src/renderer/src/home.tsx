@@ -4,13 +4,15 @@ import type { BackupDialog } from './project-backup';
 import { DeliveryExportDialog } from './delivery-export';
 import type { CatalogItem, ProjectRequest } from '../../shared/projects';
 import { ProjectDialog, ProjectMenu, ProjectNameDialog, type MenuAction } from './project-dialog';
-import { SkillsPanel } from './skills-panel';
+import { SkillsPanel, type NewSkill } from './skills-panel';
 import type { SkillDraft, SkillEditor } from './skill-file-editor';
 import { HomeOrder } from '../../shared/preferences';
 import { savePreference, useAppPreferences } from './app-preferences';
 import { ProfileAvatar } from './preference-settings';
 
 interface HomeViewProps {
+  creation?: NewSkill;
+  onCreation: (value?: NewSkill) => void;
   skillsVisit: number;
   skillEditor: RefObject<SkillEditor | null>;
   skillDraft: SkillDraft | null;
@@ -36,7 +38,7 @@ function Cover({ item }: { item: CatalogItem }) {
 }
 
 export function HomeView({ ready, busy, catalog, catalogError, sampleError, problem, onRun, onRemove, onRefresh, onChooseDirectory,
-  onNew, onSettings, onSample, onMessage, skillsVisit, onBackup, skillEditor, skillDraft, onSkillDraft }: HomeViewProps) {
+  onNew, onSettings, onSample, onMessage, skillsVisit, onBackup, skillEditor, skillDraft, onSkillDraft, creation, onCreation }: HomeViewProps) {
   const t = useText();
   const [section, setSection] = useState<'projects' | 'archived' | 'skills'>('projects');
   useEffect(() => { if (skillsVisit) setSection('skills'); }, [skillsVisit]);
@@ -183,7 +185,7 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
       </footer>
     </aside>
     <div className="m-home-content">
-      <section hidden={section !== 'skills'}><h1>Skills</h1><SkillsPanel ready={ready && section === 'skills'} editor={skillEditor} draft={skillDraft} onDraft={onSkillDraft} /></section>
+      <section hidden={section !== 'skills'}><h1>Skills</h1><SkillsPanel creation={creation} onCreation={onCreation} ready={ready && section === 'skills'} editor={skillEditor} draft={skillDraft} onDraft={onSkillDraft} /></section>
       {section !== 'skills' && <>
         <header className="m-home-header">
           <h1>{t(title)}</h1>

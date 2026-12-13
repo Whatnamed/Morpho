@@ -1,5 +1,5 @@
 import { useText } from "./text";
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ExportItems } from './delivery-export';
 import type { ImageCard, ImageParameters, ImageRequest } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
@@ -61,15 +61,27 @@ export async function requestImage(request: ImageRequest) {
   if (result.kind === 'imageError') throw new Error(result.message);
   return result;
 }
-export function imageDefaults(settings: Settings) {
-  const config = settings?.config,
-    m = config?.models.find((m) => m.id === config.defaults.image);
-  return {
-    profileId: m?.id ?? '',
-    ratio: config?.defaults.ratio ?? (m?.kind === 'image' ? m.ratios[0] : '') ?? '',
-    resolution: config?.defaults.resolution ?? (m?.kind === 'image' ? m.resolutions[0] : '') ?? '',
-    count: 1
-  };
+// Only live forms follow configuration changes. Review cards keep their frozen plan.
+export function useImageParameters(settings: Settings, edits: boolean, restored?: ImageParameters) {
+  const [value, change] = useState<ImageParameters>(restored ?? {profileId:'', ratio:'', resolution:'', count:1});
+  useEffect(() => {
+    if (!settings) return;
+    const { models, defaults } = settings.config;
+    const images = models.filter(model => model.kind === 'image');
+    const fallback = images.find(model => model.id === defaults.image && (!edits || model.edits));
+    change(current => {
+      const selected = images.find(model => model.id === current.profileId);
+      const model = selected && (!edits || selected.edits) ? selected : fallback ?? selected;
+      if (!model) return current;
+      const choose = (options: string[], value: string, preferred: string | null) =>
+        options.includes(value) ? value : model === fallback && preferred && options.includes(preferred) ? preferred : options[0] ?? '';
+      const ratio = choose(model.ratios, current.ratio, defaults.ratio);
+      const resolution = choose(model.resolutions, current.resolution, defaults.resolution);
+      return model.id === current.profileId && ratio === current.ratio && resolution === current.resolution
+        ? current : { ...current, profileId: model.id, ratio, resolution };
+    });
+  }, [settings, edits]);
+  return [value, change] as const;
 }
 export function ImageParams({
   settings,
@@ -149,7 +161,16 @@ function DeliveryDestination({sections,value,change}:{
   </select></label>;
 }
 
+export type QuickDraft = {
+  instanceId?:string; revisionId?:string;
+  sourceTarget?:Omit<import('../../shared/images').EditorTarget,'instanceId'>;
+  sourceTitle?:string; parameters:ImageParameters; prompt:string; operationId:string;
+  destination?:'canvas'|'exploration'; deliverable:boolean; deliverySectionId:string; classification:DesignClassification;
+  edited:boolean;
+};
+
 export function QuickImage({
+  draft, remember,
   projectId,
   instanceId,
   revisionId,
@@ -159,6 +180,7 @@ export function QuickImage({
   settings, deliverySections=[],
   close
 }: {
+  draft?: QuickDraft; remember: (draft?:QuickDraft)=>void;
   projectId: string;
   instanceId?: string;
   revisionId?: string;
@@ -170,26 +192,32 @@ export function QuickImage({
   close: () => void;
 }) {
   const t = useText();
-  const [value, change] = useState(() => imageDefaults(settings)),
-    [prompt, setPrompt] = useState(''),
+  const [value, change] = useImageParameters(settings, !!(instanceId || sourceTarget),draft?.parameters),
+    [prompt, setPrompt] = useState(draft?.prompt ?? ''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
-  const [operationId] = useState(() => crypto.randomUUID());
-  const [destination,setDestination]=useState<'canvas'|'exploration'>();
-  const [deliverable, setDeliverable] = useState(false);
-  const [deliverySectionId,setDeliverySectionId]=useState('');
-  const [classification,setClassification] = useState<DesignClassification>({});
+  const mounted = useRef(true);
+  useLayoutEffect(()=>{ mounted.current=true; return ()=>{mounted.current=false;}; },[]);
+  const [operationId] = useState(() => draft?.operationId ?? crypto.randomUUID());
+  const [destination,setDestination]=useState<'canvas'|'exploration'|undefined>(draft?.destination);
+  const [deliverable, setDeliverable] = useState(draft?.deliverable ?? false);
+  const [deliverySectionId,setDeliverySectionId]=useState(draft?.deliverySectionId ?? '');
+  const [classification,setClassification] = useState<DesignClassification>(draft?.classification ?? {});
+  useLayoutEffect(()=>{
+    remember({instanceId,revisionId,sourceTarget,sourceTitle,parameters:value,prompt,operationId,destination,
+      deliverable,deliverySectionId,classification,edited:!!(prompt || deliverable || destination || Object.values(classification).some(Boolean))});
+  },[remember,instanceId,revisionId,sourceTarget,sourceTitle,value,prompt,operationId,destination,deliverable,deliverySectionId,classification]);
   const model = settings?.config.models.find(profile => profile.id === value.profileId && profile.kind === 'image');
   const credential = model && settings?.credentials[model.providerId];
   const compatible = model?.kind === 'image' && (credential === 'saved' || credential === 'temporary') &&
     (!(instanceId || sourceTarget) || model.edits) && model.ratios.includes(value.ratio) && model.resolutions.includes(value.resolution);
   return (
     <form
-      className="m-image-form"
+      className="m-image-form" inert={busy}
       aria-label={t("快速生图")}
       onSubmit={async (e) => {
         e.preventDefault();
-        if (busy) return;
+        if (busy || !compatible) return;
         setBusy(true);
         setError('');
         try {
@@ -197,7 +225,7 @@ export function QuickImage({
             classification,
             output: deliverable ? 'deliverable' : undefined, deliverySectionId:deliverable&&deliverySectionId||undefined,
             destination: deliverable ? undefined : destination, workPoint: getWorkPoint() });
-          close();
+          if (mounted.current) { remember(); close(); }
         } catch (e) {
           setError(String(e));
         } finally {
@@ -228,7 +256,7 @@ export function QuickImage({
         ? t("当前模型不接受参考图，请在生成参数中切换。") : t("请选择已配置的图像模型及其支持的参数。")}</small>}
       {error && <small role="alert">{error}</small>}
       <button disabled={busy || !prompt.trim() || !compatible || !Number.isInteger(value.count) || value.count < 1 || value.count > 16}>{t("生成")}</button>
-      <button type="button" onClick={close}>
+      <button type="button" onClick={()=>{ if (!draft?.edited || window.confirm(t("放弃未提交的生图输入？"))) { remember(); close(); } }}>
         {t("收起")}
       </button>
     </form>
