@@ -4,13 +4,8 @@ import type { CanvasPoint, MatrixImage, MatrixTarget } from '../../shared/projec
 import type { ImageCard } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
 import { dimensionLabel, matrixName } from '../../shared/matrix';
-import { materialUrl, projectedMaterial } from './canvas/placement';
+import { hasMedia, materialUrl, projectedMaterial } from './canvas/placement';
 import { imageDefaults, ImageParams, requestImage, SlotActions } from './image-generation';
-
-function hasMedia(image: MatrixImage) {
-  const source = projectedMaterial(image);
-  return !!source && (source.kind!=='file' || image.primaryFile?.status!=='missing');
-}
 
 function preferredReference(images:MatrixImage[], target:MatrixTarget) {
   const available = images.filter(image=>hasMedia(image) && matrixName(image.attributes?.route)===matrixName(target.route));

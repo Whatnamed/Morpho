@@ -116,6 +116,11 @@ export function projectedMaterial(node:Pick<CanvasNodeProjection,'primaryAsset'|
   return materialSource(node.primaryAsset,node.primaryFile?.id,!!node.fixedRevisionId);
 }
 
+export function hasMedia(item:Parameters<typeof projectedMaterial>[0]) {
+  const source=projectedMaterial(item);
+  return !!source && (source.kind!=='file' || item.primaryFile?.status!=='missing');
+}
+
 export function materialUrl(
   projectId: string,
   source: Source | null,

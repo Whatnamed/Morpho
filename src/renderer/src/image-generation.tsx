@@ -376,7 +376,8 @@ export function ImageOperationCard({
       {card.plan.refs.map((r, i) => (
         <div key={i} className="m-chat-image-ref">
           <img alt={r.title} src={`morpho-asset://thumb/${projectId}/${r.assetId}`} />
-          <small>{r.title} · {r.purpose} · {r.revisionId.slice(0, 8)}</small>
+          <small>{i+1}. {r.title} · {r.purpose} · {r.assetId.slice(0,8)}
+            {r.region && <> · {t("发送整图，文字指定区域")} {r.region.x},{r.region.y} · {r.region.width}×{r.region.height}</>}</small>
         </div>
       ))}
       {card.archived && <small>{t("原项目历史 ·")}{' '} {card.status === 'pending' ? t("未确认") : t("只读任务")}</small>}

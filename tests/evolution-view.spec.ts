@@ -76,7 +76,11 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     const model=randomUUID();
     config.change({type:'model',model:{id:model,providerId:provider.id,modelId,kind:'reasoning',contextWindow:32_000,maxOutputTokens:4096,
       supportsVision:true,supportsToolResultImages:false,supportsReasoning:false,thinkingLevels:[],promptCacheMode:'unknown'}});
-    config.change({type:'defaults',defaults:{...config.read().defaults,chat:model,auxiliary:model}});
+    const imageProvider=config.change({type:'provider',provider:{name:'Plan fixture',protocol:'grsai',baseUrl:fixture.baseUrl}}).providers.at(-1)!;
+    const image=randomUUID();
+    config.change({type:'model',model:{id:image,providerId:imageProvider.id,kind:'image',modelId:'gpt-image-2.6',edits:true,
+      maxReferences:2,ratios:['1:1'],resolutions:['1K'],mask:null,outpaint:null}});
+    config.change({type:'defaults',defaults:{...config.read().defaults,chat:model,auxiliary:model,image,ratio:'1:1',resolution:'1K'}});
     config.change({type:'network',network:{mode:'direct'}});
     const packaged=info.project.name==='packaged';
     app=await electron.launch({
@@ -216,6 +220,7 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
 
     await graphButton('适应画面').click();
     await expect(node(sharedHead)).toHaveCount(1);
+    await expect(node(sharedHead).locator('img')).toHaveAttribute('src',new RegExp('/'+liveJpeg.file!.id+'[?]v=[0-9]+$'));
     await node(sharedHead).click();
     await expect(node(sharedHead).locator('article')).toHaveAttribute('data-selected','true');
     const media=graph.getByLabel('媒体版本',{exact:true});
@@ -226,6 +231,8 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
       ['current',36,52,liveInstance,'当前'],['fixed',64,38,fixedInstance,'固定']
     ] as const) {
       await media.selectOption(version);
+      await expect(node(sharedHead).locator('img')).toHaveAttribute('src',version==='fixed'
+        ? `morpho-asset://thumb/${projectId}/${liveJpeg.asset.id}` : new RegExp('/'+liveJpeg.file!.id+'[?]v=[0-9]+$'));
       await graphButton('预览').click();
       await expect.poll(()=>viewer.locator('img').first().evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBe(width);
       const pane=expect(viewer.getByTestId('image-viewer-pane').first());
@@ -259,6 +266,25 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     const bodies=JSON.stringify(fixture.requests.slice(beforeSharedAsk).map(call=>call.body));
     expect(bodies).toContain('原图 36×52');
     expect(bodies).toContain('原图 64×38');
+    for (const [version,purpose] of [['current','主体'],['fixed','参考材质']]) {
+      await media.selectOption(version);
+      await graphButton('问 AI').click();
+      await refs.last().getByRole('combobox').selectOption(purpose);
+    }
+    fixture.tool('propose_image',{prompt:'按指定图像生成',count:1,review:false,refs:[
+      {objectId:sharedObject,revisionId:sharedHead,refKey:'evolution:'+sharedHead+':fixed',purpose:'参考材质'},
+      {objectId:sharedObject,revisionId:sharedHead,refKey:'evolution:'+sharedHead+':current',purpose:'主体'}
+    ]});
+    await ai.getByLabel('问 AI 输入',{exact:true}).fill('按指定用途生成');
+    await ai.getByRole('button',{name:'发送',exact:true}).click();
+    const card=ai.getByRole('article',{name:'图像任务'});
+    const thumbnails=card.locator('.m-chat-image-ref');
+    await expect(thumbnails).toHaveCount(2);
+    await expect(thumbnails.first()).toContainText('参考材质');
+    await expect(thumbnails.last()).toContainText('主体');
+    await expect.poll(()=>thumbnails.locator('img').evaluateAll(images=>images.map(img=>(img as HTMLImageElement).naturalWidth))).toEqual([64,36]);
+    await card.getByRole('button',{name:'取消计划'}).click();
+    await expect(card).toContainText('已取消');
     await graphButton('编辑').click();
     await editor.getByRole('button',{name:'旋转 90°',exact:true}).click();
     await editor.getByRole('button',{name:'保存本地编辑',exact:true}).click();

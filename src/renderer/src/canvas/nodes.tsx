@@ -1,4 +1,6 @@
-import { useText } from "../text";
+import { DeliveryVersion } from './delivery';
+import { scopeLabel } from '../../../shared/documents';
+import { useAppLocale, useText } from "../text";
 import { documentFormats, documentMime } from '../../../shared/documents';
 import { createContext, memo, useRef, useContext, useEffect, useState } from 'react';
 import { NodeResizer, type Node, type NodeProps, type ResizeParams } from '@xyflow/react';
@@ -13,6 +15,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   reading?: boolean;
   draft?: { title: string; text: string };
   mediaNonce: number;
+  sourceHead?: string;
 }
 
 export type MorphoFlowNode = Node<CanvasNodeData>;
@@ -25,6 +28,7 @@ export interface CanvasNodeActions {
   onChangeDraft: (instanceId: string, draft: { title: string; text: string }) => void;
   onCommitEdit: (projection: CanvasNodeProjection) => void;
   onCancelEdit: (instanceId: string) => void;
+  onViewSource: (projection: CanvasNodeProjection) => void;
   onOpenDocument: (projection: CanvasNodeProjection) => void;
   onOpenExternal: (url: string) => void;
 }
@@ -35,6 +39,22 @@ function useNodeActions(): CanvasNodeActions {
   const ctx = useContext(CanvasNodeActionsContext);
   if (!ctx) throw new Error('CanvasNodeActionsContext missing');
   return ctx;
+}
+
+function VersionBadge({data}:{data:CanvasNodeData}) {
+  const t=useText();
+  const {projection:node,projectId,mediaNonce,sourceHead}=data;
+  if (node.fixedRevisionId) return <span className="m-badge">{node.headRevisionId!==node.revisionId?t("固定版本 · 有新版"):t("固定版本")}</span>;
+  return node.deliverySource ? <DeliveryVersion compact projectId={projectId} node={node} mediaNonce={mediaNonce} sourceHead={sourceHead}/> : null;
+}
+
+function SourceBadge({node}:{node:CanvasNodeProjection}) {
+  const t=useText(), locale=useAppLocale(), actions=useNodeActions();
+  const {excerpt}=node;
+  if (!excerpt && !node.content.imageEdit?.extracted) return null;
+  const label=excerpt ? scopeLabel(excerpt.selection,excerpt.mime,locale) : t("局部来源");
+  return <button className="m-btn-sm nodrag" title={excerpt?.name} onDoubleClick={e=>e.stopPropagation()}
+    onClick={e=>{e.stopPropagation();actions.onViewSource(node);}}>{label}</button>;
 }
 
 const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFlowNode>) {
@@ -89,7 +109,7 @@ const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<MorphoFl
         <span className="m-node-title" title={projection.content.title}>{projection.content.title || t("图片")}</span>
         {projection.kind==='image'&&projection.attributes?.starred&&<span className="m-badge">{t("星标")}</span>}
         {projection.kind==='image'&&projection.attributes?.benchmark&&<span className="m-badge">{t("视觉基准")}</span>}
-        {projection.fixedRevisionId && <span className="m-badge">{projection.headRevisionId!==projection.revisionId?t("固定版本 · 有新版"):t("固定版本")}</span>}
+        <SourceBadge node={projection}/><VersionBadge data={data}/>
         {source?.kind==='file' && projection.primaryFile?.status === 'changed' && <span className="m-badge is-warn">{t("原文件已更新")}</span>}
         {!projection.fixedRevisionId && projection.primaryFile && projection.primaryAsset?.ownership==='snapshot' && <span className="m-badge">{t("已采用版本")}</span>}
       </div>
@@ -153,7 +173,7 @@ const DocumentNode = memo(function DocumentNode({ data, selected }: NodeProps<Mo
         <span className="m-badge">{format?.toUpperCase() ?? t("文档")}</span>
         {pages !== undefined && <span className="m-meta">{pages} {' '}{t("页")}</span>}
         {projection.kind==='image'&&projection.attributes?.benchmark&&<span className="m-badge">{t("视觉基准")}</span>}
-        {projection.fixedRevisionId && <span className="m-badge">{projection.headRevisionId!==projection.revisionId?t("固定版本 · 有新版"):t("固定版本")}</span>}
+        <VersionBadge data={data}/>
         {missingFile && <span className="m-badge is-error">{t("缺失")}</span>}
         {source?.kind==='file' && projection.primaryFile?.status === 'changed' && <span className="m-badge is-warn">{t("原文件已更新")}</span>}
         {!projection.fixedRevisionId && projection.primaryFile && projection.primaryAsset?.ownership==='snapshot' && <span className="m-badge">{t("已采用版本")}</span>}
@@ -199,7 +219,7 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
       data-revision-id={projection.revisionId}
       data-ai-reading={reading ? 'true' : undefined}
       onDoubleClick={(e) => {
-        if (editing || isFixed) return;
+        if (editing || isFixed && text.length<=480) return;
         e.stopPropagation();
         actions.onStartEdit(projection);
       }}
@@ -254,7 +274,10 @@ const TopicNode = memo(function TopicNode({ data, selected }: NodeProps<MorphoFl
           <div className="m-node-header">
             <span className="m-badge">{t("主题卡")}</span>
             <span className="m-meta">{isFixed ? t("历史修订") : t("当前版本")}</span>
-            {isFixed && <span className="m-badge">{t("固定版本")}</span>}
+            <VersionBadge data={data}/><SourceBadge node={projection}/>
+            {isFixed && text.length>480 && <button className="m-btn-sm nodrag" onClick={event=>{
+              event.stopPropagation();actions.onStartEdit(projection);
+            }}>{t("阅读全文")}</button>}
           </div>
           <div className="m-topic-title">{projection.content.title || t("未命名主题卡")}</div>
           {projection.primaryAsset?.mime.startsWith('image/')&&<img className="m-topic-image" alt="" src={resolveNodeMediaUrl(data.projectId,projection,'thumb',1,data.mediaNonce)??undefined}/>}
@@ -295,7 +318,7 @@ const LinkNode = memo(function LinkNode({ data, selected }: NodeProps<MorphoFlow
         onResizeEnd={(_event, params) => actions.onResizeEnd(projection, params)}
       />
       <div className="m-node-header">
-        <span className="m-badge">{t("链接")}</span>
+        <span className="m-badge">{t("链接")}</span><VersionBadge data={data}/>
         {host && <span className="m-meta">{host}</span>}
       </div>
       <div className="m-link-title">{projection.content.title || host || t("链接")}</div>
@@ -354,7 +377,7 @@ const DeliverableNode = memo(function DeliverableNode({ data, selected }: NodePr
       <canvas ref={canvas} hidden={!hasCover} style={{maxWidth:'100%',maxHeight:'55%'}}/>
       {generated && !hasCover && <div className="m-doc-sub">{cover?.revisionId===revisionId?t("封面不可用 · 可重试预览"):t("正在生成封面…")}</div>}
       <button className="nodrag" onClick={()=>void preview()}>{t("安全预览")}</button>
-      <div className="m-node-header"><span className="m-badge">{t("交付物")}</span></div>
+      <div className="m-node-header"><span className="m-badge">{t("交付物")}</span><VersionBadge data={data}/></div>
       <div className="m-topic-title">{projection.content.title || t("交付物")}</div>
       <div className="m-doc-sub">HTML · {projection.primaryFile?.path??projection.primaryAsset?.path??t("入口缺失")}</div>
     </div>

@@ -135,12 +135,12 @@ function EvolutionGraph(props: Props) {
   const focused = useMemo(()=>data && evolutionPath(data.edges,[...revisionSelection,...groupFocus,...memoryHits]),[data,revisionSelection,groupFocus,memoryHits]);
   const focusActive = !!(state.selection.length||state.memoryId&&state.memory);
   const cards:Card[] = useMemo(()=>layout?.nodes.map(node=>{
-    const representative = [...node.members].sort((a,b)=>{
+    const representative = node.members.map(graph.mediaFor).sort((a,b)=>{
       const priority = (member:EvolutionRevision)=>Number(!!member.attributes.benchmark)*2+
         Number(!!data?.placements[member.objectId]?.some(place=>place.cover&&place.revisionId===member.id&&!place.removed&&!place.hidden));
       return priority(b)-priority(a);
     });
-    const first = node.members[0];
+    const first = node.members[0] && graph.mediaFor(node.members[0]);
     const memories = new Set(node.members.flatMap(member=>member.memory?.memoryRevisionId ?? []));
     const caption = node.members.length>1 ? t('{0} 个修订', node.members.length) : first ?
       [kinds[first.kind], first.head ? '当前' : '历史', node.status, first.available ? '' : '资料不可用',
@@ -152,10 +152,10 @@ function EvolutionGraph(props: Props) {
           (node.members.length>1&&labels?.titles[representative[0].id] ? ' · '+node.title : '')+
           (first && !representative.some(n=>n.kind==='image'&&n.available) && first.summary ? '\n'+first.summary.slice(0,52) : ''),
         thumbnails:representative.filter(n=>n.kind==='image'&&n.available).slice(0,2)
-          .flatMap(n=>materialUrl(projectId,n.source,'thumb',props.mediaNonce) ?? []),
+          .flatMap(n=>materialUrl(projectId,n.source,'thumb',1,props.mediaNonce) ?? []),
         muted:focusActive&&!state.selection.includes(node.id)&&!node.members.some(n=>focused?.has(n.id)),
         future:state.time!==null&&node.members.length>0&&node.members.every(n=>n.createdAt!==null&&n.createdAt>state.time!)}};
-  }) ?? [],[layout,data,state.selection,state.memory,state.time,labels,focusActive,focused,projectId,props.mediaNonce,t]);
+  }) ?? [],[layout,data,state.selection,state.memory,state.time,labels,focusActive,focused,projectId,props.mediaNonce,graph.fixedMediaIds,t]);
   const edges:Edge[] = useMemo(()=>layout?.edges.filter(edge=>!edge.auxiliary ||
       edge.entries.some(entry=>focused?.has(entry.revisionId)||focused?.has(entry.targetId))).map(edge=>{
     const polished = new Set(edge.entries.map(entry=>labels?.edges[evolutionLinkKey(entry)]).filter(Boolean));
@@ -326,7 +326,7 @@ function EvolutionGraph(props: Props) {
             {one.active&&one.available&&!exact&&<button onClick={()=>props.onPlace(one)}>{t("放上画布")}</button>}</>;
         })()}
       </>}
-      {!!actions.length&&actions.every(node=>node.active&&node.available&&node.kind!=='deliverable')&&
+      {!!actions.length&&actions.every(node=>node.active&&node.available)&&
         <button onClick={()=>props.onAsk(actions)}>{t("问 AI")}</button>}
       {actions.length>1&&<button onClick={()=>props.onCompare(actions)}>{t("对比所选 (")}{actions.length})</button>}
       {state.memory && memories.map(info=><button key={info.id} data-future={state.time!==null&&info.createdAt>state.time}

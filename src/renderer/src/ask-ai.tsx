@@ -1,3 +1,4 @@
+import { imagePurposes } from '../../shared/images';
 import { useText } from "./text";
 import { scopeLabel, scopeUsesVision } from '../../shared/documents';
 import type { ExportItems } from './delivery-export';
@@ -41,7 +42,7 @@ const labels = {
   interrupted: '已中断',
   awaiting_approval: '等待确认'
 };
-const purposeOptions = ['', '主体', '参考材质', '参考结构', '参考局部', '参考风格', '参考环境'];
+
 
 export function AskAiPanel({
   open,imageCards,inputRef,explorationByOperation,onOpenExploration,deliverySections,
@@ -522,9 +523,10 @@ export function AskAiPanel({
                         })
                       }
                     >
-                      {purposeOptions.map((opt) => (
+                      {ref.purpose && !imagePurposes.includes(ref.purpose) && <option value={ref.purpose}>{ref.purpose}</option>}
+                      {imagePurposes.map((opt) => (
                         <option key={opt || 'none'} value={opt}>
-                          {opt || t("用途（可选）")}
+                          {opt ? t(opt) : t("用途（可选）")}
                         </option>
                       ))}
                     </select>

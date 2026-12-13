@@ -1,3 +1,4 @@
+import { externalInputs } from '../../shared/projects';
 import { useText } from "./text";
 import type { WorkbenchSelection } from '../../shared/contracts';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
@@ -58,7 +59,7 @@ import {
   imageInitialSize,
   layoutPlacementGeometries,
   nextOrder,
-  projectedMaterial,
+  projectedMaterial, hasMedia,
   toExplicitAiRef,
   type ExplicitAiRef
 } from './canvas/placement';
@@ -900,9 +901,9 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
   }, [project.id, updateUi, onMessage, placeImportedResults, scanFiles, runCommand]);
 
   const handleStartEdit = useCallback((node: CanvasNodeProjection) => {
-    // Fixed historical placements are read-only in PM-04; never allow ordinary head edits on them.
-    if (node.kind !== 'topic' || node.fixedRevisionId !== null) {
-      if (node.fixedRevisionId !== null) onMessage(t("固定历史版本主题卡只读，不能直接编辑原对象当前版本"));
+    if (node.kind!=='topic') return;
+    if (node.fixedRevisionId) {
+      setSourcePreview({title:node.content.title+' · '+t("固定版本"),text:node.content.text});
       return;
     }
     if (editingRef.current?.saving) return;
@@ -918,7 +919,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     };
     editingRef.current = next;
     updateUi(prev => ({ ...prev, editing: next }));
-  }, [onMessage, updateUi]);
+  }, [t, updateUi]);
 
   const handleChangeDraft = useCallback((instanceId: string, draft: { title: string; text: string }) => {
     if (editingRef.current?.saving) return;
@@ -977,14 +978,14 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     }
     const identity = (ref: ExplicitAiRef) => 'documentScope' in ref
       ? JSON.stringify([ref.assetId ?? ref.fileId, ref.revisionId, ref.documentVersion, ref.documentScope])
-      : `${ref.revisionId ?? ref.key}:${refSource(ref)?.id ?? ''}`;
+      : JSON.stringify([ref.revisionId ?? ref.key,refSource(ref)?.id,ref.isFixedRevision,ref.purpose]);
     let reason = '会话已切换或正在保存，内容尚未带入。';
     const added = chat.change(draft => {
       const keys = new Set(draft.refs.map(identity));
       const refs = [...draft.refs];
       for (const ref of incoming) {
         const key = identity(ref);
-        if (!keys.has(key)) { keys.add(key); refs.push(ref); }
+        if (!keys.has(key) && !refs.some(r=>r.key===ref.key)) { keys.add(key); refs.push(ref); }
       }
       const pixels = refs.filter(r => r.kind === 'image' || 'documentScope' in r && scopeUsesVision(r.documentScope)).length;
       if (pixels > 8 || refs.length > 24) {
@@ -1009,10 +1010,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     const kind = materialKind(file);
     return kind ? [{ key: 'file:' + file.id, fileId: file.id, kind, title: file.name, isFixedRevision: false }] : [];
   };
-  function askHtml(target:SelectionIdentity) {
+  function askHtml(target:SelectionIdentity,fixed=false) {
     const placement=projection?.nodes.find(node=>node.instanceId===target.instanceId && node.revisionId===target.revisionId);
     const object=projection?.contents.find(item=>item.objectId===target.objectId && item.headRevisionId===target.revisionId);
-    const reference=placement ?? (!target.instanceId ? object : undefined);
+    const reference=placement ?? (!fixed && !target.instanceId ? object : undefined);
     return handleAskAi([reference ? toExplicitAiRef(reference) : {key:'html:'+target.revisionId,kind:'deliverable',
       title:'HTML 交付稿',objectId:target.objectId,revisionId:target.revisionId,isFixedRevision:true,historical:true}]);
   }
@@ -1365,7 +1366,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
 
   function previewAttachment(ref: ExplicitAiRef) {
     if (ref.kind==='deliverable' && ref.objectId && ref.revisionId) {
-      void window.morpho.selectionAction({action:'preview',projectId:project.id,objectId:ref.objectId,revisionId:ref.revisionId})
+      void window.morpho.selectionAction({action:'preview',projectId:project.id,objectId:ref.objectId,revisionId:ref.revisionId,instanceId:ref.instanceId})
         .catch(error=>onMessage(String(error)));
       return;
     }
@@ -1460,7 +1461,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     } catch (e) { fallback(String(e)); }
   }
   async function placeChatTopic(content: Extract<WorkspaceAction,{type:'create'}>['content'],
-    refs: Pick<Extract<WorkspaceAction,{type:'create'}>, 'inputs'|'assets'|'files'|'memoryRef'>) {
+    refs: Pick<Extract<WorkspaceAction,{type:'create'}>, 'inputs'|'assets'|'files'|'memoryRef'|'excerpt'>) {
     const point = viewportBridgeRef.current?.center() ?? { x: 240, y: 180 };
     const objectId = crypto.randomUUID(), instanceId = crypto.randomUUID();
     const canvas = projectionRef.current;
@@ -1476,9 +1477,10 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     void placeChatTopic({ version: 1, title, text: entry.text }, { assets: [], inputs: [], memoryRef: entry.memoryRef ?? undefined });
   }
   function saveConflict(conflict: TopicConflict) {
-    const inputs = conflict.inputs.some(input => input.revisionId === conflict.revisionId) ? conflict.inputs :
-      [...conflict.inputs, { revisionId: conflict.revisionId, purpose: '编辑基线', intent: 'derived_from' as const }];
-    void placeChatTopic(conflict.proposed, { inputs, assets: conflict.assets, files: conflict.files, memoryRef: conflict.memoryRef });
+    const inputs = externalInputs(conflict.inputs);
+    if (!inputs.some(input => input.revisionId === conflict.revisionId))
+      inputs.push({ revisionId: conflict.revisionId, purpose: '编辑基线', intent: 'derived_from' });
+    void placeChatTopic(conflict.proposed, { inputs, excerpt:conflict.excerpt, assets: conflict.assets, files: conflict.files, memoryRef: conflict.memoryRef });
   }
 
   function showResource(location:ResourceLocation) {
@@ -1633,7 +1635,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
       assetId:source?.kind==='asset'?source.id:undefined,fileId:source?.kind==='file'?source.id:undefined};
   }
   function previewMatrix(items:MatrixImage[]) {
-    if (items.some(item=>!projectedMaterial(item) || item.primaryFile?.status==='missing')) {
+    if (items.some(item=>!hasMedia(item))) {
       onMessage(t("选区中有不可读取的图像版本。"));return;
     }
     openImageViewer(items.map(image=>({...matrixTarget(image),key:image.objectId,title:image.title || '图片',

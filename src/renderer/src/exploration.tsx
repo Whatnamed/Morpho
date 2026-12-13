@@ -258,9 +258,7 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
           </button>
           {item.attachments.length>0 && <div className="m-exploration-attachments">{item.attachments.map(attachment=>{
             const ref=contents.get(attachment.objectId);
-            const fixed=projection.nodes.find(n=>n.objectId===attachment.objectId&&n.revisionId===attachment.revisionId&&n.fixedRevisionId);
-            const readable=fixed ?? (ref?.headRevisionId===attachment.revisionId ? ref : undefined);
-            return <div key={attachment.revisionId}><button title={attachment.purpose} aria-label={attachment.title}
+            return <div key={attachment.assetId}><button title={attachment.purpose} aria-label={attachment.title}
               onClick={()=>actions.preview([{
                 key:`explore-att:${attachment.revisionId}:${attachment.assetId}`,
                 title:attachment.title,
@@ -271,7 +269,8 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
                 readOnly:!ref
               }])}>
               <img draggable={false} alt="" src={materialUrl(projectId,{kind:'asset',id:attachment.assetId},'thumb') ?? undefined}/></button>
-              {readable && details===item.objectId && <button onClick={()=>actions.ask([{...toExplicitAiRef(readable),purpose:attachment.purpose}])}>{t("带入参考图")}</button>}
+              {ref && details===item.objectId && <button onClick={()=>actions.ask([{...attachment,key:item.originalRevisionId+':'+attachment.assetId,
+                kind:'image',isFixedRevision:true,previewRevisionId:item.originalRevisionId}])}>{t("带入参考图")}</button>}
             </div>;
           })}</div>}
           {latest && <button className="m-exploration-direction-preview" onClick={()=>preview(latest)}>

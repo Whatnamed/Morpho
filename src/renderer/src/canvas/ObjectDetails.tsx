@@ -1,6 +1,8 @@
+import { ImageSources } from './ImageSources';
 import { useAppLocale, useText } from "../text";
 import { useEffect, useRef, useState } from 'react';
-import { PREVIOUS_REVISION_PURPOSE, type CanvasNodeProjection as Node, type ObjectDetails as Details, type WorkspaceAction, type SelectionIdentity } from '../../../shared/projects';
+import { projectedMaterial } from './placement';
+import { isPreviousRevision, type CanvasNodeProjection as Node, type ObjectDetails as Details, type WorkspaceAction, type SelectionIdentity } from '../../../shared/projects';
 import type { SelectionAction } from '../../../shared/contracts';
 import type { z } from 'zod';
 import { scopeLabel, type DocumentExcerpt } from '../../../shared/documents';
@@ -36,7 +38,7 @@ export function ObjectDetails({
   onToggleAttribute: (objectId: string, key: 'starred' | 'benchmark', value: boolean) => Promise<boolean>;
   pendingAttributes: ReadonlySet<string>;
   onExport: ExportItems;
-  onAskHtml?:(target:SelectionIdentity)=>void;
+  onAskHtml?:(target:SelectionIdentity,fixed?:boolean)=>void;
   onEditHtml?:(target:SelectionIdentity)=>void;
   onEvolution: (revisionId:string)=>void;
   evolution?: EvolutionRevision;
@@ -61,6 +63,8 @@ export function ObjectDetails({
   const sourcePlacement=deliveredFrom?.instanceId && nodes.find(node=>node.instanceId===deliveredFrom.instanceId &&
     node.revisionId===deliveredFrom.revisionId && node.objectId===deliveredFrom.objectId && !node.hidden);
   const current = !historical && (!!currentImage || evolution && !evolution.fixed);
+  const editableImage=data?.kind==='image' && !data.fixed && data.mediaSource && !historical &&
+    (!evolution || evolution.available && evolution.active) ? identity : undefined;
   const [error, setError] = useState(''),
     [readMemory, setReadMemory] = useState(false);
   const [draft, setDraft] = useState<{ field: string; value: string; original: string } | null>(null);
@@ -135,17 +139,25 @@ export function ObjectDetails({
   }
   const htmlIdentity=data?.kind==='deliverable' ? {projectId,objectId:data.revision.objectId,revisionId:data.revision.id,
     instanceId:historical?undefined:identity.instanceId} : undefined;
-  function related(r: { revisionId: string; title: string; purpose: string }, downstream: boolean) {
-    const exact = nodes.find((i) => !i.hidden && i.revisionId === r.revisionId);
-    const label = r.purpose === PREVIOUS_REVISION_PURPOSE ? (downstream ? '后续修订' : '修改前修订') : r.purpose;
+  function related(r: Details['upstream'][number], downstream: boolean) {
+    const sameRevision=nodes.filter(i=>!i.hidden && i.revisionId===r.revisionId);
+    const media=!downstream && (data?.revision.inputs.find(i=>i.revisionId===r.revisionId && i.purpose===r.purpose)?.media ??
+      data?.generation?.references?.filter(i=>i.revisionId===r.revisionId && i.purpose===r.purpose));
+    const placements=media && media.length ? sameRevision.filter(i=>{
+      const source=projectedMaterial(i);
+      return source?.kind==='asset' && media.some(m=>m.assetId===source.id);
+    }) : sameRevision;
+    const exact=placements.length===1 ? placements[0] : undefined;
+    const label = isPreviousRevision(r) ? t(downstream ? '后续修订' : '修改前修订') : r.purpose;
     return (
       <li key={r.revisionId + r.purpose}>
         {r.title} · {label}{' '}
         {exact ? (
-          <button onClick={() => locate(exact.instanceId)}>{t("定位")}</button>
+          <><button onClick={() => locate(exact.instanceId)}>{t("定位")}</button>
+            {!downstream && exact.content.imageEdit?.notes.length ? <button onClick={()=>setHistorical(r.revisionId)}>{t("原图批注")}</button> : null}</>
         ) : (
           <button onClick={() => setHistorical(r.revisionId)}>
-            {nodes.some((i) => i.revisionId === r.revisionId) ? t("已隐藏") : t("未摆放此版本")} {' '}{t("· 历史详情")}
+            {sameRevision.length ? t("来源修订") : nodes.some((i) => i.revisionId === r.revisionId) ? t("已隐藏") : t("未摆放此版本")} {' '}{t("· 历史详情")}
           </button>
         )}
       </li>
@@ -158,19 +170,15 @@ export function ObjectDetails({
         <button onClick={close}>{t("关闭")}</button>
       </header>
       {error && <p role="alert">{error}</p>}
-      {!readOnly&&single&&n.deliverySource&&<DeliveryVersion projectId={projectId} node={n} mediaNonce={mediaNonce} sourceHead={sourceHead} message={message}/>}
+      {!readOnly&&single&&!n.fixedRevisionId&&n.deliverySource&&<DeliveryVersion projectId={projectId} node={n} mediaNonce={mediaNonce} sourceHead={sourceHead} message={message}/>}
       {single&&<button onClick={()=>onEvolution(historical ?? identity.revisionId)}>{t("在演进视图查看完整脉络 ↗")}</button>}
-      {currentImage && !historical && <button onClick={()=>onEditImage(currentImage)}>{t("编辑图像与批注")}</button>}
-      {single && !readOnly && n.kind === 'image' && <>
-        <button onClick={() => onEditImage(n)}>{t("编辑图像与批注")}</button>
-        {n.content.imageEdit?.transform.crop && <button onClick={() => onEditImage(n, true)}>{t("重置裁剪")}</button>}
+      {single && (editableImage || !readOnly && n.kind==='image' && n.fixedRevisionId) && <>
+        <button onClick={() => onEditImage(identity)}>{t("编辑图像与批注")}</button>
+        {editableImage && data?.revision.content.imageEdit?.transform.crop &&
+          <button onClick={() => onEditImage(editableImage,true)}>{t("重置裁剪")}</button>}
       </>}
-      {data?.revision.content.imageEdit?.extracted && (() => {
-        const { x, y, width, height } = data.revision.content.imageEdit.extracted;
-        return <p>{t("局部来源区域 · (")}{x}, {y}) · {width} × {height} px</p>;
-      })()}
-      {readOnly && data?.revision.content.imageEdit?.notes.map(note => <p key={note.id}>{t("批注")}{' '} {note.number} · {note.text}</p>)}
-      {data?.revision.excerpt&&<p>{data.revision.excerpt.name} · {scopeLabel(data.revision.excerpt.selection,data.revision.excerpt.mime)}
+      {data && <ImageSources key={data.revision.id} projectId={projectId} data={data}/>}
+      {data?.revision.excerpt&&<p>{data.revision.excerpt.name} · {scopeLabel(data.revision.excerpt.selection,data.revision.excerpt.mime,locale)}
         {' '}<button onClick={()=>onViewOriginal(data.revision.excerpt!)}>{t("查看原文")}</button></p>}
       {data?.kind==='document'&&data.mediaSource&&<button onClick={()=>onReadDocument({
         source:data.mediaSource!,name:data.revision.content.title,readOnly:evolution?!evolution.active:undefined,
@@ -181,8 +189,8 @@ export function ObjectDetails({
         {(['preview','browser'] as const).map(action=><button key={action}
           onClick={()=>void window.morpho.selectionAction({...htmlIdentity,action}).catch(e=>message(String(e)))}>
           {action==='preview'?t("安全预览"):t("浏览器打开")}</button>)}
-        {onAskHtml&&<button onClick={()=>onAskHtml(htmlIdentity)}>{t("问 AI")}</button>}
-        {onEditHtml&&<button onClick={()=>onEditHtml(htmlIdentity)}>{t("修改文字")}</button>}
+        {onAskHtml&&evolution?.active!==false&&<button onClick={()=>onAskHtml(htmlIdentity,data?.fixed)}>{t("问 AI")}</button>}
+        {onEditHtml&&!data?.fixed&&<button onClick={()=>onEditHtml(htmlIdentity)}>{t("修改文字")}</button>}
       </div>}
       {readOnly ? (
         <>
@@ -239,7 +247,7 @@ export function ObjectDetails({
                     {n.content.text.slice(0, 400)} {n.content.url}
                   </p>
                   <p>
-                    {n.primaryFile?.path ?? n.primaryAsset?.path} {n.primaryFile?.status}{' '}
+                    {data?.mediaSource?.kind==='file' ? n.primaryFile?.path : n.primaryAsset?.path} {data?.mediaSource?.kind==='file' && n.primaryFile?.status}{' '}
                     {data?.bytes != null && `${data.bytes} bytes`}{' '}
                     {n.primaryAsset?.width && `${n.primaryAsset.width} × ${n.primaryAsset.height}`}{' '}
                     {n.primaryAsset?.pages && t("{0} 页", (n.primaryAsset.pages))}
@@ -339,8 +347,8 @@ export function ObjectDetails({
               {t("同叠卡 ·")}{' '}
               {nodes
                 .filter((i) => i.stackId === n.stackId && i.instanceId !== n.instanceId)
-                .map((i) => i.content.title)
-                .join('、')}
+                .map(i=><button key={i.instanceId} disabled={i.hidden}
+                  onClick={()=>locate(i.instanceId)}>{i.content.title||t("未命名")}{i.hidden && " · "+t("已隐藏")}</button>)}
             </p>
           )}
           {data.memoryRef && (

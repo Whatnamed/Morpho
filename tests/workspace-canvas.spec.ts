@@ -254,6 +254,18 @@ test('PM-11 persists stack and section member positions, isolates two projects a
     await stack.getByRole('button', { name: '设为主显' }).click();
     await stack.getByRole('button', { name: '展开' }).click();
     await expect(bench.getByTestId('canvas-node')).toHaveCount(3);
+    const member=(index:number)=>bench.getByTestId('canvas-node').filter({hasText:'image'+index});
+    await member(0).locator('.m-node-caption').click();
+    await bench.getByRole('button',{name:'详情',exact:true}).click();
+    const details=bench.getByRole('complementary',{name:'对象详情'});
+    await details.getByRole('button',{name:'来源与关联'}).click();
+    await details.getByRole('button',{name:/image2/}).click();
+    await expect(member(2)).toHaveClass(/is-selected/);
+    await expect(member(0)).not.toHaveClass(/is-selected/);
+    await expect(member(1)).not.toHaveClass(/is-selected/);
+    await host.press('Alt+ArrowLeft');
+    await expect(member(0)).toHaveClass(/is-selected/);
+    await details.getByRole('button',{name:'关闭',exact:true}).click();
     await expect(bench.getByRole('button', { name: '撤销', exact: true })).toBeEnabled();
     await bench.getByTestId('canvas-host').focus();
     await page.keyboard.press('Control+a');

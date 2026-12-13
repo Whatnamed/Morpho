@@ -1,5 +1,5 @@
 import { expect, test, _electron as electron, type ElectronApplication } from '@playwright/test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -27,7 +27,7 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
       const bytes = await sharp({create:{width,height:40,channels:3,background:color}}).png().toBuffer();
       const path = join(profile,title+'.png');
       await writeFile(path,bytes);
-      const {asset,file} = await assets.publish(projectId,path,title+'.png',title==='Alpha reference'?'sources':'.morpho/snapshots');
+      const {asset,file} = await assets.publish(projectId,path,title+'.png',title.endsWith('reference') && place==='visible'?'sources':'.morpho/snapshots');
       const objectId = randomUUID(), revisionId = randomUUID(), instanceId = randomUUID();
       const actions:WorkspaceAction[] = [{type:'create',objectId,revisionId,kind:'image',content:{version:1,title,text:''},
         assets:[{assetId:asset.id,role:'entry'}],files:file?[{fileId:file.id,role:'entry'}]:undefined,inputs:[],attributes}];
@@ -35,10 +35,20 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
       workspace.execute({type:'batch',actions});
       if (place==='hidden') workspace.execute({type:'batch',actions:[{type:'organize',instanceId,expectedRowVersion:1,hidden:true}]});
       if (place==='removed') workspace.execute({type:'batch',actions:[{type:'remove',instanceId,expectedRowVersion:1}]});
-      return {objectId,revisionId,instanceId,bytes};
+      return {objectId,revisionId,instanceId,bytes,file};
     };
     const alpha = await seed('Alpha reference',80,'red',{route:'Alpha',role:'主视图',cmf:'木材'},'visible');
-    const beta = await seed('Beta reference',60,'green',{route:'Beta',role:'主视图',cmf:'木材'},'visible');
+    const beta = await seed('Beta reference',88,'red',{route:'Beta',role:'主视图',cmf:'木材'},'visible');
+    const betaPath=join(created.value.project!.path,beta.file!.path);
+    const green=await sharp({create:{width:60,height:40,channels:3,background:'green'}}).png().toBuffer();
+    await writeFile(betaPath,green);
+    await assets.scan(projectId);
+    expect(await assets.request({type:'adopt',projectId,fileId:beta.file!.id,objectId:beta.objectId,expectedRowVersion:1,
+      sha256:createHash('sha256').update(green).digest('hex')})).toMatchObject({ok:true});
+    await rm(betaPath);
+    await assets.scan(projectId);
+    expect(workspace.canvas().nodes.find(n=>n.instanceId===beta.instanceId)).toMatchObject({
+      primaryFile:{status:'missing'},primaryAsset:{ownership:'snapshot',width:60}});
     await seed('Alpha alternate',52,'orange',{route:'Alpha',role:'主视图'});
     const hidden = await seed('Hidden side',42,'purple',{route:'Alpha',role:'细节'},'hidden');
     await seed('Removed view',44,'gray',{route:'Alpha',role:'使用场景'},'removed');
@@ -77,7 +87,18 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     const button = (name:string) => matrix.getByRole('button',{name,exact:true});
     const cell = (name:string) => matrix.locator('.m-matrix-cell').filter({visible:true}).and(matrix.getByRole('article',{name,exact:true}));
     const read = () => page.evaluate(id=>window.morpho.project({type:'matrix',projectId:id}),projectId);
+    const adopted=bench.locator(`[data-instance-id="${beta.instanceId}"]`);
+    await expect.poll(()=>adopted.locator('img').evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBe(60);
+    await adopted.dblclick();
+    const editor = bench.getByRole('dialog',{name:'图像编辑器'});
+    await expect(editor.getByTestId('image-editor-stage')).toHaveAttribute('data-image-ready','true');
+    await expect(editor).toContainText('60 × 40 px');
+    await editor.getByRole('button',{name:'返回画布',exact:true}).click();
     await view('矩阵').click();
+    const viewer = bench.getByTestId('image-viewer');
+    await button('Beta reference').dblclick();
+    await expect.poll(()=>viewer.locator('img').evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBe(60);
+    await page.keyboard.press('Escape');
     await expect(button('待归位 (2)')).toBeVisible();
     await expect(bench.locator('.m-canvas-layer')).toHaveAttribute('inert','');
     await expect(cell('Alpha · 细节')).toContainText('筛选隐藏');
@@ -94,7 +115,6 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await button('Alpha alternate').click();
     await button('Beta reference').click({modifiers:['Control']});
     await button('对比').click();
-    const viewer = bench.getByTestId('image-viewer');
     await expect(viewer).toHaveAttribute('data-mode','compare');
     await expect(viewer.getByTestId('image-viewer-pane')).toHaveCount(2);
     await expect.poll(()=>viewer.locator('img').evaluateAll(images=>images.map(image=>(image as HTMLImageElement).naturalWidth))).toEqual([52,60]);
@@ -105,7 +125,6 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await expect(bench.getByRole('complementary',{name:'对象详情'})).toContainText('Beta reference');
     await page.keyboard.press('Escape');
     await button('编辑').click();
-    const editor = bench.getByRole('dialog',{name:'图像编辑器'});
     await expect(editor).toContainText('60 × 40 px');
     await editor.getByRole('button',{name:'返回矩阵'}).click();
     await button('画布定位').click();

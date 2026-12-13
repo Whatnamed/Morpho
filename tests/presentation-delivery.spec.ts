@@ -89,6 +89,27 @@ test('PM-26 joins through real canvas and matrix, exports the area, and plays a 
     expect(first.deliverySource).toMatchObject({objectId,revisionId,instanceId});
     expect((await canvas()).nodes.find(node=>node.instanceId===instanceId)?.geometry).toEqual(geometry);
     expect(first.objectId).not.toBe(objectId);
+    const next=randomUUID();
+    await project({type:'command',projectId,command:{type:'batch',actions:[
+      {type:'editText',objectId,revisionId:next,expectedRowVersion:1,title:'Sketch 2'}
+    ]}});
+    await expect(card(first.instanceId)).toContainText('有新版');
+    await expect(card(first.instanceId)).toHaveAttribute('data-revision-id',first.revisionId);
+    await card(first.instanceId).click();
+    await bench.getByRole('button',{name:'详情',exact:true}).click();
+    const details=bench.getByRole('complementary',{name:'对象详情'});
+    await details.getByRole('button',{name:'采用新版'}).click();
+    await expect(card(first.instanceId)).toContainText('Sketch 2');
+    const adopted=(await canvas()).nodes.find(n=>n.instanceId===first.instanceId)!;
+    expect(adopted.inputs).toEqual(expect.arrayContaining([
+      {purpose:'previous_revision',revisionId:first.revisionId,intent:'derived_from'},
+      {purpose:'delivery_source',revisionId:next,intent:'derived_from'}]));
+    await expect(details).toContainText('已采用当前来源版本');
+    await details.getByRole('button',{name:'关闭',exact:true}).click();
+    await project({type:'command',projectId,command:{type:'undo'}});
+    await expect(card(first.instanceId)).toHaveAttribute('data-revision-id',first.revisionId);
+    await project({type:'command',projectId,command:{type:'undo'}});
+    await expect(card(first.instanceId)).not.toContainText('有新版');
     const originalBounds=await app.evaluate(({BrowserWindow})=>{
       const window=BrowserWindow.getAllWindows()[0], bounds=window.getBounds();
       window.setSize(900,700);

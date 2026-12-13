@@ -468,3 +468,97 @@ test('PM-20 shared preview, synchronized multi-image coordinates, selection, att
     await rm(profile, { recursive: true, force: true, maxRetries: 5 });
   }
 });
+
+test('GR-02 reads a pinned brief and locates an extracted region and notes in original pixels', async ({},info)=>{
+  test.skip(info.project.name==='dev','Built and packaged host acceptance');
+  const profile=await mkdtemp(join(tmpdir(),'morpho-gr02-'));
+  const packaged=info.project.name==='packaged';
+  const app=await electron.launch({
+    ...(packaged?{executablePath:resolve('dist/win-unpacked/Morpho.exe')}:{}),
+    args:[...(packaged?[]:['.']),'--user-data-dir='+profile],
+    env:{...process.env,MORPHO_DATA_DIRECTORY:join(profile,'catalog'),ELECTRON_RENDERER_URL:''}
+  });
+  try {
+    const page=await app.firstWindow(), bench=activeWorkbench(page);
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+    const pick=(path:string)=>app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},path);
+    await pick(profile);
+    await createProject(page,'Origins',true);
+    const source=join(profile,'root.png');
+    await makePng(source,240,180,'red');
+    await pick(source);
+    await bench.getByRole('button',{name:'导入',exact:true}).click();
+    await expect(bench.getByTestId('canvas-node')).toHaveCount(1);
+    const projectId=(await bench.getAttribute('data-project-id'))!;
+    const text='历史简报'.repeat(170)+'不可丢失的结尾';
+    const {topic,edited,extracted}=await page.evaluate(async ({projectId,text})=>{
+      const canvas=await window.morpho.project({type:'canvas',projectId});
+      if (!canvas.ok) throw Error(canvas.error.message);
+      const {objectId,instanceId,revisionId}=canvas.value.canvas!.nodes[0];
+      const topic=crypto.randomUUID(),v1=crypto.randomUUID(),pin=crypto.randomUUID();
+      const saved=await window.morpho.project({type:'command',projectId,command:{type:'batch',actions:[
+        {type:'create',objectId:topic,revisionId:v1,kind:'topic',content:{version:1,title:'长文',text},inputs:[],assets:[]},
+        {type:'place',objectId:topic,instanceId:pin,fixedRevisionId:v1,geometry:{x:50,y:40,width:360,height:180,order:1}},
+        {type:'editText',objectId:topic,expectedRowVersion:1,revisionId:crypto.randomUUID(),title:'新版',text:'已修改'},
+        {type:'attributes',objectId,expectedRowVersion:1,attributes:{route:'Sketch',role:'主视图'}},
+        {type:'layout',instanceId,expectedRowVersion:1,geometry:{x:50,y:300,width:240,height:200,order:2}}
+      ]}});
+      if (!saved.ok) throw Error(saved.error.message);
+      const transform={crop:{x:20,y:30,width:130,height:80},turn:1,mirror:true};
+      const note={number:1,id:crypto.randomUUID(),text:'检查转角',at:{x:60,y:50}};
+      const edit=async (revisionId:string,extract:boolean)=>{
+        const open=await window.morpho.image({type:'editOpen',projectId,target:{objectId,revisionId,instanceId}});
+        if(open.kind!=='editor')throw Error(JSON.stringify(open));
+        const editorId=open.editor.id;
+        const result=await window.morpho.image({type:extract?'editExtract':'editApply',projectId,editorId,transform,
+          notes:[note],selectedNotes:[note.id],strokes:extract?[{kind:'rectangle',box:{x:40,y:44,width:52,height:32}}]:[]});
+        await window.morpho.image({type:'editRelease',projectId,editorId});
+        if(result.kind!=='editApplied'||!result.target)throw Error(JSON.stringify(result));
+        return result.target;
+      };
+      const edited=await edit(revisionId,false);
+      return {topic,edited,extracted:await edit(edited.revisionId,true)};
+    },{projectId,text});
+    await bench.getByRole('button',{name:'适应全画布',exact:true}).click();
+    const pinned=bench.locator(`[data-object-id="${topic}"][data-node-kind="topic"]`);
+    await pinned.getByRole('button',{name:'阅读全文'}).click();
+    await expect(bench.locator('.m-chat-source pre')).toHaveText(text);
+    await expect(bench.getByLabel('主题卡全文')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(bench.locator('.m-chat-source')).toHaveCount(0);
+    await pinned.locator('.m-topic-body').dblclick();
+    await expect(bench.locator('.m-chat-source pre')).toHaveText(text);
+    await page.keyboard.press('Escape');
+    const local=bench.locator(`[data-instance-id="${extracted.instanceId}"]`);
+    await local.getByRole('button',{name:'局部来源'}).click();
+    const details=bench.getByRole('complementary',{name:'对象详情'});
+    await details.getByRole('button',{name:'定位原图'}).click();
+    const original=bench.getByRole('dialog',{name:'定位原图'});
+    await expect(original).toHaveAttribute('data-revision-id',edited.revisionId);
+    await expect(original.locator('svg')).toHaveAttribute('viewBox','0 0 240 180');
+    await expect(original).toContainText('检查转角');
+    await expect(original.locator('circle')).toHaveAttribute('cx','60');
+    await expect(original.locator('circle')).toHaveAttribute('cy','50');
+    expect(await original.locator('rect').evaluate(rect=>['x','y','width','height'].map(key=>rect.getAttribute(key)))).toEqual(['40','44','52','32']);
+    await original.getByRole('button',{name:'关闭'}).click();
+    await details.getByRole('button',{name:'关闭',exact:true}).click();
+    await bench.getByRole('button',{name:'矩阵',exact:true}).click();
+    const matrix=bench.getByRole('region',{name:'方案矩阵'});
+    await matrix.locator(`.m-matrix-image[data-object-id="${edited.objectId}"]`).click();
+    await page.keyboard.press('i');
+    await details.getByRole('button',{name:'重置裁剪'}).click();
+    const editor=bench.getByRole('dialog',{name:'图像编辑器'});
+    await expect(editor.locator('header small')).toHaveText('180 × 240 px');
+    await editor.getByRole('button',{name:'保存本地编辑',exact:true}).click();
+    await expect(editor.getByRole('button',{name:'保存本地编辑',exact:true})).toHaveCount(0);
+    await editor.getByRole('button',{name:'返回矩阵'}).click();
+    const final=await page.evaluate(id=>window.morpho.project({type:'canvas',projectId:id}),projectId);
+    if (!final.ok) throw Error(final.error.message);
+    expect(final.value.canvas!.nodes.find(n=>n.instanceId===edited.instanceId)).toMatchObject({
+      content:{imageEdit:{transform:{crop:null,turn:1,mirror:true},notes:[{text:'检查转角'}]}},
+      primaryAsset:{width:180,height:240},inputs:[{revisionId:edited.revisionId,purpose:'previous_revision'}]});
+  } finally {
+    await app.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:3});
+  }
+});

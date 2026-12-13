@@ -229,6 +229,29 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
     expect(requests).toHaveLength(8);
     expect(requests[0].body?.tools?.some(tool=>tool.name==='save_html_delivery')).toBe(false);
     expect(requests[1].body?.tools?.some(tool=>tool.name==='save_html_delivery')).toBe(true);
+    await exportDialog.getByRole('button',{name:'关闭',exact:true}).click();
+    await page.bringToFront();
+    const thirdData=(await project({type:'revision',projectId,revisionId:third})).revision!;
+    expect(thirdData.inputs.filter(i=>i.purpose==='previous_revision').map(i=>i.revisionId)).toEqual([second]);
+    expect(thirdData.inputs.find(i=>i.revisionId===picture)?.media?.[0].assetId)
+      .toBe(thirdData.assets.find(a=>a.role==='attachment:media/sketch.png')?.assetId);
+    await bench.getByRole('button',{name:'演进',exact:true}).click();
+    const graph=bench.getByTestId('evolution-view');
+    await graph.getByRole('button',{name:'明细',exact:true}).click();
+    await graph.locator(`[data-id="${old}"]`).click();
+    await graph.getByRole('button',{name:'问 AI',exact:true}).click();
+    await expect(ai.getByTestId('ai-ref-item')).toHaveAttribute('data-revision-id',old);
+    await expect(ai.getByTestId('ai-ref-item')).toContainText('固定版本');
+    fixture.tool('read_html_delivery',{objectId,revisionId:old});
+    fixture.setText('Read the original deck');
+    await composer.fill('读取原稿');
+    await ai.getByRole('button',{name:'发送',exact:true}).click();
+    await expect(ai.getByLabel('消息历史')).toContainText('Read the original deck');
+    const wire=JSON.stringify(fixture.requests.at(-1)?.body?.input);
+    expect(wire).toContain('第一页原稿');
+    expect(wire).toContain('media/sketch.png');
+    expect(wire).toContain('editable\\":false');
+    await expect(node).toHaveAttribute('data-revision-id',third);
   } finally {
     await app?.close().catch(()=>{});
     await fixture.close();

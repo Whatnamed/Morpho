@@ -150,6 +150,7 @@ function toFlowNodes(
     data: {
       projectId,
       projection: item,
+      sourceHead:item.deliverySource && projection.contents.find(c=>c.objectId===item.deliverySource?.objectId)?.headRevisionId,
       editing: editing?.instanceId === item.instanceId && editing.originalText.length<=480 && item.fixedRevisionId === null,
       saving: Boolean(editing?.instanceId === item.instanceId && editing.saving),
       reading: readingIds.has(item.objectId),
@@ -434,9 +435,19 @@ export function CanvasView(props: CanvasViewProps) {
     onChangeDraft,
     onCommitEdit,
     onCancelEdit,
+    onViewSource:n=>{
+      if (mode) return;
+      if (n.excerpt) props.onViewOriginal(n.excerpt);
+      else {
+        setGroupId(null);
+        setNodes(prev=>prev.map(item=>({...item,selected:item.id===n.instanceId})));
+        selectedIdsRef.current=new Set([n.instanceId]);
+        setDetails(true);setRelations(true);
+      }
+    },
     onOpenDocument:n=>{if(!mode||mode==='free')onOpenDocument(n);},
     onOpenExternal:url=>{if(!mode)onOpenExternal(url);}
-  }), [mode,onPreview,handleResizeStart, handleResizeEnd, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit, onOpenDocument, onOpenExternal]);
+  }), [mode,props.onViewOriginal,onPreview,handleResizeStart, handleResizeEnd, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit, onOpenDocument, onOpenExternal]);
 
   const visibleNodes=nodes.filter(n=>!n.data.projection.stackId || expanded.has(n.data.projection.stackId));
   const visibleMap=new Map(visibleNodes.map(n=>[n.id,n]));

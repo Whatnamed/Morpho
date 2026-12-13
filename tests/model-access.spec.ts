@@ -233,6 +233,12 @@ test('PM-15 windows, independent drafts, explicit imports, IME, message sources 
     await expect(page.getByTestId('canvas-node')).toHaveCount(2);
     await expect(page.getByTestId('canvas-node').filter({hasText:'手动新版'})).toBeVisible();
     await expect(page.getByTestId('canvas-node').filter({hasText:'拟议内容'})).toBeVisible();
+    const separate=await page.evaluate(id=>window.morpho.project({type:'canvas',projectId:id}),projectId);
+    if (!separate.ok) throw Error(separate.error.message);
+    const copy=separate.value.canvas!.nodes.find(n=>n.content.title==='拟议内容')!;
+    expect(copy.objectId).not.toBe(objectId);
+    expect(copy.inputs).toContainEqual({revisionId,purpose:'编辑基线',intent:'derived_from'});
+    expect(copy.inputs.some(i=>i.purpose==='previous_revision')).toBe(false);
     await writeFile(join(profile,'Conversation Studio',file.path),'# Original source\n\nReplaced bytes.');
     await history().getByRole('button',{name:/^查看来源 · 第/}).last().click();
     const oldSource = page.locator('.m-chat-source');

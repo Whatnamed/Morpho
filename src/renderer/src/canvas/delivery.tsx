@@ -27,8 +27,8 @@ export function JoinDeliveryDialog({groups, count, submit, close}:{
   </ProjectDialog>;
 }
 
-export function DeliveryVersion({projectId,node,mediaNonce,sourceHead,message}:{
-  projectId:string;node:CanvasNodeProjection;mediaNonce?:number;sourceHead?:string;message:(text:string)=>void
+export function DeliveryVersion({projectId,node,mediaNonce,sourceHead,message,compact}:{
+  projectId:string;node:CanvasNodeProjection;mediaNonce?:number;sourceHead?:string;message?:(text:string)=>void;compact?:boolean
 }) {
   const t = useText();
   const [version,setVersion]=useState<ProjectValue['deliveryVersion']>();
@@ -42,6 +42,8 @@ export function DeliveryVersion({projectId,node,mediaNonce,sourceHead,message}:{
       .catch(()=>{if(active)setVersion({state:'unavailable'});});
     return ()=>{active=false;};
   },[projectId,objectId,revisionId,check,mediaNonce,sourceHead]);
+  if (compact) return version?.state==='newer' ? <span className="m-badge is-warn">{t("有新版")}</span> :
+    version?.state==='unavailable' ? <span className="m-badge">{t("来源当前不可用")}</span> : null;
   return <div className="m-delivery-version">
     <small>{version?.state==='newer'?t("有新版"):version?.state==='current'?t("已采用当前来源版本"):
       version?.state==='unavailable'?t("来源当前不可用"):t("正在检查来源版本…")}</small>
@@ -52,8 +54,8 @@ export function DeliveryVersion({projectId,node,mediaNonce,sourceHead,message}:{
         const result=await window.morpho.project({type:'adoptDelivery',projectId,objectId,expectedRowVersion:objectRowVersion,
           sourceRevisionId:version.revisionId,sha256:version.sha256});
         if(!result.ok)throw new Error(result.error.message);
-        message('已采用新版，原选用版本仍可从修订历史查看。');
-      } catch(error){message(String(error));}
+        message?.(t('已采用新版，原选用版本仍可从修订历史查看。'));
+      } catch(error){message?.(String(error));}
       finally {setBusy(false);refresh(count=>count+1);}
     }}>{t("采用新版")}</button>}
     <button disabled={busy} onClick={()=>refresh(value=>value+1)}>{t("检查新版")}</button>

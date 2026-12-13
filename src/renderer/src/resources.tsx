@@ -1,3 +1,4 @@
+import { ImageSources } from './canvas/ImageSources';
 import { useAppLocale, useText } from "./text";
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ExportItems } from './delivery-export';
@@ -146,7 +147,7 @@ export function ResourcesPanel(props:Props) {
   }
   async function showDetails(item:WorkspaceContentSummary) {
     try {
-      const response=await window.morpho.project({type:'details',projectId,objectId:item.objectId,revisionId:item.headRevisionId});
+      const response=await window.morpho.project({type:'details',projectId,objectId:item.objectId,revisionId:item.headRevisionId,current:true});
       if(response.ok&&response.value.details)setDetails(response.value.details);
       else if(!response.ok)setFeedback(response.error.message);
     } catch(err){setFeedback(String(err));}
@@ -276,12 +277,9 @@ export function ResourcesPanel(props:Props) {
       <h3>{details.revision.content.title}</h3><p>{kinds[details.kind]} {' '}{t("· 修订")}{' '} {details.revision.id}</p>
       {details.revision.excerpt&&<button onClick={()=>{onReadDocument(originalDocument(details.revision.excerpt!));setDetails(null);}}>{t("查看原文")}</button>}
       {details.revision.content.text&&<p>{details.revision.content.text}</p>}
-      {details.revision.content.imageEdit?.extracted && (() => {
-        const { x, y, width, height } = details.revision.content.imageEdit.extracted;
-        return <p>{t("局部来源区域 · (")}{x}, {y}) · {width} × {height} px</p>;
-      })()}
-      {details.revision.content.imageEdit?.transform.crop && <button onClick={()=>{
-        const item=contents.find(content=>content.objectId===details.revision.objectId);
+      <ImageSources key={details.revision.id} projectId={projectId} data={details}/>
+      {details.revision.content.imageEdit?.transform.crop && !details.fixed && contents.some(item=>item.headRevisionId===details.revision.id) && <button onClick={()=>{
+        const item=contents.find(content=>content.headRevisionId===details.revision.id);
         if(item) {setDetails(null); props.onEditImage(item,true);}
       }}>{t("重置裁剪")}</button>}
       {details.upstream.length>0&&<p>{t("来源")}{' '} {details.upstream.map(item=>item.title).join('、')}</p>}
