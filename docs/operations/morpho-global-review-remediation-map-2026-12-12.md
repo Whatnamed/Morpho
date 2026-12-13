@@ -32,7 +32,7 @@
 | GR-01 | 共享命令、保存故障、任务恢复 · accepted | 审查基线 | Codex · GPT-6.3 Astra XHigh | 高 |
 | GR-02 | 媒体身份、Agent 引用、真实版本关系 · accepted | GR-01 | Codex · Astra High/XHigh | 高 |
 | GR-03 | 编辑草稿与离开生命周期 · accepted | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
-| GR-04 | 主流模型协议与图像 Provider 接入 · 待网页端复审 | GR-02、03 | Codex · Astra High/XHigh | 高 |
+| GR-04 | 主流模型协议与图像 Provider 接入 · accepted | GR-02、03 | Codex · Astra High/XHigh | 高 |
 | GR-05 | 自由扩图、自动命名与生成发布 · pending | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
 | GR-06 | 画布/矩阵投影与刷新性能 · pending | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
 | GR-07 | 产品交互与跨模块接入补齐 · pending | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
@@ -120,7 +120,7 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 
 **验收**：各实际接入协议用可控流/工具调用/视觉（按其能力）/取消/错误/用量缺失样例验证 Adapter→Runtime→真实消费者及配置/诊断；Responses、GrsAI 既有路径与凭证绑定、代理、重定向保护回归；已获连接做必要的小规模真实调用，记录模型/端点类型、能力、结果、用量或未知。无凭证的协议只能标离线验证，不声称实测可用；图像 SDK 评估若不适用即可结束，不以引入新依赖作为验收。新增实际图像 Provider 按原账本路径定向验证确认/失败/回执/重开/结果保存，无额外隐式收费。正式文档明确当前、已验证与待测。
 
-**2026-12-13 候选，待网页端复审**　`codex/gr-04-model-protocols` 基于 `d8622b6`。产品实现 [`ede8fdf`](https://github.com/Whatnamed/Morpho/commit/ede8fdfcd38482eb4abc7681bfee3560c039f1dd)，首轮受测 [`405a3d2`](https://github.com/Whatnamed/Morpho/commit/405a3d21e103bf991b958a0dfc40a88ce86e06f3)，[协议选型、验证范围与限制](gr-04-model-protocols-validation.md)及规格 `37792d9`，修复后最终受测 [`19ea6aa`](https://github.com/Whatnamed/Morpho/commit/19ea6aa17fa787f1155acf2731ebc534d87d8fd3)。候选在此基础上只补本 Map。
+**2026-12-13 网页端最终验收（accepted）**　[`55e0bf7`](https://github.com/Whatnamed/Morpho/commit/55e0bf7883860f8ed8e2ff41e791a8a95f23b6db) 通过最终复审；该候选较最终受测提交仅更新本 Map。任务分支 `codex/gr-04-model-protocols` 基于 `d8622b6`。产品实现 [`ede8fdf`](https://github.com/Whatnamed/Morpho/commit/ede8fdfcd38482eb4abc7681bfee3560c039f1dd)，首轮受测 [`405a3d2`](https://github.com/Whatnamed/Morpho/commit/405a3d21e103bf991b958a0dfc40a88ce86e06f3)，[协议选型、验证范围与限制](gr-04-model-protocols-validation.md)及规格 `37792d9`，修复后最终受测 [`19ea6aa`](https://github.com/Whatnamed/Morpho/commit/19ea6aa17fa787f1155acf2731ebc534d87d8fd3)。
 
 - 沿用锁定 Pi、配置 v1、Schema 17 及同一个 Runtime。新增 Chat Completions、Anthropic Messages 和 Gemini Developer API，保留 Responses。验证双工具与像素送达、同连接签名复用、换连接及换协议隔离、辅助摘要、Lab 请求预算、原始用量和错误不重发。配置窗按协议提供手填、列表、档案与诊断。缺视觉能力可保留同会话草稿切换，缺图像生成配置有独立设置入口。
 - 保留 GrsAI 三模型。新增 fal Queue Nano Banana 2 文生图及参考编辑，直接使用低层 HTTP。原账本回环验证单槽单次授权、丢回执显式重发、换凭证不查询、重开取回、受限下载、字节核对与远程取消后查询。实际服务的账号、能力、保留期限、图像质量及费用未测。本批真实模型调用 0 次，未发生调用费用。
@@ -128,6 +128,7 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 - [首轮 Windows Quality 49108099297](https://github.com/Whatnamed/Morpho/actions/runs/49108099297) 的 lint、类型、Vitest 243/243、dev 1/1 和构建通过，built 48/50，打包与 packaged 跳过。两项失败本机 built 均复现。PM-24 演进夹具只录入了对话凭证，补齐独立图像凭证后保留两种用途、顺序和原缩略图宽度检查。M0-Fix-01 后台图像恢复在处理已暂存字节前解析了旧的不透明连接身份，提前退出且没有报告保存错误。改为先尝试物化本地字节，真正查询时再核对连接并选择对应提示。修复后本机图像定向 13/13、原失败 built 2/2 通过。
 - [最终 Windows Quality 49109804099](https://github.com/Whatnamed/Morpho/actions/runs/49109804099)（`19ea6aa`）**未全绿**：lint、typecheck、Vitest 243/243、Electron dev 1/1 和构建通过，built 49/50，打包与 packaged 跳过。首轮两项失败、新协议配置及附件引导均通过。唯一失败为 GR-03 项目草稿：`tests/local-reliability.spec.ts:72` 首次填写「项目概况」时输入框仍禁用，等待 30 秒超时。该用例首轮远端通过，两次受测版本间未改该面板或用例，超时根因未确认。
 - 同一受测版本本机重打包后，`npm run test:e2e:package` 定向 4/4（PM-24 演进双图、M0-Fix-01 后台抢救、PM-15 附件与模型切换、GR-04 协议设置）。针对远端唯一失败，另以 `playwright test --project=built --project=packaged tests/local-reliability.spec.ts:56` 按原时限补验，built 1/1、packaged 1/1 均通过。未改门禁或断言；本机定向结果不等同于远端全绿或完整打包套件通过。
+- 网页端接受上述联合验证证据，不把远端结果记为全绿。新增三种对话协议与 fal Queue 仅完成离线 SDK/回环及 Windows 宿主验证，未验证真实服务、兼容性或实际计费。收尾未重跑测试。
 
 ### GR-05 · 自由扩图、自动命名与生成发布
 
