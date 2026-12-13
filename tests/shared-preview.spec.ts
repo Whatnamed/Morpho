@@ -498,7 +498,8 @@ test('GR-02 reads a pinned brief and locates an extracted region and notes in or
       const topic=crypto.randomUUID(),v1=crypto.randomUUID(),pin=crypto.randomUUID();
       const saved=await window.morpho.project({type:'command',projectId,command:{type:'batch',actions:[
         {type:'create',objectId:topic,revisionId:v1,kind:'topic',content:{version:1,title:'长文',text},inputs:[],assets:[]},
-        {type:'place',objectId:topic,instanceId:pin,fixedRevisionId:v1,geometry:{x:50,y:40,width:360,height:180,order:1}},
+        // Lay out the brief beside the images so the bottom toolbar cannot cover the extracted image's source button.
+        {type:'place',objectId:topic,instanceId:pin,fixedRevisionId:v1,geometry:{x:640,y:300,width:360,height:360,order:1}},
         {type:'editText',objectId:topic,expectedRowVersion:1,revisionId:crypto.randomUUID(),title:'新版',text:'已修改'},
         {type:'attributes',objectId,expectedRowVersion:1,attributes:{route:'Sketch',role:'主视图'}},
         {type:'layout',instanceId,expectedRowVersion:1,geometry:{x:50,y:300,width:240,height:200,order:2}}
