@@ -1,10 +1,12 @@
+import { useAppPreferences } from './app-preferences';
 import { useText } from "./text";
-import { cloneElement, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { cloneElement, useCallback, useEffect, useLayoutEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import {
   Defaults, DiagnosticInput, ModelProfile, NetworkProfile, ProviderInput, tavily, Thinking,
   type ModelRequest, type ModelResult, type ModelSettings as Settings, type Provider, type UsageReport
 } from '../../shared/model-config';
-import type { DesktopProjectValue, SettingsLocation, SettingsSection } from '../../shared/contracts';
+import { SettingsEdits, useSettingsEdit } from './settings-edits';
+import type { SettingsScope, DesktopProjectValue, SettingsLocation, SettingsSection } from '../../shared/contracts';
 import { OperationSettings } from './operation-settings';
 import { AppStorageDiagnostics, GeneralPreferences } from './preference-settings';
 
@@ -22,12 +24,16 @@ const statusLabel = {
 };
 const protocolLabel = { 'openai-responses': 'OpenAI-compatible Responses', grsai: 'GrsAI 图像' };
 
-function ProviderForm({ provider, request, close }: { provider?: Provider; request: Request; close: () => void }) {
+function ProviderForm({ provider, request, close, conflict }: { conflict?: boolean; provider?: Provider; request: Request; close: () => void }) {
   const t = useText();
   const [error, setError] = useState('');
   const [protocol, setProtocol] = useState<Provider['protocol']>(provider?.protocol ?? 'openai-responses');
   const [url, setUrl] = useState(provider?.baseUrl ?? '');
+  const [name, setName] = useState(provider?.name ?? '');
+  useSettingsEdit('provider', name !== (provider?.name ?? '') || url !== (provider?.baseUrl ?? '') ||
+    protocol !== (provider?.protocol ?? 'openai-responses'));
   return <form onSubmit={submit(fields => {
+    if (conflict) return;
     const parsed = ProviderInput.safeParse({
       id: provider?.id, name: fields.get('name'), protocol: fields.get('protocol'), baseUrl: fields.get('url')
     });
@@ -35,7 +41,7 @@ function ProviderForm({ provider, request, close }: { provider?: Provider; reque
     setError('');
     void request({ type: 'provider', provider: parsed.data }).then(result => { if (result?.kind === 'settings') close(); });
   })}>
-    <Field title={t("服务商名称")}><input name="name" defaultValue={provider?.name} required maxLength={300} /></Field>
+    <Field title={t("服务商名称")}><input name="name" value={name} onChange={e=>setName(e.target.value)} required maxLength={300} /></Field>
     {!provider && <div className="actions">
       <button type="button" onClick={() => { setProtocol('openai-responses'); setUrl('https://api.openai.com/v1'); }}>{t("OpenAI 官方地址")}</button>
       <button type="button" onClick={() => { setProtocol('grsai'); setUrl('https://grsai.dakka.com.cn'); }}>{t("GrsAI 实测地址")}</button>
@@ -45,11 +51,11 @@ function ProviderForm({ provider, request, close }: { provider?: Provider; reque
     </select></Field>
     <Field title="Base URL"><input name="url" placeholder="https://example.com/v1" value={url} onChange={event => setUrl(event.target.value)} required /></Field>
     {error && <p role="alert">{error}</p>}
-    <div className="actions"><button type="submit">{t("保存服务商")}</button><button type="button" onClick={close}>{t("取消编辑")}</button></div>
+    <div className="actions"><button type="submit" disabled={conflict}>{t("保存服务商")}</button><button type="button" onClick={close}>{t("取消编辑")}</button></div>
   </form>;
 }
 
-function ModelForm({ provider, profile, request, close, active }: { provider: Provider; profile?: ModelProfile; request: Request; close: () => void; active: boolean }) {
+function ModelForm({ provider, profile, request, close, active, conflict }: { conflict?: boolean; provider: Provider; profile?: ModelProfile; request: Request; close: () => void; active: boolean }) {
   const t = useText();
   const id = useRef(profile?.id ?? crypto.randomUUID());
   const [modelId, setModelId] = useState(profile?.modelId ?? '');
@@ -63,6 +69,25 @@ function ModelForm({ provider, profile, request, close, active }: { provider: Pr
   const [presetMessage, setPresetMessage] = useState('');
   const reasoning = preset?.kind === 'reasoning' ? preset : undefined;
   const image = preset?.kind === 'image' ? preset : undefined;
+  const form = useRef<HTMLFormElement>(null);
+  const original = useRef<string>(undefined);
+  const lastPreset = useRef('');
+  const [fieldsDirty,setFieldsDirty] = useState(false);
+  useSettingsEdit('model', fieldsDirty || modelId !== (profile?.modelId ?? ''));
+  function capabilities() {
+    const fields = new FormData(form.current!);
+    fields.delete('displayName');
+    return JSON.stringify([...fields]);
+  }
+  function compareFields() {
+    const current = JSON.stringify([...new FormData(form.current!)]);
+    original.current ??= current;
+    setFieldsDirty(current !== original.current);
+  }
+  useLayoutEffect(() => {
+    lastPreset.current = capabilities();
+    compareFields();
+  }, [fieldVersion]);
   const reasoningProtocol = provider.protocol === 'openai-responses';
   useEffect(() => {
     if (!active) { setListBusy(false); return; }
@@ -75,6 +100,10 @@ function ModelForm({ provider, profile, request, close, active }: { provider: Pr
     modelIdRef.current = value;
     setModelId(value);
     if (preset && preset !== profile && preset.modelId !== value.trim()) {
+      if (capabilities() !== lastPreset.current) {
+        setPresetMessage(t("已保留手动能力，请核对新模型。"));
+        return;
+      }
       setPreset(profile);
       setFieldVersion(version => version + 1);
       setPresetMessage('');
@@ -84,8 +113,9 @@ function ModelForm({ provider, profile, request, close, active }: { provider: Pr
     if (!modelId.trim()) { setError(t("请先填写模型 ID。")); return; }
     setError('');
     void request({ type: 'catalog', providerId: provider.id, modelId }).then(result => {
-      if (result?.kind !== 'preset' || modelIdRef.current !== modelId) return;
+      if (!form.current || result?.kind !== 'preset' || modelIdRef.current !== modelId) return;
       if (!result.model) { setPresetMessage(reasoningProtocol?'pi-ai 目录没有此档案，请手填能力。':'此端点与模型没有实测档案。'); return; }
+      if (capabilities() !== lastPreset.current && !window.confirm(t("用预设替换手动修改的模型能力？"))) return;
       setPreset(result.model);
       setFieldVersion(version => version + 1);
       setPresetMessage(reasoningProtocol?'已套用 pi-ai 目录参考值，请按实际端点核对。':'已套用 PM-08 实测参数。参考图上限未知，默认仅发送实测张数以内的参考。');
@@ -110,7 +140,8 @@ function ModelForm({ provider, profile, request, close, active }: { provider: Pr
       <option value="unknown">{t("未知")}</option><option value="true">{t("支持（自声明）")}</option><option value="false">{t("不支持（自声明）")}</option>
     </select>
   </Field>;
-  return <form onSubmit={submit(fields => {
+  return <form ref={form} onChange={compareFields} onSubmit={submit(fields => {
+    if (conflict) return;
     const flag = (field: string) => fields.has(field);
     const capability = (field: string) => fields.get(field) === 'unknown' ? null : fields.get(field) === 'true';
     const values = (field: string) => String(fields.get(field) ?? '').split(/[,，]/).map(item => item.trim()).filter(Boolean);
@@ -164,91 +195,117 @@ function ModelForm({ provider, profile, request, close, active }: { provider: Pr
     </div>
     </details>
     {error && <p role="alert">{error}</p>}
-    <div className="actions"><button type="submit">{t("保存模型")}</button><button type="button" onClick={close}>{t("取消编辑")}</button></div>
+    <div className="actions"><button type="submit" disabled={conflict}>{t("保存模型")}</button><button type="button" onClick={close}>{t("取消编辑")}</button></div>
   </form>;
 }
 
 function DefaultRoles({ config, request }: { config: Settings['config']; request: Request }) {
   const t = useText();
-  const [imageId, setImageId] = useState(config.defaults.image ?? '');
-  const image = config.models.find(item => item.id === imageId);
+  type Roles = Settings['config']['defaults'];
+  const [draft,setDraft] = useState<{base:Roles; value:Roles}>();
+  const value = draft?.value ?? config.defaults;
+  const image = config.models.find(item => item.id === value.image);
+  const conflict = draft && JSON.stringify(config.defaults) !== JSON.stringify(draft.base);
+  useSettingsEdit('defaults', !!draft);
+  function change(patch: Partial<Roles>) {
+    const base = draft?.base ?? config.defaults, next = {...value,...patch};
+    setDraft(JSON.stringify(next) === JSON.stringify(base) ? undefined : {base,value:next});
+  }
   const option = (model: ModelProfile) => <option key={model.id} value={model.id}>
     {model.name ?? model.modelId} · {config.providers.find(item => item.id === model.providerId)?.name}
   </option>;
-  return <section><h3>{t("默认角色")}</h3><form onSubmit={submit(fields => {
-    const value = (name: string) => fields.get(name) || null;
-    void request({ type: 'defaults', defaults: Defaults.parse({
-      chat: value('chat'), auxiliary: value('auxiliary'), image: value('image'), ratio: value('ratio'), resolution: value('resolution')
-    }) });
+  return <section><h3>{t("默认角色")}</h3><form onSubmit={submit(() => {
+    if (conflict) return;
+    void request({type:'defaults', defaults:Defaults.parse(value)}).then(result=>{
+      if(result?.kind==='settings') setDraft(undefined);
+    });
   })}>
     {(['chat', 'auxiliary'] as const).map(role => <Field key={role} title={role === 'chat' ? t("默认对话模型") : t("辅助模型")}>
-      <select name={role} defaultValue={config.defaults[role] ?? ''}>
+      <select name={role} value={value[role] ?? ''} onChange={e=>change({[role]:e.target.value || null})}>
         <option value="">{role === 'chat' ? t("未配置") : t("使用会话有效模型")}</option>{config.models.filter(item => item.kind === 'reasoning').map(option)}
       </select>
     </Field>)}
-    <Field title={t("默认图像模型")}><select name="image" value={imageId} onChange={event => setImageId(event.target.value)}>
+    <Field title={t("默认图像模型")}><select name="image" value={value.image ?? ''} onChange={event => change({image:event.target.value || null,ratio:null,resolution:null})}>
       <option value="">{t("未配置")}</option>{config.models.filter(item => item.kind === 'image').map(option)}
     </select></Field>
-    {image?.kind === 'image' && <div className="m-model-fields" key={imageId}>
-      <Field title={t("默认图像比例")}><select name="ratio" defaultValue={imageId === config.defaults.image ? config.defaults.ratio ?? '' : ''}>
+    {image?.kind === 'image' && <div className="m-model-fields">
+      <Field title={t("默认图像比例")}><select name="ratio" value={value.ratio ?? ''} onChange={event=>change({ratio:event.target.value || null})}>
         <option value="">{t("未配置")}</option>{image.ratios.map(item => <option key={item}>{item}</option>)}
       </select></Field>
-      <Field title={t("默认图像分辨率")}><select name="resolution" defaultValue={imageId === config.defaults.image ? config.defaults.resolution ?? '' : ''}>
+      <Field title={t("默认图像分辨率")}><select name="resolution" value={value.resolution ?? ''} onChange={event=>change({resolution:event.target.value || null})}>
         <option value="">{t("未配置")}</option>{image.resolutions.map(item => <option key={item}>{item}</option>)}
       </select></Field>
     </div>}
-    <button type="submit">{t("保存默认角色")}</button>
+    {conflict && <p role="alert">{t("默认角色已有变化，请核对后重选。")}</p>}
+    {draft && <button type="button" onClick={()=>setDraft(undefined)}>{t("放弃默认角色修改")}</button>}
+    <button type="submit" disabled={!!conflict}>{t("保存默认角色")}</button>
   </form></section>;
 }
 
 function NetworkForm({ network, request }: { network: NetworkProfile; request: Request }) {
   const t = useText();
-  const [mode, setMode] = useState(network.mode);
+  const [draft,setDraft] = useState<{base:NetworkProfile; mode:NetworkProfile['mode']; address:string}>();
+  const mode = draft?.mode ?? network.mode;
+  const address = draft?.address ?? ('address' in network ? network.address : '');
+  const conflict = draft && JSON.stringify(network) !== JSON.stringify(draft.base);
+  useSettingsEdit('network', !!draft);
+  function change(next:NetworkProfile['mode'], text:string) {
+    const base = draft?.base ?? network;
+    setDraft(next===base.mode && text===('address' in base ? base.address : '') ? undefined : {base,mode:next,address:text});
+  }
   const [error, setError] = useState('');
   const manual = mode === 'http' || mode === 'socks5';
   return <section><h3>{t("网络代理")}</h3><form onSubmit={submit(fields => {
     const parsed = NetworkProfile.safeParse(manual ? { mode, address: fields.get('proxy') } : { mode });
     if (!parsed.success) { setError(parsed.error.issues[0].message); return; }
     setError('');
-    void request({ type: 'network', network: parsed.data });
+    if (!conflict) void request({ type: 'network', network: parsed.data }).then(result=>{
+      if(result?.kind==='settings') setDraft(undefined);
+    });
   })}>
-    <Field title={t("出站模式")}><select value={mode} onChange={event => setMode(event.target.value as NetworkProfile['mode'])}>
+    <Field title={t("出站模式")}><select value={mode} onChange={event => change(event.target.value as NetworkProfile['mode'],address)}>
       <option value="system">{t("跟随系统")}</option><option value="direct">{t("直连")}</option>
       <option value="http">{t("手动 HTTP")}</option><option value="socks5">{t("手动 SOCKS5")}</option>
     </select></Field>
-    {manual && <Field title={t("代理地址")}><input name="proxy" placeholder="127.0.0.1:8080" required defaultValue={'address' in network ? network.address : ''} /></Field>}
+    {manual && <Field title={t("代理地址")}><input name="proxy" placeholder="127.0.0.1:8080" required value={address} onChange={e=>change(mode,e.target.value)} /></Field>}
     {error && <p role="alert">{error}</p>}
-    <button type="submit">{t("保存代理")}</button>
+    {conflict && <p role="alert">{t("代理配置已有变化，请核对后重选。")}</p>}
+    {draft && <button type="button" onClick={()=>setDraft(undefined)}>{t("放弃代理修改")}</button>}
+    <button type="submit" disabled={!!conflict}>{t("保存代理")}</button>
   </form></section>;
 }
 
 function GlobalInstructionsForm({ ready }: { ready: boolean }) {
   const t = useText();
-  const [text, setText] = useState('');
+  const {values,error:readError} = useAppPreferences();
+  const base = values.globalInstructions;
+  const [draft,setDraft] = useState<{base:string; value:string}>();
+  const text = draft?.value ?? base ?? '';
+  const conflict = !!draft && draft.base !== base;
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!ready) return;
-    let active = true;
-    void window.morpho.preferences({ type: 'getGlobal' }).then(res => {
-      if (!active) return;
-      if (res.ok) setText(res.value.globalInstructions ?? '');
-      else setStatus(res.error.message);
-    }).catch(() => { if (active) setStatus(t("无法读取全局自定义指令。")); });
-    return () => { active = false; };
-  }, [ready]);
+  useSettingsEdit('instructions', !!draft, busy);
   return <section><h3>{t("全局自定义指令")}</h3>
     <p className="m-muted">{t("适用于所有项目的个人偏好，可被项目指令覆盖；不写入项目备份或项目记忆。")}</p>
     <form onSubmit={submit(() => {
+      if (conflict) return;
       setBusy(true); setStatus('');
       void window.morpho.preferences({ type: 'setGlobalInstructions', instructions: text }).then(res => {
-        if (res.ok) { setText(res.value.globalInstructions ?? ''); setStatus(t("已保存全局自定义指令。")); }
+        if (res.ok) { setDraft(undefined); setStatus(t("已保存全局自定义指令。")); }
         else setStatus(res.error.message);
       }).catch(() => setStatus(t("全局自定义指令保存失败。"))).finally(() => setBusy(false));
     })}>
-      <Field title={t("全局自定义指令")}><textarea aria-label={t("全局自定义指令")} rows={3} maxLength={16000} disabled={!ready || busy} value={text} onChange={e => setText(e.target.value)} /></Field>
+      <Field title={t("全局自定义指令")}><textarea aria-label={t("全局自定义指令")} rows={3} maxLength={16000} disabled={!ready || busy || !!readError || base === undefined} value={text} onChange={e => {
+        const original = draft?.base ?? base ?? '';
+        setDraft(e.target.value===original ? undefined : {base:original,value:e.target.value});
+        setStatus('');
+      }} /></Field>
+      {readError && <p role="alert">{readError}</p>}
       {status && <p role="status" data-testid="global-instructions-status">{status}</p>}
-      <button type="submit" disabled={!ready || busy}>{t("保存全局指令")}</button>
+      {conflict && <div role="alert"><p>{t("全局指令已有变化，请核对后再保存。")}</p><pre>{base}</pre>
+        <button type="button" onClick={()=>setDraft(base===text ? undefined : {base:base ?? '',value:text})}>{t("已核对，保留输入")}</button>
+        <button type="button" onClick={()=>setDraft(undefined)}>{t("放弃修改")}</button></div>}
+      <button type="submit" disabled={!ready || busy || !!readError || base === undefined || conflict}>{t("保存全局指令")}</button>
     </form>
   </section>;
 }
@@ -462,35 +519,47 @@ function TavilySettings({ value, request, credential, visible }: {
   </section>;
 }
 
+type CatalogEditor =
+  | { kind:'provider'; provider?:Provider }
+  | { kind:'model'; provider:Provider; profile?:ModelProfile };
+
 export function ModelSettings() {
   const t = useText();
   const [value, setValue] = useState<Settings | null>(null);
   const [ready, setReady] = useState(false);
   const [section, setSection] = useState<SettingsSection>('general');
   const [profileEditing, setProfileEditing] = useState(false);
-  const profileDirty = useRef(false);
+  const changes = useRef(new Set<SettingsScope>());
+  const saving = useRef(new Set<SettingsScope>());
+  const [writing,setWriting] = useState(false);
+  const report = useCallback((scope:SettingsScope, dirty:boolean, pending:boolean) => {
+    if (dirty) changes.current.add(scope); else changes.current.delete(scope);
+    if (pending) saving.current.add(scope); else saving.current.delete(scope);
+    void window.morpho.settingsWindow({type:'editing',scope,dirty,saving:pending}).catch(error=>setMessage(String(error)));
+  }, []);
   const [message, setMessage] = useState('');
   const [selectedId, setSelectedId] = useState('');
-  const [providerEdit, setProviderEdit] = useState<'new' | 'edit' | null>(null);
-  const [modelEdit, setModelEdit] = useState('');
+  const [editor,setEditor] = useState<CatalogEditor>();
   const [confirmed, setConfirmed] = useState<{ text: string; run: () => Promise<unknown> } | null>(null);
   const config = value?.config;
   const provider = config?.providers.find(item => item.id === selectedId) ?? config?.providers[0];
   const models = config?.models.filter(item => item.providerId === provider?.id) ?? [];
-  function reportProfileDirty(dirty: boolean) {
-    if (profileDirty.current === dirty) return;
-    profileDirty.current = dirty;
-    void window.morpho.settingsWindow({ type: 'profileDirty', dirty }).catch(error => setMessage(String(error)));
+  const editedProvider = editor?.provider && config?.providers.find(item=>item.id===editor.provider?.id);
+  const editedProfile = editor?.kind==='model' && editor.profile ? config?.models.find(item=>item.id===editor.profile?.id) : undefined;
+  const conflict = editor && (JSON.stringify(editor.provider) !== JSON.stringify(editedProvider) ||
+    editor.kind==='model' && JSON.stringify(editor.profile)!==JSON.stringify(editedProfile));
+  function closeEditor() { setEditor(undefined); setConfirmed(null); }
+  function selectEditor(next?: CatalogEditor, id?:string) {
+    if (writing || next && JSON.stringify(next)===JSON.stringify(editor)) return;
+    if (editor && changes.current.has(editor.kind) && !window.confirm(t("放弃未保存的服务商或模型修改？"))) return;
+    setMessage(''); setConfirmed(null);
+    setEditor(next);
+    if (id) setSelectedId(id);
   }
-  function closeProfile() {
-    reportProfileDirty(false);
-    setProfileEditing(false);
-  }
-  const switchSection = (next: SettingsSection) => {
-    if (next !== 'general' && profileDirty.current && !window.confirm(t("放弃未保存的个人资料修改？"))) return;
-    if (next !== 'general') closeProfile();
+  function closeProfile() { setProfileEditing(false); }
+  function switchSection(next: SettingsSection) {
     setMessage(''); setConfirmed(null); setSection(next);
-  };
+  }
   async function consume(operation: () => Promise<ModelResult>) {
     setMessage('');
     try {
@@ -498,7 +567,6 @@ export function ModelSettings() {
       if (result.kind === 'settings') setValue(result.settings);
       if (result.kind === 'error') {
         setMessage(result.message);
-        if (result.code === 'config-read') setValue(null);
       }
       return result;
     } catch { setMessage(t("请求未确认，请检查后端连接后重新查询配置。")); }
@@ -512,7 +580,17 @@ export function ModelSettings() {
     return result;
   }
   const request: Request = async input => {
+    const write = ['provider','model','deleteProvider','deleteModel','defaults','network'].includes(input.type);
+    if (write) {
+      if (saving.current.has('configuration')) return;
+      report('configuration',false,true);
+      setWriting(true);
+    }
     const result = await consume(() => window.morpho.model(input));
+    if (write) {
+      setWriting(false);
+      report('configuration',false,false);
+    }
     let retry: ModelRequest | undefined;
     if (result?.kind === 'error') {
       if (result.code === 'reset-connection' && input.type === 'provider') retry = { ...input, resetConnection: true };
@@ -525,7 +603,7 @@ export function ModelSettings() {
         setMessage('');
         setConfirmed({ text: result.message + (result.code === 'clear-defaults' ? t("。也可取消并先重新选择默认模型。") : ''), run: async () => {
           const saved = await request(next);
-          if (saved?.kind === 'settings') { setProviderEdit(null); setModelEdit(''); }
+          if (saved?.kind === 'settings' && (next.type==='provider' || next.type==='model')) closeEditor();
         } });
       }
     }
@@ -536,7 +614,10 @@ export function ModelSettings() {
   };
   useEffect(() => {
     let current = true;
-    const state = window.morpho.onState(result => setReady(result.status === 'ready'));
+    const state = window.morpho.onState(result => {
+      setReady(result.status === 'ready');
+      if (result.status !== 'ready') setConfirmed(null);
+    });
     const navigateTo = (location: SettingsLocation) => {
       switchSection(location.section);
       if (location.section === 'general' && location.editProfile) setProfileEditing(true);
@@ -573,15 +654,16 @@ export function ModelSettings() {
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       if (confirmed) setConfirmed(null);
-      else if (profileEditing) {
-        if (!profileDirty.current || window.confirm(t("放弃未保存的个人资料修改？"))) closeProfile();
+      else if (profileEditing && section === 'general') {
+        if (saving.current.has('profile')) return;
+        if (!changes.current.has('profile') || window.confirm(t("放弃未保存的个人资料修改？"))) closeProfile();
       }
       else close();
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [confirmed, profileEditing]);
-  return <main className="m-model-settings" aria-label={t("Morpho 设置")}>
+  }, [confirmed, profileEditing, section, t]);
+  return <SettingsEdits.Provider value={report}><main className="m-model-settings" aria-label={t("Morpho 设置")}>
     <header><h1>{t("设置")}</h1><button type="button" onClick={close}>{t("关闭设置")}</button></header>
     <nav aria-label={t("设置分类")} className="actions">
       {Object.entries(sections).map(([id, title]) => <button type="button" key={id} aria-pressed={section === id}
@@ -594,47 +676,49 @@ export function ModelSettings() {
     {message && <p role="alert">{message}</p>}
     {confirmed && <div role="group" aria-label={t("确认配置变更")}>
       <p>{confirmed.text}</p>
-      <button type="button" disabled={!ready} onClick={() => {
+      <button type="button" disabled={!ready || !!conflict} onClick={() => {
         setConfirmed(null); void confirmed.run();
       }}>{t("确认清除并保存")}</button>
       <button type="button" onClick={() => setConfirmed(null)}>{t("取消确认")}</button>
     </div>}
-    {section === 'general' && <>
+    <div hidden={section !== 'general'}>
       <GeneralPreferences ready={ready} editing={profileEditing} openEditor={() => setProfileEditing(true)}
-        closeEditor={closeProfile} onDirty={reportProfileDirty} />
+        closeEditor={closeProfile} />
       <ProjectOptions general ready={ready} />
-    </>}
+    </div>
     {section === 'storage' && <><ProjectOptions ready={ready} general={false} /><AppStorageDiagnostics /><DebugTraceSettings ready={ready} /></>}
     <div hidden={section !== 'operation'}><OperationSettings ready={ready} /></div>
     <div hidden={section !== 'ai'}>
-      {config && <fieldset disabled={!ready}><DefaultRoles key={JSON.stringify([config.models, config.defaults])} config={config} request={request} /></fieldset>}
+      {config && <fieldset disabled={!ready || writing}><DefaultRoles config={config} request={request} /></fieldset>}
       <GlobalInstructionsForm ready={ready} />
     </div>
-    {config && value && <fieldset hidden={section !== 'network'} disabled={!ready}>
-      <NetworkForm key={JSON.stringify(config.network)} network={config.network} request={request} />
+    {config && value && <fieldset hidden={section !== 'network'} disabled={!ready || writing}>
+      <NetworkForm network={config.network} request={request} />
       <TavilySettings value={value} request={request} credential={credential} visible={section === 'network'} />
     </fieldset>}
-    <div hidden={section !== 'models'}>
+    <div hidden={section !== 'models'} inert={writing}>
       <button type="button" disabled={!ready} onClick={() => void request({ type: 'get' })}>{t("重新查询模型设置")}</button>
-      {config && value && <div className="m-settings-providers">
+      {config && value && <div className="m-settings-providers" inert={!!confirmed}>
         <aside aria-label={t("服务商列表")}>
-          <button type="button" disabled={!ready} onClick={() => { setProviderEdit('new'); setModelEdit(''); }}>{t("添加服务商")}</button>
+          <button type="button" disabled={!ready} onClick={() => selectEditor({kind:'provider'})}>{t("添加服务商")}</button>
           {config.providers.map(item => <button type="button" key={item.id} disabled={!ready}
-            aria-pressed={provider?.id === item.id && providerEdit !== 'new'} aria-label={item.name} onClick={() => {
-              setMessage(''); setConfirmed(null);
-              setSelectedId(item.id); setProviderEdit(null); setModelEdit('');
-            }}>
+            aria-pressed={provider?.id === item.id && !(editor?.kind==='provider' && !editor.provider)} aria-label={item.name} onClick={() => selectEditor(undefined,item.id)}>
             <strong>{item.name}</strong><small>{t(protocolLabel[item.protocol])} · {t(statusLabel[value.credentials[item.id] ?? 'missing'])}</small>
           </button>)}
         </aside>
         <fieldset disabled={!ready}>
-          <legend>{providerEdit === 'new' ? t("添加服务商") : provider?.name ?? t("服务商与模型")}</legend>
-          {providerEdit && <ProviderForm key={providerEdit + provider?.id} provider={providerEdit === 'edit' ? provider : undefined}
-            request={request} close={() => { setProviderEdit(null); setConfirmed(null); }} />}
-          {providerEdit !== 'new' && provider && <>
+          <legend>{editor?.kind==='provider' && !editor.provider ? t("添加服务商") : provider?.name ?? t("服务商与模型")}</legend>
+          {conflict && <p role="alert">{t("服务商或模型已有变化，保留了原输入。请核对后重新编辑。")}</p>}
+          {editor && (editor.kind==='provider' ?
+            <ProviderForm key={editor.provider?.id ?? 'new'} provider={editor.provider}
+              request={request} conflict={conflict} close={closeEditor} /> :
+            <ModelForm key={editor.provider.id + (editor.profile?.id ?? 'new')} provider={editor.provider}
+              profile={editor.profile} request={request} conflict={conflict} active={section === 'models' && !conflict}
+              close={closeEditor} />)}
+          {!(editor?.kind==='provider' && !editor.provider) && provider && <>
             <p className="m-settings-path">{t(protocolLabel[provider.protocol])} · {provider.baseUrl}</p>
             <div className="actions">
-              <button type="button" onClick={() => setProviderEdit('edit')}>{t("编辑服务商")}</button>
+              <button type="button" onClick={() => selectEditor({kind:'provider',provider})}>{t("编辑服务商")}</button>
               <button type="button" onClick={() => {
                 if (window.confirm(t("删除该服务商及其模型和凭证？"))) void request({ type: 'deleteProvider', id: provider.id });
               }}>{t("删除服务商")}</button>
@@ -649,20 +733,17 @@ export function ModelSettings() {
             <h3>{t("模型")}</h3>
             <ul>{models.map(model => <li key={model.id}>
               <strong>{model.name ?? model.modelId}</strong> {model.kind === 'reasoning' ? t("对话") : t("图像")} · {model.modelId}
-              {' '}<button type="button" onClick={() => setModelEdit(model.id)}>{t("编辑")}{' '} {model.modelId}</button>
+              {' '}<button type="button" onClick={() => selectEditor({kind:'model',provider,profile:model})}>{t("编辑")}{' '} {model.modelId}</button>
               {' '}<button type="button" onClick={() => {
                 if (window.confirm(t("删除模型 ") + model.modelId + '？')) void request({ type: 'deleteModel', id: model.id });
               }}>{t("删除")}{' '} {model.modelId}</button>
             </li>)}</ul>
-            <button type="button" onClick={() => setModelEdit('new')}>{t("添加模型")}</button>
-            {modelEdit && <ModelForm key={provider.id + provider.credentialRef + modelEdit} provider={provider}
-              profile={models.find(item => item.id === modelEdit)} request={request} active={section === 'models'}
-              close={() => { setModelEdit(''); setConfirmed(null); }} />}
+            <button type="button" onClick={() => selectEditor({kind:'model',provider})}>{t("添加模型")}</button>
             {provider.protocol === 'grsai' ? <p>{t("GrsAI 当前无已接入的独立连接测试。录入后可查看本地凭证状态。")}</p>
               : section === 'models' && <Diagnostics key={provider.id + provider.credentialRef} providerId={provider.id} config={config} request={request} ready={ready} />}
           </>}
         </fieldset>
       </div>}
     </div>
-  </main>;
+  </main></SettingsEdits.Provider>;
 }

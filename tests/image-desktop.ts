@@ -137,6 +137,8 @@ export async function imageDesktop(
     await expect(connectionSettings.getByRole('group', { name: '确认配置变更' })).toContainText('尚未取回的图像结果：「Image Studio」1 项');
     await connectionSettings.getByRole('button', { name: '取消确认', exact: true }).click();
     expect(config.read().providers[0].baseUrl).toBe(fixture.origin);
+    await expect(connectionSettings.getByLabel('Base URL')).toHaveValue(fixture.origin.replace('127.0.0.1', 'localhost'));
+    await connectionSettings.getByRole('button', { name: '取消编辑' }).click();
     await connectionSettings.getByRole('button', { name: '关闭设置' }).click();
     const quickTask = await recoverAfterObservation(canvas.locator('.m-image-placeholder'), 0);
     await expect(page.getByTestId('canvas-node')).toHaveCount(1);

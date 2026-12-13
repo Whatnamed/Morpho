@@ -1,54 +1,57 @@
+import { useSettingsEdit } from './settings-edits';
 import { useText } from "./text";
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useAppPreferences } from './app-preferences';
 import { defaultNavigation, type CanvasNavigation, type PreferencesRequest, type SendShortcut } from '../../shared/preferences';
 import { keyChord, shortcuts, ShortcutOverrides, type ShortcutAction } from '../../shared/shortcuts';
 
 export function OperationSettings({ ready }: { ready: boolean }) {
   const t = useText();
-  const [navigation, setNavigation] = useState<CanvasNavigation>(defaultNavigation);
-  const [keys, setKeys] = useState<ShortcutOverrides>({});
-  const [send, setSend] = useState<SendShortcut>('enter');
-  const [loaded, setLoaded] = useState(false);
+  const {values, error: readError} = useAppPreferences();
+  const loaded = !readError && !!values.canvasNavigation;
+  const [navDraft,setNavDraft] = useState<{base:CanvasNavigation; value:CanvasNavigation}>();
+  const [keyDraft,setKeyDraft] = useState<{base:ShortcutOverrides; value:ShortcutOverrides}>();
+  const navigation = navDraft?.value ?? values.canvasNavigation ?? defaultNavigation;
+  const keys = keyDraft?.value ?? values.shortcuts ?? {};
+  const send = values.sendShortcut ?? 'enter';
+  const navConflict = !!navDraft && JSON.stringify(navDraft.base) !== JSON.stringify(values.canvasNavigation);
+  const keysConflict = !!keyDraft && JSON.stringify(keyDraft.base) !== JSON.stringify(values.shortcuts);
+  function setNavigation(value: CanvasNavigation) {
+    const base = navDraft?.base ?? navigation;
+    setNavDraft(JSON.stringify(value) === JSON.stringify(base) ? undefined : {base,value});
+    setMessage('');
+  }
+  function setKeys(value: ShortcutOverrides) {
+    const base = keyDraft?.base ?? keys;
+    const changed = Object.keys(shortcuts).some(id => {
+      const action = id as ShortcutAction;
+      return (value[action] ?? shortcuts[action].key) !== (base[action] ?? shortcuts[action].key);
+    });
+    setKeyDraft(changed ? {base,value} : undefined);
+    setMessage('');
+  }
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  useEffect(() => {
-    if (!ready) return;
-    let current = true;
-    void window.morpho.preferences({ type: 'getGlobal' }).then(result => {
-      if (!current) return;
-      if (!result.ok) { setError(result.error.message); return; }
-      setNavigation(result.value.canvasNavigation ?? defaultNavigation);
-      setKeys(result.value.shortcuts ?? {});
-      setSend(result.value.sendShortcut ?? 'enter');
-      setLoaded(true);
-    }).catch(error => { if (current) setError(String(error)); });
-    const unsubscribe = window.morpho.onSettingsNotice(notice => {
-      if (notice !== 'preferences') return;
-      void window.morpho.preferences({ type: 'getGlobal' }).then(result => {
-        if (current && result.ok && result.value.sendShortcut) setSend(result.value.sendShortcut);
-      }).catch(error => { if (current) setError(String(error)); });
-    });
-    return () => { current = false; unsubscribe(); };
-  }, [ready]);
+  useSettingsEdit('navigation', !!navDraft, busy);
+  useSettingsEdit('shortcuts', !!keyDraft);
 
   async function save(request: PreferencesRequest) {
     setBusy(true); setError(''); setMessage('');
     try {
       const result = await window.morpho.preferences(request);
       if (!result.ok) { setError(result.error.message); return; }
-      if (result.value.sendShortcut) setSend(result.value.sendShortcut);
+      if (request.type==='setCanvasNavigation') setNavDraft(undefined);
+      if (request.type==='setShortcuts') setKeyDraft(undefined);
       setMessage(t("已保存。"));
     } catch (error) { setError(String(error)); }
     finally { setBusy(false); }
   }
 
   function reset(action: ShortcutAction) {
-    setKeys(previous => {
-      const next = { ...previous };
-      delete next[action];
-      return next;
-    });
+    const next = { ...keys };
+    delete next[action];
+    setKeys(next);
   }
 
   const parsed = ShortcutOverrides.safeParse(keys);
@@ -70,7 +73,8 @@ export function OperationSettings({ ready }: { ready: boolean }) {
         <option value="partial">{t("交叉即选中")}</option><option value="full">{t("完全包住才选中")}</option>
       </select></label>
       <p>{t("中键拖动、空格 + 左键拖动和手形工具可平移画布。")}</p>
-      <button type="button" onClick={() => void save({ type: 'setCanvasNavigation', navigation })}>{t("保存导航偏好")}</button>
+      {navConflict && <button type="button" onClick={() => setNavDraft(undefined)}>{t("导航偏好已有变化，放弃修改并读取新版")}</button>}
+      <button type="button" disabled={navConflict} onClick={() => void save({ type: 'setCanvasNavigation', navigation })}>{t("保存导航偏好")}</button>
     </fieldset>
     <fieldset disabled={!ready || !loaded || busy}>
       <legend>{t("会话")}</legend>
@@ -95,7 +99,7 @@ export function OperationSettings({ ready }: { ready: boolean }) {
                 if (event.key === 'Tab' || event.key === 'Escape' || ['Alt', 'Control', 'Meta', 'Shift'].includes(event.key)) return;
                 event.preventDefault();
                 const chord = keyChord(event.nativeEvent);
-                if (chord) setKeys(previous => ({ ...previous, [action]: chord }));
+                if (chord) setKeys({ ...keys, [action]: chord });
               }} /></label>
             <button type="button" aria-label={t("恢复{0}", t(shortcut.label))} onClick={() => reset(action)}>{t("恢复默认")}</button>
           </div>;
@@ -106,10 +110,11 @@ export function OperationSettings({ ready }: { ready: boolean }) {
       {!parsed.success && <p role="alert">{parsed.error.issues[0].message}</p>}
       <div className="actions">
         <button type="button" onClick={() => setKeys({})}>{t("恢复全部默认")}</button>
-        <button type="button" disabled={!parsed.success} onClick={() => void save({ type: 'setShortcuts', shortcuts: keys })}>{t("保存快捷键")}</button>
+        {keysConflict && <button type="button" onClick={() => setKeyDraft(undefined)}>{t("快捷键已有变化，放弃修改并读取新版")}</button>}
+        <button type="button" disabled={!parsed.success || keysConflict} onClick={() => void save({ type: 'setShortcuts', shortcuts: keys })}>{t("保存快捷键")}</button>
       </div>
     </fieldset>
     {message && <p role="status">{message}</p>}
-    {error && <p role="alert">{error}</p>}
+    {(readError || error) && <p role="alert">{readError || error}</p>}
   </>;
 }

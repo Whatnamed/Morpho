@@ -1,3 +1,4 @@
+import { useSettingsEdit } from './settings-edits';
 import { useText } from "./text";
 import { useEffect, useId, useState } from 'react';
 import { AppLocale, StartupMode, ThemeMode, sameProfile, type Profile } from '../../shared/preferences';
@@ -8,18 +9,18 @@ export function ProfileAvatar({ profile }: { profile: Profile }) {
     : <span className="m-profile-avatar" aria-hidden="true">{Array.from(profile.nickname)[0] ?? '●'}</span>;
 }
 
-function ProfileEditor({ profile, ready, onDirty, onClose }: {
-  profile: Profile; ready: boolean; onDirty: (dirty: boolean) => void; onClose: () => void;
+function ProfileEditor({ profile, ready, onClose }: {
+  profile: Profile; ready: boolean; onClose: () => void;
 }) {
   const t = useText();
   const [baseline, setBaseline] = useState(profile);
   const [draft, setDraft] = useState(profile);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  useSettingsEdit('profile', !sameProfile(draft, baseline), pending);
   const conflicted = !sameProfile(profile, baseline);
   function change(next: Profile) {
     setDraft(next);
-    onDirty(!sameProfile(next, baseline));
   }
   async function run(operation: () => Promise<void>) {
     setPending(true);
@@ -50,7 +51,7 @@ function ProfileEditor({ profile, ready, onDirty, onClose }: {
       {conflicted && <div role="status">
         <p>{t("个人资料已在另一窗口更新。")}</p>
         <button type="button" onClick={() => {
-          setDraft(profile); setBaseline(profile); setError(''); onDirty(false);
+          setDraft(profile); setBaseline(profile); setError('');
         }}>{t("放弃草稿并读取最新资料")}</button>
       </div>}
       {error && <p role="alert">{t(error)}</p>}
@@ -62,8 +63,8 @@ function ProfileEditor({ profile, ready, onDirty, onClose }: {
   </form>;
 }
 
-export function GeneralPreferences({ ready, editing, openEditor, closeEditor, onDirty }: {
-  ready: boolean; editing: boolean; openEditor: () => void; closeEditor: () => void; onDirty: (dirty: boolean) => void;
+export function GeneralPreferences({ ready, editing, openEditor, closeEditor }: {
+  ready: boolean; editing: boolean; openEditor: () => void; closeEditor: () => void;
 }) {
   const t = useText();
   const ids = useId();
@@ -78,7 +79,7 @@ export function GeneralPreferences({ ready, editing, openEditor, closeEditor, on
   return <>
     <section>
       <h3>{t("个人资料")}</h3>
-      {editing ? <ProfileEditor profile={profile} ready={ready && !readError} onDirty={onDirty} onClose={closeEditor} /> :
+      {editing ? <ProfileEditor profile={profile} ready={ready && !readError} onClose={closeEditor} /> :
         <div className="m-profile-actions actions">
           <ProfileAvatar profile={profile} />
           <div className="m-profile-text"><strong>{profile.nickname || t("本地用户")}</strong>{profile.bio && <p>{profile.bio}</p>}</div>

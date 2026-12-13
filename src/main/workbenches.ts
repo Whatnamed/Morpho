@@ -322,7 +322,7 @@ export class Workbenches {
     const owner = this.owners.get(id) ?? this.disconnected.get(id);
     if (!owner) return;
     const report = await this.flush(owner, { type: 'backup', projectId: id });
-    if (report.risks.length) throw new Error(report.risks.join('。') + '。请先保存或使用抢救导出。');
+    if (report.risks.length) throw new Error(report.risks.join('。') + '。请返回所属工作台保存或取消编辑。');
   }
 
   private async flush(window: BrowserWindow, request: FlushRequest) {
@@ -391,7 +391,7 @@ export class Workbenches {
     return true;
   }
 
-  beforeQuit(event: Electron.Event, cleanup: (snapshot?: StartupTabs) => Promise<void>, extraRisks: () => string[]) {
+  beforeQuit(event: Electron.Event, cleanup: (snapshot?: StartupTabs) => Promise<void>, extraRisks: () => string[], cancel: () => void) {
     if (this.quitting) return;
     event.preventDefault();
     if (this.preparingQuit) return;
@@ -408,6 +408,7 @@ export class Workbenches {
     }).catch(error => dialog.showErrorBox(this.text('退出未完成', 'Morpho could not quit'), String(error)))
       .finally(() => {
         this.preparingQuit = false;
+        if (!this.quitting) cancel();
         if (!this.quitting) for (const window of this.windows) this.notice(window, { type: 'release' });
       });
   }

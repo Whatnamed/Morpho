@@ -14,6 +14,100 @@ const appLaunch = (profile: string, packaged: boolean, extra: Record<string, str
   env: { ...process.env, MORPHO_DATA_DIRECTORY: join(profile, 'catalog'), ELECTRON_RENDERER_URL: '', ...extra }
 });
 
+test('GR-03 settings preserve actual forms across external navigation, reconnect, Skills and cancelled quit', async ({}, info) => {
+  test.skip(info.project.name==='dev');
+  const profile = await mkdtemp(join(tmpdir(),'morpho-settings-edits-'));
+  const config = new ModelConfigService(join(profile,'catalog'));
+  const provider = config.change({type:'provider',provider:{protocol:'grsai',name:'Offline',baseUrl:'https://grs.example.test'}}).providers[0];
+  const id = randomUUID();
+  config.change({type:'model',model:{id,providerId:provider.id,kind:'image',modelId:'manual',edits:true,
+    maxReferences:2,ratios:['1:1'],resolutions:['1K'],mask:null,outpaint:null}});
+  const app = await appLaunch(profile,info.project.name==='packaged');
+  try {
+    const page = await app.firstWindow();
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+    const settings=await openSettingsWindow(page,app);
+    await app.evaluate(({dialog})=>{
+      const messages:string[]=[];
+      Reflect.set(globalThis,'settingsMessages',messages);
+      dialog.showMessageBoxSync=(_parent,options?:Electron.MessageBoxSyncOptions)=>{
+        messages.push(options!.message);
+        return Reflect.get(globalThis,'discardSettings') ? 1 : 0;
+      };
+      dialog.showMessageBox=async (_parent,options?:Electron.MessageBoxOptions)=>{
+        messages.push(options!.detail!);
+        return {response:0,checkboxChecked:false};
+      };
+    });
+    const messages = ()=>app.evaluate(()=>Reflect.get(globalThis,'settingsMessages') as string[]);
+    const click = (name:string)=>button(settings,name).click();
+    await click('操作与快捷键');
+    await click('触控板预设');
+    await settings.getByLabel('搜索项目',{exact:true}).press('Alt+q');
+    await click('AI 偏好');
+    await settings.getByLabel('全局自定义指令').fill('Private notes');
+    await settings.getByLabel('默认图像模型').selectOption(id);
+    await click('网络与搜索');
+    await settings.getByLabel('出站模式').selectOption('http');
+    await settings.getByLabel('代理地址').fill('127.0.0.1:3210');
+    await click('模型与服务');
+    await click('编辑服务商');
+    await settings.getByLabel('服务商名称').fill('Unsaved provider');
+    await settings.keyboard.press('Escape');
+    await expect.poll(messages).toHaveLength(1);
+    for(const scope of ['服务商','全局自定义指令','默认角色','画布导航','快捷键','网络代理'])
+      expect((await messages())[0]).toContain(scope);
+    expect((await messages())[0]).not.toContain('Private notes');
+    await settings.evaluate(()=>{
+      window.confirm = message=>{Reflect.set(window,'editorQuestion',message);return false;};
+    });
+    await click('编辑 manual');
+    expect(await settings.evaluate(()=>Reflect.get(window,'editorQuestion'))).toContain('放弃未保存');
+    await expect(settings.getByLabel('服务商名称')).toHaveValue('Unsaved provider');
+    await click('取消编辑');
+    await click('编辑 manual');
+    await settings.getByText('高级能力',{exact:true}).click();
+    await settings.getByLabel('参考图上限').fill('4');
+    await click('重新查询模型设置');
+    await page.evaluate(()=>window.morpho.settingsWindow({type:'open',section:'ai'}));
+    await expect(settings.getByLabel('默认图像模型')).toHaveValue(id);
+    await expect(settings.getByLabel('全局自定义指令')).toHaveValue('Private notes');
+    await click('保存全局指令');
+    await expect(settings.getByTestId('global-instructions-status')).toContainText('已保存');
+    await click('Skills');
+    await expect.poll(messages).toHaveLength(2);
+    expect((await messages())[1]).not.toMatch(/服务商|全局自定义指令/);
+    expect((await messages())[1]).toContain('模型档案');
+    process.kill((await page.evaluate(()=>window.morpho.getRuntime())).pid);
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','disconnected');
+    await button(page,'重新连接').click();
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+    await click('操作与快捷键');
+    await expect(settings.getByLabel('滚轮')).toHaveValue('pan');
+    await expect(settings.getByLabel('搜索项目',{exact:true})).toHaveValue('Alt+Q');
+    await click('保存导航偏好');
+    await expect(settings.getByText('已保存。',{exact:true})).toBeVisible();
+    await click('网络与搜索');
+    await expect(settings.getByLabel('代理地址')).toHaveValue('127.0.0.1:3210');
+    await click('模型与服务');
+    await expect(settings.getByLabel('参考图上限')).toHaveValue('4');
+    await app.evaluate(({app})=>{setImmediate(()=>app.quit());});
+    await expect.poll(messages).toHaveLength(3);
+    const quit=(await messages())[2];
+    expect(quit).not.toContain('画布导航');
+    for(const scope of ['模型档案','快捷键','默认角色','网络代理']) expect(quit).toContain(scope);
+    await expect(settings.getByLabel('参考图上限')).toHaveValue('4');
+    await app.evaluate(()=>{Reflect.set(globalThis,'discardSettings',true);});
+    await click('Skills');
+    await expect.poll(()=>settings.isClosed()).toBe(true);
+    await expect(page.getByTestId('global-skills-panel')).toBeVisible();
+    expect(await messages()).toHaveLength(4);
+  } finally {
+    await app.evaluate(({app})=>{setImmediate(()=>app.exit(0));}).catch(()=>{});
+    await rm(profile,{recursive:true,force:true,maxRetries:5});
+  }
+});
+
 test('PM-16 settings window, project location and live navigation/shortcut preferences', async ({}, info) => {
   test.skip(info.project.name === 'dev', 'Built and packaged settings surfaces');
   const profile = await realpath(await mkdtemp(join(tmpdir(), 'morpho-pm16-operation-')));

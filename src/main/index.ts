@@ -24,7 +24,7 @@ import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Backend } from './backend';
 import { assetStatus, classifyClipboardText, isSafeExternalUrl, isSupportedMaterialExtension, isTrustedFrame, materialExtensions } from './security';
-import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, PasteResult, RuntimeInfo, SettingsAction, type SettingsLocation, type SettingsNotice, type ProjectEntries, type SaveStatus } from '../shared/contracts';
+import { SelectionAction, CanvasClipboard, channels, ConnectionState, DesktopProjectAction, EmptyRequest, PasteResult, RuntimeInfo, SettingsAction, type SettingsScope, type SettingsLocation, type SettingsNotice, type ProjectEntries, type SaveStatus } from '../shared/contracts';
 import { MAX_BATCH_ACTIONS, Change, ProjectRequest, type ProjectResult } from '../shared/projects';
 import { CredentialRequest, type DiagnosticEvent, type ModelConfig, ModelRequest, ModelResult, tavily } from '../shared/model-config';
 import { Credentials } from './credentials';
@@ -100,8 +100,18 @@ if (!app.requestSingleInstanceLock()) {
   let restore: StartupTabs | undefined;
   let initialWindow: BrowserWindow | undefined;
   let settingsWindow: BrowserWindow | undefined;
-  let profileDirty = false;
-  const profileRisk = () => text('个人资料有未保存的编辑', 'Unsaved profile changes');
+  const edits = new Map<SettingsScope, { dirty: boolean; saving: boolean }>();
+  const savingSettings = () => [...edits.values()].some(edit => edit.saving);
+  function settingsRisks() {
+    const labels: Record<SettingsScope,string> = {
+      profile:text('个人资料','Profile'), navigation:text('画布导航','Canvas navigation'),
+      shortcuts:text('快捷键','Shortcuts'), instructions:text('全局自定义指令','Custom instructions'),
+      defaults:text('默认角色','Default roles'), network:text('网络代理','Proxy'),
+      provider:text('服务商','Provider'), model:text('模型档案','Model profile'), configuration:text('模型设置','Model settings')
+    };
+    return [...edits].filter(([,edit]) => edit.dirty).map(([scope]) =>
+      text(labels[scope]+'有未保存的编辑','Unsaved changes to '+labels[scope]));
+  }
   const pendingEntries = entryArguments(process.argv.slice(app.isPackaged ? 1 : 2));
   app.on('second-instance', (_event, commandLine) => {
     const entries = entryArguments(commandLine.slice(app.isPackaged ? 1 : 2));
@@ -195,15 +205,17 @@ if (!app.requestSingleInstanceLock()) {
         child.webContents.on('will-navigate', event => event.preventDefault());
         child.webContents.on('will-frame-navigate', event => event.preventDefault());
         child.on('close', event => {
-          if (!profileDirty) return;
+          if (savingSettings()) { openSkillsOnClose = false; event.preventDefault(); return; }
+          const risks = settingsRisks();
+          if (!risks.length) return;
           const en = appearance.locale === 'en';
-          if (dialog.showMessageBoxSync(child, { type: 'warning', message: profileRisk(),
+          if (dialog.showMessageBoxSync(child, { type: 'warning', message: risks.join('\n'),
             buttons: en ? ['Keep editing', 'Discard changes'] : ['继续编辑', '放弃修改'],
             defaultId: 0, cancelId: 0, noLink: true }) !== 1) { openSkillsOnClose = false; event.preventDefault(); }
         });
         child.once('closed', () => {
           settingsWindow = undefined;
-          profileDirty = false;
+          edits.clear();
           const owner = settingsOwner();
           settingsSource = undefined;
           if (owner) {
@@ -220,7 +232,11 @@ if (!app.requestSingleInstanceLock()) {
       } else {
         if (!isSettings(event)) throw new Error('Untrusted settings sender');
         if (action.type === 'section') return settingsLocation;
-        if (action.type === 'profileDirty') { profileDirty = action.dirty; return; }
+        if (action.type === 'editing') {
+          if (action.dirty || action.saving) edits.set(action.scope, action);
+          else edits.delete(action.scope);
+          return;
+        }
         openSkillsOnClose = action.type === 'skills';
         settingsWindow?.close();
       }
@@ -840,7 +856,11 @@ if (!app.requestSingleInstanceLock()) {
           en ? 'The previous startup record was kept.' : String(error));
       }
     }
-    profileDirty = false;
+    edits.clear();
     await Promise.allSettled([...documentCopies].map(([path,directory])=>removeDocumentCopy(path,directory)));
-  }, () => profileDirty ? [profileRisk()] : []));
+  }, () => {
+    if (savingSettings()) throw new Error(text('设置正在保存，请稍后再退出。','Settings are being saved. Try quitting again shortly.'));
+    settingsWindow?.setEnabled(false);
+    return settingsRisks();
+  }, () => settingsWindow?.setEnabled(true)));
 }

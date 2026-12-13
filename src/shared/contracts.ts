@@ -139,9 +139,11 @@ export type DesktopProjectAction = z.infer<typeof DesktopProjectAction>;
 export type DesktopProjectValue = z.infer<typeof DesktopProjectValue>;
 export const SettingsSection = z.enum(['general', 'models', 'ai', 'operation', 'network', 'storage']);
 export type SettingsSection = z.infer<typeof SettingsSection>;
+export const SettingsScope = z.enum(['profile','navigation','shortcuts','instructions','defaults','network','provider','model','configuration']);
+export type SettingsScope = z.infer<typeof SettingsScope>;
 export const SettingsAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('open'), section: SettingsSection.optional(), editProfile: z.literal(true).optional() }),
-  z.strictObject({ type: z.literal('profileDirty'), dirty: z.boolean() }),
+  z.strictObject({ type: z.literal('editing'), scope: SettingsScope, dirty: z.boolean(), saving: z.boolean() }),
   z.strictObject({ type: z.enum(['section', 'close', 'skills']) })
 ]);
 export const SettingsLocation = z.strictObject({ section: SettingsSection, editProfile: z.boolean() });
