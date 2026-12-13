@@ -81,8 +81,9 @@ export class ImageService {
       resolution = defaults.resolution ?? profile.resolutions[0];
     if (ratio && resolution) return { profileId: profile.id, ratio, resolution, count: 1 };
   }
-  private async references(p: Project, refs: FrozenReference[]) {
+  private async references(p: Project, refs: FrozenReference[], newPlan = false) {
     const images: string[] = [];
+    const seen=new Set<string>();
     let total = 0;
     for (const ref of refs) {
       const s = await this.assets.source(p.info.id, { kind: 'asset', id: ref.assetId });
@@ -90,6 +91,10 @@ export class ImageService {
       const bytes = await readFile(s.path);
       if ((total += bytes.length) > 32 * 1024 * 1024 || digest(bytes) !== s.asset?.sha256)
         throw new Error('参考图已改变或总大小超过 32 MiB。');
+      const use=JSON.stringify([s.asset.sha256,ref.region,ref.purpose]);
+      if (ref.sha256 && ref.sha256!==s.asset.sha256) throw new Error('参考图与冻结版本不符。');
+      if (newPlan && seen.has(use)) throw new ProjectError('invalid','参考图重复。');
+      seen.add(use);
       const meta = await raster(bytes);
       images.push('data:image/' + meta.format + ';base64,' + bytes.toString('base64'));
     }
@@ -102,7 +107,7 @@ export class ImageService {
     const provider = config.providers.find((p) => p.id === profile?.providerId);
     if (profile?.kind !== 'image' || !provider) throw new Error('图像模型不可用。');
     parameters(profile, plan.parameters, plan.refs.length, provider);
-    await this.references(p, plan.refs);
+    await this.references(p, plan.refs, true);
     guard();
     this.guard(p);
     const id = randomUUID();
@@ -409,7 +414,7 @@ export class ImageService {
     const db = p.db;
     const c = await this.models.imageConnection(plan.parameters.profileId);
     parameters(c.profile, plan.parameters, plan.refs.length, c.provider);
-    await this.references(p, plan.refs);
+    await this.references(p, plan.refs, direct);
     this.guard(p);
     const identity = namespace(c);
     beforeCommit?.(identity);

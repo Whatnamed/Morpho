@@ -10,6 +10,10 @@ import { ProjectError, transaction } from '../storage/database';
 
 export type ImageRegion = { x: number; y: number; width: number; height: number };
 export type Pixel = {
+  refKey?: string;
+  objectId?: string;
+  revisionId?: string;
+  instanceId?: string;
   assetId?: string;
   fileId?: string;
   fileSha256?: string;
@@ -26,6 +30,7 @@ export type Pixel = {
   purpose?: string;
 };
 export type FrozenInput = {
+  refKey?: string;
   htmlFiles?: {path:string;assetId:string}[];
   documentRequest?: { key: string; mime: DocumentMime; version: string; scope: DocumentScope; total: number };
   objectId?: string;

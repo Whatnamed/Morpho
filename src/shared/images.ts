@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Id, Geometry, MemoryProvenance, CanvasPoint, ExplicitAiRef, DesignClassification, MatrixTarget, type CanvasProjection } from './projects';
+import { Id, ImageRegion, Geometry, MemoryProvenance, CanvasPoint, ExplicitAiRef, DesignClassification, MatrixTarget, type CanvasProjection } from './projects';
 import { Expansion, ImageNotes, MaskStrokes, PixelBox, PixelSize, PixelTransform } from './image-edit';
 import { Source } from './assets';
 import { collapsedCanvasCards, canvasWorkPoint, clearPlacement, nextOrder } from './canvas-placement';
@@ -12,21 +12,23 @@ export const ImageParameters = z.strictObject({
 });
 export type ImageParameters = z.infer<typeof ImageParameters>;
 export const ImagePrompt = z.string().trim().min(1).max(16000);
+const auxiliaryPurposes = ['参考材质','参考结构','参考局部','参考风格','参考环境'];
+export const imagePurposes = ['', '主体', ...auxiliaryPurposes];
+export const auxiliaryPurpose = (purpose:string) => auxiliaryPurposes.includes(purpose) ||
+  /^(?:(?:材质|结构|局部|环境|色彩|配色|风格|氛围|比例|纹理|构图|光照|视觉)(?:参考)?|参考图?|reference|(?:material|structure|detail|environment|style)(?: reference)?|palette|lighting|干净原图)$/i.test(purpose);
+
 export const ImageReference = z.strictObject({
+  refKey: z.string().min(1).max(200).optional(),
+  assetId: Id.optional(),
   objectId: Id,
   revisionId: Id,
   purpose: z.string().trim().min(1).max(80)
 });
 export const FrozenReference = ImageReference.extend({
+  instanceId: Id.optional(),
+  sha256: z.hash('sha256').optional(),
   assetId: Id,
-  region: z
-    .strictObject({
-      x: z.int().nonnegative(),
-      y: z.int().nonnegative(),
-      width: z.int().positive(),
-      height: z.int().positive()
-    })
-    .optional(),
+  region: ImageRegion.optional(),
   title: z.string().max(1000)
 });
 export type FrozenReference = z.infer<typeof FrozenReference>;
@@ -65,6 +67,7 @@ const FrozenEdit = z.strictObject({
   partial: z.boolean(),
   transform: PixelTransform,
   selectionBounds: PixelBox.optional(),
+  notes: ImageNotes.optional(),
   expand: Expansion.optional(),
   userPrompt: z.string().max(8000),
   optimizedPrompt: z.string().max(4000).optional()

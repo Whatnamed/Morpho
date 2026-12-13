@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +25,8 @@ import { imageFixture } from '../../../tests/image-fixture';
 import { ImageService } from '../images/service';
 import { AgentRuntime } from './runtime';
 import { entries, checkpoint, append } from './store';
+import { freezeInputs } from './context';
+import { placeEvolution } from '../workspace/evolution';
 import { workspaceTools } from './tools';
 import type { WorkspaceCommand } from '../../shared/projects';
 
@@ -266,7 +268,7 @@ it('PM-15 migrates a populated Schema 11 database and retains only referenced se
       .map(table => db.prepare('SELECT * FROM ' + table).all());
     const before = snapshot(), history = entries(db,old);
     await migrate(db,projectMigrations,path + '.backup');
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(16);
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
     expect(snapshot()).toEqual(before);
     expect(entries(db,old)).toEqual(history);
     expect(db.prepare('SELECT named FROM sessions WHERE id=?').get(old)?.named).toBe(1);
@@ -347,6 +349,162 @@ it('PM-15 captures first-step model and thinking together while preparation is a
   ]);
 });
 
+
+it('GR-02 binds proposals, HTML and exploration to the selected frozen bytes for each use', async () => {
+  const grs=await imageFixture();
+  const provider=config.change({type:'provider',provider:{protocol:'grsai',name:'Images',baseUrl:grs.origin}}).providers.at(-1)!;
+  const id=randomUUID();
+  config.change({type:'model',model:{kind:'image',id,modelId:'gpt-image-2.6',providerId:provider.id,edits:true,maxReferences:2,
+    ratios:['1:1'],resolutions:['1K'],mask:null,outpaint:null}});
+  config.change({type:'defaults',defaults:{...config.read().defaults,image:id,ratio:'1:1',resolution:'1K'}});
+  const images=new ImageService(projects,assets,service,()=>{},grs.origin,30);
+  try {
+    const color=(background:string,width:number)=>sharp({create:{width,height:64,channels:3,background}}).png().toBuffer();
+    const red=await color('red',88),blue=await color('blue',123);
+    const original=join(root,'original.png');
+    await writeFile(original,red);
+    const imported=await assets.publish(projectId,original,'original.png','sources');
+    const file=(await assets.scan(projectId)).find(f=>f.assetId===imported.asset.id)!;
+    const objectId=randomUUID(),revisionId=randomUUID(),live=randomUUID(),fixed=randomUUID();
+    const {workspace,db}=p();
+    workspace.execute({type:'batch',actions:[
+      {type:'create',kind:'image',objectId,revisionId,assets:[{assetId:imported.asset.id,role:'original'}],
+        files:[{fileId:file.id,role:'original'}],inputs:[],content:{version:1,title:'色卡',text:''}},
+      {type:'place',objectId,instanceId:live,geometry}
+    ]});
+    await placeEvolution(p(),assets,{type:'placeEvolution',projectId,objectId,revisionId,instanceId:fixed,historical:true,geometry});
+    const path=join(p().info.path,file.path);
+    await writeFile(path,blue);
+    await assets.scan(projectId);
+    const base={objectId,revisionId,title:'色卡',kind:'image' as const};
+    const picks=[{...base,key:'blue',instanceId:live,isFixedRevision:false,fileId:file.id,purpose:'主体'},
+      {...base,key:'red',instanceId:fixed,isFixedRevision:true,assetId:imported.asset.id,purpose:'参考材质'}];
+    const refs=picks.map(({key,purpose})=>({objectId,revisionId,purpose,refKey:key}));
+    const propose=(refs:Record<string,string>[])=>call('propose_image',{prompt:'按图',refs,count:1,review:false});
+    const region={x:2,y:4,width:16,height:8};
+    const directions=[{title:'A',summary:'色卡',text:'验证',attachments:refs.map(({revisionId,purpose,refKey})=>({revisionId,purpose,refKey}))},{title:'B',summary:'空',text:'空',attachments:[]}];
+    for(const reverse of [false,true]) {
+      const sid=await session();
+      let step=0;
+      wire({images,streamFn:scripted(ctx=>{
+        const results=ctx.messages.filter(m=>m.role==='toolResult');
+        switch(step++) {
+          case 0: return [propose([{objectId,revisionId,purpose:'主体'}]),call('read_workspace',{html:true})];
+          case 1: return [
+            ...(reverse?refs:refs.slice().reverse()).map(({refKey})=>call('read_image',{objectId,revisionId,refKey,mode:'detail'})),
+            call('read_image',{refKey:'blue',mode:'region',region}),
+            call('read_image',{refKey:'blue',mode:'region',region:{...region,x:20}})];
+          case 2: {
+            const seen=results.slice(-2).map(m=>(m.details as {refKey:string}).refKey);
+            return [propose([{...refs[0],purpose:refs[1].purpose}]),propose([refs[0],refs[0]]),
+              call('create_topic',{...create,sources:[revisionId]}),
+              call('create_topic',{...create,sources:seen}),
+              call('create_exploration',{title:'配色',directions}),
+              call('save_html_delivery',{title:'色板',html:'<body><section data-morpho-page><img src="b.png"><img src="r.png"></section></body>',
+                attachments:[{id:revisionId,refKey:'blue',path:'b.png'},{id:revisionId,refKey:'red',path:'r.png'}]})];
+          }
+          case 3: return [propose(reverse ? refs.slice().reverse() : refs)];
+          default: return reply;
+        }
+      })});
+      const runId=await send('制作色板',reverse ? picks.slice().reverse() : picks,sid);
+      const run=await settled(sid);
+      const history=entries(db,sid);
+      const tools=history.flatMap(e=>e.message.role==='toolResult'?[e.message]:[]);
+      expect(tools.map(m=>m.isError),JSON.stringify(tools.map(m=>m.content[0]))).toEqual(
+        [true,false,false,false,false,false,true,true,true,false,false,false,false]);
+      expect(run.status).toBe('awaiting_approval');
+      const frozen=history[0].inputs!;
+      const pair=refs.map(r=>({...r,assetId:frozen.find(f=>f.purpose===r.purpose)!.assetId!}));
+      const ordered=reverse ? pair.slice().reverse() : pair;
+      expect(tools[0].content[0]).toMatchObject({text:expect.stringContaining('refKey')});
+      expect(tools[6].content[0]).toMatchObject({text:expect.stringContaining('用途')});
+      expect(tools[7].content[0]).toMatchObject({text:expect.stringContaining('重复')});
+      const op=db.prepare('SELECT * FROM image_operations WHERE runId=?').get(runId)!;
+      expect(JSON.parse(String(op.plan)).refs).toMatchObject(ordered.map(r=>({...r,
+        sha256:createHash('sha256').update(r.refKey==='blue'?blue:red).digest('hex')})));
+      const direction=workspace.canvas().exploration!.find(b=>b.runId===runId)!.items[0];
+      const again=await freezeInputs(p(),assets,direction.attachments.map(a=>({...a,key:a.assetId,
+        kind:'image',isFixedRevision:true,previewRevisionId:direction.originalRevisionId})),true,()=>{});
+      expect(again.inputs.map(i=>i.assetId)).toEqual(pair.map(i=>i.assetId));
+      expect(workspace.canvas().exploration!.find(b=>b.runId===runId)!.items[0].attachments)
+        .toMatchObject(pair.map(r=>({assetId:r.assetId,revisionId,purpose:r.purpose})));
+      const topic=workspace.canvas().nodes.find(n=>n.content.title===create.title)!;
+      expect(topic.inputs).toMatchObject([{revisionId,media:[{assetId:pair[0].assetId,region},{assetId:pair[0].assetId,region:{...region,x:20}}]}]);
+      const html=workspace.revision(String((tools.at(-2)!.details as {revisionId:string}).revisionId));
+      for(const [path,bytes] of [['b.png',blue],['r.png',red]] as const) {
+        const assetId=html.assets.find(a=>a.role==='attachment:'+path)!.assetId;
+        expect(await readFile((await assets.source(projectId,{kind:'asset',id:assetId})).path)).toEqual(bytes);
+        expect(html.inputs.some(i=>i.revisionId===revisionId && i.media?.some(m=>m.assetId===assetId))).toBe(true);
+      }
+      expect(grs.posts).toHaveLength(Number(reverse));
+      expect(await images.request({type:'approve',projectId,operationId:String(op.id),parameters:{profileId:id,count:1,ratio:'1:1',resolution:'1K'}})).toMatchObject({kind:'images'});
+      await expect.poll(()=>db.prepare('SELECT COUNT(*) AS n FROM image_results').get()?.n).toBe(Number(reverse)+1);
+      expect(grs.posts.at(-1)!.images).toEqual((reverse?[red,blue]:[blue,red]).map(b=>'data:image/png;base64,'+b.toString('base64')));
+      expect(JSON.parse(String(db.prepare('SELECT approved FROM image_operations WHERE id=?').get(op.id)!.approved)).refs).toMatchObject(ordered);
+    }
+    const sid=await session();
+    let step=0;
+    wire({images,streamFn:scripted(async ctx=>{
+      const results=ctx.messages.filter(m=>m.role==='toolResult');
+      if (step++===0) return [call('read_object',{objectId}),propose([{objectId,revisionId,purpose:'主体'}]),
+        call('read_image',{objectId,mode:'detail'})];
+      if (step===2) {
+        await writeFile(path,red);
+        return [propose([{objectId,revisionId,purpose:'主体'}]),call('read_image',{objectId,mode:'region',region}),
+          call('read_image',{objectId,mode:'region',region:{...region,x:20}})];
+      }
+      if (step===3) return [propose(results.slice(-2).map(m=>({objectId,revisionId,purpose:'参考局部',refKey:(m.details as {refKey:string}).refKey})))];
+      return reply;
+    })});
+    const runId=await send('按区域参考',[],sid);
+    expect((await settled(sid)).status).toBe('awaiting_approval');
+    const reads=entries(db,sid).flatMap(e=>e.message.role==='toolResult'?[e.message]:[]);
+    expect(reads[1].isError).toBe(true);
+    expect(reads[3].content[0]).toMatchObject({text:expect.stringContaining('已改变')});
+    const op=db.prepare('SELECT id,plan FROM image_operations WHERE runId=?').get(runId)!;
+    const regions=[region,{...region,x:20}];
+    const plan=JSON.parse(String(op.plan));
+    expect(plan.refs).toMatchObject(regions.map(region=>({region,sha256:createHash('sha256').update(red).digest('hex')})));
+    expect(grs.posts).toHaveLength(2);
+    expect(await images.request({type:'approve',projectId,operationId:String(op.id),parameters:{profileId:id,count:1,ratio:'1:1',resolution:'1K'}})).toMatchObject({kind:'images'});
+    await expect.poll(()=>grs.posts.length).toBe(3);
+    expect(grs.posts[2].images).toEqual(Array(2).fill('data:image/png;base64,'+red.toString('base64')));
+    for (const r of regions) expect(grs.posts[2].prompt).toContain(JSON.stringify(r));
+    await expect.poll(()=>db.prepare('SELECT COUNT(*) AS n FROM image_results').get()?.n).toBe(3);
+    const last=db.prepare('SELECT * FROM image_results ORDER BY rowid DESC LIMIT 1').get()!;
+    expect(workspace.revision(String(last.revisionId)).inputs).toEqual([{revisionId,purpose:'参考局部',intent:'directed_edit'}]);
+    const result=await projects.request({type:'details',projectId,objectId:String(last.objectId),revisionId:String(last.revisionId)});
+    expect(result).toMatchObject({value:{details:{generation:{references:regions.map(region=>({revisionId,region,purpose:'参考局部'}))}}}});
+  } finally { await images.pause(p()); await grs.close(); }
+}, 30000);
+
+it('GR-02 uses the actual head after manual edits, Agent edits and undo branches',async()=>{
+  const ws=p().workspace, objectId=randomUUID(), v1=randomUUID(), v2=randomUUID();
+  ws.execute({type:'batch',actions:[{type:'create',objectId,revisionId:v1,kind:'topic',content:{version:1,title:'V1',text:''},assets:[],inputs:[]}]});
+  ws.execute({type:'batch',actions:[{type:'editText',objectId,revisionId:v2,expectedRowVersion:1,title:'V2'}]});
+  let step=0;
+  wire({streamFn:scripted(()=>step++?reply:[call('edit_topic',{objectId,revisionId:v2,expectedRowVersion:2,title:'V3',text:'Agent'})])});
+  await send('改字',[{key:'v2',objectId,revisionId:v2,isFixedRevision:false,kind:'topic',title:'V2'}]);
+  await settled();
+  expect(ws.object(objectId).rowVersion).toBe(3);
+  const v3=ws.object(objectId).headRevisionId;
+  const delivered=ws.revision(v3).memoryRef;
+  expect(delivered).toMatchObject({sessionId,memoryVersion:0,coverage:'empty'});
+  const v4=randomUUID();
+  ws.execute({type:'batch',actions:[{type:'editText',objectId,revisionId:v4,expectedRowVersion:3,title:'V4'}]});
+  expect(await projects.request({type:'details',projectId,objectId,revisionId:v4})).toMatchObject({
+    value:{details:{memoryRef:delivered,memorySourceRevisionId:v3,upstream:[{revisionId:v3}]}}});
+  ws.execute({type:'undo'});
+  expect(ws.revision(v3).inputs).toEqual([{revisionId:v2,purpose:'previous_revision',intent:'derived_from'}]);
+  ws.execute({type:'undo'});
+  const branch=randomUUID();
+  ws.execute({type:'batch',actions:[{type:'editText',objectId,revisionId:branch,expectedRowVersion:ws.object(objectId).rowVersion,title:'V3b'}]});
+  const result=await projects.request({type:'evolution',projectId});
+  if (!result.ok) throw Error(result.error.message);
+  expect(result.value.evolution!.edges.map(e=>[e.revisionId,e.targetId])).toEqual(expect.arrayContaining([[v1,v2],[v2,v3],[v2,branch]]));
+  expect((await projects.request({type:'details',projectId,objectId,revisionId:v3}))).toMatchObject({value:{details:{upstream:[{revisionId:v2}]}}});
+});
 
 it.each(['review','stop','new-task','generate-only','material-reference'] as const)('PM-08 durable proposal and conditional Pi continuation: %s',async mode=>{
   const grs=await imageFixture();
@@ -919,7 +1077,7 @@ it('appends checkpoints only after a complete auxiliary summary; preserves raw t
   await settled();
   await send('long-two' + 'y'.repeat(6000));
   await settled();
-  config.change({ type: 'model', model: { ...profile, contextWindow: 10_300 } });
+  config.change({ type: 'model', model: { ...profile, contextWindow: 10_500 } });
   const before = fixture.requests.length;
   await send('auto');
   await settled();
@@ -966,7 +1124,7 @@ it('migrates a populated schema 3 fixture and recovers a real unpaired call with
   db.exec('COMMIT');
   db.close();
   const opened = await projects.request({ type: 'open', path: old });
-  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 16 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 17 } } });
   const migrated = projects.context(id);
   expect(migrated.workspace.revision(rev)).toMatchObject({
     assets: [{ assetId: asset }],
@@ -1065,7 +1223,7 @@ it('replays a scanned PDF page from its stable attachment and applies PM-05 tool
   expect(await settled()).toMatchObject({ status: 'completed' });
   const results = entries(p().db, sessionId).filter((e) => e.message.role === 'toolResult');
   expect(JSON.stringify(results[0])).toContain('Second distinct page');
-  expect(results[1].pixels).toEqual([{ assetId, variant: 'page', page: 3 }]);
+  expect(results[1].pixels).toEqual([{ assetId, variant: 'page', page: 3, objectId,revisionId,refKey:expect.any(String),deliveredWidth:600,deliveredHeight:450 }]);
   const wire = fixture.requests.at(-1)!.body!.input,
     observation = wire.find((m) => Array.isArray(m.content) && m.content.some((part) => part.image_url))!;
   expect(observation.role).toBe('user');

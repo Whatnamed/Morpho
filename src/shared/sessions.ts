@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { CanvasPoint, ExplicitAiRef, Id, MemoryProvenance, WorkLocation, Content, SourceRef, AssetRef, FileRef } from './projects';
-import { DocumentLocator, DocumentScope, DocumentVersion } from './documents';
+import { DocumentExcerpt, DocumentLocator, DocumentScope, DocumentVersion } from './documents';
 import { Thinking, UsageReport } from './model-config';
 
 export { ExplicitAiRef, MemoryProvenance };
@@ -62,7 +62,7 @@ export const ChatSource = z.object({
 });
 export type ChatSource = z.infer<typeof ChatSource>;
 export const TopicConflict = z.object({
-  objectId: Id, revisionId: Id, currentRevisionId: Id, base: Content, current: Content, proposed: Content,
+  objectId: Id, revisionId: Id, currentRevisionId: Id, excerpt: DocumentExcerpt.optional(), base: Content, current: Content, proposed: Content,
   inputs: z.array(SourceRef), assets: z.array(AssetRef), files: z.array(FileRef), memoryRef: MemoryProvenance.optional()
 });
 export type TopicConflict = z.infer<typeof TopicConflict>;

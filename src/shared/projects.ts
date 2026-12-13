@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { DocumentExcerpt, DocumentMime, DocumentScope, DocumentVersion } from './documents';
-import { ImageRevisionEdit } from './image-edit';
+import { ImageNotes, ImageRevisionEdit } from './image-edit';
 import { UsageReport } from './model-config';
 
 export const Id = z.uuid();
@@ -16,6 +16,7 @@ const ObjectAiRef = z.strictObject({
   revisionId: Id,
   isFixedRevision: z.boolean(),
   historical: z.literal(true).optional(),
+  previewRevisionId: Id.optional(),
   assetId: Id.optional(),
   fileId: Id.optional(),
   purpose: z.string().trim().max(80).optional()
@@ -47,10 +48,29 @@ export type MemoryProvenance = z.infer<typeof MemoryProvenance>;
 export const Asset = z.strictObject({ id: Id, path: z.string().min(1), ownership: z.enum(['user_file', 'morpho_output', 'snapshot', 'internal']), mime: z.string().min(1), bytes: z.number().int().nonnegative(), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
 export const AssetRef = z.strictObject({ assetId: Id, role: z.string().min(1).max(100) });
 export const FileRef = z.strictObject({ fileId: Id, role: z.string().min(1).max(100) });
-export const SourceRef = z.strictObject({ revisionId: Id, purpose: z.string().min(1).max(100), intent: z.enum(['directed_edit', 'variation', 'derived_from', 'cropped_from', 'sourced_from']) });
+export const ImageRegion = z.strictObject({x:z.int().nonnegative(),y:z.int().nonnegative(),width:z.int().positive(),height:z.int().positive()});
+const InputMedia = z.strictObject({
+  assetId: Id, region: ImageRegion.optional(), scope: DocumentScope.optional(), preview: z.int().min(0).max(1).optional()
+});
+export const SourceRef = z.strictObject({ revisionId: Id, media:z.array(InputMedia).min(1).max(100).optional(), purpose: z.string().min(1).max(100), intent: z.enum(['directed_edit', 'variation', 'derived_from', 'cropped_from', 'sourced_from']) });
 export const PREVIOUS_REVISION_PURPOSE = 'previous_revision';
+export const isPreviousRevision = (input: Pick<z.infer<typeof SourceRef>,'purpose'|'intent'>) =>
+  input.purpose===PREVIOUS_REVISION_PURPOSE && input.intent==='derived_from';
+export const externalInputs = (inputs: Revision['inputs']) => inputs.filter(i=>!isPreviousRevision(i));
 export const Revision = z.strictObject({ id: Id, objectId: Id, content: Content, assets: z.array(AssetRef), inputs: z.array(SourceRef), files: z.array(FileRef).default([]),
   memoryRef: MemoryProvenance.nullable().optional(), excerpt: DocumentExcerpt.optional() });
+// One revision edge can describe several uses. Its media are still held by revision_assets.
+export function mergeSources(...groups:Revision['inputs'][]):Revision['inputs'] {
+  const merged=new Map<string,Revision['inputs'][number]>();
+  for (const ref of groups.flat()) {
+    const key=ref.revisionId+':'+ref.purpose;
+    const old=merged.get(key);
+    if (!old) merged.set(key,{...ref});
+    else if (ref.media) old.media=[...new Map([...old.media??[],...ref.media].map(m=>[JSON.stringify(m),m])).values()];
+  }
+  return [...merged.values()];
+}
+
 export const DesignAttributes = z.strictObject({
   route: z.string().max(200).optional(), role: z.string().max(200).optional(), cmf: z.string().max(200).optional(),
   round: z.string().max(200).optional(), benchmark: z.boolean().optional(), starred: z.boolean().optional()
@@ -314,11 +334,15 @@ export const Change = z.strictObject({ history: z.boolean().optional(), groups: 
 export const SelectionIdentity = z.strictObject({projectId:Id,objectId:Id,revisionId:Id,instanceId:Id.optional()});
 export type SelectionIdentity = z.infer<typeof SelectionIdentity>;
 const HtmlTextBlock = z.strictObject({ id: z.string().min(1).max(80), page: z.number().int().positive(), text: z.string().max(4000) });
+const RelatedRevision=SourceRef.omit({media:true}).extend({title:z.string(),kind:ObjectKind});
 export const ObjectDetails = z.strictObject({
-  fixed:z.boolean(), revision:Revision, kind:ObjectKind, upstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
+  fixed:z.boolean(), revision:Revision, kind:ObjectKind, upstream:z.array(RelatedRevision),
   mediaSource:z.strictObject({kind:z.enum(['file','asset']),id:Id}).nullable(),
-  downstream:z.array(z.strictObject({revisionId:Id,title:z.string(),purpose:z.string()})),
-  generation:z.strictObject({prompt:z.string(),ratio:z.string(),resolution:z.string(),model:z.string().optional(),authorizedAt:z.number().nullable()}).nullable(),
+  downstream:z.array(RelatedRevision),
+  generation:z.strictObject({
+    references:z.array(z.object({revisionId:Id,assetId:Id,purpose:z.string(),region:ImageRegion.optional()})).optional(),
+    original:z.strictObject({revisionId:Id,assetId:Id,notes:ImageNotes.optional(),region:ImageRegion.optional()}).optional(),
+    prompt:z.string(),ratio:z.string(),resolution:z.string(),model:z.string().optional(),authorizedAt:z.number().nullable()}).nullable(),
   provenanceRevisionId: Id, memorySourceRevisionId:Id.optional(), memoryRef: MemoryProvenance.nullable(),
   memoryContent:z.string().nullable(), bytes:z.number().nullable(),
   deliverySource:DeliverySource.optional(),

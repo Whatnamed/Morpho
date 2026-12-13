@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { materialSource } from '../../shared/assets';
-import { Asset, DesignAttributes, EvolutionLabels, EvolutionProjection, EvolutionViewState, PREVIOUS_REVISION_PURPOSE,
+import { Asset, DesignAttributes, EvolutionLabels, EvolutionProjection, EvolutionViewState, isPreviousRevision,
   evolutionLinkKey, type EvolutionRevision } from '../../shared/projects';
 import type { ProjectRequest, WorkspaceAction } from '../../shared/projects';
 import type { AssetService } from '../assets/service';
@@ -126,7 +126,7 @@ export function evolutionView({db}: ReadableProject, state?: EvolutionViewState)
 export function evolutionLabelInput(projection: EvolutionProjection, ids: string[]) {
   const wanted = new Set(ids);
   const nodes = projection.nodes.filter(node=>wanted.has(node.id)).map(node=>({id:node.id,title:node.title.slice(0,120),kind:node.kind}));
-  const edges = projection.edges.filter(edge=>edge.purpose!==PREVIOUS_REVISION_PURPOSE && wanted.has(edge.revisionId) && wanted.has(edge.targetId))
+  const edges = projection.edges.filter(edge=>!isPreviousRevision(edge) && wanted.has(edge.revisionId) && wanted.has(edge.targetId))
     .slice(0,48).map(edge=>({...edge,id:evolutionLinkKey(edge)}));
   return {nodes,edges};
 }

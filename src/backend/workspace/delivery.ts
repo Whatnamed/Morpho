@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Source } from '../../shared/assets';
 import { DocumentMime } from '../../shared/documents';
-import { PREVIOUS_REVISION_PURPOSE, type Asset, type DeliveryIdentity, type DeliverySource,
+import { type Asset, type DeliveryIdentity, type DeliverySource,
   type Geometry, type ProjectRequest, type ProjectValue, type Revision, type WorkspaceAction } from '../../shared/projects';
 import type { AssetService } from '../assets/service';
 import type { ProjectService } from '../projects/service';
@@ -87,12 +87,20 @@ async function availableVersion(p:Project,assets:AssetService,origin:DeliverySou
     try {
       if (source.kind==='file') {
         const result=await assets.request({type:'fileVersion',projectId:p.info.id,fileId:source.id});
-        sha256=result.ok ? result.value.fileVersion?.current?.sha256 : undefined;
-      } else sha256=(await assets.projectSource(p,source)).asset?.sha256;
+        const current=result.ok && result.value.fileVersion?.current;
+        if (!current || !(object.kind==='image' ? current.mime?.startsWith('image/') : DocumentMime.safeParse(current.mime).success))
+          return {state:'unavailable'};
+        sha256=current.sha256;
+      } else {
+        sha256=(await assets.projectSource(p,source)).asset?.sha256;
+        if (object.kind==='deliverable') for (const item of revision.assets)
+          if (item.role.startsWith('attachment:')) await assets.projectSource(p,{kind:'asset',id:item.assetId});
+      }
     } catch { return {state:'unavailable'}; }
     if (!sha256) return {state:'unavailable'};
   }
-  if (p.workspace.object(object.id).headRevisionId!==revision.id) return {state:'unavailable'};
+  const latest=p.workspace.object(object.id);
+  if (!latest.active || latest.headRevisionId!==revision.id) return {state:'unavailable'};
   return {state:revision.id===origin.revisionId && sha256===origin.sha256?'current':'newer',revisionId:revision.id,sha256};
 }
 
@@ -119,8 +127,7 @@ export async function deliveryAction(p:Project,assets:AssetService,input:Deliver
       const sourceInstance=origin.instanceId ? p.workspace.instance(origin.instanceId) : undefined;
       const source={...fixed.source,instanceId:sourceInstance?.objectId===origin.objectId ? origin.instanceId : undefined};
       return {actions:[{type:'edit',objectId:object.id,expectedRowVersion:object.rowVersion,revisionId,
-        content:fixed.revision.content,assets:fixed.assets,inputs:[...fixed.inputs,
-          {revisionId:object.headRevisionId,purpose:PREVIOUS_REVISION_PURPOSE,intent:'derived_from'}],
+        content:fixed.revision.content,assets:fixed.assets,inputs:fixed.inputs,
         excerpt:fixed.revision.excerpt??null,memoryRef:fixed.revision.memoryRef??undefined}],
       options:{register:()=>writeOrigin(p,revisionId,source)}};
     });

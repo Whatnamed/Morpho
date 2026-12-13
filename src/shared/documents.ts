@@ -45,7 +45,14 @@ export type DocumentScope = z.infer<typeof DocumentScope>;
 export function scopeUsesVision(scope?: DocumentScope) {
   return scope?.kind === 'region' || (scope?.kind === 'range' && scope.visual === true);
 }
-export function scopeLabel(scope: DocumentScope, mime: string) {
+export function scopeLabel(scope: DocumentScope, mime: string, locale='zh') {
+  if (locale==='en') {
+    if (scope.kind==='whole') return 'Whole document';
+    if (scope.kind==='region') return 'Page '+scope.region.page+' crop';
+    const from=scope.kind==='text'?scope.from.unit:scope.start, to=scope.kind==='text'?scope.to.unit:scope.end;
+    const unit=mime===formats.pdf?'Page':mime===formats.pptx?'Slide':'Paragraph';
+    return unit+(from===to?' '+from:'s '+from+'–'+to)+(scope.kind==='text'?' selection':scope.visual?' image':'');
+  }
   const unit = documentUnit(mime);
   if (scope.kind === 'whole') return '整份文档';
   if (scope.kind === 'region') return `第 ${scope.region.page} 页区域截图`;

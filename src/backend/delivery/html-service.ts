@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { deliveryMime, htmlGroup, HTML_DELIVERY_BYTES, HTML_SOURCE_CHARS } from '../../shared/deliverables';
-import { PREVIOUS_REVISION_PURPOSE, type CanvasPoint, type MemoryProvenance, type ProjectRequest,
+import { mergeSources, externalInputs, type CanvasPoint, type MemoryProvenance, type ProjectRequest,
   type Revision, type SelectionIdentity, type WorkspaceAction } from '../../shared/projects';
 import type { Source } from '../../shared/assets';
 import type { AssetService } from '../assets/service';
@@ -12,7 +12,7 @@ import { authoredHtml, htmlTextBlocks, prepareHtml, replaceHtmlText } from './ht
 
 type Project = ReturnType<ProjectService['context']>;
 type Identity = Omit<SelectionIdentity,'projectId'>;
-type Attachment = { path: string; source: Source; sha256?: string };
+type Attachment = { path: string; source: Source; sha256?: string; revisionId?:string; purpose?:string };
 export type HtmlTarget = Identity & { expectedRowVersion: number };
 
 function selected(p:Project, input:Identity) {
@@ -46,7 +46,7 @@ export async function readHtml(p:Project, assets:AssetService, identity:Identity
 }
 
 export async function saveHtml(p:Project, assets:AssetService, input:{
-  title:string; html:string; attachments:Attachment[]; sources:Revision['inputs']; memoryRef?:MemoryProvenance;
+  title:string; html:string; attachments:Attachment[]; sources:Revision['inputs']; sourceAssets?:Revision['assets']; memoryRef?:MemoryProvenance;
   target?:HtmlTarget; sectionId?:string; point:CanvasPoint; preserveMarkup?:boolean;
 }, guard:()=>void) {
   const html=input.preserveMarkup ? input.html : prepareHtml(input.html);
@@ -69,11 +69,32 @@ export async function saveHtml(p:Project, assets:AssetService, input:{
     const published=await publish(input.title,html,input.attachments);
     check();
     const refs=published.map((asset,index)=>({assetId:asset.id,role:index===0?'entry':'attachment:'+input.attachments[index-1].path}));
-    const fields={objectId,revisionId,content,assets:refs,memoryRef:input.memoryRef};
+    const inputs:Revision['inputs']=[...input.sources];
+    const assets=[...refs,...input.sourceAssets??[]];
+    const previous=input.target && p.workspace.revision(input.target.revisionId);
+    if (previous) {
+      // Re-publishing HTML gives each retained attachment a new output asset ID.
+      const kept=new Map(input.attachments.flatMap((item,index)=>item.source.kind==='asset' ?
+        [[item.source.id,published[index+1].id] as const] : []));
+      for (const source of externalInputs(previous.inputs)) {
+        const media=source.media?.flatMap(item=>{
+          const assetId=kept.get(item.assetId);
+          if (assetId) return [{...item,assetId}];
+          const saved=previous.assets.find(a=>a.assetId===item.assetId && a.role==='source');
+          if (!saved) return [];
+          if (!assets.some(a=>a.assetId===saved.assetId && a.role===saved.role)) assets.push(saved);
+          return [item];
+        });
+        if (!source.media || media?.length) inputs.push({...source,media});
+      }
+    }
+    input.attachments.forEach((item,index)=>{
+      if (item.revisionId && item.revisionId!==previous?.id)
+        inputs.push({revisionId:item.revisionId,purpose:item.purpose||'source',intent:'sourced_from',media:[{assetId:published[index+1].id}]});
+    });
+    const fields={objectId,revisionId,content,assets,memoryRef:input.memoryRef,inputs:mergeSources(inputs.filter(i=>i.revisionId!==previous?.id))};
     if (input.target) {
-      const previous={revisionId:input.target.revisionId,purpose:PREVIOUS_REVISION_PURPOSE,intent:'derived_from' as const};
-      return {actions:[{...fields,type:'edit',expectedRowVersion:input.target.expectedRowVersion,
-        inputs:[previous,...input.sources.filter(source=>source.revisionId!==previous.revisionId)]}],options:{register:guard}};
+      return {actions:[{...fields,type:'edit',expectedRowVersion:input.target.expectedRowVersion}],options:{register:guard}};
     }
     instanceId=randomUUID();
     const geometry={...input.point,width:320,height:220,order:0};
@@ -89,7 +110,7 @@ export async function saveHtml(p:Project, assets:AssetService, input:{
     }
     if (landing && chosen) sectionId=chosen;
     const actions:WorkspaceAction[]=[...landing?.actions ?? [],
-      {...fields,type:'create',kind:'deliverable',origin:'ai',inputs:input.sources},
+      {...fields,type:'create',kind:'deliverable',origin:'ai'},
       {type:'place',objectId,instanceId,geometry:landing?.geometry ?? geometry}];
     return {actions,options:{register:guard,deliveryPlacements:sectionId?new Map([[instanceId,sectionId]]):undefined}};
   }).catch(error=>{
@@ -113,7 +134,7 @@ export async function htmlTextAction(p:Project, assets:AssetService, input:Extra
   const html=replaceHtmlText(read.html,input.edits);
   const {change,undoToken,revisionId}=await saveHtml(p,assets,{
     target:input,title:revision.content.title,html,preserveMarkup:true,point:{x:0,y:0},
-    sources:revision.inputs.filter(ref=>ref.purpose!==PREVIOUS_REVISION_PURPOSE),memoryRef:revision.memoryRef ?? undefined,
+    sources:[],
     attachments:read.attachments.map(file=>({path:file.path,source:{kind:'asset',id:file.assetId},sha256:file.sha256}))
   },()=>{});
   return {change,undoToken,revision:p.workspace.revision(revisionId)};

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeAtomicJson } from '../config/atomic-json';
@@ -10,7 +10,8 @@ const owned = /^trace-\d{13}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]
 const omitted = '[已遮盖]';
 const clipText = (text: string) => text.length <= 160_000 ? text : text.slice(0, 160_000) + '[文本已截断]';
 
-export function sanitize(value: unknown, secrets: string[]): unknown {
+const imageHash=(data:string)=>createHash('sha256').update(data,'base64').digest('hex');
+export function sanitize(value: unknown, secrets: string[], images?:ReadonlyMap<string,unknown>): unknown {
   const spellings = new Set(secrets.filter(Boolean).flatMap(secret => [
     secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1), Buffer.from(secret).toString('base64')
   ]));
@@ -50,8 +51,9 @@ export function sanitize(value: unknown, secrets: string[]): unknown {
       if (fields.type === 'image' || fields.type === 'input_image') {
         const data = typeof fields.data === 'string' ? fields.data :
           typeof fields.image_url === 'string' && fields.image_url.startsWith('data:') ? fields.image_url.split(',', 2)[1] : undefined;
-        return { type: fields.type, mimeType: visit(fields.mimeType, depth + 1),
-          bytes: data ? Buffer.byteLength(data, 'base64') : undefined, pixels: 'omitted', source: 'unknown-at-wire' };
+        const sha256=data && images ? imageHash(data) : undefined;
+        return { type: fields.type, sha256, mimeType: visit(fields.mimeType, depth + 1),
+          bytes: data ? Buffer.byteLength(data, 'base64') : undefined, pixels: 'omitted', source: (sha256 && images?.get(sha256)) ?? 'unknown-at-wire' };
       }
       const rejected = /^(headers?|authorization|proxy[-_]?authorization|cookies?|set[-_]?cookie|(?:api|access)[-_]?key|key|(?:(?:access|refresh|id)[-_]?)?token|password|(?:client[-_]?)?secret|credentials?|credentialRef|ciphertext|base64|data|encrypted[-_]?content|.*signature|errorMessage|argumentsError)$/i;
       return Object.fromEntries(Object.entries(fields).filter(([key]) => !rejected.test(key)).map(([key, field]) => {
@@ -85,9 +87,10 @@ export class DebugTraces {
     catch { this.unavailable(); return; }
     const startedAt = Date.now(), requestId = randomUUID();
     const record: Record<string, unknown> = { ...scope, startedAt, requestId };
+    const images=new Map<string,unknown>();
     const put = (field: string, value: unknown) => {
       try {
-        const clean = sanitize(value, [key]);
+        const clean = sanitize(value, [key],field==='wire'?images:undefined);
         record[field] = Buffer.byteLength(JSON.stringify(clean, null, 2) ?? '') <= 196_608 ? clean : '[该部分超出调试记录上限，已省略]';
       } catch { record[field] = '[该部分无法记录]'; }
     };
@@ -95,6 +98,14 @@ export class DebugTraces {
     const tools: unknown[] = [];
     return {
       put,
+      image: (data:string, source:unknown)=>{
+        try {
+          const hash=imageHash(data), clean=sanitize(source,[key]);
+          // Identical pixels can represent different user selections. Never guess from order on the wire.
+          if (!images.has(hash)) images.set(hash,clean);
+          else if (JSON.stringify(images.get(hash))!==JSON.stringify(clean)) images.set(hash,null);
+        } catch { /* A trace must not prevent dispatch. */ }
+      },
       tool: (value: unknown) => {
         // The tool batch is bounded by the Runtime. Retain only sanitized, bounded results.
         try {

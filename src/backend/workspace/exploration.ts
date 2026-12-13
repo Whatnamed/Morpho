@@ -9,7 +9,8 @@ export function explorationAnchor(canvas: CanvasProjection, revisions: string[],
   if (!revisions.length) return;
   const nodes = revisions.map(id => {
     const matches = canvas.nodes.filter(n => n.revisionId === id && !n.hidden);
-    return matches.find(n => explicit.includes(n.instanceId)) ?? (matches.length === 1 ? matches[0] : undefined);
+    const selected=matches.filter(n=>explicit.includes(n.instanceId));
+    return selected.length===1 ? selected[0] : matches.length===1 ? matches[0] : undefined;
   });
   if (nodes.length === 1 && nodes[0]) return {kind:'instance', id:nodes[0].instanceId};
   const section = nodes[0]?.sectionId;
@@ -40,10 +41,12 @@ export function explorationBatches(db: DatabaseSync): ExplorationBatch[] {
   const attachments = db.prepare(`SELECT i.input_id AS revisionId,r.object_id AS objectId,
     json_extract(r.content,'$.title') AS title,i.purpose,a.asset_id AS assetId
     FROM revision_inputs i JOIN revisions r ON r.id=i.input_id
+    LEFT JOIN json_each(i.media) m
     JOIN revision_assets a ON a.revision_id=i.revision_id AND a.role='preview:'||i.input_id
+      AND (i.media IS NULL OR (a.asset_id=json_extract(m.value,'$.assetId') AND json_extract(m.value,'$.preview') IS NOT NULL))
     LEFT JOIN asset_locations l ON l.asset_id=a.asset_id
     WHERE i.revision_id=? AND (l.asset_id IS NULL OR l.path IS NOT NULL)
-    GROUP BY r.id ORDER BY i.rowid`);
+    ORDER BY json_extract(m.value,'$.preview'),i.rowid`);
   const operations = db.prepare('SELECT operation_id AS operationId,direction_id AS directionId FROM exploration_images WHERE batch_id=? ORDER BY rowid');
   return db.prepare(`SELECT b.*,EXISTS(SELECT 1 FROM session_entries e WHERE e.sessionId=b.session_id AND e.runId=b.run_id AND
     (json_extract(e.payload,'$.message.details.explorationId')=b.id OR json_extract(e.payload,'$.message.details.operationId')=b.id)) AS source_available

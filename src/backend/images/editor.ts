@@ -8,7 +8,7 @@ import type { Source } from '../../shared/assets';
 import { MAX_EDIT_BYTES, effectiveSize, identityTransform, noteInFrame, pixelFrame } from '../../shared/image-edit';
 import { ImagePlan, ImagePrompt, resultGeometry, type EditorReference, type EditorSource, type EditorTarget, type ImageRequest } from '../../shared/images';
 import { inputBudget } from '../../shared/model-config';
-import { PREVIOUS_REVISION_PURPOSE, type ExplicitAiRef, type WorkspaceAction } from '../../shared/projects';
+import { type ExplicitAiRef, type WorkspaceAction } from '../../shared/projects';
 import { collapsedCanvasCards } from '../../shared/canvas-placement';
 import { assetRequest, estimate, MAX_STEP_IMAGE_BYTES, renderImageObservation, memoryCharBoundary, type Project } from '../agent/context';
 import { ProjectError } from '../storage/database';
@@ -146,8 +146,8 @@ export class ImageEditor {
       await this.verify(p, entry, independent);
       const size = extract ? { width: selection!.bounds.width, height: selection!.bounds.height } : effectiveSize(view.root, r.transform);
       const entries: Material[] = [{ source: result, name: (extract ? '局部 ' : '编辑 ') + objectId.slice(0, 8) + '.png', output: extract }];
+      entries.push({ source: entry.rootAsset ? { kind: 'asset', id: entry.rootAsset } : view.source, name: '原图.png' });
       if (!extract) {
-        entries.push({ source: entry.rootAsset ? { kind: 'asset', id: entry.rootAsset } : view.source, name: '原图.png' });
         if (entry.originalSource) {
           const { name } = await this.assets.source(p.info.id, entry.originalSource);
           entries.push({ source: entry.originalSource, name });
@@ -155,7 +155,7 @@ export class ImageEditor {
       }
       const title = extract ? revision.content.title.slice(0, 990) + ' · 局部' : revision.content.title;
       const target: EditorTarget = { objectId, revisionId, instanceId: extract ? randomUUID() : independent && !detach ? undefined : instance?.id };
-      await this.assets.publishEditorImages(p, entries, ([current, root = current, original]) => {
+      await this.assets.publishEditorImages(p, entries, ([current, root, original]) => {
         if (view.target.historical) targetImage(p, view.target);
         if (!view.target.historical && (!independent || detach)) {
           const live = targetImage(p, view.target);
@@ -163,13 +163,15 @@ export class ImageEditor {
         }
         const change = {
           objectId, revisionId, files: [], assets: [
-            { assetId: current.id, role: 'entry' }, { assetId: root.id, role: 'edit-root' },
+            { assetId: current.id, role: 'entry' }, { assetId: extract ? current.id : root.id, role: 'edit-root' },
+            ...(extract ? [{assetId:root.id,role:'extraction-root'}] : revision.assets.filter(ref=>ref.role==='extraction-root')),
             ...(extract ? [] : original ? [{ assetId: original.id, role: 'edit-original' }] :
               revision.assets.filter(ref => ref.role === 'edit-original'))
           ],
-          inputs: [{ revisionId: revision.id, purpose: extract ? '选区' : objectId === object.id ? PREVIOUS_REVISION_PURPOSE : '编辑来源',
-            intent: extract ? 'cropped_from' as const : 'derived_from' as const },
-          ...(!extract ? revision.inputs.filter(ref => ref.intent === 'cropped_from') : [])],
+          inputs: extract ? [{revisionId:revision.id,purpose:'选区',intent:'cropped_from' as const,media:[{assetId:root.id,region:selection!.rootBounds}]}] : [
+            ...(objectId===object.id ? [] : [{revisionId:revision.id,purpose:'编辑来源',intent:'derived_from' as const}]),
+            ...revision.inputs.filter(ref=>ref.intent==='cropped_from' || ref.purpose==='delivery_source')
+          ],
           content: { ...revision.content, title, imageEdit: {
             root: extract ? size : view.root, transform: extract ? identityTransform : r.transform,
             notes: extract ? [] : r.notes,
@@ -267,7 +269,7 @@ export class ImageEditor {
       } : undefined);
       const refs = sent.map((item, i) => ({ objectId: item.objectId, revisionId: item.revisionId, title: item.title,
         purpose: item.purpose, assetId: assets[i].id }));
-      return { refs, constraints, view, slots, assets, selection, draftIds };
+      return { refs, constraints, view, slots, assets, selection, notes, draftIds };
     } finally {
       for (const source of temp) await this.releaseSource(p, source);
     }
@@ -276,7 +278,7 @@ export class ImageEditor {
   async ask(p: Project, r: Extract<EditWork, { type: 'editAsk' }>, guard: () => void) {
     const { refs, constraints, draftIds } = await this.preparePrompt(p, r, 8, guard);
     return { text: [r.prompt, constraints].filter(Boolean).join('\n\n'), refs: refs.map((ref, index): ExplicitAiRef => ({
-      ...ref, kind: 'image', isFixedRevision: true, key: ref.assetId + ':' + ref.revisionId, editorMaterial: draftIds[index]
+      ...ref, kind: 'image', isFixedRevision: true, key: draftIds[index], editorMaterial: draftIds[index]
     })) };
   }
 
@@ -304,7 +306,7 @@ export class ImageEditor {
     const { profile, provider } = connection;
     const limit = referenceCapacity(profile, provider);
     parameters(profile, r.parameters, 1, provider);
-    const { refs, constraints, view, slots, assets, selection } = await this.preparePrompt(p, r, limit, guard);
+    const { refs, constraints, view, slots, assets, selection, notes } = await this.preparePrompt(p, r, limit, guard);
     parameters(profile, r.parameters, refs.length, provider);
     const basePrompt = ImagePrompt.parse([r.prompt, constraints].filter(Boolean).join('\n\n'));
     let optimized: string | undefined, memory: ImagePlan['memory'];
@@ -351,7 +353,7 @@ export class ImageEditor {
       sourceInstanceId: view.target.instanceId, workPoint: r.workPoint,
       editor: { source: view.target, rootAssetId: assets[slots.root].id, cleanAssetId: assets[slots.clean].id,
         maskAssetId: assets[slots.mask]?.id, rootMaskAssetId: assets[slots.rootMask]?.id,
-        partial: !!selection && !selection.full, transform: r.transform,
+        partial: !!selection && !selection.full, transform: r.transform, notes,
         selectionBounds: selection?.rootBounds, expand: r.expand, userPrompt: r.prompt, optimizedPrompt: optimized } }, identity => {
       guard();
       if (view.target.historical) targetImage(p,view.target);

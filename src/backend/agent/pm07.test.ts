@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { DebugTraces } from '../models/debug-traces';
+import { mkdir, readdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -422,7 +423,7 @@ it('V01: migrates populated Schema 4 to Schema 5 preserving all records, model c
   const modelBefore = config.read();
   prefs.setGlobalInstructions('Keep metric units');
   const opened = await projects.request({ type: 'open', path: legacyDir });
-  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 16 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { id: projId, schemaVersion: 17 } } });
 
   const ctx = projects.context(projId);
   expect(ctx.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -749,6 +750,9 @@ it('V05: delivers high-res detail & cropped region pixels, image purpose, native
   });
 
   // 1) Test explicit image with purpose + read_image overview/detail/region on REAL Responses wire (compat mode)
+  const traces=new DebugTraces(root,()=>true);
+  service=new ModelService(config,async()=>({kind:'credential',status:'saved',key:canary}),()=>{},undefined,{traces});
+  wire();
   fixture.tool('read_image', { objectId: imgObjId, mode: 'overview' });
   fixture.tool('read_image', {
     objectId: imgObjId,
@@ -785,6 +789,15 @@ it('V05: delivers high-res detail & cropped region pixels, image purpose, native
   const regionRgb = await sharp(regionBuf).resize(1, 1).raw().toBuffer();
   expect(regionRgb[1]).toBeGreaterThan(regionRgb[0] * 2); // GREEN dominant!
 
+  const files=await Promise.all((await readdir(traces.directory)).map(file=>readFile(join(traces.directory,file),'utf8')));
+  const traceText=files.join('\n');
+  expect(traceText).not.toContain(canary);
+  expect(traceText).not.toContain(regionBuf.toString('base64'));
+  const records=files.map(raw=>JSON.parse(raw));
+  const traceWire=JSON.stringify(records.find(r=>r.step===3)?.wire);
+  expect(traceWire).toContain('"refKey":"img-1"');
+  expect(traceWire).toContain('"region":{"x":550,"y":100,"width":400,"height":400}');
+  expect(traceWire).not.toContain('unknown-at-wire');
   // 2) Test native supportsToolResultImages: true path on real Responses wire
   config.change({ type: 'model', model: { ...profile, supportsToolResultImages: true } });
   const beforeNative = fixture.requests.length;
@@ -844,7 +857,7 @@ it('V06: folds stale large tool results and past pixels under tight budget witho
 
   // Tighten contextWindow so folding kicks in without compacting or losing current turn
   memory.saveManual(projectId, 0, '约束记录：' + 'M'.repeat(4000));
-  config.change({ type: 'model', model: { ...profile, contextWindow: 7650 } });
+  config.change({ type: 'model', model: { ...profile, contextWindow: 7950 } });
   await send('short follow up');
   expect(await settled()).toMatchObject({ status: 'completed', reason: null });
 
@@ -893,7 +906,7 @@ it.each(['约', 'a', '约😀"\\\n'])(
 it('F02: keeps explicit material and the complete user input when memory text must be omitted', async () => {
   const content = '😀\u0001"\\中文'.repeat(6_000);
   const state = memory.saveManual(projectId, 0, content).state;
-  config.change({ type: 'model', model: { ...profile, contextWindow: 12_535 } });
+  config.change({ type: 'model', model: { ...profile, contextWindow: 12_824 } });
   const objectId = randomUUID(), revisionId = randomUUID();
   const title = '冻结参考';
   const sourceText = '必须完整送达的显式材料';

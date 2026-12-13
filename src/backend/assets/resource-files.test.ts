@@ -167,7 +167,7 @@ it('P12-03 adopts each bound revision independently, preserves readable versions
   ]});
   const head=project().workspace.object(original.objectId);
   const revision=project().workspace.revision(head.headRevisionId);
-  expect(revision.inputs[0]).toMatchObject({revisionId:original.revisionId,purpose:'source'});
+  expect(revision.inputs[0]).toMatchObject({revisionId:original.revisionId,purpose:'previous_revision'});
   const adoptedDetails=await projects.request({type:'details',projectId:id,objectId:original.objectId,revisionId:revision.id});
   expect(adoptedDetails).toMatchObject({ok:true,value:{details:{provenanceRevisionId:revision.id,generation:null}}});
   expect(revision.files[0].fileId).toBe(fileId);
@@ -394,7 +394,7 @@ it('P12-06 filters default Agent discovery and pages active rows while allowing 
   const memory=new MemoryService(projects);
   const tools=workspaceTools({project:project(),assets,prefs,memory,search:new SearchService(projects,assets,memory),
     skills:new SkillService(projects.dataDirectory,projects,prefs),sessionId:randomUUID(),runId:randomUUID(),inputs:[],
-    guard:()=>{},vision:()=>false,verifiedSources:new Map(),observations:new Map(),storage:()=>{},currentMemoryDelivery:()=>undefined});
+    guard:()=>{},vision:()=>false,observations:new Map(),storage:()=>{},currentMemoryDelivery:()=>undefined});
   const list=tools.find(tool=>tool.name==='list_workspace')!, read=tools.find(tool=>tool.name==='read_object')!;
   expect((await list.execute('page0',{scope:'all',offset:0,limit:1})).details).toMatchObject({
     objects:[],objectsTotal:0,placements:[],placementsTotal:0,files:[expect.objectContaining({id:indexed[0].id})],filesTotal:2,filesHasMore:true

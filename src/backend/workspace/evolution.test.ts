@@ -170,3 +170,12 @@ it.each([false,true])('keeps real paths between visible revisions in detail=%s',
   expect(folded.nodes.map(n=>n.id)).toEqual(['A','B3','Branch','Current']);
   expect(folded.edges).toEqual([]);
 });
+
+it('GR-02 keeps built-in and historical auxiliary purposes outside the direct design path',()=>{
+  const link={revisionId:'a',targetId:'b',intent:'directed_edit' as const};
+  for (const purpose of ['参考材质','参考结构','参考局部','参考风格','参考环境','Material reference','Structure reference',
+    'Detail reference','Style reference','Environment reference','材质参考','material','干净原图','视觉参考'])
+    expect(evolutionPath([{...link,purpose}],['b']),purpose).toEqual(new Set(['b']));
+  for (const purpose of ['主体','Subject','identity','主体包含材质参考'])
+    expect(evolutionPath([{...link,purpose}],['b'])).toEqual(new Set(['a','b']));
+});

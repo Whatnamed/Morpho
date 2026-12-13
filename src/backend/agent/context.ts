@@ -322,7 +322,8 @@ export async function freezeInputs(
         const meta=metaRow?JSON.parse(String(metaRow.metadata)) as {width?:number;height?:number}:persisted.metadata;
         input.originalWidth=meta?.width;
         input.originalHeight=meta?.height;
-        pixels.push({assetId:asset.id,variant:explicitVariant,page:1,maxSide:explicitMaxSide,
+        pixels.push({refKey:input.refKey,objectId:input.objectId,revisionId:input.revisionId,instanceId:input.instanceId,
+          assetId:asset.id,variant:explicitVariant,maxSide:explicitMaxSide,
           originalWidth:meta?.width,originalHeight:meta?.height,...(input.purpose?{purpose:input.purpose}:{})});
       }
       return asset;
@@ -330,13 +331,30 @@ export async function freezeInputs(
       if (frozen.kind==='frozen') await assetRequest(assets,{type:'release',projectId,source:frozen});
     }
   }
+  const keys=new Set<string>();
   for (const ref of refs) {
+    if (!ref.key || keys.has(ref.key)) throw new ProjectError('invalid','引用标识重复或为空，请重新带入。');
+    keys.add(ref.key);
     guard();
+    if ('previewRevisionId' in ref && ref.previewRevisionId) {
+      const preview=p.workspace.revision(ref.previewRevisionId);
+      const original=p.workspace.revision(ref.revisionId);
+      if (!ref.assetId || ref.kind!=='image' || !ref.isFixedRevision || ref.instanceId || ref.fileId || ref.historical ||
+        original.objectId!==ref.objectId || !p.workspace.object(ref.objectId).active ||
+        !p.db.prepare('SELECT 1 FROM exploration_items WHERE revision_id=?').get(preview.id) ||
+        !preview.assets.some(a=>a.role==='preview:'+original.id && a.assetId===ref.assetId))
+        throw new ProjectError('invalid','方向附图与来源不匹配。');
+      const input:FrozenInput={kind:'image',refKey:ref.key,fixed:true,objectId:ref.objectId,revisionId:ref.revisionId,
+        title:original.content.title,text:'',purpose:ref.purpose};
+      await freezeMaterial(input,{kind:'asset',id:ref.assetId});
+      inputs.push(input);
+      continue;
+    }
     if ('editorMaterial' in ref) {
       const material = p.db.prepare('SELECT 1 FROM image_draft_materials WHERE id=? AND objectId=? AND revisionId=? AND assetId=?')
         .get(ref.editorMaterial, ref.objectId, ref.revisionId, ref.assetId);
       if (!material || !p.workspace.object(ref.objectId).active) throw new ProjectError('invalid', '编辑器中的冻结图片已不可用。');
-      const input: FrozenInput = { kind: 'image', title: ref.title, text: '', fixed: true,
+      const input: FrozenInput = { refKey:ref.key, kind: 'image', title: ref.title, text: '', fixed: true,
         objectId: ref.objectId, revisionId: ref.revisionId, purpose: ref.purpose };
       await freezeMaterial(input, { kind: 'asset', id: ref.assetId });
       inputs.push(input);
@@ -346,7 +364,7 @@ export async function freezeInputs(
       const scope = ref.documentScope, visual = scopeUsesVision(scope);
       if (visual && !vision) throw new ModelError('vision-required','此 PDF 选区需要视觉模型。');
       const {source,fileId,objectId,rowVersion} = scopedDocumentSource(p,ref);
-      const input: FrozenInput = {kind:'document',fixed:source.kind==='asset',title:ref.title,text:'',objectId,revisionId:ref.revisionId,
+      const input: FrozenInput = { refKey:ref.key,kind:'document',fixed:source.kind==='asset',title:ref.title,text:'',objectId,revisionId:ref.revisionId,
         rowVersion,fileId,instanceId:ref.instanceId,purpose:ref.purpose};
       const asset = await freezeMaterial(input,source,ref.documentVersion);
       if (ref.historical) scopedDocumentSource(p,ref);
@@ -365,7 +383,7 @@ export async function freezeInputs(
         if (document.mime!=='application/pdf') throw new ProjectError('invalid','只有 PDF 支持文档像素引用。');
         const page = scope.kind==='region' ? scope.region.page : scope.kind==='range' ? scope.start : 0;
         if (page > document.total) throw new ProjectError('invalid','PDF 像素位置超出页数。');
-        pixels.push({assetId:asset.id,variant:'page',page,maxSide:imageRefsCount<=4?2048:1024,documentVersion:document.version,
+        pixels.push({refKey:ref.key,objectId,revisionId:ref.revisionId,instanceId:ref.instanceId,assetId:asset.id,variant:'page',page,maxSide:imageRefsCount<=4?2048:1024,documentVersion:document.version,
           pdfRegion:scope.kind==='region' ? scope.region : undefined,purpose:ref.purpose});
       }
       inputs.push(input);
@@ -374,7 +392,7 @@ export async function freezeInputs(
     if (!ref.objectId) {
       if (!ref.fileId) throw new ProjectError('invalid','缺少项目文件引用。');
       const file=resourceFile(p,ref.fileId);
-      const input:FrozenInput={fileId:file.id,kind:ref.kind,fixed:false,title:file.name,text:'',purpose:ref.purpose};
+      const input:FrozenInput={refKey:ref.key,fileId:file.id,kind:ref.kind,fixed:false,title:file.name,text:'',purpose:ref.purpose};
       await freezeMaterial(input,{kind:'file',id:file.id});
       inputs.push(input);
       continue;
@@ -393,7 +411,8 @@ export async function freezeInputs(
       ref.isFixedRevision !== fixed ||
       (instance && (instance.removed || instance.objectId !== object.id)) ||
       (!historical && (instance?.fixedRevisionId ?? object.headRevisionId) !== rev.id) ||
-      (ref.assetId && (historical ? source?.id !== ref.assetId : !rev.assets.some(a => a.assetId === ref.assetId))) ||
+      (ref.assetId && (source?.kind==='asset' ? source.id!==ref.assetId :
+        (rev.assets.find(a=>a.role==='entry') ?? rev.assets[0])?.assetId!==ref.assetId)) ||
       (ref.fileId && (fixed || ![
         ...(source?.kind==='file'?[source.id]:[]),...rev.files.map(f=>f.fileId)
       ].some(id=>id===ref.fileId || p.db.prepare('SELECT target_id FROM file_aliases WHERE file_id=?').get(id)?.target_id===ref.fileId)))
@@ -402,7 +421,7 @@ export async function freezeInputs(
     }
     if (object.kind !== 'deliverable' && rev.content.text.length > 16000)
       throw new ProjectError('invalid', '该引用的类型或长度超出当前输入范围。');
-    const input: FrozenInput = {
+    const input: FrozenInput = { refKey:ref.key,
       objectId: object.id,
       revisionId: rev.id,
       kind: object.kind,
@@ -486,7 +505,7 @@ export async function materialize(
           pixel.variant === 'page'
             ? `PDF 第 ${pixel.page ?? 1} 页${pixel.pdfRegion ? '区域截图 ' + JSON.stringify(pixel.pdfRegion) : '像素'}（送达 ${rendered.deliveredWidth}×${rendered.deliveredHeight}）`
             : `${pixel.variant === 'thumb' ? '概览缩略图（非原图细节）' : pixel.variant === 'region' ? `区域裁切 ${JSON.stringify(pixel.region)}` : '细节图像'}（原图 ${rendered.originalWidth ?? pixel.originalWidth ?? '未知'}×${rendered.originalHeight ?? pixel.originalHeight ?? '未知'}，实际送达 ${rendered.deliveredWidth}×${rendered.deliveredHeight}${pixel.purpose ? `，用途：${pixel.purpose}` : ''}）`;
-        content.push({ type: 'text', text: label });
+        content.push({ type: 'text', text: pixel.refKey ? 'refKey='+pixel.refKey+' · '+label : label });
         content.push(rendered.content);
       }
       if (skipped.length) {

@@ -174,6 +174,11 @@ it('PM-26 retains actual selected bytes, source identity, independent edits and 
   expect(await bytes(copyOf(live).primaryAsset!.id)).toEqual(blue);
   expect((await assets.request({type:'restoreTrash',projectId,id:image.objectId})).ok).toBe(true);
   expect((await selectedVersion()).state).toBe('current');
+  const materialRevision=randomUUID();
+  const media=[{assetId:old.primaryAsset!.id},{assetId:chosen.primaryAsset!.id,region:{x:3,y:6,width:12,height:15}}];
+  command({type:'create',kind:'topic',objectId:randomUUID(),revisionId:materialRevision,
+    content:{version:1,title:'Sources',text:''},assets:media.map(({assetId})=>({assetId,role:'source'})),
+    inputs:[{revisionId:image.revisionId,purpose:'参考材质',intent:'sourced_from',media}]});
   const steps=[{id:randomUUID(),target:{kind:'section' as const,id:section},cue:'Fixed material'},
     {id:randomUUID(),target:{kind:'instance' as const,id:live.instanceId},cue:'Current source'}];
   await project({type:'presentation',projectId,steps});
@@ -184,6 +189,9 @@ it('PM-26 retains actual selected bytes, source identity, independent edits and 
   for(const restoredProject of [restored,duplicate]) {
     expect((await project({type:'presentation',projectId:restoredProject.id})).presentation).toEqual(steps);
     const restoredWorkspace=projects.context(restoredProject.id).workspace;
+    expect(restoredWorkspace.revision(materialRevision).inputs).toEqual([
+      {revisionId:image.revisionId,purpose:'参考材质',intent:'sourced_from',media}]);
+    expect(await bytes(media[1].assetId,restoredProject.id)).toEqual(green);
     const result=await exports.request({type:'write',projectId:restoredProject.id,format:'directory',destination:root,
       selection:{kind:'section',id:section,rowVersion:restoredWorkspace.group(section).rowVersion}});
     if(result.status!=='complete')throw new Error(JSON.stringify(result));
@@ -291,7 +299,7 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   } finally { redacted.close(); }
   const full = completed(await exportTo('Studio.zip'));
   const manifest = await readBackupArchive(full.path);
-  expect(manifest).toMatchObject({ projectId:id, schema:16, includesChat:true });
+  expect(manifest).toMatchObject({ projectId:id, schema:17, includesChat:true });
   expect(manifest.directories).toContain('User materials/Empty');
   expect(manifest.files.map(file=>file.path)).toEqual(expect.arrayContaining([databasePath,
     'User materials/brief.md', imported.path, frozen.path, edited.path, html.path, css.path, '.morpho/trash/'+trashId,

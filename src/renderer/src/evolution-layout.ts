@@ -1,9 +1,9 @@
-import { PREVIOUS_REVISION_PURPOSE, type EvolutionProjection, type EvolutionRevision, type EvolutionViewState } from '../../shared/projects';
+import { auxiliaryPurpose } from '../../shared/images';
+import { isPreviousRevision, type EvolutionProjection, type EvolutionRevision, type EvolutionViewState } from '../../shared/projects';
 
 type Link = EvolutionProjection['edges'][number];
 type State = Pick<EvolutionViewState,'hidden'|'removed'|'stacks'|'expanded'|'time'>;
-export const auxiliary = (link: Link) =>
-  /^(?:(?:材质|结构|色彩|配色|风格|氛围|比例|纹理|构图|光照|视觉)(?:参考)?|参考(?:图)?|reference|material|structure|detail|environment|style|palette|lighting|干净原图)$/i.test(link.purpose);
+export const auxiliary = (link: Link) => auxiliaryPurpose(link.purpose);
 
 const byAge = (a: EvolutionRevision, b: EvolutionRevision) =>
   (a.createdAt ?? Number.MAX_SAFE_INTEGER) - (b.createdAt ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id);
@@ -57,7 +57,7 @@ function ranks(ids: string[], edges: {source: string;target: string}[]) {
 export const cardSize = {width:216,height:124};
 export function evolutionLayout(projection: EvolutionProjection, state: State, detail: boolean, selected: string[] = [], memoryIds: string[] = []) {
   const revisions = new Map(projection.nodes.map(n=>[n.id,n]));
-  const history = (edge:Link) => edge.purpose===PREVIOUS_REVISION_PURPOSE &&
+  const history = (edge:Link) => isPreviousRevision(edge) &&
     revisions.get(edge.revisionId)?.objectId===revisions.get(edge.targetId)?.objectId;
   const path = evolutionPath(projection.edges,[...selected,...memoryIds].filter(id=>revisions.has(id)));
   const byObject = new Map<string,EvolutionRevision[]>();
@@ -191,7 +191,7 @@ const intentText: Record<Link['intent'],string> = {
   cropped_from:'提取局部',variation:'同批变体',derived_from:'继续派生',directed_edit:'定向编辑',sourced_from:'引用来源'
 };
 export function evolutionEdgeLabel(entries:Link[]) {
-  const values = new Set(entries.map(link=>link.purpose===PREVIOUS_REVISION_PURPOSE?'内容修订':
+  const values = new Set(entries.map(link=>isPreviousRevision(link)?'内容修订':
     auxiliary(link)?link.purpose:intentText[link.intent]));
   return values.size===1 ? [...values][0] : '';
 }

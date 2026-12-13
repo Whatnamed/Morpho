@@ -12,7 +12,7 @@ import {
   CanvasNodeProjection,
   CanvasProjection,
   CanvasViewState,
-  PREVIOUS_REVISION_PURPOSE,
+  PREVIOUS_REVISION_PURPOSE, externalInputs, isPreviousRevision,
   Revision,
   WorkspaceCommand,
   WorkspaceContentSummary,
@@ -233,7 +233,8 @@ export class WorkspaceService {
       e.name,e.selection,a.mime,a.sha256 AS version FROM revision_excerpts e JOIN assets a ON a.id=e.asset_id WHERE e.revision_id=?`).get(id);
     return Revision.parse({ ...row, content: JSON.parse(String(row.content)),
       assets: this.db.prepare('SELECT asset_id AS assetId,role FROM revision_assets WHERE revision_id=?').all(id),
-      inputs: this.db.prepare('SELECT input_id AS revisionId,purpose,intent FROM revision_inputs WHERE revision_id=?').all(id),
+      inputs: this.db.prepare('SELECT input_id AS revisionId,purpose,intent,media FROM revision_inputs WHERE revision_id=? ORDER BY rowid').all(id)
+        .map(({media,...input})=>media ? {...input,media:JSON.parse(String(media))} : input),
       files: this.db.prepare('SELECT file_id AS fileId,role FROM revision_files WHERE revision_id=?').all(id),
       ...(excerpt ? { excerpt: { ...excerpt, fileId:excerpt.fileId ?? undefined, revisionId:excerpt.revisionId ?? undefined,
         selection: JSON.parse(String(excerpt.selection)) } } : {}),
@@ -334,6 +335,7 @@ export class WorkspaceService {
       const primary=rev.assets.find(a=>a.role==='entry')??rev.assets[0];
       const primaryAsset = primary ? this.assetSummary(primary.assetId) : null;
       let primaryFile = !isFixed && rev.files[0] ? this.fileSummary(rev.files[0].fileId) : null;
+      if (primary && !primaryAsset && primaryFile && this.revisionMediaSource(rev,isFixed)?.kind==='asset') primaryFile=null;
       if (!primaryFile && !isFixed && primaryAsset && primaryAsset.ownership === 'user_file') {
         primaryFile = this.fileSummaryByAsset(primaryAsset.id);
       }
@@ -420,7 +422,13 @@ export class WorkspaceService {
     if (this.db.prepare('SELECT id FROM revisions WHERE id=?').get(id)) throw new ProjectError('invalid', 'Revision ID already exists');
     for (const ref of assets) if (!this.db.prepare('SELECT id FROM assets WHERE id=?').get(ref.assetId)) throw new ProjectError('invalid', 'Unknown asset');
     for (const ref of files) if (!this.fileSummary(ref.fileId)) throw new ProjectError('invalid', 'Unknown or recycled project file');
-    for (const ref of inputs) this.revision(ref.revisionId);
+    for (const ref of inputs) {
+      const source=this.revision(ref.revisionId);
+      if (isPreviousRevision(ref) && source.objectId!==objectId)
+        throw new ProjectError('invalid','前版必须属于同一个对象。');
+      if (ref.media?.some(item=>!assets.some(a=>a.assetId===item.assetId)))
+        throw new ProjectError('invalid','来源媒体必须由本修订保留。');
+    }
     if (content.imageEdit) {
       const { root, transform, notes, extracted } = content.imageEdit;
       if (files.length || root.width * root.height > MAX_EDIT_PIXELS ||
@@ -440,7 +448,8 @@ export class WorkspaceService {
     }
     this.db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(id, objectId, JSON.stringify(content));
     for (const ref of assets) this.db.prepare('INSERT INTO revision_assets VALUES (?,?,?)').run(id, ref.assetId, ref.role);
-    for (const ref of inputs) this.db.prepare('INSERT INTO revision_inputs VALUES (?,?,?,?)').run(id, ref.revisionId, ref.purpose, ref.intent);
+    for (const ref of inputs) this.db.prepare('INSERT INTO revision_inputs VALUES (?,?,?,?,?)')
+      .run(id, ref.revisionId, ref.purpose, ref.intent, ref.media ? JSON.stringify(ref.media) : null);
     for (const ref of files) this.db.prepare('INSERT INTO revision_files VALUES (?,?,?)').run(id, ref.fileId, ref.role);
     if (excerpt) {
       if (!this.db.prepare("SELECT 1 FROM assets WHERE id=? AND mime=? AND sha256=? AND ownership<>'user_file'")
@@ -552,18 +561,16 @@ export class WorkspaceService {
     if (action.type === 'edit' || action.type === 'editText') {
       const before = this.object(action.objectId); this.expect(before, action.expectedRowVersion);
       if (!before.active) throw new ProjectError('invalid', 'Object is inactive');
-      if (action.type === 'editText') {
-        const previous = this.revision(before.headRevisionId);
-        const content = { ...previous.content, title: action.title, text: action.text ?? previous.content.text };
-        this.addRevision(action.revisionId, before.id, content, previous.assets, [
-          { revisionId: previous.id, purpose: PREVIOUS_REVISION_PURPOSE, intent: 'derived_from' },
-          ...previous.inputs.filter(ref => ref.intent === 'cropped_from')
-        ], previous.files, undefined, previous.excerpt);
-      } else {
-        if (before.kind === 'link' && !action.content.url) throw new ProjectError('invalid', 'Link requires URL');
-        this.addRevision(action.revisionId, before.id, action.content, action.assets, action.inputs, action.files ?? [],
-          action.memoryRef, action.excerpt===undefined ? this.revision(before.headRevisionId).excerpt : action.excerpt ?? undefined);
-      }
+      const previous = this.revision(before.headRevisionId);
+      const manual = action.type === 'editText';
+      const content = manual ? { ...previous.content, title: action.title, text: action.text ?? previous.content.text } : action.content;
+      if (before.kind === 'link' && !content.url) throw new ProjectError('invalid', 'Link requires URL');
+      // Generated imagery keeps its original generation inputs on the actual result revision.
+      const inputs = externalInputs(manual ? previous.inputs.filter(i=>i.intent!=='directed_edit' && i.intent!=='variation') : action.inputs);
+      inputs.push({ revisionId: previous.id, purpose: PREVIOUS_REVISION_PURPOSE, intent: 'derived_from' });
+      const refs = manual ? previous : action;
+      this.addRevision(action.revisionId, before.id, content, refs.assets, inputs, refs.files ?? [],
+        manual ? undefined : action.memoryRef, refs.excerpt===undefined ? previous.excerpt : refs.excerpt ?? undefined);
       this.db.prepare(`INSERT INTO delivery_sources SELECT ?,source_revision_id,source_instance_id,sha256
         FROM delivery_sources WHERE revision_id=?`).run(action.revisionId,before.headRevisionId);
       this.write({ ...before, headRevisionId: action.revisionId }, 'objects', action.expectedRowVersion);

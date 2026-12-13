@@ -667,7 +667,7 @@ export class AgentRuntime {
     let stepReplayHistoricalPixels = true;
     let stepTail: ReturnType<typeof buildDynamicTail>;
     let stepMaxSeq = 0;
-    let stepImages = (): Array<{ seq?: number; pixels?: Entry['pixels']; bytes: number; includesPixels: boolean }> => [];
+    let stepImages: (trace?:DebugTrace)=>Array<{seq?:number; pixels?:Entry['pixels']; bytes:number; includesPixels:boolean}> = ()=>[];
 
     let htmlRequested=!!input.inputs?.some(ref=>ref.kind==='deliverable');
     const host: ToolHost = {
@@ -684,7 +684,6 @@ export class AgentRuntime {
       runId: j.id,
       inputs: input.inputs ?? [],
       workPoint,
-      verifiedSources: new Map(),
       vision: () => connection.profile.supportsVision,
       currentMemoryDelivery: () => lastDeliveredMemory,
       guard,
@@ -934,11 +933,15 @@ export class AgentRuntime {
             }
           }
           if (inspect || !this.options.streamFn) {
-            stepImages = () => projected.flatMap((message, i) => {
+            stepImages = trace => projected.flatMap((message, i) => {
               const original = messages[i], past = historical.get(original);
               const pixels = original === prompt ? input.pixels : past?.entry.pixels ??
                 (original.role === 'toolResult' ? host.observations.get(original.toolCallId) : undefined);
               const bytes = imageBytesOf(message);
+              if (trace && bytes && pixels && Array.isArray(message.content)) {
+                const parts=message.content.flatMap(part=>part.type==='image'?[part.data]:[]);
+                if (parts.length===pixels.length) parts.forEach((data,index)=>trace.image(data,pixels[index]));
+              }
               return pixels?.length || bytes ? [{ seq: messageSeq.get(original) ?? past?.seq, pixels, bytes, includesPixels: bytes > 0 }] : [];
             });
           }
@@ -998,7 +1001,7 @@ export class AgentRuntime {
         j.trace = this.models.adapter.trace(connection, { projectId: p.info.id, sessionId: j.sessionId, runId: j.id, step: steps, purpose: 'chat' });
         const trace = j.trace;
         trace?.put('projection', { candidateThroughSeq: deliveredSeq, memory: deliveredMem,
-          images: stepImages(), frozenInputs: input.inputs, explicitSkills: input.skills?.map(({ id, name, path, startChar, endChar, totalChars }) =>
+          images: stepImages(trace), frozenInputs: input.inputs, explicitSkills: input.skills?.map(({ id, name, path, startChar, endChar, totalChars }) =>
             ({ id, name, path, startChar, endChar, totalChars })) });
         return this.models.adapter.stream(
           connection,

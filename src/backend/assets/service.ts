@@ -972,7 +972,7 @@ export class AssetService {
       p.workspace.execute({type:'batch',actions:[{type:'edit',objectId:object.id,revisionId:randomUUID(),expectedRowVersion:object.rowVersion,
         content:head.content,assets:[{assetId:frozen.asset.id,role},...head.assets.filter(a=>a!==old&&a.role!==role)],
         files:head.files.length?head.files:[binding],
-        inputs:[{revisionId:head.id,purpose:'source',intent:'derived_from'}]}]});
+        inputs:[]}]});
       verified.add(frozen.asset.id);
     } else {
       await this.assertCurrent(target.disk,target.info);

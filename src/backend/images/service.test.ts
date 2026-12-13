@@ -288,7 +288,7 @@ it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
   old.close();
   expect(await projects.request({ type: 'open', path, expectedId: projectId })).toMatchObject({
     ok: true,
-    value: { project: { schemaVersion: 16 } }
+    value: { project: { schemaVersion: 17 } }
   });
   expect(rows('image_operations')).toEqual([]);
   expect(
@@ -311,7 +311,7 @@ it('PM-18 migrates Schema 12 without rewriting ordinary generation plans', async
     .run(randomUUID(), projectId, JSON.stringify(oldPlan));
   old.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=12');
   old.close();
-  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 16 } } });
+  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 17 } } });
   expect(await request({ type: 'list', projectId })).toMatchObject({ kind: 'images', cards: [{ plan: oldPlan }] });
   expect(rows('image_edit_assets')).toEqual([]);
   expect(rows('image_draft_materials')).toEqual([]);
@@ -368,7 +368,7 @@ it('P19-01 migrates Schema 13 result, source, pending slot and placement identit
   const previous=old.prepare('SELECT * FROM image_operations ORDER BY rowid').all();
   old.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=13; COMMIT`);
   old.close();
-  expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:16}}});
+  expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:17}}});
   expect(rows('image_operations')).toEqual(previous.map(row => ({ ...row, archived:0 })));
   expect(p().db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(rows('exploration_batches').map(b=>b.id)).toEqual([many,edit]);
@@ -780,12 +780,17 @@ it('PM-18 sends only frozen guide/clean bytes, binds three outlets and locally p
     const updated = listed.cards.find(card => card.id === operationId)!;
     const attemptId = updated.slots[0].attempts[0].id;
     expect(updated.plan.editor?.partial).toBe(true);
+    const result=p().workspace.canvas().nodes.find(node=>node.objectId===updated.slots[0].attempts[0].objectId)!;
+    expect(await projects.request({type:'details',projectId,objectId:result.objectId,revisionId:result.revisionId}))
+      .toMatchObject({value:{details:{generation:{original:{assetId:updated.plan.editor!.rootAssetId,notes:[note],
+        revisionId:open.editor.target.revisionId}}}}});
     expect(rows('image_edit_assets').map(row => row.role)).toEqual(['root', 'clean', 'mask', 'root-mask']);
     expect(p().workspace.canvas().nodes).toHaveLength(2);
     const blend = { type: 'editBlend' as const, projectId, attemptId, feather: 0 };
     expect(await images.request({ ...blend, action: 'apply', aligned: false })).toMatchObject({ kind: 'imageError' });
     await request({ ...blend, action: 'apply', aligned: true });
     const after = p().workspace.canvas().nodes.find(item => item.objectId === updated.slots[0].attempts[0].objectId)!;
+    expect(after.inputs.filter(input=>input.purpose===PREVIOUS_REVISION_PURPOSE).map(input=>input.revisionId)).toEqual([result.revisionId]);
     const applied = await assets.source(projectId, { kind: 'asset', id: after.primaryAsset!.id });
     const raw = await sharp(applied.path).removeAlpha().raw().toBuffer();
     expect([...raw.subarray(0, 3)]).toEqual([89, 139, 170]);
