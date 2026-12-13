@@ -120,7 +120,9 @@ test('PM-29 edits new or copied Skills and retains a draft after a disk conflict
     expect(await readFile(reference, 'utf8')).toBe('Reference saved');
     await button(detail, '编辑').click();
     await field.fill('Discard this draft');
-    await confirm(page, () => button(panel, '取消编辑').click(), true);
+    await confirm(page, () => field.press('Escape'), true);
+    await expect(field).toHaveCount(0);
+    await expect(panel).toBeVisible();
     await expect(preview(panel)).toHaveText('Reference saved');
 
     // An open create form does not own the later edit to an existing file.
@@ -208,6 +210,7 @@ test('PM-29 republishes saved Skills across windows and prevents losing local dr
     expect(await page.evaluate(() => Reflect.get(window, 'pm29Confirmations'))).toEqual([
       expect.stringContaining('未保存的编辑'), expect.stringContaining('未保存的编辑')
     ]);
+    await expect(field).toHaveValue(draft);
     await goHome(page);
     await button(page.getByTestId('project-tab'), alpha.name).click();
     await expect(field).toHaveValue(draft);

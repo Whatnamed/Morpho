@@ -58,9 +58,6 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
 
     const config = new ModelConfigService(data), profileId = randomUUID();
     const provider = config.change({type:'provider',provider:{name:'Matrix fixture',protocol:'grsai',baseUrl:fixture.origin}}).providers[0];
-    config.change({type:'model',model:{id:profileId,providerId:provider.id,kind:'image',modelId:'gpt-image-2.6',edits:true,
-      maxReferences:2,ratios:['1:1'],resolutions:['1K'],mask:null,outpaint:null}});
-    config.change({type:'defaults',defaults:{...config.read().defaults,image:profileId,ratio:'1:1',resolution:'1K'}});
     config.change({type:'network',network:{mode:'direct'}});
     const packaged = info.project.name==='packaged';
     app = await electron.launch({
@@ -70,7 +67,55 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     });
     const page=await app.firstWindow();
     await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
-    const settings = await openSettingsWindow(page,app);
+    const catalog = page.getByTestId('project-catalog').getByRole('button',{name:'Matrix Studio',exact:true});
+    await catalog.click();
+    const source = activeWorkbench(page).locator(`[data-instance-id="${alpha.instanceId}"]`);
+    await source.dblclick({position:{x:22,y:72}});
+    const edit = activeWorkbench(page).getByRole('dialog',{name:'图像编辑器'});
+    const stage = edit.getByTestId('image-editor-stage');
+    await expect(stage).toHaveAttribute('data-image-ready','true');
+    await edit.getByText('旋转 90°',{exact:true}).click();
+    await edit.getByText('框选',{exact:true}).click();
+    const box=(await stage.boundingBox())!;
+    await page.mouse.move(box.x+box.width/2-10,box.y+box.height/2-10);
+    await page.mouse.down();
+    await page.mouse.move(box.x+box.width/2+10,box.y+box.height/2+10,{steps:4});
+    await page.mouse.up();
+    await expect(edit.getByText('清空选区')).toBeEnabled();
+    await edit.getByLabel('编辑指令').fill('保留选区');
+    await edit.getByText('批注',{exact:true}).click();
+    await stage.click();
+    await edit.getByLabel('批注 1',{exact:true}).fill('焦点批注');
+    const reconnect = async (replace?:Buffer) => {
+      process.kill((await page.evaluate(()=>window.morpho.getRuntime())).pid);
+      await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','disconnected');
+      if (replace) await writeFile(join(created.value.project!.path,alpha.file!.path),replace);
+      await page.getByRole('button',{name:'重新连接'}).click();
+      await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+      await catalog.click();
+    };
+    await reconnect();
+    await expect(stage).toHaveAttribute('data-image-ready','true');
+    await expect(edit).toContainText('40 × 80 px');
+    await expect(edit.getByText('清空选区')).toBeEnabled();
+    await expect(edit.getByLabel('编辑指令')).toHaveValue('保留选区');
+    await expect(edit.getByLabel('批注 1',{exact:true})).toHaveValue('焦点批注');
+    await reconnect(green);
+    await expect(edit.getByRole('alert')).toContainText('文件内容已变化');
+    await expect(edit).toContainText('焦点批注');
+    await expect(stage).toHaveCount(0);
+    await writeFile(join(created.value.project!.path,alpha.file!.path),alpha.bytes);
+    await edit.getByText('刷新原图').click();
+    await expect(stage).toHaveAttribute('data-image-ready','true');
+    await expect(edit.getByLabel('编辑指令')).toHaveValue('保留选区');
+    await expect(edit.getByText('生成',{exact:true})).toBeDisabled();
+    const settings = await openSettingsWindow(page,app,()=>edit.getByText('模型设置',{exact:true}).click());
+    const defaults = {image:profileId,ratio:'1:1',resolution:'1K',chat:null,auxiliary:null};
+    expect(await settings.evaluate(model=>window.morpho.model({type:'model',model}),{
+      id:profileId,providerId:provider.id,kind:'image' as const,modelId:'gpt-image-2.6',edits:true,
+      maxReferences:2,ratios:['1:1','4:3'],resolutions:['1K','2K'],mask:null,outpaint:null
+    })).toMatchObject({kind:'settings'});
+    expect(await settings.evaluate(defaults=>window.morpho.model({type:'defaults',defaults}),defaults)).toMatchObject({kind:'settings'});
     const popup = app.waitForEvent('window');
     const saved = settings.evaluate(id=>window.morpho.credential({providerId:id,action:'enter'}),provider.id);
     const credential = await popup;
@@ -78,10 +123,32 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await credential.getByLabel('仅当次使用').check();
     await credential.getByRole('button',{name:'保存凭证'}).click();
     expect(await saved).toMatchObject({kind:'settings',settings:{credentials:{[provider.id]:'temporary'}}});
+    await expect(edit.getByText('生成',{exact:true})).toBeEnabled();
+    await expect(edit.getByLabel('编辑指令')).toHaveValue('保留选区');
+    await expect(edit.getByText('清空选区')).toBeEnabled();
     await settings.close();
+    await edit.getByText('保存本地编辑').click();
+    await expect(edit.getByText('保存本地编辑')).toHaveCount(0);
+    const edited = await page.evaluate(projectId=>window.morpho.project({type:'canvas',projectId}),projectId);
+    if(!edited.ok) throw new Error(edited.error.message);
+    const rotated = edited.value.canvas!.nodes.find(node=>node.instanceId===alpha.instanceId)!;
+    expect(rotated.revisionId).not.toBe(alpha.revisionId);
+    expect(rotated.primaryAsset).toMatchObject({width:40,height:80});
+    expect(rotated.content.imageEdit?.notes[0].text).toBe('焦点批注');
+    await edit.getByText('返回画布').click();
+    await expect(edit.getByText('保存本地调整并放弃生成输入')).toHaveCount(0);
+    await edit.getByText('取消调整并退出').click();
+    await activeWorkbench(page).getByRole('button',{name:'撤销',exact:true}).click();
+    await expect(source).toHaveAttribute('data-revision-id',alpha.revisionId);
+    expect(fixture.posts).toHaveLength(0);
+    const clearDefault = async () => {
+      const settings=await openSettingsWindow(page,app,async()=>{await page.evaluate(()=>window.morpho.settingsWindow({type:'open',section:'ai'}));});
+      expect(await settings.evaluate(()=>window.morpho.model({type:'defaults',defaults:{image:null,ratio:null,resolution:null,chat:null,auxiliary:null}}))).toMatchObject({kind:'settings'});
+      await settings.close();
+    };
+    await clearDefault();
     await page.bringToFront();
     const catalogProject = page.getByTestId('project-catalog').getByRole('button',{name:'Matrix Studio',exact:true});
-    await catalogProject.click();
     const bench = activeWorkbench(page), matrix = bench.getByRole('region',{name:'方案矩阵'});
     const view = (name:string) => bench.getByRole('navigation',{name:'工作台视图'}).getByRole('button',{name,exact:true});
     const button = (name:string) => matrix.getByRole('button',{name,exact:true});
@@ -172,6 +239,10 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await expect(matrix.locator('.m-matrix-colhead.is-pinned')).toContainText('Alpha');
     await button('缩小矩阵').click();
     await expect(matrix.getByLabel('矩阵缩放')).toHaveText('83%');
+    await expect.poll(async()=>{
+      const result=await read();
+      return result.ok && result.value.matrixView?.displays.cmf.viewport.zoom;
+    }).toBeCloseTo(.83);
     await button('视角').click();
     await expect(matrix.locator('.m-matrix-rowhead.is-pinned')).toContainText('Alpha');
     await expect(matrix.getByLabel('矩阵缩放')).toHaveText('100%');
@@ -181,6 +252,15 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     const fill = matrix.getByRole('form',{name:'矩阵补图'});
     await expect(fill.getByLabel('Alpha · 背面 参考图')).toHaveValue(alpha.objectId);
     await fill.getByLabel('补充生成指令').fill('保留红色金属外壳');
+    await reconnect();
+    await expect(fill.getByLabel('补充生成指令')).toHaveValue('保留红色金属外壳');
+    await expect(fill.getByLabel('Alpha · 背面 参考图')).toHaveValue(alpha.objectId);
+    expect(fixture.posts).toHaveLength(0);
+    const configure = await openSettingsWindow(page,app,()=>fill.getByText('配置模型').click());
+    expect(await configure.evaluate(defaults=>window.morpho.model({type:'defaults',defaults}),defaults)).toMatchObject({kind:'settings'});
+    await configure.close();
+    await expect(fill.getByLabel('补充生成指令')).toHaveValue('保留红色金属外壳');
+    await expect(fill.getByLabel('Alpha · 背面 参考图')).toHaveValue(alpha.objectId);
     await fill.getByRole('button',{name:'生成 1 张',exact:true}).click();
     await expect(cell('Alpha · 背面')).toContainText('1/1 已保存');
     expect(fixture.posts).toHaveLength(1);

@@ -106,9 +106,16 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
     const receipt=ai.getByRole('button',{name:'预览交付稿'});
     await expect(receipt).toBeVisible();
     async function preview(open:()=>Promise<unknown>) {
-      const [surface]=await Promise.all([app!.waitForEvent('window'),open()]);
-      await surface.waitForURL('morpho-delivery://**');
-      return surface;
+      // The same revision may also be rendered in a short-lived hidden thumbnail window.
+      await open();
+      let surface: Page | undefined;
+      await expect.poll(async()=>{
+        const url=await app!.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(win=>
+          win.isVisible() && win.webContents.getURL().startsWith('morpho-delivery://'))?.webContents.getURL());
+        surface=app!.windows().find(win=>win.url()===url && !win.isClosed());
+        return !!surface;
+      }).toBe(true);
+      return surface!;
     }
     function hostShortcut(surface:Page,keyCode:string) {
       return app!.evaluate(({BrowserWindow},{url,keyCode})=>{
@@ -156,6 +163,13 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
     await expect(editor.getByLabel('第 1 页 · 文字 1')).toHaveValue('第一页 AI 修订');
     const editedTitle='轻改 <元素> & 中文';
     await editor.getByLabel('第 1 页 · 文字 1').fill(editedTitle);
+    for (const action of ['取消','Escape','问 AI 修改']) {
+      if (action==='Escape') await page.keyboard.press('Escape');
+      else await editor.getByRole('button',{name:action,exact:true}).click();
+      await editor.getByText('继续编辑',{exact:true}).click();
+      await expect(editor.getByLabel('第 1 页 · 文字 1')).toHaveValue(editedTitle);
+      await expect(ai.getByTestId('ai-ref-item')).toHaveCount(0);
+    }
     await editor.getByRole('button',{name:'保存新修订'}).click();
     await expect(editor.getByRole('status')).toHaveText('正在保存新修订…');
     await expect(editor).toHaveCount(0);
@@ -252,6 +266,42 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
     expect(wire).toContain('media/sketch.png');
     expect(wire).toContain('editable\\":false');
     await expect(node).toHaveAttribute('data-revision-id',third);
+
+    await bench.getByRole('navigation',{name:'工作台视图'}).getByText('主画布',{exact:true}).click();
+    const changeTitle = async (text:string) => {
+      const win=await preview(()=>node.getByRole('button',{name:'安全预览'}).click());
+      await hostShortcut(win,'T');
+      await editor.getByLabel('第 1 页 · 文字 1').fill(text);
+    };
+    const reconnect = async () => {
+      process.kill((await page.evaluate(()=>window.morpho.getRuntime())).pid);
+      await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','disconnected');
+      await page.getByRole('button',{name:'重新连接'}).click();
+      await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+      await page.getByTestId('project-catalog').getByText('HTML Studio',{exact:true}).click();
+    };
+    const count = fixture.requests.length;
+    await changeTitle('GR03 saved');
+    await reconnect();
+    const title = editor.getByLabel('第 1 页 · 文字 1');
+    await expect(title).toHaveValue('GR03 saved');
+    await editor.getByText('问 AI 修改').click();
+    await editor.getByText('保存新修订并带入').click();
+    await expect(editor).toHaveCount(0);
+    await expect(node).not.toHaveAttribute('data-revision-id',third);
+    const fourth=(await node.getAttribute('data-revision-id'))!;
+    await expect(ai.getByTestId('ai-ref-item')).toHaveAttribute('data-revision-id',fourth);
+    const updated = {...delivery,revisionId:fourth};
+    expect((await project({type:'htmlText',...updated})).htmlText).toMatchObject({rowVersion:4,blocks:[{text:'GR03 saved'},{}]});
+    await changeTitle('GR03 unsaved');
+    const external = await project({type:'saveHtmlText',...updated,expectedRowVersion:4,edits:[{id:'title',text:'External head'}]});
+    await reconnect();
+    await expect(title).toHaveValue('GR03 unsaved');
+    await expect(editor.getByText('保存新修订',{exact:true})).toBeDisabled();
+    await editor.getByText('取消',{exact:true}).click();
+    await editor.getByText('放弃修改',{exact:true}).click();
+    await expect(node).toHaveAttribute('data-revision-id',external.revision!.id);
+    expect(fixture.requests).toHaveLength(count);
   } finally {
     await app?.close().catch(()=>{});
     await fixture.close();

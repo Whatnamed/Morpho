@@ -1,4 +1,4 @@
-import { test, expect, _electron as electron, type Page, type ElectronApplication } from '@playwright/test';
+import { test, expect, _electron as electron, type Page, type Locator, type ElectronApplication } from '@playwright/test';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -14,7 +14,7 @@ import { imageFixture } from './image-fixture';
 import { canary } from './model-fixtures';
 
 const tabs = (page: Page) => page.getByTestId('project-tab');
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const button = (page: Page | Locator, name: string) => page.getByRole('button', { name, exact: true });
 const card = (page: Page, name: string) => page.getByTestId('home-view').getByRole('button', { name, exact: true });
 const menu = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true }).click();
 const home = async (page: Page) => {
@@ -41,10 +41,9 @@ async function setup(packaged: boolean, imageOrigin?: string) {
     const provider = config.change({ type: 'provider', provider: { protocol: 'grsai', name: 'Offline', baseUrl: imageOrigin } }).providers[0];
     const id = randomUUID();
     config.change({ type: 'model', model: {
-      kind: 'image', id, providerId: provider.id, modelId: 'gpt-image-2.6', edits: true, maxReferences: 2,
-      ratios: ['1:1'], resolutions: ['1K'], mask: null, outpaint: null
+      kind: 'image', id, providerId: provider.id, modelId: 'nano-banana-2.1', edits: true, maxReferences: 2,
+      ratios: ['1:1','4:3'], resolutions: ['1K','2K'], mask: null, outpaint: null
     } });
-    config.change({ type: 'defaults', defaults: { image: id, ratio: '1:1', resolution: '1K', chat: null, auxiliary: null } });
     config.change({ type: 'network', network: { mode: 'direct' } });
   }
   const args = [...(packaged ? [] : ['.']), '--user-data-dir=' + profile];
@@ -162,15 +161,24 @@ test('PM-28 routes real entries and live preferences, moves a single workbench w
       type: 'backup', projectId, name: 'Alpha', includesChat: true
     }), a.id);
     await expect.poll(() => app.evaluate(() => Reflect.has(globalThis, 'confirmBackup'))).toBe(true);
+    await button(page, '项目设置').click();
+    const panel = activeWorkbench(page).getByTestId('project-settings-panel');
+    await panel.getByLabel('项目名称').fill('Local title');
+    await button(panel, '收起').click();
     await button(page, '新建主题卡').click();
     await page.getByLabel('主题卡正文').fill('Keep local edits');
     await app.evaluate(() => Reflect.get(globalThis, 'confirmBackup')());
-    expect(await backup).toMatchObject({ status: 'failed', message: expect.stringContaining('主题卡编辑') });
+    expect(await backup).toMatchObject({ status: 'failed', message: expect.stringMatching(/主题卡编辑.*项目设置/) });
     await expect(stat(zip)).rejects.toMatchObject({ code: 'ENOENT' });
     await tabs(page).click({ button: 'right' });
     await menu(page, '移至新窗口');
     await expect(page.getByTestId('project-message')).toContainText('主题卡编辑');
+    await expect(page.getByTestId('project-message')).toContainText('项目设置');
     await expect(page.getByLabel('主题卡正文')).toHaveValue('Keep local edits');
+    await button(page, '项目设置').click();
+    await expect(panel.getByLabel('项目名称')).toHaveValue('Local title');
+    await button(panel,'放弃名称修改').click();
+    await button(panel,'收起').click();
     const location = await other.evaluate(() => window.morpho.backup({ type: 'location', name: 'Alpha Copy' }));
     if (location.status !== 'location') throw new Error('Expected copy location');
     expect(await other.evaluate(({ projectId, parent, name }) => window.morpho.backup({
@@ -295,17 +303,6 @@ test('PM-28 pointer drag, live image handoff, isolated window close and original
   const { app, page, a, b, cleanup } = await setup(info.project.name === 'packaged', fixture.origin);
   try {
     await expect(card(page, '示例 · 便携工作灯')).toBeVisible();
-    const settings = await openSettingsWindow(page, app);
-    await expect(settings.getByTestId('credential-status')).toContainText('未录入');
-    const [credential] = await Promise.all([
-      app.waitForEvent('window'), button(settings, '录入凭证').click()
-    ]);
-    await credential.getByLabel('API Key', { exact: true }).fill(canary);
-    await credential.getByLabel('仅当次使用').check();
-    await button(credential, '保存凭证').click();
-    await expect(settings.getByTestId('credential-status')).toContainText('仅当次使用');
-    await button(settings, '关闭设置').click();
-
     const start = async (w: Page) => {
       const index = fixture.posts.length;
       fixture.setNext('running');
@@ -341,7 +338,52 @@ test('PM-28 pointer drag, live image handoff, isolated window close and original
     await page.mouse.up();
     await button(page, '选择 (V)').click();
     const transform = await canvas.locator('.react-flow__viewport').evaluate(el => getComputedStyle(el).transform);
-    const first = await start(page);
+    await button(page, '文字生图').click();
+    const form = page.getByRole('form',{name:'快速生图'});
+    await form.getByLabel('生成指令').fill('Local receipt 0');
+    await expect(button(form,'生成')).toBeDisabled();
+    const settings = await openSettingsWindow(page, app, async () => {
+      await page.evaluate(()=>window.morpho.settingsWindow({type:'open',section:'models'}));
+    });
+    await expect(settings.getByTestId('credential-status')).toContainText('未录入');
+    const [credential] = await Promise.all([
+      app.waitForEvent('window'), button(settings, '录入凭证').click()
+    ]);
+    await credential.getByLabel('API Key', { exact: true }).fill(canary);
+    await credential.getByLabel('仅当次使用').check();
+    await button(credential, '保存凭证').click();
+    await expect(settings.getByTestId('credential-status')).toContainText('仅当次使用');
+    const configure = async (ratio:string,resolution:string) => {
+      expect(await settings.evaluate(async ({ratio,resolution})=>{
+        const config = await window.morpho.model({type:'get'});
+        if(config.kind!=='settings') throw new Error('No config');
+        return window.morpho.model({type:'defaults',defaults:{...config.settings.config.defaults,
+          image:config.settings.config.models[0].id,ratio,resolution}});
+      },{ratio,resolution})).toMatchObject({kind:'settings'});
+    };
+    await configure('4:3','2K');
+    await expect(button(form,'生成')).toBeEnabled();
+    await form.getByText('生成参数',{exact:true}).click();
+    await expect(form.getByRole('combobox',{name:'比例',exact:true})).toHaveValue('4:3');
+    await form.getByRole('combobox',{name:'比例',exact:true}).selectOption('1:1');
+    await form.getByRole('combobox',{name:'分辨率'}).selectOption('1K');
+    await form.getByRole('spinbutton',{name:'张数'}).fill('2');
+    await configure('4:3','1K');
+    await configure('4:3','2K');
+    await button(settings, '关闭设置').click();
+    await expect(form.getByRole('combobox',{name:'比例',exact:true})).toHaveValue('1:1');
+    await expect(form.getByRole('combobox',{name:'分辨率'})).toHaveValue('1K');
+    await expect(form.getByRole('spinbutton',{name:'张数'})).toHaveValue('2');
+    await form.getByRole('spinbutton',{name:'张数'}).fill('1');
+    await form.getByText('生成参数',{exact:true}).click();
+    await expect(form.getByLabel('生成指令')).toHaveValue('Local receipt 0');
+    fixture.setNext('running');
+    await button(form,'生成').click();
+    await expect.poll(()=>fixture.posts.length).toBe(1);
+    expect(fixture.posts[0]).toMatchObject({prompt:'Local receipt 0',aspectRatio:'1:1',imageSize:'1K'});
+    const first = [...fixture.outcomes.keys()][0];
+    await expect.poll(()=>fixture.queries.includes(first)).toBe(true);
+
     const opened = app.waitForEvent('window', { timeout: 8000 });
     await drag(false);
     const moved = await opened;
@@ -356,10 +398,19 @@ test('PM-28 pointer drag, live image handoff, isolated window close and original
     await card(page, b.name).click();
     const interrupted = await start(moved);
     const survivor = await start(page);
+    await button(moved, '项目设置').click();
+    const panel = activeWorkbench(moved).getByTestId('project-settings-panel');
+    await panel.getByLabel('项目名称').fill('Uncommitted');
+    await button(moved,'关闭标签：Alpha').click();
+    const confirmation = moved.getByTestId('unsaved-close-confirm');
+    await expect(confirmation).toContainText('项目设置');
+    await expect(confirmation).toContainText('已提交的付费任务');
+    await button(confirmation,'取消关闭').click();
+    await expect(panel.getByLabel('项目名称')).toHaveValue('Uncommitted');
     const win = await app.browserWindow(moved);
     const close = () => win.evaluate(w => { setImmediate(() => w.close()); });
     await close();
-    await expect.poll(() => dialogs(app)).toEqual([expect.stringMatching(/Alpha.*已提交的付费任务.*不会重新提交/)]);
+    await expect.poll(() => dialogs(app)).toEqual([expect.stringMatching(/Alpha.*项目设置[\s\S]*Alpha.*已提交的付费任务.*不会重新提交/)]);
     expect(moved.isClosed()).toBe(false);
     await answer(app, 1);
     const closed = moved.waitForEvent('close');

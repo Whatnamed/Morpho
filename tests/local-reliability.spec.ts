@@ -53,6 +53,81 @@ async function cleanup(app: ElectronApplication | undefined, child: ChildProcess
   await rm(profile, { recursive: true, force: true, maxRetries: 5 });
 }
 
+test('GR-03 project drafts survive collapse, tabs, disconnect and independent saves with OCC', async ({}, info) => {
+  test.skip(info.project.name === 'dev');
+  const profile = await mkdtemp(join(tmpdir(),'morpho-gr03-'));
+  const projects = new ProjectService(join(profile,'catalog'));
+  const {id:projectId} = await seedProject(projects,profile,'Draft');
+  await projects.shutdown();
+  const app = await launch(profile,info.project.name==='packaged');
+  try {
+    const page = await app.firstWindow(), bench = activeWorkbench(page);
+    const panel = bench.getByTestId('project-settings-panel');
+    const open = () => bench.getByRole('button',{name:'项目设置',exact:true}).click();
+    const name = panel.getByLabel('项目名称'), overview = panel.getByLabel('项目概况');
+    const instructions = panel.getByLabel('项目指令',{exact:true});
+    await openProject(page,'Draft');
+    await open();
+    await name.fill('Keep name');
+    await overview.fill('Keep overview');
+    await instructions.fill('Keep instructions');
+    await panel.getByText('收起',{exact:true}).click();
+    await open();
+    await expect(overview).toHaveValue('Keep overview');
+    await bench.getByTestId('canvas-host').press('Escape');
+    await expect(panel).toBeHidden();
+    await page.getByRole('navigation',{name:'应用导航'}).getByText('主页',{exact:true}).click();
+    await page.getByTestId('project-tab').getByText('Draft',{exact:true}).click();
+    await open();
+    await expect(name).toHaveValue('Keep name');
+    await expect(instructions).toHaveValue('Keep instructions');
+    await panel.getByText('收起',{exact:true}).click();
+    await bench.getByRole('button',{name:'文字生图'}).click();
+    const quick = bench.getByRole('form',{name:'快速生图'});
+    await quick.getByLabel('生成指令').fill('Keep prompt');
+    await quick.getByText('生成参数',{exact:true}).click();
+    await quick.getByRole('spinbutton',{name:'张数'}).fill('3');
+    const initial = await page.evaluate(projectId=>window.morpho.preferences({type:'getProject',projectId}),projectId);
+    if (!initial.ok) throw new Error(initial.error.message);
+    expect(await page.evaluate(input=>window.morpho.preferences(input),{type:'setProjectInstructions' as const,
+      projectId,expectedRowVersion:initial.value.project!.rowVersion,overview:'External',instructions:'New rules'})).toMatchObject({ok:true});
+    process.kill((await page.evaluate(()=>window.morpho.getRuntime())).pid);
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','disconnected');
+    await closeWindow(app);
+    await expect.poll(()=>dialogs(app)).toEqual([expect.stringMatching(/Draft.*项目设置/)]);
+    await page.getByRole('button',{name:'重新连接'}).click();
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+    await openProject(page,'Draft');
+    await expect(bench.getByTestId('canvas-host')).toBeVisible();
+    await expect(quick.getByLabel('生成指令')).toHaveValue('Keep prompt');
+    await quick.getByText('生成参数',{exact:true}).click();
+    await expect(quick.getByRole('spinbutton',{name:'张数'})).toHaveValue('3');
+    await quick.getByText('生成参数',{exact:true}).click();
+    await quick.getByLabel('生成指令').fill('');
+    await quick.getByText('收起').click();
+    if (!await panel.isVisible()) await open();
+    await expect(panel).toContainText('New rules');
+    await expect(name).toHaveValue('Keep name');
+    await expect(overview).toHaveValue('Keep overview');
+    await expect(instructions).toHaveValue('Keep instructions');
+    await expect(panel.getByText('保存项目指令',{exact:true})).toBeDisabled();
+    await panel.getByText('保存名称').click();
+    await expect(page.getByTestId('project-tab')).toContainText('Keep name');
+    await expect(panel.getByText('放弃名称修改')).toHaveCount(0);
+    await expect(instructions).toHaveValue('Keep instructions');
+    await page.getByRole('button',{name:'关闭标签：Keep name'}).click();
+    await expect(page.getByTestId('unsaved-close-confirm')).toContainText('项目设置');
+    await page.getByText('取消关闭',{exact:true}).click();
+    await panel.getByText('已核对，保留输入').click();
+    await panel.getByText('保存项目指令').click();
+    await expect(panel.getByTestId('project-instructions-status')).toContainText('已保存');
+    expect(await page.evaluate(projectId=>window.morpho.preferences({type:'getProject',projectId}),projectId))
+      .toMatchObject({ok:true,value:{project:{overview:'Keep overview',instructions:'Keep instructions'}}});
+    await page.getByRole('button',{name:'关闭标签：Keep name'}).click();
+    await expect(bench).toHaveCount(0);
+  } finally {await cleanup(app,app.process(),profile);}
+});
+
 test('GR-01 keeps the original undo target and clears only the retried save warning', async ({}, info) => {
   test.skip(info.project.name === 'dev', 'Built and packaged workbench');
   const profile = await mkdtemp(join(tmpdir(), 'morpho-history-'));
