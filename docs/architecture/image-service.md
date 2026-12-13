@@ -57,7 +57,7 @@ sequenceDiagram
 3. **手动停止与迟到结果**：停止 Agent 中断模型流与未执行工具，不撤销已完成操作、不自动批准待确认计划，也不把已提交独立图像任务标为取消；显式停止图像任务才取消未提交槽位，已提交按 Provider 实际取消/查询能力处理。结果归原任务及对应项目/会话/批次；迟到结果不覆盖主显、不自动改变当前视口、不自动续起已停止或已开始其他任务的 Agent。
 4. **本地资产写失败**：先可靠完成资产文件落盘，再提交对象引用；写入失败时保留已收到的图像数据供重试或抢救导出，不通过重新扣费生图来修复。
 
-变更 GrsAI 地址、模型身份或凭证前，配置路径检查现有连接和已登记项目的只读账本。提示匹配原连接的未取回结果、提交状态未知和无法核对的项目。用户可以回原项目处理，或确认变更。原任务、回执和冻结资产仍由原账本持有，查询使用原提交身份。
+变更图像服务地址、模型身份或凭证前，配置路径检查现有连接和已登记项目的只读账本。提示匹配原连接的未取回结果、提交状态未知和无法核对的项目。用户可以回原项目处理，或确认变更。原任务、回执和冻结资产仍由原账本持有，查询使用原提交身份。
 
 ## 持久化数据边界
 
@@ -103,9 +103,19 @@ Workspace 在同一事务内登记资产、修订、可选摆放和结果关联�
 
 任务卡按 attempt 区分可查询、待恢复保存、缺少任务 ID 和原连接不可用。查询入口要求有效任务 ID 与原连接身份匹配，执行查询前再次核验 Provider、模型与凭证。已收回的回执、结果地址或暂存字节优先走原 attempt 的保存路径。旧 `unknown` 继续参与付费风险和连接变更提示，明确重发成功也保留原记录。
 
-一轮查询最多 120 次。第 120 次仍返回 `running` 时，以原 attempt 的 `submitted` 回执写入查询结束说明，通过既有事件通知卡片。此状态仅允许查询原任务。`recover` 沿用同一 task ID 的 GET 和在途去重，新回执更新原状态并替换旧说明。
+一轮查询最多 120 次。最后一次仍在生成或队列中时，以原 attempt 的 `submitted` 回执写入查询结束说明，通过既有事件通知卡片。此状态仅允许查询原任务。`recover` 沿用同一 task ID 的 GET 和在途去重，新回执更新原状态并替换旧说明。
 
 已提交任务随原项目恢复。应用启动从登记目录筛选未决任务，后台连接由前台打开时复用。关闭项目或退出先停止本地观察；重开只查询已有 ID，未提交的槽位由用户显式继续。具体样图、回执和验证入口见 [PM-08 记录](../operations/pm-08-image-validation.md)。
+
+## 当前图像接入
+
+[ImageProvider](../../src/backend/images/provider.ts) 负责参数、单次提交、原 ID 查询和受限下载。授权与失败恢复归 [ImageService](../../src/backend/images/service.ts)。两种协议都使用同一 `OutboundNetwork`、静态媒体解码、大小及像素上限、结果摘要和落盘事务。远端状态与本地保存分开处理，已知成功但下载或写库失败时只恢复原结果。
+
+- GrsAI 使用 `/v1/api/generate` 和 `/v1/api/result`。`gpt-image-2`、`gpt-image-2.6` 使用像素尺寸和 PNG，`nano-banana-2.1` 使用画幅与 1K/2K/4K。仅对 PM-08 指定端点和两种已测模型提供实测预设。下载逐跳限制在 HTTPS 标准端口 `file<数字>.aitohumanize.com`。
+- fal Queue 绑定 `https://queue.fal.run`。`fal-ai/nano-banana-2` [文生图](https://fal.ai/models/fal-ai/nano-banana-2/api)按槽位提交，带参考时使用 [/edit](https://fal.ai/models/fal-ai/nano-banana-2/edit/api)，`image_urls` 按冻结顺序发送 data URI。沿用 Morpho 最多 8 张及档案上限，开放 1K/2K/4K 和协议允许的画幅。两种路由都不发送原生 Mask / Outpaint 字段。
+- [提交](https://fal.ai/docs/api-reference/inference-api/queue/submit)使用 `Authorization: Key`、`num_images=1`、`limit_generations=true`，请求关闭队列重试、[服务端 fallback](https://fal.ai/docs/documentation/model-apis/inference/reliability) 和[历史载荷存储](https://fal.ai/docs/documentation/model-apis/media-expiration)。这些头的实际执行由服务商决定。参考图无需单独上传，生成文件的 CDN 存储仍然独立。
+- 收到 `request_id` 即返回回执。按原绑定、模型根路径及合法 ID 重建 `/requests/{id}`，忽略响应提供的跳转地址。轮询 [status](https://fal.ai/docs/api-reference/inference-api/queue/status)，`COMPLETED` 也可能表示失败或取消，需检查错误和实际结果。明确错误结束该 attempt，无法确认或过期保留原 ID 和不确定性。[取消](https://fal.ai/docs/api-reference/inference-api/queue/cancel)仅在用户明确操作后 PUT，继续查询实际结果。已完成的任务允许迟到成功。
+- [原结果](https://fal.ai/docs/api-reference/inference-api/queue/result)一般只保留 1 小时，结果载荷达到 10 KB 时可能只有 6 分钟。及时取回单图地址，下载逐跳限制为标准 HTTPS、`v3` 后可带一位小写字母的 `fal.media` 子域及 `/files/` 路径，参见 [fal CDN](https://fal.ai/docs/documentation/model-apis/fal-cdn)。两种服务都不向下载地址发送凭证。新域名和服务商实际可用性须单独核对。
 
 ## 实施验证
 

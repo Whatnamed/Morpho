@@ -47,13 +47,15 @@ Tavily 已启用且应用能取得相应凭证时，Runtime 注册 Tier 0 的 `s
 
 阅读器在会话草稿内记录实际版本及期望范围。发送时从文件或已固定资产冻结，普通原件已变则要求重新带入。同源的多个范围按 `refKey` 分别解析。`read_material` 仍支持 `assetId/fileId/objectId`，一次最多读取 8 个单元、合计 4000 字符，返回真实送达及 `next.unit/offset`，全文请求可逐批补读。显式文字选区随冻结引用送达。页图及区域截图走现有像素预算和会话重放，以实际送达宽高标识。纯文本模型不会接收显式图片，历史像素可沿用已验收的文字化继续路径。
 
-- **Tier 2 图像提案**：生产工具 `propose_image` 仅持久化计划。Pi 的工具结果和 Run 挂起均已保存后，Renderer 才可授权；回执、轮询与落盘由独立 [ImageService](image-service.md) 负责。按需评阅使用原会话 Pi 内核，结果观察单列展示，不构成记忆授权来源。
+普通会话工具还包括 `create_exploration`。HTML 上下文按需开放 `read_html_delivery`、`read_delivery_file` 和 `save_html_delivery`。`read_image` 遇无视觉能力模型时返回未读取状态。`modelRequired` 区分视觉阅读和图像生成两类引导。
+
+- **Tier 2 图像提案**：生产工具 `propose_image` 执行时核对默认图像档案、参数及凭证。缺配置时返回工具错误和配置入口，不插入图像计划、不暂停文字工作。可用时仅持久化计划。Pi 的工具结果和 Run 挂起均已保存后，Renderer 才可授权；回执、轮询与落盘由独立 [ImageService](image-service.md) 负责。按需评阅使用原会话 Pi 内核，结果观察单列展示，不构成记忆授权来源。
 - **Tier 0 记忆补读**：`memory_read` 默认从头读取，单次最多 1,024 个 UTF-16 代码单元。`startChar` 从 0 起算，`endChar` 为下次起点，切片保持完整字符。指定的 `version` 已过期时，返回当前版本、`revisionId` 与从头重读提示。会话保留实际返回的正文和范围，折叠旧工具正文时保留版本及范围。动态尾部送达记录仅对应当步附带的记忆前缀。
 - **Tier 1 记忆授权**：`beforeToolCall` 仅放行 `memory_update`，未知 Tier 1 仍拒；后端核验 `sourceSeq` 为当前项目、当前会话中真实且非 `queued` 的 `role='user'` 消息（含已取用 `steer`），拒绝助手、工具、未取用补充、伪造或跨会话来源。`memory_update` 遇 SQLite 存储故障立即触发 fatal-stop 阻断同批后续副作用，未落盘内容随 `memory.json`、`sessions.json` 与 `uncommitted.json.memoryDraft` 一并抢救。
 - **PM-08 / PM-09 消费面**：
   - `ExplicitAiRef.purpose` / `FrozenInput.purpose`：多图用途标签随输入冻结。
   - `MemoryProvenance`（`memoryRevisionId/memoryVersion/coverage/deliveredChars/totalChars/sessionId/runId`）：随每步模型请求记录并在 `create_topic`/`edit_topic` 事务内写入不可变 `revision_memory_refs`，记录模型实际看到的版本（不被并发新版漂移），供 PM-08 `ImageService` 直接复用。
-  - `AgentRuntime` 与 `ModelAdapter` 按项目、会话、Run、step 和 request 关联调试记录。每个模型请求在工具批次结束、进入下一步或 Run 结束时归档。摘要另以 `compaction` 标记。
+  - `AgentRuntime` 与 `ModelAdapter` 按项目、会话、Run、step 和 request 关联调试记录。每个模型请求在工具批次结束、进入下一步或 Run 结束时归档。摘要另以 `compaction` 标记。摘要输入去除助手的内部思考、签名及加密内容，保留可见事实、引用和工具配对。各协议历史及调试脱敏规则见[模型接入](model-access.md)。
 
 ## PM-15 会话与消息
 
