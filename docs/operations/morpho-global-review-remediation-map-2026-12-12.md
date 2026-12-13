@@ -30,7 +30,7 @@
 | ID | 工作包 / 状态 | 主要依赖 | 建议宿主与模型 | 难度 |
 | --- | --- | --- | --- | --- |
 | GR-01 | 共享命令、保存故障、任务恢复 · accepted | 审查基线 | Codex · GPT-6.3 Astra XHigh | 高 |
-| GR-02 | 媒体身份、Agent 引用、真实版本关系 · candidate（待网页端复审） | GR-01 | Codex · Astra High/XHigh | 高 |
+| GR-02 | 媒体身份、Agent 引用、真实版本关系 · accepted | GR-01 | Codex · Astra High/XHigh | 高 |
 | GR-03 | 编辑草稿与离开生命周期 · pending | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
 | GR-04 | 主流模型协议与图像 Provider 接入 · pending | GR-02、03 | Codex · Astra High/XHigh | 高 |
 | GR-05 | 自由扩图、自动命名与生成发布 · pending | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
@@ -80,7 +80,7 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 
 **验收**：同修订红/蓝不同资产、用途交换与顺序交换，核对待确认计划/实际冻结资产哈希、用途、区域、HTML 与探索来源；采用版原文件缺失后双击/同步比较仍真实读取，普通缺失仍提示；V1→V2→V3、撤销后分支、冲突另存、辅助参考聚焦、版本记忆和交付新版提示；nonce 变更同一实际图片不制造时间戳页；跨视图只读/可编辑操作、原图批注/局部/摘录回跳正确。不要只验证 UI 标志。
 
-**2026-12-13 候选（待网页端复审）**　`codex/gr-02-media-identity` 基于 `a943cb0`。领域与迁移 [`4521c90`](https://github.com/Whatnamed/Morpho/commit/4521c90be94de969825656e751a7d036d2d33980)，桌面入口与组合回归 [`56d072f`](https://github.com/Whatnamed/Morpho/commit/56d072ff575dc383d8f94db7e037379d7bcf1523)，规格 [`c71e107`](https://github.com/Whatnamed/Morpho/commit/c71e107eda74a8e26d3112608bb2013d7fafc68a)，探索用途修正及最终产品实现 [`fe2d30d`](https://github.com/Whatnamed/Morpho/commit/fe2d30df4537bca807d32bbaedcda6f7464cbf7b)。
+**2026-12-13 网页端最终验收（accepted）**　[`e439d38`](https://github.com/Whatnamed/Morpho/commit/e439d3882845e75b18a120253e3e7a121cbd9a1e) 通过最终复审；该候选较最终受测提交仅补充本 Map 的验收证据。任务分支 `codex/gr-02-media-identity` 基于 `a943cb0`。领域与迁移 [`4521c90`](https://github.com/Whatnamed/Morpho/commit/4521c90be94de969825656e751a7d036d2d33980)，桌面入口与组合回归 [`56d072f`](https://github.com/Whatnamed/Morpho/commit/56d072ff575dc383d8f94db7e037379d7bcf1523)，规格 [`c71e107`](https://github.com/Whatnamed/Morpho/commit/c71e107eda74a8e26d3112608bb2013d7fafc68a)，探索用途修正及最终产品实现 [`fe2d30d`](https://github.com/Whatnamed/Morpho/commit/fe2d30df4537bca807d32bbaedcda6f7464cbf7b)。
 
 - B-F2、A-P3。脚本模型和真实 SQLite 在修改前复现含糊引用进入待确认计划。交换红蓝图的选取、读取和提交顺序，核对冻结 SHA-256、用途、HTML 文件、方向附图及再次带入。拒绝歧义、交换用途、重复、只读过元数据和已变化的输入。两个区域分别核对实际回环请求中的整图及坐标提示。调试引用与真实 Responses 请求匹配，原始像素和凭证不落调试文件。真实付费请求 0 次。
 - B-F8/F9、A-F05。修复前 V3 指向 V1，内置辅助用途进入主路径。修复后核对实际前版、撤销分支、OCC 另存、记忆版本、回贴、HTML 轻改、交付副本独立编辑及来源更新。Schema 17 给来源边增加可空媒体明细，备份与项目复制保留同修订同用途的不同资产和区域，旧历史不补写。方向引用同一素材作为批次来源和附图时，`fe2d30d` 消除多出的普通来源边，保留其他真实引用。
@@ -89,7 +89,7 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 - `fe2d30d` 本机 lint、typecheck、定向 Vitest（P19-02、GR-02 两例）及打包通过。[Windows Quality 49051795897](https://github.com/Whatnamed/Morpho/actions/runs/49051795897) 通过 lint、typecheck、Vitest 234/234、dev 1/1 和构建；built 46/47（含 PDF 摘录和项目备份通过），仅“局部来源”被底部工具栏遮挡，未执行远端打包。此前 [49051291578](https://github.com/Whatnamed/Morpho/actions/runs/49051291578) 在 `c71e107` 的 built 为 45/47，另有备份保存提示等待失败。
 - 后续仅改测试。`e79d1ee` 将长卡与图片并排，保留实际点击和像素断言；本机该例 built、packaged 各 1/1。[49069726805](https://github.com/Whatnamed/Morpho/actions/runs/49069726805) Vitest 230/234：等待 `propose_image` 结束和清理钩子超时，另见项目已关闭及 V10 超时，未进入 Electron。本机以 `vitest run` 定向复测受影响的两例 GR-02、PM-08 review、V10，原时限内 4/4。
 - 本机首次 packaged 定向运行中断，演进、HTML、矩阵通过，PDF 重做后找不到文字摘录。复现确认后端已有三张卡，首次适应画布却只框入两张。[`e9ea978`](https://github.com/Whatnamed/Morpho/commit/e9ea9782d5124fe5e375c780ab67eabc6d176498) 增加断言：撤销后来源按钮消失，重做后在画布可见，再适应画布。本机 `npm run test:e2e:package` 补验交付演示、同叠卡定位 2/2；另用不涉及系统剪贴板的定向步骤验证删除原 PDF 后回跳第 2 页区域和第 1 页文字、OCC 另存的独立身份与编辑基线，2/2，不计作完整 P13/PM-15 套件。
-- 最终受测提交 [`e9ea978`](https://github.com/Whatnamed/Morpho/commit/e9ea9782d5124fe5e375c780ab67eabc6d176498) 的 [Windows Quality 49070668596](https://github.com/Whatnamed/Morpho/actions/runs/49070668596) 全部通过：lint、typecheck、Vitest 234/234、Electron dev 1/1、构建、built 47/47、打包、packaged 47/47。两套生产宿主均通过含剪贴板的完整 PDF 摘录、Agent 消息与另存、固定长卡及原图区域回看。未修改门禁、重试或超时。无已知阻塞，待网页端复审；未评估真实付费模型的专业质量。
+- 最终受测提交 [`e9ea978`](https://github.com/Whatnamed/Morpho/commit/e9ea9782d5124fe5e375c780ab67eabc6d176498) 的 [Windows Quality 49070668596](https://github.com/Whatnamed/Morpho/actions/runs/49070668596) 全部通过：lint、typecheck、Vitest 234/234、Electron dev 1/1、构建、built 47/47、打包、packaged 47/47。两套生产宿主均通过含剪贴板的完整 PDF 摘录、Agent 消息与另存、固定长卡及原图区域回看。未修改门禁、重试或超时。网页端接受本轮完整验证证据；收尾未重复运行测试。未评估真实付费模型的专业质量。
 
 ### GR-03 · 编辑草稿与离开生命周期
 
