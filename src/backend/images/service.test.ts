@@ -14,6 +14,8 @@ import { ModelConfigService } from '../config/model-config';
 import { ModelService } from '../models/service';
 import { ImageService } from './service';
 import { MemoryService } from '../memory/service';
+import { imagePreset } from './provider';
+import { falModelId } from '../../shared/model-config';
 import { imageFixture } from '../../../tests/image-fixture';
 import { canary, httpProxy, responseFixture } from '../../../tests/model-fixtures';
 import { ImageRequest, type ImageEvent, type ImageParameters } from '../../shared/images';
@@ -1005,6 +1007,12 @@ it('V02/V03/V05/V09 sends approved singles once, saves equal bytes independently
     await request({ type: 'place', attemptId: a, projectId });
     expect(rows('instances')).toHaveLength(3);
     expect(fixture.posts).toHaveLength(5);
+    const legacy = { ...old, id: randomUUID(), modelId: 'gpt-image-2', maxReferences: null };
+    config.change({ type: 'model', model: legacy });
+    params = { profileId: legacy.id, resolution: '1K', ratio: '16:9', count: 1 };
+    await direct();
+    await results(6);
+    expect(fixture.posts[5]).toMatchObject({ model: 'gpt-image-2', aspectRatio: '1672x941', images: [] });
   } finally {
     await proxy.close();
   }
@@ -1497,4 +1505,87 @@ it('P22-04 keeps inherited image and review history static through copy, restore
   await results(3);
   expect(fixture.queries.slice(beforeRecovery)).toContain(sourceTask);
   expect(fixture.posts).toHaveLength(baseline[0]+1);
+});
+
+function configureFal() {
+  const provider = config.change({ type: 'provider', provider: { name: 'fal', protocol: 'fal', baseUrl: fixture.origin } }).providers.at(-1)!;
+  const model = { ...imagePreset(provider, falModelId)!, id: randomUUID() };
+  config.change({ type: 'model', model });
+  params = { ...params, profileId: model.id };
+  return provider;
+}
+it('GR-04 persists fal Queue IDs before polling, reopens on the original connection and sends inline frozen edits', async () => {
+  const provider = configureFal();
+  fixture.setNext('running');
+  const op = randomUUID();
+  await direct(1, op);
+  await direct(1, op);
+  await expect.poll(() => fixture.queries.length).toBeGreaterThan(0);
+  const a = rows('image_attempts')[0];
+  expect(a).toMatchObject({ remote: 'submitted', taskId: fixture.queries[0] });
+  expect(fixture.falRequests[0]).toMatchObject({ path: '/' + falModelId, method: 'POST',
+    headers: { 'x-fal-no-retry': '1', 'x-fal-store-io': '0', 'x-app-fal-disable-fallback': 'true' },
+    body: { num_images: 1, limit_generations: true, aspect_ratio: '1:1', resolution: '1K', output_format: 'png', prompt: '青色外壳' } });
+  expect(fixture.falRequests[0].body).not.toHaveProperty('image_urls');
+  expect(await models.request({ type: 'deleteProvider', id: provider.id })).toMatchObject({ code: 'unretrieved-images' });
+  await images.pause(p());
+  const path = p().info.path;
+  await projects.shutdown();
+  key = 'different-key';
+  const count = fixture.falRequests.length;
+  projects = new ProjectService(join(root, 'catalog'));
+  wire();
+  await projects.request({ type: 'open', path, expectedId: projectId });
+  images.resume(p());
+  await expect.poll(() => rows('image_attempts')[0].error).toBeTruthy();
+  expect(fixture.falRequests).toHaveLength(count);
+  key = canary;
+  fixture.outcomes.set(String(a.taskId), 'succeeded');
+  fixture.setFalLocator(fixture.origin.replace('127.0.0.1', 'localhost') + '/image.png?v=0');
+  await recover(String(a.id));
+  await expect.poll(() => rows('image_attempts')[0].remote).toBe('succeeded');
+  await expect.poll(() => rows('image_attempts')[0].error).toContain('下载');
+  expect(fixture.downloads).toHaveLength(0);
+  fixture.setFalLocator();
+  await recover(String(a.id));
+  await results(1);
+  const source = p().workspace.canvas().nodes[0];
+  expect(source.objectId).toBe(a.objectId);
+  expect(await readFile(join(path, source.primaryAsset!.path))).toEqual(fixture.bytes);
+  fixture.setNext('succeeded');
+  await direct(1, randomUUID(), source.instanceId);
+  await results(2);
+  const posts = fixture.falRequests.filter(r => r.method === 'POST');
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toMatchObject({ path: '/' + falModelId + '/edit',
+    body: { image_urls: ['data:image/png;base64,' + fixture.bytes.toString('base64')], prompt: expect.stringContaining('参考图 1') } });
+  expect(fixture.downloads).toEqual([undefined, undefined]);
+});
+it('GR-04 never replays lost submissions, cancellation requests or expired fal results', async () => {
+  configureFal();
+  fixture.setNext('lost');
+  await direct();
+  await expect.poll(() => rows('image_attempts')[0].remote).toBe('unknown');
+  const id = String(rows('image_attempts')[0].id);
+  await expect(recover(id)).rejects.toThrow('没有任务 ID');
+  fixture.setNext('running');
+  await request({ type: 'regenerate', projectId, attemptId: id });
+  await expect.poll(() => fixture.queries.length).toBeGreaterThan(0);
+  const a = rows('image_attempts')[1];
+  expect(await request({ type: 'list', projectId })).toMatchObject({ cards: [{ slots: [{ attempts: [
+    { recovery: 'noTask' }, { canCancelRemote: true }
+  ] }] }] });
+  await request({ type: 'cancelRemote', projectId, attemptId: String(a.id) });
+  expect(fixture.falRequests.filter(r => r.method === 'PUT').map(r => r.path)).toEqual(['/' + falModelId + '/requests/' + a.taskId + '/cancel']);
+  expect(rows('image_attempts')[1].remote).toBe('submitted');
+  fixture.outcomes.set(String(a.taskId), 'failed');
+  await expect.poll(() => rows('image_attempts')[1].remote).toBe('failed');
+  await direct();
+  await expect.poll(() => rows('image_attempts')[2]?.taskId).toBeTruthy();
+  const third = rows('image_attempts')[2];
+  fixture.outcomes.set(String(third.taskId), 'missing');
+  await expect.poll(() => rows('image_attempts')[2].error).toContain('过期');
+  expect(rows('image_attempts')[2].remote).toBe('unknown');
+  expect(fixture.falRequests.filter(r => r.method === 'POST')).toHaveLength(3);
+  expect(rows('image_results')).toHaveLength(0);
 });

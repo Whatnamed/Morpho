@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, type IncomingHttpHeaders } from 'node:http';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -19,6 +19,8 @@ export async function imageFixture(port = 0) {
   }[] = [];
   const queries: string[] = [],
     downloads: (string | undefined)[] = [];
+  const falRequests: { path: string; method: string; headers: IncomingHttpHeaders; body?: Record<string,unknown> }[] = [];
+  let falLocator: string | undefined;
   const outcomes = new Map<string, 'running' | 'failed' | 'succeeded' | 'missing'>();
   let next: 'running' | 'failed' | 'succeeded' | 'lost' = 'succeeded',
     downloadable = true,
@@ -31,6 +33,32 @@ export async function imageFixture(port = 0) {
       if (downloadable && url.searchParams.get('v') === String(downloadVersion))
         res.writeHead(200, { 'Content-Type': 'image/png' }).end(downloadBytes);
       else res.writeHead(410).end();
+      return;
+    }
+    if (url.pathname.startsWith('/fal-ai/')) {
+      if (req.headers.authorization !== 'Key ' + canary) { res.writeHead(401).end(); return; }
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      falRequests.push({ path: url.pathname, method: req.method!, headers: req.headers,
+        body: chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined });
+      res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'POST') {
+        const request_id = randomUUID();
+        outcomes.set(request_id, next === 'lost' ? 'succeeded' : next);
+        if (next === 'lost') { req.socket.destroy(); return; }
+        res.end(JSON.stringify({ request_id, status_url: origin + '/unbound', response_url: origin + '/unbound' }));
+        return;
+      }
+      const [, id, action] = /^\/fal-ai\/nano-banana-2\/requests\/([\w-]+)(?:\/(status|cancel))?$/.exec(url.pathname) ?? [];
+      const outcome = outcomes.get(id);
+      if (!outcome || outcome === 'missing') { res.writeHead(404).end(); return; }
+      if (action === 'cancel' && req.method === 'PUT') {
+        res.writeHead(202).end(JSON.stringify({ status: 'CANCELLATION_REQUESTED' }));
+      } else if (action === 'status') {
+        queries.push(id);
+        res.end(JSON.stringify({ request_id: id, status: outcome === 'running' ? 'IN_QUEUE' : 'COMPLETED',
+          ...(outcome === 'failed' && { error: 'cancelled' }) }));
+      } else res.end(JSON.stringify({ images: [{ url: falLocator ?? origin + '/image.png?v=' + downloadVersion }] }));
       return;
     }
     if (req.headers.authorization !== 'Bearer ' + canary) {
@@ -75,7 +103,8 @@ export async function imageFixture(port = 0) {
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   return {
     origin,
-    posts,
+    posts, falRequests,
+    setFalLocator(locator?: string) { falLocator = locator; },
     queries,
     downloads,
     outcomes,

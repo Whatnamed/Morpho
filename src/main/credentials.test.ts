@@ -34,6 +34,7 @@ it('uses only explicit in-memory credentials when encryption is unavailable, bin
     expect(readFileSync(path, 'utf8')).not.toContain(key);
     expect(new Credentials(root, vault).resolve(provider)).toEqual({ status: 'saved', key });
     expect(credentials.resolve({ ...provider, baseUrl: 'http://localhost:8124' })).toEqual({ status: 'unreadable' });
+    expect(credentials.resolve({ ...provider, protocol: 'anthropic-messages' })).toEqual({ status: 'unreadable' });
     unreadable = true;
     expect(credentials.resolve(provider)).toEqual({ status: 'unreadable' });
     credentials.save(provider, key, true);

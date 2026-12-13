@@ -9,6 +9,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
+import { endpoint, modelIds, paths, protocols, protocolFixture } from './protocol-fixture';
 import { canary, httpProxy, modelId, responseFixture } from './model-fixtures';
 
 async function enterKey(app: ElectronApplication, page: Page, temporary: boolean) {
@@ -337,6 +338,10 @@ test('PM-15 attachments use adopted document and image bytes after the files cha
       contextWindow:32000, maxOutputTokens:1024, supportsVision:true, supportsReasoning:false,
       thinkingLevels:[], supportsToolResultImages:false, promptCacheMode:'implicit' as const };
     config.change({ type:'model', model });
+    const textOnly = { ...model, id: randomUUID(), modelId: 'text-only', supportsVision: false };
+    config.change({ type: 'model', model: textOnly });
+    const missing = config.change({ type:'provider', provider:{ name:'No credential', protocol:'openai-completions', baseUrl:fixture.baseUrl } }).providers[1];
+    config.change({ type:'model', model:{ ...model, id:randomUUID(), providerId:missing.id } });
     config.change({ type:'defaults', defaults:{ ...config.read().defaults, chat:model.id } });
     config.change({ type:'network', network:{ mode:'direct' } });
     app = await electron.launch({ ...(packaged ? { executablePath:resolve('dist/win-unpacked/Morpho.exe') } : {}),
@@ -464,7 +469,17 @@ test('PM-15 attachments use adopted document and image bytes after the files cha
       expect.objectContaining({ assetId:image.assetId, revisionId:image.revisionId })
     ]));
     fixture.tool('read_material',{ fileId:doc.fileId, start:1, count:1 });
+    await panel.getByLabel('对话模型', { exact: true }).selectOption(textOnly.id);
     await input.fill('Read the adopted brief and reference image');
+    await expect(button('发送')).toBeDisabled();
+    const switcher = panel.getByLabel('切换视觉对话模型', { exact: true });
+    await expect(switcher.locator('option')).toHaveCount(2);
+    await switcher.selectOption(model.id);
+    await expect(panel.getByLabel('对话模型', { exact: true })).toHaveValue(model.id);
+    await expect(input).toHaveValue('Read the adopted brief and reference image');
+    await checkAttachments();
+    expect(await panel.getByLabel('当前会话').inputValue()).toBe(sessionId);
+    expect(fixture.requests).toHaveLength(0);
     await button('发送').click();
     await expect.poll(async () => (await session()).runs.at(-1)?.status).toBe('completed');
     expect((await session()).entries.find(entry => entry.role === 'user')?.sources).toEqual(expect.arrayContaining([
@@ -477,6 +492,17 @@ test('PM-15 attachments use adopted document and image bytes after the files cha
     const pixel = fixture.requests[0].body?.input.find(item => item.role === 'user')?.content?.find(part => part.type === 'input_image');
     const delivered = await sharp(Buffer.from(pixel!.image_url!.split(',')[1],'base64')).metadata();
     expect(delivered.width).toBe(31);
+    fixture.tool('propose_image', { prompt:'青色外壳', refs:[], count:1, review:false });
+    await input.fill('生成图片');
+    await button('发送').click();
+    await expect(button('配置图像生成模型')).toBeVisible();
+    await expect.poll(async () => (await session()).runs.at(-1)?.status).toBe('completed');
+    expect((await session()).entries.at(-2)).toMatchObject({ tool:'propose_image', isError:true, modelRequired:'image' });
+    expect(JSON.stringify(fixture.requests.at(-1)?.body)).toContain('未生成图片');
+    const configPage = await openSettingsWindow(page, app, () => button('配置图像生成模型').click());
+    await expect(configPage.getByRole('button', { name:'添加服务商', exact:true })).toBeVisible();
+    await configPage.getByRole('button', { name:'关闭设置', exact:true }).click();
+    expect(fixture.requests).toHaveLength(4);
   } finally {
     await app?.close();
     await fixture.close();
@@ -950,4 +976,80 @@ test('PM-06 desktop sessions stream, update the canvas with OCC, undo layout, st
     await expect(restarted.getByRole('checkbox', { name: '启用调试记录' })).not.toBeChecked();
     expect(await readdir(traces)).toEqual(traceFiles);
   } finally {await app?.close();await fixture.close();await rm(profile,{recursive:true,force:true});}
+});
+
+test('GR-04 configures and diagnoses the three Pi protocols in the desktop backend', async ({}, info) => {
+  test.skip(info.project.name === 'dev', 'Production hosts');
+  const dir = await mkdtemp(join(tmpdir(), 'morpho-gr04-'));
+  const data = join(dir, 'catalog');
+  const config = new ModelConfigService(data);
+  config.change({ type:'network', network:{ mode:'direct' } });
+  const fixture = await protocolFixture();
+  let app: ElectronApplication | undefined;
+  try {
+    app = await electron.launch({ ...(info.project.name === 'packaged' ? { executablePath:resolve('dist/win-unpacked/Morpho.exe') } : {}),
+      args:[...(info.project.name === 'packaged' ? [] : ['.']), '--user-data-dir=' + dir],
+      env:{ ...process.env, MORPHO_DATA_DIRECTORY:data, ELECTRON_RENDERER_URL:'', GOOGLE_GENAI_USE_VERTEXAI:'true',
+        ANTHROPIC_AUTH_TOKEN:'ignored-test-value', ANTHROPIC_LOG:'debug' } });
+    const page = await app.firstWindow();
+    const settings = await openSettingsWindow(page, app);
+    const button = (name: string) => settings.getByRole('button', { name, exact:true });
+    const field = (name: string) => settings.getByLabel(name, { exact:true });
+    for (const protocol of [...protocols, 'fal'] as const) {
+      await button('添加服务商').click();
+      await field('服务商名称').fill(protocol);
+      await field('协议').selectOption(protocol);
+      await field('Base URL').fill(protocol === 'fal' ? fixture.origin : endpoint(fixture.origin, protocol));
+      await button('保存服务商').click();
+      await expect(button(protocol)).toHaveAttribute('aria-pressed','true');
+      await enterKey(app, settings, true);
+      await button('添加模型').click();
+      if (protocol === 'fal') {
+        await button('套用 fal 接口参数').click();
+        await expect(field('参考图上限')).toHaveValue('8');
+        await button('保存模型').click();
+        await expect(button('编辑 fal-ai/nano-banana-2')).toBeVisible();
+        await expect(button('运行模型测试')).toHaveCount(0);
+        continue;
+      }
+      const id = modelIds[protocol];
+      if (protocol === 'openai-completions') {
+        await button('获取模型列表').click();
+        await field('服务商模型').selectOption(id);
+        await field('支持视觉').check();
+        await field('支持思考').check();
+        await settings.getByRole('checkbox', { name:'low', exact:true }).check();
+      } else {
+        await expect(button('获取模型列表')).toHaveCount(0);
+        await field('模型 ID').fill(id);
+        await button('套用目录能力').click();
+        await expect(field('支持视觉')).toBeChecked();
+      }
+      await button('保存模型').click();
+      await expect(button('编辑 ' + id)).toBeVisible();
+      await button('编辑 ' + id).click();
+      await field('模型显示名（可选）').fill('Test ' + id);
+      await button('保存模型').click();
+      await expect(button('保存模型')).toHaveCount(0);
+      await field('样本').selectOption('tool-image');
+      await field('思考档位').selectOption('low');
+      await button('运行模型测试').click();
+      await expect(settings.getByTestId('model-diagnostic-status')).toContainText('缓存读取 0');
+      await expect(settings.getByTestId('model-diagnostic-text')).toHaveText('protocol complete');
+      expect(fixture.requests.at(-1)?.url).toBe(paths[protocol]);
+      expect(JSON.stringify(fixture.requests.at(-1)?.body)).toContain('iVBOR');
+    }
+    await button('AI 偏好').click();
+    const lastChat = config.read().models[2];
+    await field('默认对话模型').selectOption(lastChat.id);
+    await field('默认图像模型').selectOption(config.read().models[3].id);
+    await button('保存默认角色').click();
+    await expect.poll(() => config.read().defaults.chat).toBe(lastChat.id);
+    expect(fixture.requests.map(req => req.method)).toEqual(['GET','POST','POST','POST']);
+    await noKeyInFiles(data);
+  } finally {
+    await app?.close();
+    await fixture.close();
+    await rm(dir, { recursive:true, force:true, maxRetries:5 });
+  }
 });

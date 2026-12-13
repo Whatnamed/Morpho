@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { withFixture, type LabOptions } from '../../../scripts/agent-lab/fixture';
 import { runScenario } from '../../../scripts/agent-lab/scenarios';
+import { endpoint, modelIds, protocolFixture } from '../../../tests/protocol-fixture';
 import { canary, opaqueCanary } from '../../../tests/model-fixtures';
 import { sanitize } from '../models/debug-traces';
 
@@ -70,7 +71,7 @@ it('counts real loopback Responses including the auxiliary request and preserves
   });
 }), 30_000);
 
-it('sends original history to the auxiliary model and sanitizes its serialized copy in the trace', async () => inTemp(async root => {
+it('replays opaque reasoning only in the original transcript and sanitizes auxiliary trace content', async () => inTemp(async root => {
   const opts: LabOptions = { root, mode: 'live', scenario: 'responses-loopback', trace: true, signal: AbortSignal.timeout(10_000),
     live: { prompt: 'Review fixture history.', key: canary, model: 'offline-responses', profile: 'vision', thinking: 'low',
       budget: 3, network: { mode: 'direct' }, compact: false } };
@@ -95,8 +96,10 @@ it('sends original history to the auxiliary model and sanitizes its serialized c
     const sent = responses.requests[2].body?.input.find(item => item.role === 'user')?.content?.find(part => part.type === 'input_text')?.text ?? '';
     const original = JSON.parse(sent);
     expect(original.turns[0].content).toBe(priorPrompt);
-    const reasoning = original.turns[1].content.find((part: { type: string }) => part.type === 'thinking');
-    expect(JSON.parse(reasoning.thinkingSignature).encrypted_content).toBe(opaqueCanary);
+    expect(JSON.stringify(responses.requests[1].body)).toContain(opaqueCanary);
+    expect(sent).not.toContain(opaqueCanary);
+    expect(sent).not.toContain('fixture reasoning');
+    expect(original.turns[1].content).toEqual([{ type: 'text', text: expect.stringContaining('fixture.example') }]);
 
     const summary = await f.summary();
     const records = await Promise.all((await readdir(summary.traceDirectory)).map(async name =>
@@ -110,7 +113,7 @@ it('sends original history to the auxiliary model and sanitizes its serialized c
     }
     const copied = auxiliary.wire.input.find((item: { role?: string }) => item.role === 'user').content[0].text;
     const sanitized = JSON.parse(copied);
-    expect(sanitized.turns[1].content).toContainEqual({ type: 'thinking', thinking: 'fixture reasoning' });
+    expect(sanitized.turns[1].content).toEqual([{ type: 'text', text: expect.stringContaining('fixture.example') }]);
     const prompt = JSON.parse(sanitized.turns[0].content);
     expect(prompt.prompt).toBe('Review the removable shell.');
     expect(JSON.parse(prompt.material)).toMatchObject({
@@ -135,3 +138,19 @@ it('suspends live Tier 2 and completes a model turn when the trace directory is 
     expect(await readFile(directory, 'utf8')).toBe('occupied');
   });
 }), 15_000);
+
+it('GR-04 counts Gemini Lab turns and compaction at the bound model URL', async () => inTemp(async root => {
+  const fixture = await protocolFixture();
+  const protocol = 'google-generative-ai';
+  try {
+    const opts: LabOptions = { root, mode: 'live', scenario: 'external-google-generative-ai', trace: true,
+      signal: AbortSignal.timeout(10000), live: { protocol, baseUrl: endpoint(fixture.origin, protocol), model: modelIds[protocol],
+        prompt: 'Summarize this synthetic brief.', key: canary, budget: 3, profile: 'vision', thinking: null,
+        network: { mode: 'direct' }, compact: true } };
+    await withFixture(opts, async f => {
+      expect(await runScenario(f, opts, [])).toMatchObject({ compaction: 'session' });
+      expect(await f.summary()).toMatchObject({ requests: 3, blockedRequests: 0, imageFixtureCalls: { posts: 0 } });
+      expect(fixture.requests).toHaveLength(3);
+    });
+  } finally { await fixture.close(); }
+}), 15000);

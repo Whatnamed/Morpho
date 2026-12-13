@@ -13,6 +13,7 @@ import {
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import sharp from 'sharp';
 import { pdfFixture } from '../../../tests/material-fixtures';
+import { endpoint, modelIds, protocols, protocolFixture, signature } from '../../../tests/protocol-fixture';
 import { canary, httpProxy, responseFixture } from '../../../tests/model-fixtures';
 import { type ExplicitAiRef, type SessionEvent, type SessionRequest } from '../../shared/sessions';
 import { type ModelProfile } from '../../shared/model-config';
@@ -1319,4 +1320,61 @@ it('protects backend-only failed commands on quit and project close until retrie
   expect(await runtime.prepareShutdown(consent)).toMatchObject({ ok: true });
   expect(await runtime.close(projectId, [discard])).toMatchObject({ ok: true, value: { opened: [] } });
   expect(fixture.requests).toHaveLength(0);
+});
+
+it.each(protocols)('GR-04 runs %s with SQLite tool history, real observations, switching and auxiliary compaction', async protocol => {
+  const server = await protocolFixture();
+  try {
+    const provider = config.change({ type: 'provider', provider: {
+      name: 'Second', protocol, baseUrl: endpoint(server.origin, protocol)
+    } }).providers.at(-1)!;
+    const next = { ...profile, providerId: provider.id, modelId: modelIds[protocol], id: randomUUID(), supportsToolResultImages: true };
+    config.change({ type: 'model', model: next });
+    const select = (modelId: string) => req({ type: 'settings', sessionId, projectId, modelId, thinking: null });
+    await select(next.id);
+    const objectId = randomUUID(), revisionId = randomUUID(), instanceId = randomUUID();
+    const path = join(root, 'pixel.png');
+    await writeFile(path, await sharp({ create: { width: 22, height: 14, channels: 3, background: '#554477' } }).png().toBuffer());
+    const { asset } = await assets.publish(projectId, path, 'pixel.png', 'sources');
+    p().workspace.execute({ type: 'batch', actions: [
+      { type: 'create', kind: 'image', objectId, revisionId, content: { version: 1, title: '参考', text: '' },
+        assets: [{ assetId: asset.id, role: 'original' }], inputs: [] },
+      { type: 'place', objectId, instanceId, geometry }
+    ] });
+    server.queue.push({ calls: [{ name: 'read_image', args: { objectId } }, { name: 'create_topic', args: create }] });
+    await send('read and create', [{ key: objectId, kind: 'image', objectId, revisionId, instanceId, assetId: asset.id, title: '参考', isFixedRevision: false }]);
+    expect(await settled()).toMatchObject({ status: 'completed' });
+    expect(server.requests).toHaveLength(2);
+    const history = entries(p().db, sessionId);
+    expect(history.map(e => e.message.role)).toEqual(['user','assistant','toolResult','toolResult','assistant']);
+    expect(history[2].pixels?.length).toBe(1);
+    const follow = JSON.stringify(server.requests[1].body);
+    expect(follow).toContain(signature);
+    expect(follow).toContain('instances');
+    expect(follow.match(/image\/(jpeg|png|webp)/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(p().workspace.canvas().nodes).toHaveLength(2);
+    const projectPath = p().info.path;
+    expect((await runtime.close(projectId)).ok).toBe(true);
+    await projects.request({ type: 'open', path: projectPath, expectedId: projectId });
+    wire();
+    await select(profile.id);
+    await send('switch back');
+    expect(await settled()).toMatchObject({ status: 'completed' });
+    const switched = JSON.stringify(fixture.requests[0].body);
+    expect(switched).not.toContain(signature);
+    expect(switched).not.toContain('private thought');
+    expect(switched).toContain('instances');
+    config.change({ type: 'defaults', defaults: { ...config.read().defaults, auxiliary: next.id } });
+    await req({ type: 'compact', sessionId, projectId });
+    expect(checkpoint(p().db, sessionId)?.summary).toContain('protocol complete');
+    const summary = JSON.stringify(server.requests[2].body);
+    expect(summary).not.toContain(signature);
+    expect(summary).not.toContain('private thought');
+    await select(next.id);
+    server.queue.push({ mode: 'cut', calls: [{ name: 'create_topic', args: create }] });
+    await send('truncated');
+    expect(await settled()).toMatchObject({ status: 'failed' });
+    expect(p().workspace.canvas().nodes).toHaveLength(2);
+    expect(server.requests).toHaveLength(4);
+  } finally { await server.close(); }
 });
