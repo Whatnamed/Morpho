@@ -32,7 +32,7 @@
 | GR-01 | 共享命令、保存故障、任务恢复 · accepted | 审查基线 | Codex · GPT-6.3 Astra XHigh | 高 |
 | GR-02 | 媒体身份、Agent 引用、真实版本关系 · accepted | GR-01 | Codex · Astra High/XHigh | 高 |
 | GR-03 | 编辑草稿与离开生命周期 · accepted | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
-| GR-04 | 主流模型协议与图像 Provider 接入 · pending | GR-02、03 | Codex · Astra High/XHigh | 高 |
+| GR-04 | 主流模型协议与图像 Provider 接入 · 待网页端复审 | GR-02、03 | Codex · Astra High/XHigh | 高 |
 | GR-05 | 自由扩图、自动命名与生成发布 · pending | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
 | GR-06 | 画布/矩阵投影与刷新性能 · pending | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
 | GR-07 | 产品交互与跨模块接入补齐 · pending | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
@@ -113,12 +113,21 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 
 **范围**：A-D01/§3.1 张力二/§4.2.3；A-P2.1 视觉模型与缺图像模型引导，A-P3/§4.1 相关能力文档。此项是扩展现有实现，不仅修文档。
 
-- 当前锁定 `@earendil-works/pi-ai` / `pi-agent-core` 1.6.1，Morpho `ModelAdapter` 只接 Responses。开工时读取锁定版本真实 API、模型目录、许可与宿主兼容性；优先复用已有适配器，目标是 OpenAI Responses（保留）、OpenAI Chat Completions / compatible、Anthropic Messages、Google Gemini 主流协议。支持范围按实际 SDK 接口与验证结果落地，不宣称所有中转/所有提供商兼容，不为协议重复建立 Agent Runtime。若某协议存在真实 SDK/端点限制，记录准确原因和可用替代，不无声缩减确认范围。
+- 审查基线锁定 `@earendil-works/pi-ai` / `pi-agent-core` 1.6.1，当时 `ModelAdapter` 只接 Responses。开工时读取锁定版本真实 API、模型目录、许可与宿主兼容性；优先复用已有适配器，目标是 OpenAI Responses（保留）、OpenAI Chat Completions / compatible、Anthropic Messages、Google Gemini 主流协议。支持范围按实际 SDK 接口与验证结果落地，不宣称所有中转/所有提供商兼容，不为协议重复建立 Agent Runtime。若某协议存在真实 SDK/端点限制，记录准确原因和可用替代，不无声缩减确认范围。
 - 复用现有凭证隔离、Base URL 绑定、OutboundNetwork 显式代理/取消/重定向限制、配置和诊断。根据实际协议处理流、终止、工具调用与结果、思考/缓存、视觉输入/工具图像、上下文切换及用量；只报告提供方实际返回的值，未知保持未知。不能直接拿 Responses 的 SSE/endpoint 约束套用其他协议。上游模型目录作为预设，实际自定义端点能力由档案与诊断确认；已有配置保持可读可用。不默认自动重试未知付费请求。
 - 图像端先判断 Vercel AI SDK、目标 Provider SDK 或已有成熟适配实现能否提供实际需要的编辑、参数、提交回执/异步查询/下载/恢复语义，并核查网络控制、依赖和许可。可用则复用低层，不能提供现有保证则保留直接适配；至少给出明确评估和采用/不采用的结论。现有 GrsAI 三模型继续支持；合理收敛新增模型与服务商参数/结果域策略，优先已有可测试的连接，不任意放开 CDN 下载白名单、跨域凭证或未验证模型能力。新增图像 Provider 必须实际适合现有 ImageService 确认、任务身份、计费不确定和救援机制，不为所有候选实现适配器。
 - 配置界面显示实际支持的协议与能力；有对话模型但无图像模型时，Agent 提供明确配置引导，不能编造已生成结果；带视觉输入选到不适用模型时可切到已配置的适用模型。保持同核 Lab 与桌面调用；真实模型测试依据既有授权，只使用必要的隔离测试和现有连接。
 
 **验收**：各实际接入协议用可控流/工具调用/视觉（按其能力）/取消/错误/用量缺失样例验证 Adapter→Runtime→真实消费者及配置/诊断；Responses、GrsAI 既有路径与凭证绑定、代理、重定向保护回归；已获连接做必要的小规模真实调用，记录模型/端点类型、能力、结果、用量或未知。无凭证的协议只能标离线验证，不声称实测可用；图像 SDK 评估若不适用即可结束，不以引入新依赖作为验收。新增实际图像 Provider 按原账本路径定向验证确认/失败/回执/重开/结果保存，无额外隐式收费。正式文档明确当前、已验证与待测。
+
+**2026-12-13 候选，待网页端复审**　`codex/gr-04-model-protocols` 基于 `d8622b6`。产品实现 [`ede8fdf`](https://github.com/Whatnamed/Morpho/commit/ede8fdfcd38482eb4abc7681bfee3560c039f1dd)，首轮受测 [`405a3d2`](https://github.com/Whatnamed/Morpho/commit/405a3d21e103bf991b958a0dfc40a88ce86e06f3)，[协议选型、验证范围与限制](gr-04-model-protocols-validation.md)及规格 `37792d9`，修复后最终受测 [`19ea6aa`](https://github.com/Whatnamed/Morpho/commit/19ea6aa17fa787f1155acf2731ebc534d87d8fd3)。候选在此基础上只补本 Map。
+
+- 沿用锁定 Pi、配置 v1、Schema 17 及同一个 Runtime。新增 Chat Completions、Anthropic Messages 和 Gemini Developer API，保留 Responses。验证双工具与像素送达、同连接签名复用、换连接及换协议隔离、辅助摘要、Lab 请求预算、原始用量和错误不重发。配置窗按协议提供手填、列表、档案与诊断。缺视觉能力可保留同会话草稿切换，缺图像生成配置有独立设置入口。
+- 保留 GrsAI 三模型。新增 fal Queue Nano Banana 2 文生图及参考编辑，直接使用低层 HTTP。原账本回环验证单槽单次授权、丢回执显式重发、换凭证不查询、重开取回、受限下载、字节核对与远程取消后查询。实际服务的账号、能力、保留期限、图像质量及费用未测。本批真实模型调用 0 次，未发生调用费用。
+- 本机 Windows 通过 lint、typecheck、构建、打包和受影响 Vitest。Lab 凭证预检调整后复测通过，live 仍拒绝图像提交。首轮 built 定向 4/4（GR-04、附件切换、PM-16 设置与代理），packaged 定向 4/4（GR-04、附件切换、PM-05、PM-06）。
+- [首轮 Windows Quality 49108099297](https://github.com/Whatnamed/Morpho/actions/runs/49108099297) 的 lint、类型、Vitest 243/243、dev 1/1 和构建通过，built 48/50，打包与 packaged 跳过。两项失败本机 built 均复现。PM-24 演进夹具只录入了对话凭证，补齐独立图像凭证后保留两种用途、顺序和原缩略图宽度检查。M0-Fix-01 后台图像恢复在处理已暂存字节前解析了旧的不透明连接身份，提前退出且没有报告保存错误。改为先尝试物化本地字节，真正查询时再核对连接并选择对应提示。修复后本机图像定向 13/13、原失败 built 2/2 通过。
+- [最终 Windows Quality 49109804099](https://github.com/Whatnamed/Morpho/actions/runs/49109804099)（`19ea6aa`）**未全绿**：lint、typecheck、Vitest 243/243、Electron dev 1/1 和构建通过，built 49/50，打包与 packaged 跳过。首轮两项失败、新协议配置及附件引导均通过。唯一失败为 GR-03 项目草稿：`tests/local-reliability.spec.ts:72` 首次填写「项目概况」时输入框仍禁用，等待 30 秒超时。该用例首轮远端通过，两次受测版本间未改该面板或用例，超时根因未确认。
+- 同一受测版本本机重打包后，`npm run test:e2e:package` 定向 4/4（PM-24 演进双图、M0-Fix-01 后台抢救、PM-15 附件与模型切换、GR-04 协议设置）。针对远端唯一失败，另以 `playwright test --project=built --project=packaged tests/local-reliability.spec.ts:56` 按原时限补验，built 1/1、packaged 1/1 均通过。未改门禁或断言；本机定向结果不等同于远端全绿或完整打包套件通过。
 
 ### GR-05 · 自由扩图、自动命名与生成发布
 
