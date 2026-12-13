@@ -131,20 +131,24 @@ test('P13 real host reader, Office navigation, PDF selection, clipboard and fixe
     await expect(reader.getByRole('status').filter({hasText:'已摘录到画布'})).toBeVisible();
     await expect.poll(count).toBe(3);
     await reader.getByRole('button',{name:'关闭查看'}).click();
+    const markers=bench.getByTestId('canvas-node');
+    const textSource=markers.getByRole('button',{name:'第 1 页选区'});
     await bench.getByRole('button',{name:'撤销',exact:true}).click();
     await expect.poll(count).toBe(2);
+    await expect(textSource).toHaveCount(0);
     await bench.getByRole('button',{name:'重做',exact:true}).click();
     await expect.poll(count).toBe(3);
+    // The command can finish before React Flow has laid out the restored excerpt for fitView.
+    await expect(textSource).toBeVisible();
     await rm(join(root,'drawing.pdf'));
     await chat.getByRole('button',{name:'收起',exact:true}).click();
     await bench.getByRole('button',{name:'适应全画布',exact:true}).click();
-    const markers=bench.getByTestId('canvas-node');
     await markers.getByRole('button',{name:'第 2 页区域截图'}).click();
     await expect(reader.getByRole('spinbutton',{name:'页码'})).toHaveValue('2');
     await expect(reader.locator('[data-pdf-sheet="2"] .m-pdf-region[data-reader-hit="active"]')).toBeVisible();
     await expect(reader).toContainText('固定版本');
     await reader.getByRole('button',{name:'关闭查看'}).click();
-    await markers.getByRole('button',{name:'第 1 页选区'}).click();
+    await textSource.click();
     await expect(reader.locator('[data-reader-unit="1"] mark[data-reader-hit="active"]')).toContainText('First real page');
     await reader.getByRole('button',{name:'关闭查看'}).click();
     await bench.getByRole('button',{name:/^问 AI/}).click();
