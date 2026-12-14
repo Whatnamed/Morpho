@@ -361,6 +361,10 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await expect(fill.getByLabel('Alpha · 背面 参考图')).toHaveValue(alpha.objectId);
     await fill.getByRole('button',{name:'生成 1 张',exact:true}).click();
     await expect(cell('Alpha · 背面')).toContainText('1/1 已保存');
+    await page.evaluate(()=>window.morpho.preferences({type:'setLocale',locale:'en'}));
+    await expect(bench.getByRole('article',{name:'Alpha · 背面',exact:true})).toContainText('1/1 Saved');
+    await page.evaluate(()=>window.morpho.preferences({type:'setLocale',locale:'zh-CN'}));
+    await expect(cell('Alpha · 背面')).toContainText('1/1 已保存');
     expect(fixture.posts).toHaveLength(1);
     expect(fixture.posts[0].images).toEqual(['data:image/png;base64,'+alpha.bytes.toString('base64')]);
 

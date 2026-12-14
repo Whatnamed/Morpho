@@ -444,3 +444,57 @@ it('P12-06 filters default Agent discovery and pages active rows while allowing 
   await expect(read.execute('ordinary',{objectId:trashed.objectId})).rejects.toThrow('对象或摆放不匹配');
   expect((await read.execute('history',{objectId:trashed.objectId,revisionId:trashed.revisionId})).details).toMatchObject({revisionId:trashed.revisionId});
 });
+
+it('GR-08 restores and moves onto dismissed missing paths while protecting historically referenced records',async()=>{
+  await writeFile(join(root,'foo.md'),'original foo');
+  await writeFile(join(root,'gone.md'),'gone');
+  await writeFile(join(root,'other.md'),'other');
+  const [f1,gone,other]=await assets.scan(id);
+  expect((await request({type:'trashFiles',targets:[{kind:'file',id:f1.id}]})).outcomes).toEqual([{name:'foo.md'}]);
+  const trashedFoo=(await request({type:'listTrash'})).trash![0];
+
+  // Reappear and dismiss an unreferenced missing record at foo.md and gone.md.
+  await writeFile(join(root,'foo.md'),'ephemeral foo');
+  const scanned=await assets.scan(id);
+  const f2=scanned.find(f=>f.path==='foo.md')!;
+  await rm(join(root,'foo.md'));
+  await rm(join(root,'gone.md'));
+  await assets.scan(id);
+  expect((await request({type:'dismissMissing',fileIds:[f2.id,gone.id]})).outcomes).toEqual([{name:'foo.md'},{name:'gone.md'}]);
+
+  // Restoring F1 and renaming other.md onto dismissed unreferenced paths both succeed cleanly.
+  await request({type:'restoreTrash',id:trashedFoo.id});
+  expect(await readFile(join(root,'foo.md'),'utf8')).toBe('original foo');
+  expect(project().db.prepare('SELECT id FROM project_files WHERE path=?').get('foo.md')).toEqual({id:f1.id});
+  expect(project().db.prepare('SELECT * FROM resource_move').all()).toEqual([]);
+
+  await request({type:'rename',target:{kind:'file',id:other.id},name:'gone.md'});
+  expect(await readFile(join(root,'gone.md'),'utf8')).toBe('other');
+  expect(project().db.prepare('SELECT id FROM project_files WHERE path=?').get('gone.md')).toEqual({id:other.id});
+
+  // Historical non-head revision referencing a dismissed missing file must reject cleanly before moving disk files.
+  await writeFile(join(root,'hist.md'),'hist v1');
+  const hist1=(await assets.scan(id)).find(f=>f.path==='hist.md')!;
+  expect((await request({type:'trashFiles',targets:[{kind:'file',id:hist1.id}]})).outcomes).toEqual([{name:'hist.md'}]);
+  const trashedHist=(await request({type:'listTrash'})).trash![0];
+
+  await writeFile(join(root,'hist.md'),'hist v2');
+  const hist2=(await assets.scan(id)).find(f=>f.path==='hist.md')!;
+  const obj=document(hist2.id);
+  project().workspace.execute({type:'batch',actions:[{
+    type:'edit',objectId:obj.objectId,revisionId:randomUUID(),expectedRowVersion:1,
+    content:{version:1,title:'Detached',text:'detached'},assets:[],files:[],inputs:[]
+  }]});
+  await close();
+  expect(await projects.request({type:'open',path:root})).toMatchObject({ok:true});
+  await rm(join(root,'hist.md'));
+  await assets.scan(id);
+  expect((await request({type:'dismissMissing',fileIds:[hist2.id]})).outcomes).toEqual([{name:'hist.md'}]);
+
+  await expect(request({type:'restoreTrash',id:trashedHist.id})).rejects.toThrow('历史修订引用');
+  expect(await readFile(join(root,'.morpho','trash',trashedHist.id),'utf8')).toBe('hist v1');
+  expect(project().db.prepare('SELECT * FROM resource_move').all()).toEqual([]);
+  await expect(request({type:'rename',target:{kind:'file',id:other.id},name:'hist.md'})).rejects.toThrow('历史修订引用');
+  expect(await readFile(join(root,'gone.md'),'utf8')).toBe('other');
+  expect(project().db.prepare('SELECT * FROM resource_move').all()).toEqual([]);
+});

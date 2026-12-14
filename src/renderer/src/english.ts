@@ -1524,5 +1524,9 @@ export const english: Readonly<Record<string, string>> = {
   "{0} 个修订": "{0} revisions",
   "资料不可用": "Resource unavailable",
   "缺少修订记录": "Revision history unavailable",
-  "· 记忆 {0}": "· {0} memory entries"
+  "· 记忆 {0}": "· {0} memory entries",
+  "视角 / 角色": "View / Role",
+  "设计轮次": "Design round",
+  "普通分区不影响已选用的交付区成员": "Regular areas do not affect selected delivery members",
+  "交付区成员不能与区外内容混成叠卡。": "Delivery area members cannot be stacked with items outside that area."
 };

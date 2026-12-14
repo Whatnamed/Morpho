@@ -1359,6 +1359,12 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     }
     else onMessage(t("该摆放已移出画布，请在项目资料中查看原对象。"));
   }
+  function locateSectionResult(id: string) {
+    rememberLocation();
+    switchView('canvas');
+    revealCanvas();
+    requestAnimationFrame(()=>viewportBridgeRef.current?.locateSection(id,false));
+  }
   function locateResultObject(objectId: string, assetId?: string, preview = false) {
     const batch=projection?.exploration?.find(b=>b.items.some(item=>item.objectId===objectId));
     if (preview) {
@@ -2107,7 +2113,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               onEditImage={openImageEditor} onExport={exportItems} onToggleAttribute={toggleObjectAttribute} pendingAttributes={pendingAttributes}
               onAskHtml={askHtml} onEditHtml={setHtmlText}
               onEvolution={enterEvolution} onLocatePresentation={enterPresentation}
-              onLocateSection={id=>{rememberLocation();revealCanvas();viewportBridgeRef.current?.locateSection(id,false);}}
+              onLocateSection={locateSectionResult}
               onMemory={id=>{evolution.patch({memory:true,memoryId:id});setEvolutionMemory(id);}}/>}
             {evolutionMemory&&<EvolutionMemory key={evolutionMemory} projectId={project.id} id={evolutionMemory}
               onClose={()=>{setEvolutionMemory(undefined);focusWork();}} onSource={info=>void openEvolutionMemorySource(info)}
@@ -2135,7 +2141,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
               message={onMessage} onReadDocument={openReader} onViewOriginal={excerpt=>openReader(originalDocument(excerpt))}
               onEditImage={openImageEditor} onExport={exportItems} onToggleAttribute={toggleObjectAttribute}
               pendingAttributes={pendingAttributes} onEvolution={enterEvolution} onLocatePresentation={enterPresentation}
-              onLocateSection={id=>{rememberLocation();revealCanvas();viewportBridgeRef.current?.locateSection(id,false);}}/>}
+              onLocateSection={locateSectionResult}/>}
           </MatrixView>}
           {inEvolution&&evolutionGenerate&&<dialog aria-label={t("从所选修订生图")} ref={el=>{if(el&&!el.open)el.showModal();}}
             onCancel={event=>{
@@ -2176,7 +2182,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           }; }}
           getWorkLocation={workLocation}
           onWorkLocation={goToWork}
-          selectionLabel={inMatrix?'当前矩阵选区':inEvolution?'当前演进选区':'当前画布选区'}
+          selectionLabel={t(inMatrix?'当前矩阵选区':inEvolution?'当前演进选区':'当前画布选区')}
           attachments={chatAttachments}
           attachmentSource={refSource} mediaNonce={mediaNonce}
           onAttach={refs => void attachToChat(refs ?? (inMatrix ? matrixBridge.current?.selection().map(matrixReference) :
@@ -2247,7 +2253,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
         key={imageSurface.target.revisionId + ':' + (imageSurface.target.instanceId ?? '') + ':' + !!imageSurface.target.historical + ':' + !!imageSurface.resetCrop}
         projectId={project.id} target={imageSurface.target} resetCrop={imageSurface.resetCrop} cards={images.cards} settings={props.modelSettings}
         options={imageOptions} navigation={props.navigation} getWorkPoint={workPoint} openSettings={props.onModelSettings}
-        returnLabel={inMatrix?'返回矩阵':undefined}
+        returnLabel={inMatrix?t('返回矩阵'):undefined}
         close={closeImageSurface} edit={openImageEditor} reopen={target=>setImageSurface({target})} targetForObject={imageTarget} draft={uiState.imageDraft}
         change={changeImage} saving={savingImage}
         importFiles={async () => {

@@ -494,6 +494,19 @@ test('GR-07a reframes a real section and carries its new hidden, locked and stac
     await expect(space).toHaveCSS('width','100px');
     await drag(resize,155,0);
     await expect.poll(snapshotMembers).toEqual([overlap,section,section,section,delivery]);
+
+    // GR-08: Wrapping delivery members in a normal section or mixing them into a stack must not strip delivery membership.
+    const fixedCard = bench.locator(`[data-instance-id="${fixed.instanceId}"]`);
+    const oldCard = bench.locator(`[data-instance-id="${old.instanceId}"]`);
+    await fixedCard.click({button:'right'});
+    await bench.getByRole('button',{name:'包入分区',exact:true}).click();
+    await expect(page.getByText('普通分区不影响已选用的交付区成员')).toBeVisible();
+    expect((await canvas()).nodes.find(n=>n.instanceId===fixed.instanceId)?.sectionId).toBe(delivery);
+    await fixedCard.click();
+    await oldCard.click({modifiers:['Shift']});
+    await bench.getByTestId('selection-bar').getByRole('button',{name:'收成叠卡',exact:true}).click();
+    await expect(page.getByText('交付区成员不能与区外内容混成叠卡。')).toBeVisible();
+    expect((await canvas()).nodes.find(n=>n.instanceId===fixed.instanceId)?.sectionId).toBe(delivery);
   } finally {
     await app?.close();
     await projects.shutdown();

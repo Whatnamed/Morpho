@@ -225,6 +225,17 @@ test('PM-26 joins through real canvas and matrix, exports the area, and plays a 
     await expect(composer.getByRole('textbox',{name:'步骤 1 提词'})).toHaveValue('Review the sketch');
     await composer.getByRole('button',{name:'退出编排'}).click();
     await expect(bench.getByRole('button',{name:'矩阵',exact:true})).toHaveAttribute('aria-pressed','true');
+
+    // GR-08: Locating a delivery section from Matrix details must switch back to Canvas and support Alt+Left return.
+    await bench.getByRole('button',{name:'详情 (I)',exact:true}).click();
+    const matrixDetails=bench.getByRole('complementary',{name:'对象详情'});
+    await matrixDetails.getByRole('button',{name:'定位交付区',exact:true}).click();
+    await expect(bench.getByRole('button',{name:'主画布',exact:true})).toHaveAttribute('aria-pressed','true');
+    await expect(section).toHaveClass(/selected/);
+    await page.keyboard.press('Alt+ArrowLeft');
+    await expect(bench.getByRole('button',{name:'矩阵',exact:true})).toHaveAttribute('aria-pressed','true');
+    await matrixDetails.getByRole('button',{name:'关闭',exact:true}).click();
+
     await test.step('close and reopen the project through the desktop UI',async()=>{
       const close=page.getByRole('button',{name:'关闭标签：PM26 Studio'});
       await close.click();

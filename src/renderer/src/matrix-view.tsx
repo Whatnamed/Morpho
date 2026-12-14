@@ -320,8 +320,8 @@ export function MatrixView(props:Props) {
       {!shown.length && members(target).length>0 && <small>{t("筛选隐藏")}</small>}
       {fillable && <button type="button" className="m-matrix-plus" aria-label={t("补图 {0}", (label))}
         onClick={event=>{event.stopPropagation();showFill([target],event.currentTarget);}}>{t("+ 补图")}</button>}
-      {card && <button type="button" className="m-matrix-status" title={matrixTaskStatus(card)}
-        onClick={event=>{event.stopPropagation();if (leaveFill()) setTask(card.id);}}>{matrixTaskStatus(card)}</button>}
+      {card && <button type="button" className="m-matrix-status" title={matrixTaskStatus(card, t)}
+        onClick={event=>{event.stopPropagation();if (leaveFill()) setTask(card.id);}}>{matrixTaskStatus(card, t)}</button>}
     </article>;
   }
   const selectedCell = selection.cells.length===1 && validCell(selection.cells[0]) ? selection.cells[0] : undefined;
@@ -460,7 +460,7 @@ export function MatrixView(props:Props) {
     {task && taskCard && <aside className="m-matrix-panel" aria-label={t("矩阵补图结果")}>
       <header><strong>{t("补图结果")}</strong><button type="button" onClick={()=>setTask(null)}>{t("关闭")}</button></header>
       {cards.length>1 && <select aria-label={t("补图任务")} value={task} onChange={event=>setTask(event.target.value)}>
-        {cards.map(card=><option key={card.id} value={card.id}>{card.plan.matrix!.route} · {card.plan.matrix!.column} · {matrixTaskStatus(card)}</option>)}
+        {cards.map(card=><option key={card.id} value={card.id}>{card.plan.matrix!.route} · {card.plan.matrix!.column} · {matrixTaskStatus(card, t)}</option>)}
       </select>}
       <MatrixTask projectId={projectId} card={taskCard} missing={!taskRoute || !taskColumn}
         changed={taskRoute?.name!==taskTarget?.route || taskColumn?.name!==taskTarget?.column}

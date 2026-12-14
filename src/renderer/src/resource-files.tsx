@@ -279,7 +279,7 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
             }}>{t("查看当前文件")}</button>}
             {version.bindings.length?<ul className="m-compact-list" aria-label={t("绑定内容版本")}>{version.bindings.map(item=><li key={item.objectId}>
               <strong>{item.title}</strong>{' · '}
-              {{live:'跟随原文件',current:'已采用当前版本',previous:'使用先前采用的版本',unavailable:'所用版本不可读'}[item.state]}
+              {t({live:'跟随原文件',current:'已采用当前版本',previous:'使用先前采用的版本',unavailable:'所用版本不可读'}[item.state])}
               {item.canAdopt&&t(" · 待采用")}
               {item.historyAssetId?<button type="button" onClick={()=>{
                 setAction(null);

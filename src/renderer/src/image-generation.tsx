@@ -14,7 +14,7 @@ export function ImageClassificationFields({value,change}:{
   return <details>
     <summary>{t("设计分类")}</summary>
     <div className="m-image-params">
-      {matrixAxes.map(axis=><label key={axis}>{axis==='route'?t("路线"):dimensionLabel[axis]}
+      {matrixAxes.map(axis=><label key={axis}>{t(axis==='route'?'路线':dimensionLabel[axis])}
         <input maxLength={200} value={value[axis] ?? ''}
           onChange={event=>change({...value,[axis]:event.target.value || undefined})}/>
       </label>)}
@@ -403,7 +403,7 @@ export function ImageOperationCard({
       <strong>{card.plan.prompt}</strong>
       {card.plan.classification && <small>{matrixAxes.flatMap(axis=>{
         const value = card.plan.classification?.[axis];
-        return value ? [(axis==='route'?'路线':dimensionLabel[axis])+' '+value] : [];
+        return value ? [t(axis==='route'?'路线':dimensionLabel[axis])+' '+value] : [];
       }).join(' · ')}</small>}
       {card.plan.output === 'deliverable' && <small>{t("成品图 ·")}{' '} {deliveryName??(card.plan.deliverySectionId?t("目标交付区已解散"):t("主画布"))} {' '}{t("· 原格式保存")}</small>}
       {onRescue && card.plan.editor?.outpaint && card.slots.some(s => s.attempts.some(a => a.recovery === 'save' && a.error)) &&

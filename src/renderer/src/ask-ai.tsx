@@ -553,7 +553,7 @@ export function AskAiPanel({
                   <small>
                     {' '}
                     {'documentScope' in ref ? `${scopeLabel(ref.documentScope,ref.documentMime)} · ${ref.documentVersion.slice(0,8)}`
-                      : ({ image: '图片', document: '文档', topic: '主题卡', link: '链接', deliverable: '交付物' })[ref.kind]}
+                      : t(({ image: '图片', document: '文档', topic: '主题卡', link: '链接', deliverable: '交付物' })[ref.kind])}
                     {ref.isFixedRevision ? t(" · 固定版本") : ''}
                   </small>
                   {imageRef(ref) && (

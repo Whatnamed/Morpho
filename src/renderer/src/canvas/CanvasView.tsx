@@ -528,15 +528,22 @@ export function CanvasView(props: CanvasViewProps) {
     if(copy)void window.morpho.copyCanvas({projectId,items}).catch(e=>props.onMessage(String(e)));
     else void commit(copyPlacements(items,24,24,nextOrder(projection.nodes)));
   }
-  function createGroup(kind:CanvasGroup['kind'],list:CanvasNodeProjection[],geometry:Geometry) {
+  function createGroup(kind:CanvasGroup['kind'],list:CanvasNodeProjection[],geometry:Geometry,wrapSelection=false) {
     const id=crypto.randomUUID(), field=kind==='section'?'sectionId':'stackId';
+    const deliveryIds=new Set(groups.filter(g=>g.delivery).map(g=>g.id));
     if(kind==='section'){
       const stacks=new Set(list.flatMap(n=>n.stackId?[n.stackId]:[])), ids=new Set(list.map(n=>n.instanceId));
-      list=projection.nodes.filter(n=>ids.has(n.instanceId)||!!n.stackId&&stacks.has(n.stackId));
+      list=projection.nodes.filter(n=>(ids.has(n.instanceId)||!!n.stackId&&stacks.has(n.stackId)) && (!n.sectionId||!deliveryIds.has(n.sectionId)));
+      if(wrapSelection){
+        if(!list.length){props.onMessage(t("普通分区不影响已选用的交付区成员"));return;}
+        geometry=bounds(list);
+      }
+    } else if(list.some(n=>n.sectionId&&deliveryIds.has(n.sectionId)) && !list.every(n=>n.sectionId===list[0].sectionId)){
+      props.onMessage(t("交付区成员不能与区外内容混成叠卡。"));
+      return;
     }
     const actions:WorkspaceAction[]=[{type:'group',groupId:id,kind,title:kind==='section'?'普通分区':'图片叠卡',geometry}];
-    const parent=list[0]?.sectionId??null;
-    const sectionId=groups.some(g=>g.id===parent&&g.delivery)&&list.some(n=>n.sectionId!==parent)?null:parent;
+    const sectionId=list[0]?.sectionId??null;
     for(const n of list) actions.push({type:'organize',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,[field]:id,
       ...(kind==='stack'?{sectionId}:{})});
     void commit(actions).then(ok=>{if(ok){setGroupId(id);setNodes(prev=>prev.map(n=>({...n,selected:false})));selectedIdsRef.current.clear();}});
@@ -900,9 +907,16 @@ export function CanvasView(props: CanvasViewProps) {
         host.onpointerup=p=>{
           clear();
           const r=rect(p);if(r.width<16||r.height<16)return;
-          const inside=projection.nodes.filter(n=>n.geometry.x>=r.x&&n.geometry.y>=r.y&&n.geometry.x+n.geometry.width<=r.x+r.width&&n.geometry.y+n.geometry.height<=r.y+r.height);
-          if(tool==='delivery'){leave();void props.onJoinDelivery([{target:{geometry:r},items:[]}]);}
-          else createGroup('section',inside,r);
+          if(tool==='delivery'){leave();void props.onJoinDelivery([{target:{geometry:r},items:[]}]);return;}
+          const deliveryIds=new Set(groups.filter(g=>g.delivery).map(g=>g.id));
+          const stackGeometry=new Map(groups.filter(g=>g.kind==='stack').map(g=>[g.id,g.geometry]));
+          const inside=projection.nodes.filter(n=>{
+            if(n.sectionId&&deliveryIds.has(n.sectionId))return false;
+            const box=(n.stackId&&stackGeometry.get(n.stackId))||n.geometry;
+            const cx=box.x+box.width/2, cy=box.y+box.height/2;
+            return cx>=r.x&&cx<=r.x+r.width&&cy>=r.y&&cy<=r.y+r.height;
+          });
+          createGroup('section',inside,r);
         };
       }}
       className={`m-canvas-host${dragActive ? ' is-drop-target' : ''}${tool === 'topic' ? ' is-topic-mode' : ''}${mode?' m-canvas-presentation m-canvas-'+mode:''}`}
@@ -1093,7 +1107,7 @@ export function CanvasView(props: CanvasViewProps) {
             .filter(action=>action==='folder'||selected[0].kind!=='deliverable')
             .map(action=><button key={action} onClick={()=>void window.morpho.selectionAction({action,projectId,objectId:selected[0].objectId,revisionId:selected[0].revisionId,instanceId:selected[0].instanceId}).catch(e=>props.onMessage(String(e)))}>{action==='folder'?t("所在目录"):selected[0].primaryAsset?.ownership==='snapshot'||selected[0].fixedRevisionId?t("打开所用版本"):t("打开原文件")}</button>)}
           <button onClick={()=>duplicate(true)}>{t("复制到剪贴板")}</button><button onClick={()=>duplicate(false)}>{t("创建独立副本")}</button>
-          <button onClick={()=>createGroup('section',selected,bounds(selected))}>{t("包入分区")}</button>
+          <button onClick={()=>createGroup('section',selected,bounds(selected),true)}>{t("包入分区")}</button>
           {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>{t("收成叠卡")}</button>}
           {selected.length>=3&&<button onClick={arrange}>{t("整理选区")}</button>}
           <button onClick={()=>void organize(selected,{locked:!selected.every(n=>n.locked)})}>{selected.every(n=>n.locked)?t("解锁"):t("锁定")}</button>

@@ -107,7 +107,7 @@ export function MatrixFill({draft,remember,projectId,targets,images,defaultsFrom
           const version = proof(entry);
           return <div key={operationId} className="m-matrix-fill-target">
             {source && (!fileSource(entry) || version?.sha256) && <img src={version?.sha256?source+'?v='+version.sha256:source} alt="" />}
-            <label>{target.route} · {dimensionLabel[target.dimension]}「{target.column}」
+            <label>{target.route} · {t(dimensionLabel[target.dimension])}「{target.column}」
               <select aria-label={t("{0} · {1} 参考图", (target.route), (target.column))} value={unchanged(reference)?reference!.objectId:''}
                 onChange={event=>update(operationId,{reference:options.find(image=>image.objectId===event.target.value)})}>
                 <option value="">{reference?t("来源已变化，请重新选择"):t("添加参考图")}</option>
@@ -137,11 +137,11 @@ export function MatrixFill({draft,remember,projectId,targets,images,defaultsFrom
   </form>;
 }
 
-export function matrixTaskStatus(card:ImageCard) {
+export function matrixTaskStatus(card:ImageCard, t:(source:string)=>string = text=>text) {
   const saved = card.slots.filter(slot=>slot.attempts.some(attempt=>attempt.saved)).length;
   const errors = card.slots.filter(slot=>slot.error || slot.attempts.at(-1)?.error || slot.attempts.at(-1)?.remote==='failed').length;
   const cancelled = card.slots.filter(slot=>slot.cancelled).length;
-  return [`${saved}/${card.slots.length} 已保存`,errors?`${errors} 待处理`:'',cancelled?`${cancelled} 已取消`:''].filter(Boolean).join(' · ');
+  return [`${saved}/${card.slots.length} ${t("已保存")}`,errors?`${errors} ${t("待处理")}`:'',cancelled?`${cancelled} ${t("已取消")}`:''].filter(Boolean).join(' · ');
 }
 
 export function MatrixTask({projectId,card,missing,changed,workPoint,onLocate}:{
@@ -151,7 +151,7 @@ export function MatrixTask({projectId,card,missing,changed,workPoint,onLocate}:{
   const t = useText();
   const target = card.plan.matrix!;
   return <article className="m-matrix-task">
-    <strong>{target.route} · {target.column}</strong> <small>{matrixTaskStatus(card)}</small>
+    <strong>{target.route} · {target.column}</strong> <small>{matrixTaskStatus(card, t)}</small>
     {card.archived && <small>{t("原项目只读任务")}</small>}
     {missing ? <small>{t("目标行列已移除。保存的结果仍可在主画布或资料中找到，缺失分类进入待归位。")}</small> :
       changed && <small>{t("目标已改名。结果按当前行列名称归位。")}</small>}

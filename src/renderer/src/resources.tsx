@@ -338,7 +338,7 @@ export function ResourcesPanel(props:Props) {
       </form>
     </dialog>}
     {details&&<dialog aria-label={t("内容详情")} ref={element=>{if(element&&!element.open)element.showModal();}} onCancel={()=>setDetails(null)}>
-      <h3>{details.revision.content.title}</h3><p>{kinds[details.kind]} {' '}{t("· 修订")}{' '} {details.revision.id}</p>
+      <h3>{details.revision.content.title}</h3><p>{t(kinds[details.kind])} {' '}{t("· 修订")}{' '} {details.revision.id}</p>
       {details.revision.excerpt&&<button onClick={()=>{onReadDocument(originalDocument(details.revision.excerpt!));setDetails(null);}}>{t("查看原文")}</button>}
       {details.revision.content.text&&<p>{details.revision.content.text}</p>}
       <ImageSources key={details.revision.id} projectId={projectId} data={details}/>

@@ -258,6 +258,28 @@ export class ResourceFiles {
       return {id:String(row.id),path:relative,original:unchanged && digest===row.sha256 ? before : undefined};
     }));
   }
+  private removeDismissedMissing(p: Project, id: string) {
+    p.db.prepare('DELETE FROM file_observations WHERE file_id=?').run(id);
+    p.db.prepare('DELETE FROM resource_excluded_files WHERE file_id=?').run(id);
+    p.db.prepare('DELETE FROM project_files WHERE id=?').run(id);
+  }
+  private resolvePathConflicts(p: Project, destinations: Set<string>, ownIds: Set<string>, conflictMessage: string) {
+    const excluded = new Set(p.db.prepare('SELECT file_id FROM resource_excluded_files').all().map(row => String(row.file_id)));
+    const trashed = new Set(p.db.prepare('SELECT file_id FROM resource_trash_files').all().map(row => String(row.file_id)));
+    const conflicts = p.db.prepare('SELECT id,path,status FROM project_files').all()
+      .filter(row => !ownIds.has(String(row.id)) && destinations.has(pathKey(String(row.path))));
+    const evict: string[] = [];
+    for (const row of conflicts) {
+      const id = String(row.id);
+      if (!excluded.has(id) || row.status !== 'missing' || trashed.has(id)) throw new Error(conflictMessage);
+      const referenced = p.db.prepare(`SELECT 1 FROM revision_files WHERE file_id=?
+        UNION ALL SELECT 1 FROM revision_excerpts WHERE file_id=?
+        UNION ALL SELECT 1 FROM file_aliases WHERE file_id=? OR target_id=? LIMIT 1`).get(id, id, id, id);
+      if (referenced) throw new Error('目标位置存在仍被历史修订引用的已移出文件登记，请选择其他位置或名称。');
+      evict.push(id);
+    }
+    return evict;
+  }
   private updateMovedFile(p:Project,file:ProjectFile,path:string,info?:ReturnType<typeof inspect>) {
     p.db.prepare('UPDATE project_files SET path=?,name=?,type=?,bytes=?,mtime=?,status=? WHERE id=?').run(
       path,basename(path),extname(path).slice(1).toLowerCase(),info?.size??file.bytes,info?.mtimeMs??file.mtime,info ? file.status==='missing'?'available':file.status : 'missing',file.id);
@@ -292,9 +314,7 @@ export class ResourceFiles {
     }
     const destinations = new Set(indexed.map(f=>pathKey(destination+f.path.slice(path.length))));
     const ids = new Set(indexed.map(f=>f.id));
-    if (p.db.prepare('SELECT id,path FROM project_files').all().some(row=>!ids.has(String(row.id))&&destinations.has(pathKey(String(row.path))))) {
-      throw new Error('目标已有登记文件，请选择其他位置。');
-    }
+    const evict = this.resolvePathConflicts(p,destinations,ids,'目标已有登记文件，请选择其他位置。');
     if (trash) this.protectFiles(p,[...ids],movedAssets.map(a=>a.id));
     const observed = new Map(p.db.prepare('SELECT file_id,ctime FROM file_observations').all().map(row=>[row.file_id,row.ctime]));
     const treeFiles = new Set(tree.filter(node=>!node.directory).map(node=>pathKey(node.relative?at(path,node.relative):path)));
@@ -309,6 +329,7 @@ export class ResourceFiles {
     });
     const id = trash ? basename(destination) : undefined;
     this.moveRecord(p,path,destination,trash?'trash':'move',()=>{
+      for (const oldId of evict) this.removeDismissedMissing(p,oldId);
       if (id) p.db.prepare('INSERT INTO resource_trash VALUES (?,?,?,?,?,0,?)').run(id,info.isDirectory()?'folder':'file',basename(path),path,Date.now(),JSON.stringify({assets:assetLocations,files:originalIndex,tree}));
       for (const f of originalIndex) {
         const newPath = destination+f.path.slice(path.length);
@@ -372,7 +393,12 @@ export class ResourceFiles {
     const destination = at(directory,name===undefined?basename(original):resourceName(name));
     const from = trashPath(p.info.path,source), to = this.publicPath(p,destination);
     if (inspect(to) || this.indexed(p,destination).length) throw new Error('原位置已有文件，请选择其他位置或名称。');
+    if (unpublishedImageFiles(p.db).some(({final}) => final && childOf(final.path,destination)))
+      throw new Error('此位置有待登记的图像结果，请先恢复保存。');
     const details=JSON.parse(String(row.details)) as TrashFilesDetails;
+    const restoredIds = new Set(details.files.map(f=>f.id));
+    const destinations = new Set([pathKey(destination), ...details.files.map(f=>pathKey(destination+f.path.slice(original.length)))]);
+    this.resolvePathConflicts(p,destinations,restoredIds,'原位置已有文件，请选择其他位置或名称。');
     this.trashTree(from,details.tree);
     const verified = await Promise.all(details.assets.map(async a=>{
       const relative = a.path.slice(original.length);
@@ -382,8 +408,11 @@ export class ResourceFiles {
       return { ...a, valid:a.valid && !!info?.isFile() && await this.hashFile(actual)===digest, info };
     }));
     if (this.projects.context(p.info.id)!==p) throw new Error('项目已关闭。');
+    if (inspect(to) || this.indexed(p,destination).length) throw new Error('原位置已有文件，请选择其他位置或名称。');
+    const evict = this.resolvePathConflicts(p,destinations,restoredIds,'原位置已有文件，请选择其他位置或名称。');
     this.trashTree(from,details.tree);
     this.moveRecord(p,source,destination,'restore',()=>{
+      for (const oldId of evict) this.removeDismissedMissing(p,oldId);
       for (const f of details.files) {
         const newPath = destination+f.path.slice(original.length);
         const current=inspect(this.publicPath(p,newPath));

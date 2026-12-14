@@ -2,6 +2,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Change, MatrixProjection, ProjectRequest, ProjectResult } from '../../shared/projects';
 import { initialMatrixView } from '../../shared/matrix';
 import { subscribeMatrix } from './matrix-sync';
+import { english } from './english';
+import { matrixTaskStatus } from './matrix-fill';
+import type { ImageCard } from '../../shared/images';
 
 afterEach(()=>vi.useRealTimers());
 
@@ -123,4 +126,20 @@ it('preserves command conflicts and pending external data across failures',async
   f.reply(3,2,'later update'); await tick();
   expect(f.accepts()).toEqual([[0,'initial'],[2,'later update']]);
   sync.close();
+});
+
+it('GR-08 localizes matrixTaskStatus and required English labels',()=>{
+  const t = (source:string)=>english[source] ?? source;
+  const card = {
+    slots: [
+      { id:'1', cancelled:false, attempts:[{ saved:true }] },
+      { id:'2', cancelled:false, error:'boom', attempts:[] },
+      { id:'3', cancelled:true, attempts:[] }
+    ]
+  } as unknown as ImageCard;
+  expect(matrixTaskStatus(card)).toBe('1/3 已保存 · 1 待处理 · 1 已取消');
+  expect(matrixTaskStatus(card, t)).toBe('1/3 Saved · 1 Pending · 1 Canceled');
+  for (const key of ['当前矩阵选区','当前演进选区','当前画布选区','返回矩阵','项目备份','恢复项目备份','复制项目','视角 / 角色','设计轮次','普通分区不影响已选用的交付区成员','交付区成员不能与区外内容混成叠卡。']) {
+    expect(english[key]).toBeTruthy();
+  }
 });

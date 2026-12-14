@@ -20,7 +20,7 @@ export function ProjectBackupDialog({ action, onOpen, onClose }: {
   const [error, setError] = useState('');
   const [completed, setCompleted] = useState<Extract<BackupResult, { status: 'complete' }>>();
   const isBackup = action.type === 'backup', restore = action.type === 'restore';
-  const title = isBackup ? '项目备份' : restore ? '恢复项目备份' : '复制项目';
+  const title = t(isBackup ? '项目备份' : restore ? '恢复项目备份' : '复制项目');
 
   useEffect(() => {
     if (action.type !== 'copy') return;

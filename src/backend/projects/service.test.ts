@@ -818,3 +818,55 @@ it('PM-20 persists independent starred and benchmark attributes with OCC, undo/r
   await ok({ type: 'open', path: projectPath });
   expect(canvas().contents.find(c => c.objectId === objectId)?.attributes).toEqual({ starred: true, benchmark: true });
 });
+
+it('GR-08 protects delivery members from stationary section reassignment and mixed stacking', async () => {
+  const workspace = service.context(id).workspace;
+  const delivery = randomUUID(), normal = randomUUID(), mixedStack = randomUUID(), deliveryStack = randomUUID();
+  const make = (x: number) => {
+    const instanceId = randomUUID(), obj = { ...create(), kind: 'image' as const };
+    return { instanceId, obj, place: { type: 'place' as const, instanceId, objectId: obj.objectId, geometry: { ...geometry, x, width: 80 } } };
+  };
+  const d1 = make(40), d2 = make(140), outside = make(320);
+  workspace.execute({ type: 'batch', actions: [
+    { type: 'group', groupId: delivery, kind: 'section', delivery: true, title: 'Delivery', geometry: { ...geometry, x: 20, width: 220, order: 1 } },
+    { type: 'group', groupId: normal, kind: 'section', title: 'Normal', geometry: { ...geometry, x: 300, width: 160, order: 2 } },
+    d1.obj, { ...d1.place, fixedRevisionId: d1.obj.revisionId },
+    d2.obj, { ...d2.place, fixedRevisionId: d2.obj.revisionId },
+    outside.obj, outside.place
+  ] }, undefined, { deliveryPlacements: new Map([[d1.instanceId, delivery], [d2.instanceId, delivery]]) });
+
+  // Stationary organize into a normal section or mixed stack is rejected atomically.
+  await expect(batch([
+    { type: 'organize', instanceId: d1.instanceId, expectedRowVersion: 1, sectionId: normal }
+  ])).rejects.toThrow('普通分区不影响已选用的交付区成员');
+  await expect(batch([
+    { type: 'group', groupId: mixedStack, kind: 'stack', title: 'Mixed', geometry: { ...geometry, x: 40, width: 120, order: 3 } },
+    { type: 'organize', instanceId: d1.instanceId, expectedRowVersion: 1, stackId: mixedStack, sectionId: null },
+    { type: 'organize', instanceId: outside.instanceId, expectedRowVersion: 1, stackId: mixedStack, sectionId: null }
+  ])).rejects.toThrow('普通分区不影响已选用的交付区成员');
+  expect(workspace.instance(d1.instanceId)).toMatchObject({ sectionId: delivery, stackId: null, rowVersion: 1 });
+
+  // Stacking inside the same delivery section, carrying a stack out, and explicit removal remain valid.
+  await batch([
+    { type: 'group', groupId: deliveryStack, kind: 'stack', title: 'In Delivery', geometry: { ...geometry, x: 40, width: 120, order: 3 } },
+    { type: 'organize', instanceId: d1.instanceId, expectedRowVersion: 1, stackId: deliveryStack, sectionId: delivery },
+    { type: 'organize', instanceId: d2.instanceId, expectedRowVersion: 1, stackId: deliveryStack, sectionId: delivery }
+  ]);
+  expect(workspace.instance(d1.instanceId)).toMatchObject({ sectionId: delivery, stackId: deliveryStack });
+  await batch([
+    { type: 'updateGroup', groupId: deliveryStack, expectedRowVersion: 1, geometry: { ...geometry, x: 320, width: 120, order: 3 } },
+    { type: 'carry', instanceId: d1.instanceId, expectedRowVersion: 2, groupId: deliveryStack, delta: { x: 280, y: 0 } },
+    { type: 'carry', instanceId: d2.instanceId, expectedRowVersion: 2, groupId: deliveryStack, delta: { x: 280, y: 0 } },
+    { type: 'organize', instanceId: d1.instanceId, expectedRowVersion: 3, sectionId: normal },
+    { type: 'organize', instanceId: d2.instanceId, expectedRowVersion: 3, sectionId: normal }
+  ]);
+  expect(workspace.instance(d1.instanceId).sectionId).toBe(normal);
+  await ok({ type: 'command', projectId: id, command: { type: 'undo' } });
+  expect(workspace.instance(d1.instanceId).sectionId).toBe(delivery);
+  await batch([
+    { type: 'organize', instanceId: d1.instanceId, expectedRowVersion: 5, sectionId: null },
+    { type: 'organize', instanceId: d2.instanceId, expectedRowVersion: 5, sectionId: null }
+  ]);
+  expect(workspace.instance(d1.instanceId).sectionId).toBeNull();
+  expect(workspace.instance(d2.instanceId).sectionId).toBeNull();
+});

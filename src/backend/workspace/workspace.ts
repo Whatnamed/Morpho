@@ -628,6 +628,10 @@ export class WorkspaceService {
     } else if (action.type === 'organize') {
       if (action.sectionId && action.sectionId!==before.sectionId && this.deliverySection(action.sectionId))
         throw new ProjectError('invalid','请使用「加入交付区」固定素材。');
+      if (before.sectionId && this.deliverySection(before.sectionId) &&
+          action.sectionId !== undefined && action.sectionId !== before.sectionId &&
+          ((action.sectionId !== null && !changes.some(c=>c.table==='instances' && c.after.id===before.id)) || !!action.stackId))
+        throw new ProjectError('invalid','普通分区不影响已选用的交付区成员。');
       updated={...before,hidden:action.hidden??before.hidden,locked:action.locked??before.locked,
         sectionId:action.sectionId===undefined?before.sectionId:action.sectionId,stackId:action.stackId===undefined?before.stackId:action.stackId,
         geometry:{...before.geometry,order:action.order ?? before.geometry.order}};

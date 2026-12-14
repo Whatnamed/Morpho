@@ -105,7 +105,7 @@ export function ObjectDetails({
     const original = objects.every((item) => item.attributes?.[key] === n.attributes?.[key]) ? n.attributes?.[key] ?? '' : '';
     return (
       <label key={key}>
-        {label}
+        {t(label)}
         <input
           maxLength={200}
           value={draft?.field === key ? draft.value : original}
