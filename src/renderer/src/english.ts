@@ -1,5 +1,18 @@
 // Fixed desktop UI copy. Keys match the default Simplified Chinese labels.
 export const english: Readonly<Record<string, string>> = {
+  "视觉引导，未接入原生蒙版": "Visual guides only, no native mask",
+  "不支持传图，未接入原生蒙版": "No image inputs or native mask",
+  "重置扩图": "Reset expansion",
+  "目标画幅": "Target",
+  "模型画幅": "Model frame",
+  "自由扩图效果待验证，边界按模型比例联动。": "Edges follow the model ratio until free outpainting is verified.",
+  "已自动选择适合目标的模型画幅。": "Adjusted the model frame to fit the target.",
+  "扩图需要支持传图和固定画幅的模型。": "Outpainting requires image input and a fixed aspect ratio.",
+  "扩图超出像素上限，请减少扩展或切换画幅。": "Pixel limit exceeded. Reduce the margins or switch aspect ratios.",
+  "内置参考": "Built-in references",
+  "附加参考": "Extra references",
+  "参考图超限，请在参考图中移除多余图片或切换模型。": "Too many references. Remove images under Reference images or switch models.",
+  "请填写附加参考的用途。": "Enter a purpose for each extra reference.",
   "保留了原修订的文字。请核对最新稿件，未自动提交。": "Your text is still based on the original revision. Check the latest document before saving.",
   "只带入已保存的修订，不会发送未提交文字。": "Only saved revisions can be attached. Unsaved text will not be sent.",
   "文字尚未保存。": "You have unsaved text.",

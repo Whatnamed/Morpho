@@ -43,9 +43,9 @@ select:focus-visible { outline: 2px solid light-dark(#2e5d4b, var(--dark-accent)
 
 .m-image-placeholder {position:absolute;pointer-events:auto;background:light-dark(#f3f4efed, #272e2bed);border:1px dashed light-dark(#929c90, var(--dark-accent));border-radius:8px;padding:12px;overflow:auto;}
 .m-quick-image,.m-image-results>div { z-index:30; background:var(--surface); border:1px solid light-dark(#c8cdc7, var(--dark-border)); border-radius:8px; padding:10px; box-shadow:0 4px 20px #19201c22; }
-.m-quick-image { position:fixed; width:290px; }
+.m-quick-image { position:fixed; width:290px; max-height:min(90vh,262px); overflow:auto; }
 .m-image-form textarea {width:100%;min-height:60px;}
-.m-image-params {display:grid;grid-template-columns:1fr 1fr;gap:4px;}
+.m-image-params {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;}
 .m-image-params label,.m-image-card small,.m-image-card img {display:block;}
 .m-image-params select,.m-image-params input {width:100%;}
 .m-image-results>div {position:absolute;right:14px;top:100%;width:320px;max-height:60vh;overflow:auto;}

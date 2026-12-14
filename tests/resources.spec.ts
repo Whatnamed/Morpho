@@ -154,6 +154,26 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await expect(trash.getByRole('listitem')).toHaveCount(0);
     await expect(bench.getByTestId('canvas-node')).toHaveCount(3);
     expect(await readFile(join(root,'图纸','B.md'),'utf8')).toBe('# Watch B');
+
+    const png=await sharp({create:{width:48,height:36,channels:3,background:'teal'}}).png().toBuffer();
+    await app.evaluate(async({clipboard,ClipboardItem},bytes)=>{
+      await clipboard.write([new ClipboardItem({'image/png':new Blob([new Uint8Array(bytes)],{type:'image/png'})})]);
+    },Array.from(png));
+    const pane=bench.locator('.react-flow__pane');
+    await pane.click({position:{x:(await pane.boundingBox())!.width-56,y:32}});
+    await page.keyboard.press('Control+v');
+    await expect(bench.getByTestId('canvas-node')).toHaveCount(4);
+    await expect.poll(()=>bench.getByRole('img',{name:'pasted-image.png'}).evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBe(48);
+    const clipboardFile=await readFile(join(root,'sources','pasted-image.png'));
+    expect(await sharp(clipboardFile).removeAlpha().raw().toBuffer()).toEqual(await sharp(png).raw().toBuffer());
+    await panel.getByRole('tab',{name:/^文件/}).click();
+    const pasted=row('sources/pasted-image.png');
+    await pasted.getByText('文件操作',{exact:true}).click();
+    await pasted.getByRole('button',{name:'重命名'}).click();
+    await rename.getByLabel('名称').fill('材质色板.png');
+    await rename.getByRole('button',{name:'确认重命名'}).click();
+    await expect(row('sources/材质色板.png')).toBeVisible();
+    expect(await readFile(join(root,'sources','材质色板.png'))).toEqual(clipboardFile);
   } finally {
     await app.close();
     await rm(profile,{recursive:true,force:true,maxRetries:5});

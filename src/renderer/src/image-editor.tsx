@@ -1,6 +1,8 @@
 import { useText } from "./text";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { effectiveSize, identityTransform, ImageNotes, MaskStrokes, noExpansion, noteInFrame, pixelBox, pixelFrame,
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { imageSelection, editorReferenceCount, outpaintFrames, outpaintMode } from '../../shared/image-capabilities';
+import { expandedSize, linkedExpansion, planOutpaint } from '../../shared/outpaint';
+import { drawMask, effectiveSize, identityTransform, ImageNotes, MaskStrokes, noExpansion, noteInFrame, pixelBox, pixelFrame,
   type Expansion, type ImageNote, type MaskStroke, type PixelBox, type PixelPoint, type PixelTransform } from '../../shared/image-edit';
 import type { EditorReference, EditorSource, EditorTarget, ImageCard, ImageParameters, ImageRequest } from '../../shared/images';
 import type { ModelSettings } from '../../shared/model-config';
@@ -60,8 +62,8 @@ export function ImageEditor(props: Props) {
   const [showNotes, setShowNotes] = useState(!!resume?.notes.length), [selectedNotes, setSelectedNotes] = useState<string[]>([]);
   const [focusedNote, setFocusedNote] = useState<string>();
   const [crop, setCrop] = useState<PixelBox | null>(resume?.crop ?? null), [cropAspect, setCropAspect] = useState('自由');
-  const [expansion, setExpansion] = useState<Expansion>(resume?.expansion ?? noExpansion);
-  const [prompt, setPrompt] = useState(resume?.prompt ?? ''), [params, setParams] = useImageParameters(props.settings, true, resume?.params);
+  const [boundaries, setExpansion] = useState<Expansion>(resume?.expansion ?? noExpansion);
+  const [prompt, setPrompt] = useState(resume?.prompt ?? ''), [params, setParams] = useImageParameters(props.settings, resume?.params);
   const [extra, setExtra] = useState<EditorReferenceOption[]>(resume?.extra ?? []);
   const [referenceKey, setReferenceKey] = useState('');
   const [optimize, setOptimize] = useState<false | string>(resume?.optimize ?? false);
@@ -70,16 +72,23 @@ export function ImageEditor(props: Props) {
   const [closeConfirm, setCloseConfirm] = useState(false), [reload, setReload] = useState(0);
   const [operationId, setOperationId] = useState<string>(), [results, setResults] = useState(false);
   const dirty = !!view && (!same(state.transform, view.transform) || !same(state.notes, view.notes) || tool === 'crop' && !same(crop, state.transform.crop));
+  const effective = view && effectiveSize(view.root, state.transform);
+  const selection = imageSelection(props.settings, params);
+  const { profile, provider, capacity } = selection;
+  const frames = profile && provider ? outpaintFrames(profile, provider, params) : [];
+  const mode = outpaintMode();
+  const fixed = tool === 'expand' && mode === 'fixed';
+  const frame = frames.find(f => f.ratio === params.ratio) ?? frames[0];
+  const active = tool === 'expand' && Object.values(boundaries).some(Boolean);
+  const aspect = active && fixed ? frame?.aspect : undefined;
+  const expansion = useMemo(() => aspect && view ? linkedExpansion(effectiveSize(view.root, state.transform), boundaries, aspect) : boundaries,
+    [aspect, view, state.transform, boundaries]);
   const inputs: OperationInputs = { strokes: state.strokes, prompt, extra, expansion, selectedNotes, classification };
   const pendingInput = !!(prompt || state.strokes.length || extra.length || Object.values(expansion).some(Boolean) ||
     Object.values(classification).some(Boolean)) && !same(inputs, submitted);
   const pending = dirty || pendingInput;
   const card = props.cards.find(c => c.id === operationId);
-  const model = props.settings?.config.models.find(m => m.id === params.profileId && m.kind === 'image');
   const visionModels = props.settings?.config.models.filter(m => m.kind === 'reasoning' && m.supportsVision) ?? [];
-  const credential = model && props.settings?.credentials[model.providerId];
-  const canGenerate = model?.kind === 'image' && model.edits && (credential === 'saved' || credential === 'temporary') &&
-    model.ratios.includes(params.ratio) && model.resolutions.includes(params.resolution) && Number.isInteger(params.count) && params.count >= 1 && params.count <= 16;
   const { objectId, revisionId, instanceId, historical } = props.target;
 
   useEffect(() => {
@@ -266,7 +275,7 @@ export function ImageEditor(props: Props) {
         } else {
           const id = crypto.randomUUID();
           setOperationId(id);
-          const request: ImageRequest = { type: 'editGenerate', ...input, operationId: id, parameters: params, optimize, classification };
+          const request: ImageRequest = { type: 'editGenerate', ...input, operationId: id, parameters: generationParams, optimize, classification };
           await requestImage(request);
           if (isMounted.current) { setSubmitted({ ...inputs, expansion: input.expand ?? noExpansion }); setResults(true); }
         }
@@ -281,26 +290,59 @@ export function ImageEditor(props: Props) {
     if (extra.length >= 7) { setError(t("最多可选 7 张附加参考，请按模型能力减少。")); return; }
     setExtra(prev => prev.length < 7 && !prev.some(item => item.key === option.key) ? [...prev, option] : prev);
   }
-  const effective = view && effectiveSize(view.root, state.transform);
   const noteFrame = view && pixelFrame(view.root, tool === 'crop' ? { ...state.transform, crop } : state.transform);
   const cropOriginal = view && (state.transform.turn % 2 ? view.root.height / view.root.width : view.root.width / view.root.height);
   const ratio = cropAspect === '原图' ? cropOriginal ?? null : cropAspect === '自由' ? null :
     Number(cropAspect.split(':')[0]) / Number(cropAspect.split(':')[1]);
+  const guided = !!view && state.strokes.length > 0;
+  const selected = state.notes.filter(note => selectedNotes.includes(note.id) && noteFrame && noteInFrame(note, noteFrame));
+  const selectionNeedsGuide = useMemo(() => {
+    if (!view || !state.strokes.length) return false;
+    // Full coverage sends only the clean image. Test in strips without allocating a second full-size mask.
+    const box = pixelFrame(view.root, tool === 'crop' ? { ...state.transform, crop } : state.transform);
+    const canvas = document.createElement('canvas');
+    canvas.width = box.width;
+    canvas.height = Math.min(128, box.height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    for (let y = 0; y < box.height; y += canvas.height) {
+      ctx.reset();
+      ctx.translate(-box.x, -box.y - y);
+      drawMask(ctx, view.root, state.strokes);
+      const { data } = ctx.getImageData(0, 0, box.width, Math.min(box.height - y, canvas.height));
+      for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return true;
+    }
+    return false;
+  }, [view, state.strokes, state.transform, crop, tool]);
+  const builtIn = editorReferenceCount(capacity, active || selected.length > 0 || selectionNeedsGuide);
+  const available = Math.max(0, Math.min(7, capacity - builtIn));
+  const tooMany = extra.length > available;
+  const target = effective && expandedSize(effective, expansion);
+  let planned;
+  if (active && effective && frame) {
+    try { planned = planOutpaint(effective, expansion, frames, frame.ratio, mode); }
+    catch { /* The bounds warning below is actionable before submission. */ }
+  }
+  const generationParams = { ...params, ratio: planned?.ratio ?? params.ratio };
+  const ready = generationParams.ratio === params.ratio ? selection.ready : imageSelection(props.settings, generationParams).ready;
+  const canGenerate = ready && capacity >= builtIn && !tooMany && extra.every(item => item.reference.purpose.trim()) &&
+    (!active || planned) && Number.isInteger(params.count) && params.count >= 1 && params.count <= 16;
+
+  function adjustExpansion(edges: Expansion, side: keyof Expansion) {
+    setExpansion(fixed && frame && effective ? linkedExpansion(effective, edges, frame.aspect, side) : edges);
+  }
   function setExpansionRatio(preset: string) {
     if (!effective) return;
-    const { width, height } = effective;
-    const [a, b] = preset.split(':').map(Number);
-    const k = a && b ? a / b : width / height;
-    const w = Math.max(0, Math.round((preset === '1.5x' ? width * 1.5 : height * k) - width));
-    const h = Math.max(0, Math.round((preset === '1.5x' ? height * 1.5 : width / k) - height));
-    setExpansion({ left: Math.floor(w / 2), right: Math.ceil(w / 2), top: Math.floor(h / 2), bottom: Math.ceil(h / 2) });
-    if (a && b && model?.kind === 'image' && model.ratios.includes(preset)) setParams(prev => ({ ...prev, ratio: preset }));
-    if ((!a || !b) && model?.kind === 'image') {
-      const matching = model.ratios.find(r => { const [x, y] = r.split(':').map(Number); return x && y && Math.abs((width + w) - (height + h) * x / y) <= Math.max(0.5, x / y / 2); });
-      if (matching) setParams(prev => ({ ...prev, ratio: matching }));
+    const chosen = frames.find(f => f.ratio === preset);
+    const [w, h] = preset.split(':').map(Number);
+    const aspect = fixed && (chosen ?? frame) ? (chosen ?? frame).aspect : w && h ? w / h : effective.width / effective.height;
+    let edges = linkedExpansion(effective, noExpansion, aspect);
+    if (preset === '1.5x' || !Object.values(edges).some(Boolean)) {
+      const x = Math.ceil(effective.width / 4), y = Math.ceil(effective.height / 4);
+      edges = linkedExpansion(effective, { left: x, right: x, top: y, bottom: y }, aspect);
     }
+    setExpansion(edges);
+    if (chosen) setParams(prev => ({ ...prev, ratio: preset }));
   }
-  const guided = !!view && state.strokes.length > 0;
   if (results && card?.plan.editor) return <ImageEditResults projectId={projectId} card={card} getWorkPoint={props.getWorkPoint}
     targetForObject={props.targetForObject} edit={target => {
       if (!pending || window.confirm(t("放弃保留的图像编辑？"))) props.edit(target);
@@ -361,11 +403,18 @@ export function ImageEditor(props: Props) {
         </>}
         {state.transform.crop && <button disabled={!!busy} onClick={() => { setCrop(null); push({ transform: { ...state.transform, crop: null } }); }}>{t("重置裁剪")}</button>}
         {tool === 'expand' && <>
-          {['16:9', '4:3', '1:1', '1.5x'].map(r => <button key={r} onClick={() => setExpansionRatio(r)}>{r}</button>)}
+          {[...(fixed && frames.length ? frames.map(f => f.ratio) : ['16:9', '4:3', '1:1']), '1.5x'].map(r =>
+            <button key={r} onClick={() => setExpansionRatio(r)}>{r}</button>)}
           {(['left', 'right', 'top', 'bottom'] as const).map((side, i) =>
-            <label key={side}>{['左', '右', '上', '下'][i]} <input type="number" min={0} max={16_384} value={expansion[side]}
-              onChange={e => setExpansion(old => ({ ...old, [side]: Math.max(0, Math.min(16_384, Math.trunc(Number(e.target.value)))) }))} /></label>)}
-          {effective && <small>{effective.width + expansion.left + expansion.right} × {effective.height + expansion.top + expansion.bottom} px</small>}
+            <label key={side}>{t(['左', '右', '上', '下'][i])} <input type="number" min={0} max={16_384} value={expansion[side]}
+              onChange={e => adjustExpansion({ ...expansion, [side]: Math.max(0, Math.min(16_384, Math.trunc(Number(e.target.value)))) }, side)} /></label>)}
+          <button disabled={!active} onClick={() => setExpansion(noExpansion)}>{t("重置扩图")}</button>
+          {target && <small>{t("目标画幅")} {target.width} × {target.height} px · {(target.width / target.height).toFixed(3)}:1
+            {frame && <> · {t("模型画幅")} {planned?.ratio ?? frame.ratio} / {params.resolution}</>}</small>}
+          {frame && fixed && <small>{t("自由扩图效果待验证，边界按模型比例联动。")}</small>}
+          {planned && planned.ratio !== params.ratio && <small>{t("已自动选择适合目标的模型画幅。")}</small>}
+          {!frame && <small>{t("扩图需要支持传图和固定画幅的模型。")}</small>}
+          {frame && active && !planned && <small role="alert">{t("扩图超出像素上限，请减少扩展或切换画幅。")}</small>}
         </>}
       </div>
       <div className="m-edit-image-area" inert={!!busy}>
@@ -373,7 +422,7 @@ export function ImageEditor(props: Props) {
           navigation={props.navigation} tool={tool} space={space} zoom={zoom} setZoom={setZoom} reset={resetView}
           brush={brush} setBrush={setBrush} strokes={state.strokes} showMask={showMask} addStroke={stroke}
           notes={state.notes} selectedNotes={selectedNotes} onNote={changeNote} crop={crop} cropRatio={ratio}
-          onCrop={setCrop} expansion={expansion} onExpansion={setExpansion} onError={setError} />
+          onCrop={setCrop} expansion={expansion} onExpansion={adjustExpansion} onError={setError} />
         {(showNotes || tool === 'note') && <aside aria-label={t("图像批注")} className="m-edit-notes">
           {!state.notes.length && <small>{t("点按添加编号，拖动标记一个区域。")}</small>}
           {state.notes.map(note => {
@@ -413,7 +462,8 @@ export function ImageEditor(props: Props) {
             </div>)}
           </details>
           <details inert={!!busy}><summary>{t("生成参数")}</summary>
-            <ImageParams settings={props.settings} value={params} change={setParams} />
+            <ImageParams settings={props.settings} value={fixed && frame ? { ...params, ratio: frame.ratio } : params}
+              ratios={fixed && frame ? frames.map(f => f.ratio) : undefined} change={setParams} />
             <ImageClassificationFields value={classification} change={setClassification}/>
             {[1, 2, 4].map(count => <button key={count} onClick={() => setParams(old => ({ ...old, count }))}>{count} {' '}{t("张")}</button>)}
           </details>
@@ -430,7 +480,10 @@ export function ImageEditor(props: Props) {
           <button disabled={!!busy || !canGenerate} onClick={() => void run('generate')}>{t("生成")}</button>
           {busy === 'generate' && operationId && <button onClick={() => void requestImage({ type: 'editCancel', projectId, operationId })}>{t("取消准备")}</button>}
         </div>
-        {!canGenerate && <small>{t("生图需要已配置、支持传图的模型及有效的比例和分辨率。")}{' '} <button onClick={props.openSettings}>{t("模型设置")}</button></small>}
+        {!!capacity && <small>{t("内置参考")} {builtIn} / {capacity} · {t("附加参考")} {extra.length} / {available} </small>}
+        {tooMany && <small role="alert">{t("参考图超限，请在参考图中移除多余图片或切换模型。")}</small>}
+        {extra.some(item => !item.reference.purpose.trim()) && <small>{t("请填写附加参考的用途。")}</small>}
+        {(!ready || !capacity) && <small>{t("生图需要已配置、支持传图的模型及有效的比例和分辨率。")}{' '} <button onClick={props.openSettings}>{t("模型设置")}</button></small>}
         {error && <div role="alert">{error} {dirty && !busy && <button onClick={() => void run('save', true)}>{t("另存独立图片")}</button>}</div>}
         {closeConfirm && pending && <div role="alert" className="m-edit-confirm">
           {pendingInput ? t("选区和生成输入不会随本地调整保存。") : t("有未保存的本地调整。")}

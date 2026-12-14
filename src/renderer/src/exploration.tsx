@@ -1,3 +1,4 @@
+import { imageSelection } from '../../shared/image-capabilities';
 import { useAppLocale, useText } from "./text";
 import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from 'react';
 import type { AssetValue } from '../../shared/assets';
@@ -119,13 +120,11 @@ function GeneratePreview({batch,item,projectId,settings,at,openSettings}:{
   openSettings():void;
 }) {
   const t = useText();
-  const [parameters,setParameters] = useImageParameters(settings,false);
+  const [parameters,setParameters] = useImageParameters(settings);
   const [prompt,setPrompt] = useState('根据该方向绘制一张概念预览。');
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
-  const model = settings?.config.models.find(m=>m.kind==='image' && m.id===parameters.profileId);
-  const credential = model && settings?.credentials[model.providerId];
-  const available = model?.kind==='image' && (credential==='saved' || credential==='temporary');
+  const { ready: available } = imageSelection(settings, parameters);
   return <form className="m-exploration-generate" onSubmit={async e=>{
     e.preventDefault();setBusy(true);setError('');
     try {

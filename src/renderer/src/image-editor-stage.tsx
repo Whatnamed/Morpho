@@ -16,12 +16,12 @@ type Props = {
   strokes: MaskStroke[]; showMask: boolean; addStroke: (stroke: MaskStroke) => void;
   notes: ImageNote[]; selectedNotes: string[]; onNote: (start: PixelPoint, end: PixelPoint, id?: string) => void;
   crop: PixelBox | null; cropRatio: number | null; onCrop: (crop: PixelBox) => void;
-  expansion: Expansion; onExpansion: (expansion: Expansion) => void; onError: (error: string) => void;
+  expansion: Expansion; onExpansion: (expansion: Expansion, side: keyof Expansion) => void; onError: (error: string) => void;
 };
 type Pointer = Konva.KonvaEventObject<PointerEvent>;
 type Drag =
   | { kind: 'pan' | 'brushSize'; start: PixelPoint; from: PixelPoint; brush: number }
-  | { kind: 'expand'; side: keyof Expansion; start: PixelPoint; expansion: Expansion }
+  | { kind: 'expand'; side: keyof Expansion; start: PixelPoint; expansion: Expansion; zoom: number }
   | { kind: 'crop' | 'rectangle' | 'note' | 'brush' | 'erase' | 'lasso'; start: PixelPoint; points: PixelPoint[]; note?: string };
 
 const clampZoom = (value: number) => Math.max(0.025, Math.min(16, value));
@@ -113,7 +113,7 @@ export function ImageEditorStage(props: Props) {
     } else if (button !== 0 || tool === 'select' || tool === 'hand') return;
     else if (tool === 'expand') {
       if (!['left', 'right', 'top', 'bottom'].includes(key)) return;
-      drag.current = { kind: 'expand', side: key as keyof Expansion, start: p, expansion };
+      drag.current = { kind: 'expand', side: key as keyof Expansion, start: p, expansion, zoom };
     } else {
       const q = local(p), point = rootPoint(p);
       if (q.x < 0 || q.y < 0 || q.x > effective.width || q.y > effective.height) return;
@@ -143,7 +143,7 @@ export function ImageEditorStage(props: Props) {
     else if (g.kind === 'brushSize') props.setBrush(Math.max(1, Math.min(1024, Math.round(g.brush + dx / zoom))));
     else if (g.kind === 'expand') {
       const delta = g.side === 'left' ? -dx : g.side === 'right' ? dx : g.side === 'top' ? -dy : dy;
-      props.onExpansion({ ...g.expansion, [g.side]: Math.min(16_384, Math.max(0, Math.round(g.expansion[g.side] + delta / zoom))) });
+      props.onExpansion({ ...g.expansion, [g.side]: Math.min(16_384, Math.max(0, Math.round(g.expansion[g.side] + delta / g.zoom))) }, g.side);
     } else if ('points' in g) {
       const last = g.points.at(-1)!;
       if (g.kind === 'brush' || g.kind === 'erase' || g.kind === 'lasso') {

@@ -1,3 +1,4 @@
+import { imageSelection } from '../../shared/image-capabilities';
 import { useText } from "./text";
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CanvasPoint, MatrixImage, MatrixTarget } from '../../shared/projects';
@@ -36,7 +37,7 @@ export function MatrixFill({draft,remember,projectId,targets,images,defaultsFrom
   // Re-read mutable references before enabling a resumed form.
   const [previous] = useState(draft?.proofs);
   const [proofs,setProofs] = useState<Proofs>({});
-  const [prompt,setPrompt] = useState(draft?.prompt ?? ''), [parameters,change] = useImageParameters(settings,true,draft?.parameters);
+  const [prompt,setPrompt] = useState(draft?.prompt ?? ''), [parameters,change] = useImageParameters(settings,draft?.parameters);
   const edited = !!prompt || entries.some(entry=>entry.skip || entry.reference?.objectId !== entry.initialId);
   useLayoutEffect(()=>{
     remember({entries,parameters,prompt,edited,proofs:{...previous,...proofs}});
@@ -70,10 +71,8 @@ export function MatrixFill({draft,remember,projectId,targets,images,defaultsFrom
     }
     return ()=>{live=false;};
   },[entries,projectId,previous]);
-  const model = settings?.config.models.find(model=>model.id===parameters.profileId);
-  const credential = model && settings?.credentials[model.providerId];
-  const compatible = model?.kind==='image' && model.edits && (model.maxReferences===null || model.maxReferences>=1) &&
-    (credential==='saved' || credential==='temporary') && model.ratios.includes(parameters.ratio) && model.resolutions.includes(parameters.resolution);
+  const { ready, capacity } = imageSelection(settings, parameters);
+  const compatible = ready && capacity >= 1;
   const update = (id:string,change:Partial<typeof entries[number]>) =>
     setEntries(old=>old.map(entry=>entry.operationId===id ? {...entry,...change,error:''} : entry));
   return <form className="m-matrix-panel m-matrix-fill" style={at?{left:at.x,top:at.y}:undefined} aria-label={t("矩阵补图")}

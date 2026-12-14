@@ -46,12 +46,15 @@ export async function imageDesktop(
         providerId: grs.id,
         edits: true,
         maxReferences: 2,
-        ratios: ['1:1'],
+        ratios: ['1:1','16:9'],
         resolutions: ['1K'],
         mask: null,
         outpaint: null
       }
     });
+    const moreRefs = randomUUID();
+    config.change({ type:'model', model:{ id:moreRefs,kind:'image',modelId:'nano-banana-2.1',providerId:grs.id,edits:true,
+      maxReferences:3,ratios:['1:1','16:9'],resolutions:['1K'],mask:true,outpaint:true } });
     config.change({
       type: 'model',
       model: {
@@ -185,8 +188,11 @@ export async function imageDesktop(
       expect(await remove()).toMatchObject({kind:'sessionError',code:'busy',message:expect.stringContaining('未决')});
       await expect(card).not.toContainText(stopped);
       expect(store.prepare('SELECT count(*) n FROM image_results').get()?.n).toBe(2);
-      const pendingAsset = String(store.prepare('SELECT assetId FROM image_attempts WHERE taskId=?').get(agentTask)?.assetId);
-      expect(await readFile(join(result.value.project!.path, 'deliverables', pendingAsset + '.png'))).toEqual(fixture.bytes);
+      const pending = store.prepare('SELECT a.stem,o.approved FROM image_attempts a JOIN image_slots s ON s.id=a.slotId JOIN image_operations o ON o.id=s.operationId WHERE a.taskId=?').get(agentTask)!;
+      const name = JSON.parse(String(pending.approved)).resultName;
+      expect(name).toBeTruthy();
+      expect(String(pending.stem).startsWith('deliverables/' + name + '-')).toBe(true);
+      expect(await readFile(join(result.value.project!.path, pending.stem + '.png'))).toEqual(fixture.bytes);
       expect(fixture.queries.filter(id => id === agentTask)).toHaveLength(121);
       store.exec('DROP TRIGGER pm08_fixture');
       await card.getByRole('button', { name: '恢复保存' }).click();
@@ -723,6 +729,51 @@ export async function imageDesktop(
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
     expect(fixture.posts).toHaveLength(13);
+
+    await sourceNode.dblclick();
+    await expect(editorStage).toHaveAttribute('data-image-ready','true');
+    await editor.getByRole('button',{name:'100%',exact:true}).click();
+    await editor.getByRole('button',{name:'扩图',exact:true}).click();
+    const right = editor.getByRole('spinbutton',{name:'右',exact:true});
+    await expect(editor).toContainText('边界按模型比例联动');
+    await dragPixels(44,36,84,36);
+    await expect(right).toHaveValue('40');
+    await expect(editor).toContainText('目标画幅 84 × 84 px');
+    await editor.getByRole('button',{name:'16:9'}).click();
+    await expect(editor).toContainText('目标画幅 128 × 72 px');
+    await expect(editor).toContainText('模型画幅 16:9');
+    await editor.getByRole('button',{name:'1:1',exact:true}).click();
+    await right.fill('36');
+    await expect(editor).toContainText('目标画幅 94 × 94 px');
+    await editor.getByText('生成参数',{exact:true}).click();
+    const models = editor.getByRole('combobox',{name:'图像模型',exact:true});
+    await models.selectOption(moreRefs);
+    await expect(editor).toContainText('未接入原生蒙版');
+    await expect(editor).toContainText('内置参考 2 / 3');
+    await editor.getByText('参考图',{exact:true}).click();
+    await editor.getByLabel('项目参考图').selectOption({index:1});
+    await editor.getByText('添加参考',{exact:true}).click();
+    await models.selectOption(profileId);
+    const generate = editor.getByRole('button',{name:'生成',exact:true});
+    await expect(generate).toBeDisabled();
+    await expect(editor).toContainText('参考图超限');
+    await expect(editor.locator('.m-edit-reference')).toHaveCount(1);
+    await editor.getByText('移除',{exact:true}).click();
+    await expect(generate).toBeEnabled();
+    expect(fixture.posts).toHaveLength(13);
+    const sample = await sharp(fixture.bytes).resize(144,144,{fit:'contain'}).png().toBuffer();
+    fixture.rotateDownload(sample);
+    await generate.click();
+    const output = comparison.getByRole('img',{name:'编辑生成结果'});
+    await expect(output).toBeVisible();
+    await expect.poll(()=>output.evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBe(144);
+    expect(fixture.posts).toHaveLength(14);
+    expect(fixture.posts[13].aspectRatio).toBe('1024x1024');
+    expect(await sharp(Buffer.from(fixture.posts[13].images[0].split(',')[1],'base64')).metadata()).toMatchObject({width:94,height:94});
+    const expanded = (await state()).nodes.find(node=>node.primaryAsset?.width===144)!;
+    await expect(output).toHaveAttribute('src',new RegExp('/'+expanded.primaryAsset!.id+'\\b'));
+    await expect(comparison.getByLabel('已对照并确认像素位置对应')).toHaveCount(0);
+    await comparison.getByRole('button',{name:'完成',exact:true}).click();
   } finally {
     await text.close();
   }

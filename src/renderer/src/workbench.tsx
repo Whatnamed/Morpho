@@ -1873,7 +1873,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
                 .map(card=><ImageOperationCard key={card.id} card={card} projectId={project.id} settings={props.modelSettings} deliverySections={deliveryGroups}
                   onSettings={props.onModelSettings} onLocate={locateResultObject} onExport={exportItems} getWorkPoint={workPoint}
                   onOpenExploration={explorationByOperation.has(card.id) ? ()=>openEvolutionTray(explorationByOperation.get(card.id)!) : undefined}
-                  onEditResults={card.plan.editor ? () => setImageSurface({ operationId: card.id }) : undefined}/>)}
+                  onRescue={()=>void onRescue(project.id)} onEditResults={card.plan.editor ? () => setImageSurface({ operationId: card.id }) : undefined}/>)}
             </div></details>}
           <button type="button" disabled={busy} onClick={() => void onGoHome()}>{t("主页")}</button>
           <button type="button" disabled={!ready || busy} onClick={() => void onCloseProject(project.id)}>{t("关闭项目")}</button>
@@ -2097,7 +2097,7 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
             onCancel={event=>{
               if(uiState.evolutionDraft?.edited && !window.confirm(t("放弃未提交的生图输入？"))) event.preventDefault();
             }} onClose={()=>{rememberEvolution();setEvolutionGenerate(undefined);focusWork();}}>
-            <QuickImage projectId={project.id} sourceTarget={evolutionGenerate.sourceTarget}
+            <QuickImage projectId={project.id} onSettings={props.onModelSettings} sourceTarget={evolutionGenerate.sourceTarget}
               draft={uiState.evolutionDraft} remember={rememberEvolution} sourceTitle={evolutionGenerate.sourceTitle} getWorkPoint={()=>workPoint()??{x:240,y:180}}
               settings={props.modelSettings} deliverySections={deliveryGroups} close={()=>{setEvolutionGenerate(undefined);focusWork();}}/>
           </dialog>}

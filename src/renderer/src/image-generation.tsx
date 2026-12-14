@@ -1,3 +1,4 @@
+import { imageSelection } from '../../shared/image-capabilities';
 import { useText } from "./text";
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ExportItems } from './delivery-export';
@@ -62,16 +63,16 @@ export async function requestImage(request: ImageRequest) {
   return result;
 }
 // Only live forms follow configuration changes. Review cards keep their frozen plan.
-export function useImageParameters(settings: Settings, edits: boolean, restored?: ImageParameters) {
+export function useImageParameters(settings: Settings, restored?: ImageParameters) {
   const [value, change] = useState<ImageParameters>(restored ?? {profileId:'', ratio:'', resolution:'', count:1});
   useEffect(() => {
     if (!settings) return;
     const { models, defaults } = settings.config;
     const images = models.filter(model => model.kind === 'image');
-    const fallback = images.find(model => model.id === defaults.image && (!edits || model.edits));
+    const fallback = images.find(model => model.id === defaults.image);
     change(current => {
       const selected = images.find(model => model.id === current.profileId);
-      const model = selected && (!edits || selected.edits) ? selected : fallback ?? selected;
+      const model = selected ?? fallback;
       if (!model) return current;
       const choose = (options: string[], value: string, preferred: string | null) =>
         options.includes(value) ? value : model === fallback && preferred && options.includes(preferred) ? preferred : options[0] ?? '';
@@ -80,20 +81,22 @@ export function useImageParameters(settings: Settings, edits: boolean, restored?
       return model.id === current.profileId && ratio === current.ratio && resolution === current.resolution
         ? current : { ...current, profileId: model.id, ratio, resolution };
     });
-  }, [settings, edits]);
+  }, [settings]);
   return [value, change] as const;
 }
 export function ImageParams({
   settings,
   value,
-  change, fixedCount
+  change, fixedCount, ratios
 }: {
   settings: Settings;
   value: ImageParameters;
   change: (v: ImageParameters) => void;
   fixedCount?:boolean;
+  ratios?: string[];
 }) {
   const t = useText();
+  const { capacity } = imageSelection(settings, value);
   const models = settings?.config.models.filter((m) => m.kind === 'image') ?? [],
     profile = models.find((m) => m.id === value.profileId);
   return (
@@ -124,7 +127,7 @@ export function ImageParams({
       <label>
         {t("比例")}
         <select value={value.ratio} onChange={(e) => change({ ...value, ratio: e.target.value })}>
-          {profile?.ratios.map((r) => (
+          {(ratios ?? profile?.ratios)?.map((r) => (
             <option key={r}>{r}</option>
           ))}
         </select>
@@ -137,6 +140,7 @@ export function ImageParams({
           ))}
         </select>
       </label>
+      {profile && <small style={{gridColumn:"1 / -1"}}>{t("参考图上限")} {capacity} · {capacity ? t("视觉引导，未接入原生蒙版") : t("不支持传图，未接入原生蒙版")}</small>}
       {!fixedCount && <label>
         {t("张数")}
         <input
@@ -177,9 +181,10 @@ export function QuickImage({
   sourceTarget,
   sourceTitle,
   getWorkPoint,
-  settings, deliverySections=[],
+  settings, deliverySections=[], onSettings,
   close
 }: {
+  onSettings?: () => void;
   draft?: QuickDraft; remember: (draft?:QuickDraft)=>void;
   projectId: string;
   instanceId?: string;
@@ -192,7 +197,7 @@ export function QuickImage({
   close: () => void;
 }) {
   const t = useText();
-  const [value, change] = useImageParameters(settings, !!(instanceId || sourceTarget),draft?.parameters),
+  const [value, change] = useImageParameters(settings,draft?.parameters),
     [prompt, setPrompt] = useState(draft?.prompt ?? ''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
@@ -207,10 +212,9 @@ export function QuickImage({
     remember({instanceId,revisionId,sourceTarget,sourceTitle,parameters:value,prompt,operationId,destination,
       deliverable,deliverySectionId,classification,edited:!!(prompt || deliverable || destination || Object.values(classification).some(Boolean))});
   },[remember,instanceId,revisionId,sourceTarget,sourceTitle,value,prompt,operationId,destination,deliverable,deliverySectionId,classification]);
-  const model = settings?.config.models.find(profile => profile.id === value.profileId && profile.kind === 'image');
-  const credential = model && settings?.credentials[model.providerId];
-  const compatible = model?.kind === 'image' && (credential === 'saved' || credential === 'temporary') &&
-    (!(instanceId || sourceTarget) || model.edits) && model.ratios.includes(value.ratio) && model.resolutions.includes(value.resolution);
+  const { profile, ready, capacity } = imageSelection(settings, value);
+  const needsImage = !!(instanceId || sourceTarget);
+  const compatible = ready && (!needsImage || capacity >= 1);
   return (
     <form
       className="m-image-form" inert={busy}
@@ -252,8 +256,9 @@ export function QuickImage({
           <option value="">{t("按张数自动选择")}</option><option value="canvas">{t("主画布")}</option><option value="exploration">{t("样品盘")}</option>
         </select></label>}
       </details>
-      {!compatible && <small>{model?.kind === 'image' && instanceId && !model.edits
-        ? t("当前模型不接受参考图，请在生成参数中切换。") : t("请选择已配置的图像模型及其支持的参数。")}</small>}
+      {!compatible && <small>{profile && needsImage && !capacity
+        ? t("当前模型不接受参考图，请在生成参数中切换。") : t("请选择已配置的图像模型及其支持的参数。")}
+        {onSettings && <button type="button" onClick={onSettings}>{t("模型设置")}</button>}</small>}
       {error && <small role="alert">{error}</small>}
       <button disabled={busy || !prompt.trim() || !compatible || !Number.isInteger(value.count) || value.count < 1 || value.count > 16}>{t("生成")}</button>
       <button type="button" onClick={()=>{ if (!draft?.edited || window.confirm(t("放弃未提交的生图输入？"))) { remember(); close(); } }}>
@@ -368,7 +373,7 @@ export function ImageOperationCard({
   projectId,
   card,
   settings,deliverySections=[],
-  getWorkPoint, parameters, onParameters, onSettings, onLocate, onEditResults, onOpenExploration, onExport
+  getWorkPoint, parameters, onParameters, onSettings, onLocate, onRescue, onEditResults, onOpenExploration, onExport
 }: {
   projectId: string;
   card: ImageCard;
@@ -377,6 +382,7 @@ export function ImageOperationCard({
   parameters?: ImageParameters;
   onParameters?: (value: ImageParameters) => void;
   onSettings?: () => void;
+  onRescue?: () => void;
   onEditResults?: () => void;
   onOpenExploration?: () => void;
   onExport?: ExportItems;
@@ -388,11 +394,8 @@ export function ImageOperationCard({
   const [deliverySectionId,setDeliverySectionId]=useState('');
   const deliveryName=deliverySections.find(section=>section.id===card.plan.deliverySectionId)?.title;
   const value = parameters ?? local;
-  const model = settings?.config.models.find(m => m.kind === 'image' && m.id === value.profileId);
-  const credential = model && settings?.credentials[model.providerId];
-  const compatible = model?.kind === 'image' && model.ratios.includes(value.ratio) && model.resolutions.includes(value.resolution)
-    && (credential === 'saved' || credential === 'temporary')
-    && (card.plan.refs.length === 0 || model.edits === true && (model.maxReferences === null || model.maxReferences >= card.plan.refs.length));
+  const { ready, capacity } = imageSelection(settings, value);
+  const compatible = ready && card.plan.refs.length <= capacity;
   const { act, busy, error } = useImageAction();
   return (
     <article className="m-image-card" aria-label={t("图像任务")}>
@@ -402,6 +405,8 @@ export function ImageOperationCard({
         return value ? [(axis==='route'?'路线':dimensionLabel[axis])+' '+value] : [];
       }).join(' · ')}</small>}
       {card.plan.output === 'deliverable' && <small>{t("成品图 ·")}{' '} {deliveryName??(card.plan.deliverySectionId?t("目标交付区已解散"):t("主画布"))} {' '}{t("· 原格式保存")}</small>}
+      {onRescue && card.plan.editor?.outpaint && card.slots.some(s => s.attempts.some(a => a.recovery === 'save' && a.error)) &&
+        <button onClick={onRescue}>{t("抢救导出")}</button>}
       {onEditResults && <button onClick={onEditResults}>{t("查看编辑结果")}</button>}
       {onOpenExploration && <button onClick={onOpenExploration}>{t("打开样品盘")}</button>}
       {card.plan.refs.map((r, i) => (

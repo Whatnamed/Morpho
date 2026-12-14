@@ -86,6 +86,8 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await edit.getByText('批注',{exact:true}).click();
     await stage.click();
     await edit.getByLabel('批注 1',{exact:true}).fill('焦点批注');
+    await edit.getByText('扩图',{exact:true}).click();
+    await edit.getByRole('spinbutton',{name:'右',exact:true}).fill('19');
     const reconnect = async (replace?:Buffer) => {
       process.kill((await page.evaluate(()=>window.morpho.getRuntime())).pid);
       await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','disconnected');
@@ -97,6 +99,7 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await reconnect();
     await expect(stage).toHaveAttribute('data-image-ready','true');
     await expect(edit).toContainText('40 × 80 px');
+    await expect(edit.getByRole('spinbutton',{name:'右',exact:true})).toHaveValue('19');
     await expect(edit.getByText('清空选区')).toBeEnabled();
     await expect(edit.getByLabel('编辑指令')).toHaveValue('保留选区');
     await expect(edit.getByLabel('批注 1',{exact:true})).toHaveValue('焦点批注');
@@ -127,6 +130,8 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await expect(edit.getByLabel('编辑指令')).toHaveValue('保留选区');
     await expect(edit.getByText('清空选区')).toBeEnabled();
     await settings.close();
+    await expect(edit).toContainText('目标画幅 80 × 80 px');
+    await edit.getByText('重置扩图',{exact:true}).click();
     await edit.getByText('保存本地编辑').click();
     await expect(edit.getByText('保存本地编辑')).toHaveCount(0);
     const edited = await page.evaluate(projectId=>window.morpho.project({type:'canvas',projectId}),projectId);

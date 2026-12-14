@@ -77,7 +77,9 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     config.change({type:'model',model:{id:model,providerId:provider.id,modelId,kind:'reasoning',contextWindow:32_000,maxOutputTokens:4096,
       supportsVision:true,supportsToolResultImages:false,supportsReasoning:false,thinkingLevels:[],promptCacheMode:'unknown'}});
     const imageProvider=config.change({type:'provider',provider:{name:'Plan fixture',protocol:'grsai',baseUrl:fixture.baseUrl}}).providers.at(-1)!;
-    const image=randomUUID();
+    const image=randomUUID(), textOnly=randomUUID();
+    config.change({type:'model',model:{id:textOnly,providerId:imageProvider.id,kind:'image',modelId:'gpt-image-2',edits:false,
+      maxReferences:null,ratios:['1:1'],resolutions:['1K'],mask:true,outpaint:true}});
     config.change({type:'model',model:{id:image,providerId:imageProvider.id,kind:'image',modelId:'gpt-image-2.6',edits:true,
       maxReferences:2,ratios:['1:1'],resolutions:['1K'],mask:null,outpaint:null}});
     config.change({type:'defaults',defaults:{...config.read().defaults,chat:model,auxiliary:model,image,ratio:'1:1',resolution:'1K'}});
@@ -134,6 +136,21 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
     await expect(node(old).locator('article')).toHaveAttribute('data-selected','true');
+    await graphButton('生图').click();
+    const quick=bench.getByRole('dialog',{name:'从所选修订生图'});
+    await quick.getByLabel('生成指令').fill('红色旋钮');
+    await quick.getByText('生成参数',{exact:true}).click();
+    await quick.getByRole('combobox',{name:'图像模型',exact:true}).selectOption(textOnly);
+    await expect(quick).toContainText('当前模型不接受参考图');
+    await expect(quick).toContainText('未接入原生蒙版');
+    await expect(quick.getByText('模型设置',{exact:true})).toBeVisible();
+    await expect(quick.getByText('生成',{exact:true})).toBeDisabled();
+    await quick.getByRole('combobox',{name:'图像模型',exact:true}).selectOption(image);
+    await expect(quick).toContainText('Red historical JPEG');
+    await expect(quick.getByLabel('生成指令')).toHaveValue('红色旋钮');
+    await expect(quick.getByText('生成',{exact:true})).toBeEnabled();
+    await quick.getByLabel('生成指令').fill('');
+    await quick.getByText('收起',{exact:true}).click();
     await graphButton('定位当前版本').click();
     await expect(canvas).toBeVisible();
     await canvas.press('Alt+ArrowLeft');
@@ -285,6 +302,10 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     await expect(thumbnails.first()).toContainText('参考材质');
     await expect(thumbnails.last()).toContainText('主体');
     await expect.poll(()=>thumbnails.locator('img').evaluateAll(images=>images.map(img=>(img as HTMLImageElement).naturalWidth))).toEqual([64,36]);
+    await card.getByRole('combobox',{name:'图像模型',exact:true}).selectOption(textOnly);
+    await expect(card.getByText('生成',{exact:true})).toBeDisabled();
+    await card.getByRole('combobox',{name:'图像模型',exact:true}).selectOption(image);
+    await expect(card.getByText('生成',{exact:true})).toBeEnabled();
     await card.getByRole('button',{name:'取消计划'}).click();
     await expect(card).toContainText('已取消');
     await graphButton('编辑').click();
