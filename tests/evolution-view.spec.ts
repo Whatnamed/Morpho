@@ -288,6 +288,7 @@ test('PM-24 evolution keeps its own view and uses actual old pixels, memory, pla
     for (const [version,purpose] of [['current','主体'],['fixed','参考材质']]) {
       await media.selectOption(version);
       await graphButton('问 AI').click();
+      await expect(refs).toHaveCount(version==='fixed'?2:1);
       await refs.last().getByRole('combobox').selectOption(purpose);
     }
     fixture.tool('propose_image',{prompt:'按指定图像生成',count:1,review:false,refs:[
