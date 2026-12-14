@@ -35,7 +35,7 @@
 | GR-04 | 主流模型协议与图像 Provider 接入 · accepted | GR-02、03 | Codex · Astra High/XHigh | 高 |
 | GR-05 | 自由扩图、自动命名与生成发布 · accepted | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
 | GR-06 | 画布/矩阵投影与刷新性能 · accepted | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
-| GR-07 | 产品交互与跨模块接入补齐 · pending | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
+| GR-07 | 产品交互与跨模块接入补齐 · pending（GR-07a accepted；GR-07b 待实施） | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
 | GR-08 | 文档、规格、后置交接与最终验收 · pending | GR-01～07 | Antigravity · Neon High/XHigh；网页端最终核对 | 中等 |
 
 GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充原报告已复现 Bug。GR-07 可在开工时按画布/探索/编辑和资源/导航/AI 两组拆分；不要为每条发现另建任务。GR-01/02/04/05 需要开工时详细 Plan 或由强模型提出具体工程设计；其他按最新代码和实际范围决定。选择相关本机 Skills：共享命令/身份/接口用 `codebase-design`、`api-and-interface-design`、必要时 `improve-codebase-architecture`；交互用 `product-ux-review`、`personal-ui-delivery`（既有 UI）；复现用 `repro-first-debug`；文档/验收用 `spec-and-diff-review`。按宿主规则读取原版、按需选用，不机械叠加；全程遵循 Stop That Shit 的范围、有效防御及停止原则。
@@ -174,14 +174,14 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 
 **验收**：按实际跨模块链路操作，而非只测各按钮。普通分区移框/缩放→再拖→撤销；探索 pan/zoom→选中→对比/问 AI→放置/收起/返回；矩阵与探索→AI→查看实际正确附件；搜索/生图历史→回收站→恢复→定位；矩阵/演进→阅读器摘录→主画布或资源→返回；记忆→演进/原消息；Agent 自动落点/显式目标/版本冲突；失败会话恢复/重新发起不重复已执行副作用；关键快捷键输入焦点、实际交付物预览及资源/Skill 操作。用已有组件、桥和测试夹具扩展，保持正式视觉可自由调整。
 
-**2026-12-14 · GR-07a 候选待网页复审**　分支 `codex/gr-07a-canvas-interaction`，基线 `b1f07b1`，受测实现 [`d1a0732`](https://github.com/Whatnamed/Morpho/commit/d1a07324d1c4f9c8379bcd6ee71a3d76025c5e9d)。
+**2026-12-14 · GR-07a 网页端最终验收（accepted）**　最终候选 [`4677514`](https://github.com/Whatnamed/Morpho/commit/4677514d1d372565cd1618b2033d597d5b3dcc02)，分支 `codex/gr-07a-canvas-interaction`，基线 `b1f07b1`，受测实现 [`d1a0732`](https://github.com/Whatnamed/Morpho/commit/d1a07324d1c4f9c8379bcd6ee71a3d76025c5e9d)。
 
 - 普通分区移空框与缩放在 Workspace 同事务更新几何和成员，可撤销重做。真实 SQLite 验证了 OCC 冲突后整组回滚、叠卡整体及固定交付成员身份。Electron 覆盖 Alt 移框后普通携带、缩小脱离、叠卡封面重叠时重新拉大。
 - 样品盘视口浏览和单击画布对象选中保留候选，实际离开未筛选的盘仍全留并接收后续成功结果。回环夹具覆盖选择、对比、Esc、仅带入 AI 草稿及明确放置。已验证画布详情、输入与前景键盘路径、图像编辑器两段退出和自定义键位显示。
 - 真实 HTML 交付卡可缩放、撤销重做及重开复查。工作台保留浏览器确认与适用文字轻改，free 演示在 Main 的同一隔离预览机制中只读打开实际登记修订和附件，关闭后返回当前步骤。真实 Provider 调用 0 次。
 - 远端 lint、typecheck 通过，Vitest 为 259/260。既有 `P22-04` 在复制、恢复和重开时核对继承的图片与审阅历史，触发 5 秒超时，另报备份暂存目录 `ENOTEMPTY`。远端 dev、构建、built 与 packaged 步骤跳过。相同受测提交在本机以原时限定向复核 `P22-04` 通过，Node 为 24.22.3（远端为 24.23.0）。远端超时原因未确认。[Windows Quality #49277340579](https://github.com/Whatnamed/Morpho/actions/runs/49277340579)
 - Windows 本机 lint、typecheck、生产构建及打包通过。本机完整 Vitest 首轮 257/260，本轮 SQLite 回归通过。既有资源、备份及补图用例各有一处 5 秒超时，补图与备份另报临时目录清理错误。原时限下串行定向复核 6/6。
-- 本机 Electron dev 1/1。built 分轮验证了画布 3/3、HTML 交付及演示，以及探索、共享预览、阅读器、设置与 Skill 回归。最终 Windows packaged 定向 8/8。正式视觉和 macOS 留待后续验收。
+- 本机 Electron dev 1/1。built 分轮验证了画布 3/3、HTML 交付及演示，以及探索、共享预览、阅读器、设置与 Skill 回归。最终 Windows packaged 定向 8/8。网页端接受远端部分通过与同 SHA 本机原时限定向补验的联合证据，不将远端 CI 记为全绿。正式视觉和 macOS 留待后续验收。
 - GR-07b 保留本节的资源与跨视图导航、AI 拖入与上下文、Agent 工具及失败会话、Skill、其他矩阵/搜索/主页/设置和预览窗现有文案工作。GR-07 保持 pending。
 
 ### GR-08 · 文档、规格与最终收口
