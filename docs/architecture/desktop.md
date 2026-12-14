@@ -1,6 +1,6 @@
 # 桌面工程架构
 
-> 已确认的桌面端目标架构。PM-01 工程与进程底座已通过网页端复审（accepted），功能领域按 Program Map 继续实施。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-desktop-engineering-architecture.md)；当前宿主实测见 [M0 阶段验收记录](../operations/m0-validation.md#pm-01-验证证据)。
+> 桌面端工程与进程架构权威说明。产品行为见 [产品规格](../product/README.md)，任务进度与验收见 [Program Map](../operations/program-map.md)，运行与命令见 [运行手册](../operations/runbook.md)。历史研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-desktop-engineering-architecture.md)。
 
 ## 技术路线
 
@@ -14,10 +14,10 @@
 | Agent | Pi Agent Core + pi-ai + Morpho 领域 Harness；同核 Agent Lab |
 | 存储 | 每项目 SQLite（优先 node:sqlite）+ 普通文件；统一领域写入口 |
 | 运行期校验 | Zod v4 单源；共享 IPC 数据合同及工具参数 |
-| 文档与图像处理 | pdfjs-dist 等；缩略图、PDF 栅格化具体实现由目标宿主的早期实测决定 |
+| 文档与图像处理 | `sharp` 负责缩略图与像素处理；`pdfjs-dist` + `@napi-rs/canvas` 负责 PDF 原页与栅格化；`yauzl` + `saxes` 负责 DOCX/PPTX 读取；`parse5` 负责 HTML 交付校验 |
 | 测试 | Vitest；Playwright Electron 用于必要桌面交互测试（官方支持仍为 experimental） |
 
-具体版本在实施时选择互相兼容的稳定版本并以 lockfile 固定；满足 [Agent Runtime](agent-runtime.md) 的 Pi Node 最低版本及 node:sqlite/FTS5/backup 实际可用性。Windows 为首要开发验证平台；macOS/Linux 的正式支持与分发不在本次提前承诺。技术方向已确认，若实际集成存在明确阻碍，可局部替换具体库，不预建多套兼容实现。
+具体版本以 [`package.json`](../../package.json) 与 `package-lock.json` 固定，满足 Node `>=22.19.0`（开发与 CI 为 Node 24）及内置 `node:sqlite` / FTS5 / backup 可用性。Windows x64 为当前验证平台；macOS/Linux 分发留待后续平台任务，不预建多套兼容实现。
 
 ## 运行边界与依赖
 
@@ -72,7 +72,7 @@ Renderer 通过 contextBridge 暴露的窄业务 API 与 Main 通信。读写采
 - Main 只注册一组 IPC 和 Backend 监听。项目、会话、记忆与图像事件发给当前 owner。全局偏好、模型、全局 Skill 与目录变化通知各工作台按需重读。设置窗保持单例，独立于发起窗口的生命周期。返回焦点及 Skills 导航使用最近发起方，来源窗已关闭时回到现有工作台。
 - 全局设置各表单持有本次输入和基线，偏好使用现有 AppPreferencesProvider 通知快照。受信任设置窗经 SettingsAction.editing 仅上报类别、是否有修改、是否正在保存。Main 单独处理关窗和 Skills 跳转，退出时将风险合入工作台确认，取消后恢复交互。凭证仍只在独立安全窗口录入。
 - 项目会话在原 Renderer 内存中持有设置、Skill、HTML、图像编辑、快速生图和矩阵补图草稿。收起和标签切换不释放会话。重连需显式重新打开项目，编辑器按原目标重读。移动或备份前向实际 owner 请求 flush，编辑保存中或仍有草稿时阻止交接。应用或 Renderer 崩溃不在恢复范围内。
-- PM-16 设置窗复用 renderer 构建的 `#settings` 入口和同一个 utilityProcess。Main 按 WebContents、主 frame 和入口 URL 核验设置 IPC。设置使用独立 Electron Session 和专用 preload 接口子集。目录选择、示例和文件关联使用已有宿主动作，资产协议与项目命令仍由工作台持有。配置提交后通知工作台读取有效值，诊断事件只发给设置窗。
+- 独立设置窗复用 renderer 构建的 `#settings` 入口和同一个 utilityProcess，使用独立 Electron Session。全应用共用单入口沙盒 CJS preload（[`src/preload/index.ts`](../../src/preload/index.ts) → `out/preload/index.cjs`），按页面入口条件暴露最小接口：`data:` 凭证输入页不挂载 `window.morpho`（仅绑定表单提交/取消），`#settings` 设置窗仅暴露设置相关方法子集，工作台窗口暴露完整 `DesktopApi`（唯一定义见 [`src/shared/contracts.ts`](../../src/shared/contracts.ts)）。Main 按 WebContents、顶层 frame 和精确入口 URL 叠加核验设置与工作台 IPC。配置提交后通知工作台读取有效值，诊断事件只发给设置窗。
 - 后端 COMMIT 后返回已保存结果并发送受影响 ID/版本的变更通知；Renderer 重连按实际状态重新查询。流式 token 只更新运行视图，避免每个 token 广播全项目；必要时合并 UI 高频增量，不压缩真实会话语义。
 - 原生文件选择/拖入路径经宿主取得并限定授权范围；大文件以受控路径/流/资产 ID 传递，不把 File DOM 对象、Base64 或全部二进制经通用 IPC 往返。
 - **项目入口及系统操作**：注册 `.morpho` 文件关联，Main 处理冷启动与已运行时的项目打开请求，入口仅定位同目录项目，由后端核验真实项目身份；入口丢失可从目录打开并重建。文件选择、打开目录/外部软件、项目删除到系统回收站由宿主 API 完成，不将通用文件或 Shell 权限暴露给 Renderer。项目内部回收站由[项目存储](project-storage.md)负责。
@@ -88,58 +88,51 @@ Renderer 通过 contextBridge 暴露的窄业务 API 与 Main 通信。读写采
 - **应用诊断**：设置通过固定请求查询应用和运行时版本，统计及清理持久工作台 session 的 HTTP 缓存，清理后再次统计。调试记录目录沿用原设置入口，设置窗的 session 与 HTML 预览隔离继续独立。
 - 凭证使用 Main 管理的系统安全存储，按调用需要交给后端；不进入 Renderer、项目文件、导出或调试记录。系统安全存储不可用时提示并允许当次使用，不自动退化为明文持久保存。BYOK 是工程接入基线，不将未来商业模式作为当前架构前置任务。
 
+### HTML 交付物隔离预览
+
+工作台用 `selectionAction` 提交项目、对象、修订与摆放 ID。主进程经 Backend 核对修订，以入口及显式附件的固定资产构建单次预览清单，复核 SHA-256 后提供内存字节。项目资料中的 HTML 可勾选入口目录及子目录的附件，`attachment:<相对路径>` 保留页面内引用。单 HTML 也可从导入入口建立卡片。
+
+每次打开使用独立非持久 Electron session 和无 Preload 的沙盒窗口，`morpho-delivery://<uuid>` 只服务本清单 URL。宿主拒绝权限、导航、弹窗、下载、WebRTC 和外部请求。页面只在该窗口运行脚本。由主进程持有的菜单和按键处理问 AI、文字轻改、浏览器打开、导出和全屏（`free` 演示仅开放只读浏览）。工作台只接收主进程发出的项目和修订身份。Esc 或关闭窗口释放清单，关闭项目或 Backend 断开时撤销授权。文字轻改由工作台通过 `htmlText` 读取交付包；`saveHtmlText` 在 Main 侧无 5 秒硬超时，等待后端返回新修订或错误，旧修订与对象版本受 OCC 保护。草稿保存项目、对象、修订、可选摆放、rowVersion 与文字块原值和改值，重读不一致时禁止提交。
+
+生成稿首页通过隔离窗口的 `capturePage` 派生，按项目、修订及入口资产缓存。封面失败时可以再次打开预览。外部浏览器入口单独确认并核对整包字节。已相邻落盘的生成包直接打开，分散登记的旧稿通过同一导出能力物化为完整的登记版本。
+
 ## 源码组织
 
-推荐单仓库、单 npm 工程。目录是目标组织示意，按功能出现再创建，不预先铺空目录。
+单仓库、单 npm 工程，当前真实目录结构如下：
 
 ```text
 src/
-  main/                 # 窗口、系统集成、IPC、utilityProcess 宿主、凭证、协议
-  preload/              # 窄 API 与事件订阅
-  renderer/
-    app/                # 入口、应用壳、导航与项目工作台组合
-    design-system/      # tokens、基础 UI 组件
-    features/
-      projects/
-      workspace/        # 工作台组合、跨视图导航与显式带入
-      canvas/           # 主画布、布局、React Flow 投影
-      evolution/        # 演进视图
-      matrix/           # 对照矩阵
-      chat/
-      image-editor/
-      assets/
-      exploration/
-      memory/
-      documents/        # 阅读器、摘录、真实范围定位
-      compare/          # 跨视图共用同步看图与预览
-      delivery/         # 演示编排、交付区及成品预览/导出
-      skills/           # 全局管理与项目配置的复用界面
-      settings/
+  main/                 # 窗口、多工作台归属、系统集成、IPC、utilityProcess 宿主、凭证、协议与隔离预览
+  preload/              # 单入口沙盒 CJS preload（index.ts → out/preload/index.cjs），按入口条件暴露子集
+  renderer/src/         # React 临时工作台界面（主页、工作台、AI、阅读器、图像编辑器、演进、矩阵、设置等）
+    canvas/             # React Flow 主画布、节点、分区/叠卡、对象详情与交付辅助
   backend/
     entry/              # utilityProcess 启动与消息适配，不进入纯业务
-    projects/
-    settings/           # 全局配置与个人资料；凭证由 Main 管理
-    workspace/          # 对象、修订、来源、布局命令、探索
-    agent/              # Runtime、Context、Tools、Skills、ModelAdapter
-    sessions/
-    memory/
-    images/             # ImageService、Provider、授权、槽位
-    assets/
-    documents/
-    storage/
-    export/
-  shared/               # 真正跨边界的类型、DTO、Zod 合同和必要纯函数
-resources/              # 内置 Skills、应用资源
-scripts/                # Agent Lab 等工具
-tests/                  # 跨模块集成、桌面 E2E；局部单测可随模块
-docs/
+    projects/           # 项目目录、生命周期、抢救与 ZIP 备份恢复
+    workspace/          # 对象、修订、来源、领域命令、撤销、演进与矩阵投影
+    assets/             # 扫描、发布、冻结、文档阅读器 worker 与资源文件生命周期
+    agent/              # Pi Runtime、Context、Tools、PolicyGate、Compaction 与 Agent Lab 内核
+    models/             # 四类对话协议适配、ModelProfile、流终止校验、用量与调试脱敏
+    images/             # 统一 ImageService、GrsAI/fal Queue 适配、编辑编译、命名与发布
+    memory/             # 连续项目记忆文档与独立撤销
+    skills/             # 四类来源 Skill 发现、热重载、安全读取与就地编辑
+    search/             # Intl.Segmenter + FTS5 增量项目检索
+    delivery/           # 对象/交付区/项目打包导出与 HTML 交付包
+    config/             # model-config.json 与 preferences.json 全局配置服务
+    network/            # 显式代理、重定向拦截与出站连接管理
+    storage/            # SQLite 驱动、Schema 18 顺序迁移、一致性备份与项目路径安全
+  shared/               # 跨进程 Zod 合同、DTO 与纯共享几何/能力函数
+resources/skills/       # 内置只读方法种子 Skills（经 extraResources 打包）
+scripts/                # Agent Lab CLI、dev 宿主测试与投影测量脚本
+tests/                  # Playwright Electron 桌面端到端验收测试（单元/SQLite 测试随 src/ 模块就近存放）
+docs/                   # product / architecture / design / operations / research / archive
 ```
 
-依赖方向：Renderer → shared/客户端 API；Preload → shared；Main → shared 与宿主适配；后端各模块依实际依赖调用领域服务，存储适配负责 SQL/文件；shared 不依赖进程或业务实现。Agent Tool 调领域命令而非直接写表。避免全局 controllers/services/repositories 分散同一功能、万能 utils、循环依赖与重复业务真相；模块内按复杂度自然拆分，简单模块不强制 DDD 全套层次。必要的边界由 TS 配置与现有 lint/测试支持，不专门搭建架构审计平台。
+依赖方向：Renderer → shared 与 `window.morpho`；Preload → shared；Main → shared 与宿主适配；后端各模块依实际依赖调用领域服务，存储适配负责 SQL/文件；shared 不依赖进程或业务实现。Agent Tool 调领域命令而非直接写表。必要的边界由 TS 多配置与现有 lint/测试守护，不另建架构审计平台。
 
 ## 前端与图像编辑
 
-正式 UI 由用户独立完成，当前允许在实际工程内使用基础临时 UI；不制作第二套一次性 Demo。React 组件与 CSS/Design Tokens 管视觉，功能模块的 hooks/commands 管交互，后端 API 管真实事实。局部状态使用 React，需要共享的交互状态时使用轻量 Zustand/现有 React 状态方案，避免全局 store 复制后端数据库。切换正式 UI 时优先调整表现与交互；产品行为变化仍可能涉及后端，不承诺零返工。
+正式 UI 由负责人独立定案，当前工程内采用基础临时 UI（见 [设计入口](../design/README.md)），不制作一次性外部 Demo。前端交互状态直接使用 React 局部与工作台会话状态（未引入 Zustand 或独立全局状态库），后端服务维护全部持久化事实，不从前端状态反向构造整库保存。切换正式 UI 时优先调整表现与交互层，行为变更仍需同步对应产品与后端合同。
 
 React Flow 管 Workspace 空间布局与自定义节点；节点身份对应 CanvasInstance，位置、尺寸、拖动中状态与内容修订分离。通过独立选择器、稳定节点组件、按需图片加载、视口渲染与折叠减少无关重绘；不凭库名称承诺大量高清图的性能。三个视图是共享 Workspace 的独立投影，不把所有历史、聊天和资产像素放进节点或单一顶层状态。主画布的普通分区/交付区、叠卡与摆放按数据架构保存；演进自动组织真实来源，矩阵独立管理路线/维度及显示，不回写手摆坐标。三个视图共享资源、探索、隐藏面板、对象详情、AI 面板和同步看图等已有功能，按需渲染而不重复建设。主画布快捷键、阅读器、聊天输入、图像编辑器、全屏比较和演示按当前焦点处理，切换或退出恢复原现场；跨区主动跳转与撤销分开。
 
@@ -147,32 +140,12 @@ Konva 负责单图内部的交互绘制：框选、标注、拖动变换、必�
 
 文档阅读器复用 PDF 原页呈现与真实文本范围，Markdown/Office 使用实际段落/章节的文本视图；文件解析、像素读取与索引由后端承担，阅读器不伪造页码。交付制作保留在画布与 AI 会话现场；画布演示按持久化顺序控制镜头，独立 HTML 交付物由隔离 WebContents 预览，复用受限附件访问与导出服务。HTML 文字轻改的具体支持范围按[演示与交付规格](../product/presentation-and-delivery.md) 实测，不预建通用编辑器。
 
-## 构建、验证与分发
+## 构建、验证与历史边界
 
-- electron-vite 管 Main、Preload、Renderer 与 utilityProcess 独立入口，使用官方子进程入口构建能力；开发/生产使用同一运行边界。electron-builder 负责应用打包；实际版本决定配置格式。必要原生依赖按 Electron ABI 和打包目录处理；内置 Skill 等资源位于打包可读取位置，用户 Skill 与项目放在可写目录。
-- npm 提供 dev/build/package/test/typecheck/lint/test:e2e 及开发和打包宿主检查命令。PM-09 的 `agent:lab` 提供独立 Node 入口。按目标运行环境区分 TS 配置，Renderer 保持沙盒和窄 IPC。
-- 初期工程验证围绕实际使用链：目标 Electron 内置 Node/SQLite、Pi 导入与真实模型接口、沙盒 Preload/IPC、项目文件读写与高清图片加载、Konva 像素坐标与 Mask、PDF 解析/栅格化、打包后资源与原生依赖、后端退出/付费恢复。具体待验证项见 [Agent Runtime](agent-runtime.md)、[项目存储](project-storage.md)及[图像服务](image-service.md)。
-- Vitest 继续覆盖领域与存储行为，必要的 Electron E2E 走实际应用而非仅浏览器模拟；打包产物至少完成关键链路 smoke。按实际支持平台与发布需求安排 CI。不要现在提前安排自动更新服务、应用商店、复杂签名流水线或全面跨平台测试矩阵。
-- 如未来公开分发，届时明确许可证与第三方依赖合规、签名、更新和发布渠道；当前不把这些作为开发前置条件。
-
-## 工程演进与边界
-
-重构原则：**为把新阶段做好，允许大规模重构，不必为了节省开发成本或复用旧代码而牺牲新版架构、功能、体验与可维护性。**
-
-据此，旧 Web v3.2 是真实历史与可参考资产，不是新版必须沿用的工程框架。选择性重建比在 Next.js/tldraw/A+ 上持续打补丁更合适；允许大幅替换代码、依赖、类型、测试和文档。复用不是验收指标，只有语义适合、实现清晰且不带入旧耦合时才复用。开发成本用于比较同等质量的方案，而非阻止必要重构；也不因为授权范围大就无意义重写成熟可用的代码。
-
-| 当前资产 | 新桌面处置 |
-| --- | --- |
-| Next.js App Router、旧 Server API、浏览器存储、tldraw | 用新桌面结构替换，不在新运行路径保留平行实现 |
-| A+ 跨端协调、旧阶段/Proposal/固定 Memory | 不迁入；按 [Agent Runtime](agent-runtime.md) 与 [Workspace 数据](workspace-data.md) 重建 |
-| 图像 Provider、来源/版本语义、真实资料读取、纯几何、导入约束 | 逐项判断复用/萃取/重写，按新版需求验证 |
-| Agent Lab 与旧测试 | 保留有用行为案例和研究结果，替换与旧机制绑定的测试及宿主 |
-| 旧 Web 备份 | 不支持旧 Web 备份导入或 Schema v1–v18 迁移；新版只恢复自身备份 |
-| Supabase | 桌面本地核心不依赖登录、额度、远端协调；未来托管付费服务需要时才确定远端边界 |
-| 文档 | 新版正式规格确立时迁入 Morpho 对应 canonical 文档；旧资料按用途归档，不保留互相冲突的两套当前规范 |
-
-在现有 Morpho 仓库通过任务分支推进，旧 Web 可由 Git 历史/明确的旧版基线恢复，不预建第二个长期开发仓库。负责人已确认保留旧 Web 在线部署并断开 Production/Preview Git 自动部署；本任务未修改线上配置或数据，确认来源与读取限制见运行手册。正常串行任务在主工作树建 branch，只有明确并行隔离需要才额外 worktree。
-具体复用与迁移任务在实施准备时核对当时真实源码。
+- `electron-vite` 构建 Main、单文件沙盒 CJS Preload、Renderer 与 utilityProcess 子入口，开发与生产使用同一运行边界；`electron-builder` 生成 Windows unpacked 产物，内置 Skills 经 `extraResources` 置于 `resources/skills/`。
+- npm 脚本与 Windows Quality 门禁见[运行手册](../operations/runbook.md#环境与命令)及 [`.github/workflows/quality.yml`](../../.github/workflows/quality.yml)；Vitest 覆盖纯 Node 领域与 SQLite 行为，Playwright Electron 覆盖开发、生产构建与打包产物三类宿主链。
+- 公开分发所需的签名、安装包、自动更新及 macOS/Linux 平台适配留待实际发布需求安排，不作为当前前置工程。
+- 根工程已完整切换为 Electron 桌面线，旧 Web（Next.js/tldraw/Supabase）通过[历史基线](../archive/README.md)保留，旧 Web 线上部署已断开 Git 自动部署（详见[旧 Web 保留与隔离](../operations/runbook.md#旧-web-保留与隔离v01)）；新版不支持旧 Web 备份导入或数据库迁移。
 
 ## 技术参考
 
@@ -181,11 +154,3 @@ Konva 负责单图内部的交互绘制：框选、标注、拖动变换、必�
 - [electron-vite 开发与子进程构建](https://electron-vite.org/guide/dev.html)、[electron-builder](https://www.electron.build/docs/)
 - [React Flow Performance](https://reactflow.dev/learn/advanced-use/performance)、[Konva React Transformer](https://konvajs.org/docs/react/Transformer.html)、[Konva Canvas Export](https://konvajs.org/docs/react/Canvas_Export.html)
 - [Playwright Electron](https://playwright.dev/docs/api/class-electron)
-
-## HTML 交付物预览
-
-工作台用 `selectionAction` 提交项目、对象、修订与摆放 ID。主进程经 Backend 核对修订，以入口及显式附件的固定资产构建单次预览清单，复核 SHA-256 后提供内存字节。项目资料中的 HTML 可勾选入口目录及子目录的附件，`attachment:<相对路径>` 保留页面内引用。单 HTML 也可从导入入口建立卡片。
-
-每次打开使用独立非持久 Electron session 和无 Preload 的沙盒窗口，`morpho-delivery` 只服务本清单 URL。宿主拒绝权限、导航、弹窗、下载、WebRTC 和外部请求。页面只在该窗口运行脚本。由主进程持有的菜单和按键处理问 AI、文字轻改、浏览器打开、导出和全屏。工作台只接收主进程发出的项目和修订身份。Esc 或关闭窗口释放清单，关闭项目或 Backend 断开时撤销授权。文字轻改由工作台通过 `htmlText` 读取交付包。`saveHtmlText` 可能等待备份释放文件队列，Main 保留在途请求直到收到结果或连接结束，旧修订和对象版本仍受 OCC 保护。草稿保存项目、对象、修订、可选摆放、rowVersion 与文字块原值和改值，重读不一致时禁止提交。
-
-生成稿首页通过隔离窗口的 `capturePage` 派生，按项目、修订及入口资产缓存。封面失败时可以再次打开预览。外部浏览器入口单独确认并核对整包字节。已相邻落盘的生成包直接打开，分散登记的旧稿通过同一导出能力物化为完整的登记版本。

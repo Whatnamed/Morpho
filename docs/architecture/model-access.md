@@ -1,6 +1,6 @@
-# 当前模型、搜索服务接入与出站策略
+# 模型、搜索服务接入与出站策略
 
-对话、诊断、辅助推理与 Agent Lab 使用相同的 Pi 适配器。图像执行见[统一 ImageService](image-service.md)。GR-04 使用本地回环验证。此前真实服务商实测见 [PM-05](../operations/m0-validation.md#pm-05-模型接入验证)与 [PM-08](../operations/pm-08-image-validation.md)。
+> 对话、诊断、辅助推理与 Agent Lab 共用同一套 Pi 适配器；图像执行见 [统一 ImageService](image-service.md)。验证边界：历史真实公网实测仅覆盖 AiJWS Responses（[PM-05](../operations/m0-validation.md#pm-05-模型接入验证) / [PM-09](../operations/pm-09-agent-lab-validation.md)）与 GrsAI 国内节点（[PM-08](../operations/pm-08-image-validation.md)）；GR-04 新增的 OpenAI Chat Completions、Anthropic Messages 与 Google Gemini Developer API 已完成离线 SDK/回环与 Windows 宿主验证，**尚未执行真网公网端点实测**（[GR-04 验证](../operations/gr-04-model-protocols-validation.md)）。
 
 ## 配置与凭证
 
@@ -13,13 +13,13 @@
 
 ## 调用面
 
-| 消费方 | 当前入口 |
+| 消费方 | 现行入口 |
 | --- | --- |
-| PM-06 | `ModelAdapter.stream` 为 Pi 提供实时原生事件；与诊断共用按协议选择的 SDK、终止校验及出站配置。详见[当前 Runtime 服务](runtime-services.md)。 |
-| PM-06 / PM-07 | `ModelConfigService.read()` 读取有效档案。`ModelAdapter.run(connection, context, options)` 使用冻结的配置、凭证、`AbortSignal` 和 pi-ai `Context`，提供实时文本/思考增量及最终 `AssistantMessage`。 |
-| PM-06 / PM-07 | `convertToLlm(profile, context)` 校验图片输入。在不支持原生工具结果图像的视觉端点上，工具结果留下文本和 call ID，同一批工具结果全部配对后，按调用顺序发送带工具名和调用 ID 的只读图像观察。后端负责从真实资产物化像素。 |
-| PM-08 / PM-16 | 模型、列表、GrsAI 和 fal 任务及 Tavily 搜索/抽取共用 `OutboundNetwork.withRoute(network, signal, run)`。请求和响应体在回调内处理，回调退出后关闭本次出站连接。 |
-| PM-09 | 复用纯 Node `ModelAdapter` 和 `OutboundNetwork`。系统代理解析及凭证查询由调用宿主注入。 |
+| `AgentRuntime`（流式步进） | `ModelAdapter.stream` 为 Pi 提供实时原生事件；与诊断共用按协议选择的 SDK、终止校验及出站配置。详见 [Runtime 服务](runtime-services.md)。 |
+| `AgentRuntime`（辅助摘要/诊断） | `ModelConfigService.read()` 读取有效档案；`ModelAdapter.run(connection, context, options)` 使用冻结配置、凭证、`AbortSignal` 与 pi-ai `Context`，提供增量与最终 `AssistantMessage`。 |
+| `AgentRuntime`（多模态转换） | `convertToLlm(profile, context)` 校验图片输入。在不支持原生工具结果图像的视觉端点上，工具结果保留文本和 call ID，本批工具结果配对后按顺序发送只读图像观察。 |
+| `ImageService` / Tavily / 列表 | 模型、列表、GrsAI 与 fal 任务及 Tavily 搜索/抽取共用 `OutboundNetwork.withRoute(network, signal, run)`，回调退出后关闭连接。 |
+| Agent Lab | 直接复用纯 Node `ModelAdapter` 与 `OutboundNetwork`；系统代理解析与凭证查询由宿主注入。 |
 
 ## 对话协议与出站绑定
 
@@ -46,7 +46,7 @@
 - [Anthropic](https://platform.claude.com/docs/en/build-with-claude/streaming) 的 `input_tokens` 不含缓存读写，两类缓存单列。以起始事件和后续累计值按字段更新，不累加 delta，不计算跨口径缓存比例。
 - [Gemini](https://ai.google.dev/api/generate-content) 使用 `usageMetadata`。输入取 prompt，缓存计入输入并单列。输出取 candidates，thoughts 单列。
 
-诊断使用独立请求 ID 和内置蓝色 PNG。对话诊断调用一次模型，普通输出上限 256 tokens，选用 Anthropic 思考时上限 2048，仍受档案限制。图像生成服务只展示本地凭证状态。诊断 45 秒，列表 25 秒，Tavily 20 秒。设置窗关闭时取消自己的在途请求。
+诊断使用独立请求 ID 和内置蓝色 PNG。对话诊断调用一次模型，普通输出上限 256 tokens，选用 Anthropic 思考时上限 2048，仍受档案限制。图像生成服务只展示本地凭证状态。具体诊断、列表与出站超时以 [`src/backend/models/adapter.ts`](../../src/backend/models/adapter.ts) 与 [`src/main/backend.ts`](../../src/main/backend.ts) 为准；设置窗关闭时取消自己的在途请求。
 
 ## 系统代理边界
 

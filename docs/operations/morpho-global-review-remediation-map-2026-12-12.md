@@ -1,6 +1,6 @@
 # Morpho 全局审查整改 Map
 
-> 2026-12-12 · 已确认产品方向，待分批实施。审查基线与制定时 main 均为 [`9d13c49`](https://github.com/Whatnamed/Morpho/commit/9d13c49fd028474944fe0ddee746e94919641045)。M0、PM-10～22、PM-24～30 及 V1 阶段复审已 accepted；PM-23 后置。本 Map 不撤销已有验收，不另立产品版本或重做桌面架构。
+> 2026-12-14 · GR-01～07（含 GR-07a/b）均已通过网页端最终复审（accepted），GR-08 候选提交待最终复审（本 Map 尚未关闭）。审查基线与制定时 main 均为 [`9d13c49`](https://github.com/Whatnamed/Morpho/commit/9d13c49fd028474944fe0ddee746e94919641045)。M0、PM-10～22、PM-24～30 及 V1 阶段复审已 accepted；PM-23 后置。本 Map 不撤销已有验收，不另立产品版本或重做桌面架构。
 
 ## 1. 用途、依据与维护
 
@@ -36,7 +36,7 @@
 | GR-05 | 自由扩图、自动命名与生成发布 · accepted | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
 | GR-06 | 画布/矩阵投影与刷新性能 · accepted | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
 | GR-07 | 产品交互与跨模块接入补齐 · accepted（GR-07a、GR-07b 均已完成） | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
-| GR-08 | 文档、规格、后置交接与最终验收 · pending | GR-01～07 | Antigravity · Neon High/XHigh；网页端最终核对 | 中等 |
+| GR-08 | 文档、规格、后置交接与最终验收 · candidate（待网页端复审） | GR-01～07 | Antigravity · Neon High/XHigh；网页端最终核对 | 中等 |
 
 GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充原报告已复现 Bug。GR-07 可在开工时按画布/探索/编辑和资源/导航/AI 两组拆分；不要为每条发现另建任务。GR-01/02/04/05 需要开工时详细 Plan 或由强模型提出具体工程设计；其他按最新代码和实际范围决定。选择相关本机 Skills：共享命令/身份/接口用 `codebase-design`、`api-and-interface-design`、必要时 `improve-codebase-architecture`；交互用 `product-ux-review`、`personal-ui-delivery`（既有 UI）；复现用 `repro-first-debug`；文档/验收用 `spec-and-diff-review`。按宿主规则读取原版、按需选用，不机械叠加；全程遵循 Stop That Shit 的范围、有效防御及停止原则。
 
@@ -206,6 +206,17 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 
 **验收**：文档相对链接/锚点有效、职责与单一事实源清楚、通常约 300 行以内；状态只从 Program Map/本整改 Map 及原验收记录读取。当前能力与真实代码一致，目标/待验证/延后明确；没有为修文档而削减已确认产品需求。所有本轮必修项 accepted，无法真实验证的 Provider/扩图与平台项准确记录条件与去向，不能冒充通过。
 
+**2026-12-14 候选（待网页端最终复审）**　分支 `agy/gr-08-final-consolidation`，基于 `main` [`405feaa`](https://github.com/Whatnamed/Morpho/commit/405feaa22fb96a9ff6ef8dc25628256a9d22c954)。通过同基线只读 Swarm 三工作面（`eng-arch` 工程集成与架构、`product-ux` 产品交互与产品/设计文档、`evidence-ops` 原报告覆盖与验收/入口文档）完成跨批次组合复核，主 Agent 逐项核实源码、实施 4 项确凿定点修复并完成 canonical 文档归位：
+
+- **跨批次定点修复与回归（4 项确凿缺陷）**：
+  1. **GR-07b `dismissMissing` 与回收站恢复/文件移动碰撞**：`ResourceFiles.restore()` 此前只查 `active_project_files`，命中已移出缺失路径时会先移动磁盘文件再触发 `SqliteError: UNIQUE constraint failed: project_files.path`；`move()`/`rename` 亦会被无引用的已移出缺失记录阻塞。现统一校验 `project_files` 占用：无历史 `revision_files`/`revision_excerpts`/`file_aliases` 外键引用时在同事务清理孤立缺失登记并允许恢复/改名；存在历史引用时在动盘前明确拒绝。已补 `src/backend/assets/resource-files.test.ts` 回归。
+  2. **演进/矩阵对象详情「定位交付区」漏切主画布**：`workbench.tsx` 两处 `onLocateSection` 此前未调用 `switchView('canvas')`，导致视图停留在演进/矩阵而后台移动 `inert` 画布。现抽公共 `locateSectionResult` 切回主画布并在下一帧定位交付区，保留 `Alt+←` 返回。已在 `tests/presentation-delivery.spec.ts` 补真 Electron 回归。
+  3. **交付区成员边界保护（A-F02 / A-D02）**：`CanvasView.tsx` 的 `S` 拖画普通分区改用中心包含（含叠卡几何）并排除交付区成员，右键「包入分区」排除交付区成员，跨交付/非交付区「收成叠卡」提示拒绝；后端 `WorkspaceService` 的 `organize` 同步禁止无位移将交付区成员改挂普通分区或混入跨区叠卡（保留显式解散/移出与同交付区叠卡）。已补 `src/backend/projects/service.test.ts` 与 `tests/workspace-canvas.spec.ts` 回归。
+  4. **固定英文界面文案漏接 `t()`（A-D05 / B 静态疑点）**：补齐 `matrixTaskStatus`（`已保存`/`待处理`/`已取消`）、`workbench.tsx`（`selectionLabel`/`returnLabel`）、`project-backup.tsx` 标题及 `resources.tsx`/`resource-files.tsx`/`ask-ai.tsx`/`image-generation.tsx`/`ObjectDetails.tsx` 动态映射的 `t()` 接入，并在 `english.ts` 补齐对应词条。已补 `src/renderer/src/matrix-sync.test.ts` 与 `tests/matrix-view.spec.ts` 英文切换回归。
+- **静态疑点与边界裁定**：核实 `database.ts` 迁移备份仅在 `irreversible: true` 时触发，现行 Schema 2→18 全部 17 条迁移均为只增可逆且带事务/完整性检查，无工程缺口，修正文档措辞；图像编辑器 `Esc` 两段退与 `operation-settings.tsx` 一致（先退当前工具或未应用裁剪、不误清已绘选区，再请求退出），同步收口产品文档；GR-06 矩阵命令期间的后台 `loadCanvas()` 属既定行为，GR-07 未引入投影回归。
+- **canonical 文档归位**：同步收口根 `README.md`、`docs/design/README.md`、`docs/operations/`（补全 V2 PM-24～30 与 GR 专题入口、修正 PM-21/22 顺序、统一 Program Map 首尾及 I2/I3 仅工程已交付而正式视觉/PM-23 未达成状态、归位 `runbook.md` 章节与单入口 preload/协议/超时/Schema 18 唯一来源）、`docs/architecture/`（十篇明确不变量与服务实现分工，删除 `object_links` 幽灵表与旧 `user_version=12`/`.morpho/cache/thumbs/`/虚构目录树/独立 preload 等漂移，Schema/IPC/超时指向源码唯一来源）、`docs/product/`（十一篇去重进度快照与工程常量，补明独立无参考文字生图 A-D03、统一整篇记忆版本级关联 A-D06、修复 GFM Alert 格式与能力边界）。
+- **验证状态**：见下方最终受测提交与 Windows Quality 记录（真实外部 Provider 调用 **0 次**）。本 Map 保持未关闭状态，待网页端最终复审决定 accepted。
+
 ## 5. 原报告处置索引（覆盖校验）
 
 下表只用于避免遗漏与重复立项；具体实现/验收见上面工作包。`核验后修` 表示静态缺口、触发条件或规格确有疑点，先用直接证据判断，不升级为未经证实的缺陷。
@@ -213,14 +224,14 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 | 报告编号 | 归属及最终处置 |
 | --- | --- |
 | A-F01/F05/F09 | GR-02 修；F09 为全文展开缺口，正文原已可滚动。 |
-| A-F02/F04 | GR-07 修，按已确认规则；交付区不自动几何归属。 |
+| A-F02/F04 | GR-07 修，按已确认规则；交付区不自动几何归属。GR-08 补齐 `S` 拖画/包入分区/跨区叠卡及后端 `organize` 对已选用交付区成员的保护。 |
 | A-F03 | GR-05 按新决策，真实效果决定自由裁剪或比例约束 fallback。 |
-| A-F06/F07/F10/F11/F12/F13 | GR-07 修复资源/拖入/定位/记忆/回收/搜索断链。 |
+| A-F06/F07/F10/F11/F12/F13 | GR-07 修复资源/拖入/定位/记忆/回收/搜索断链；GR-08 补齐 `dismissMissing` 后恢复/移动冲突及演进/矩阵详情定位交付区切视图。 |
 | A-F08 | GR-03 草稿、GR-07 回收入口；三分类的正式布局留 UI。 |
 | A-F14 | GR-07 现有可见文案；保留隔离；正式控制布局与 macOS 实机后置。 |
 | A-P2.1 | GR-04 模型引导、GR-07 失败动作及结果可达；UI 折叠/呈现后置。 |
 | A-P2.2 | GR-02 来源/摘录/固定身份，GR-07 真实缩放与必要动作、无效分支；浮条/角标/呼吸光/菜单收纳由 UI。 |
-| A-P2.3 | GR-03 设置/Skill 生命周期，GR-05 参考上限/真实 Mask 能力，GR-07 其余键盘；角标正式样式由 UI。 |
+| A-P2.3 | GR-03 设置/Skill 生命周期，GR-05 参考上限/真实 Mask 能力，GR-07 其余键盘；GR-08 对齐图像编辑器 `Esc` 两段退规格（先退工具/未应用裁剪、不误清选区，再请求退出）；角标正式样式由 UI。 |
 | A-P2.4 | GR-02 修原图批注回看。 |
 | A-P2.5 | GR-02 叠卡定位，GR-07 核验关闭后关系线非预期残留并修；属性字段范围/页签激活态、UUID/枚举和展示密度由 UI（不增加非图片业务属性）。 |
 | A-P2.6 | GR-03 修全局设置草稿与生图默认值。 |
@@ -233,7 +244,7 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 | B-F2/F7/F8/F9 | GR-02 修，相关实际引用消费者同批核对。 |
 | B-F3 | GR-03 修，图像编辑断连静态疑点定向验证。 |
 | B-E1 | GR-06 实测优化。 |
-| B §结构调整/接口/文档 | GR-01～06 按真实缺陷收敛，GR-07 固定 UI 文案，GR-08 文档；全量重构暂不采纳。 |
+| B §结构调整/接口/文档 | GR-01～06 按真实缺陷收敛，GR-07 固定 UI 文案，GR-08 补齐漏接 `t()`（含矩阵任务状态）与全量文档归位；全量重构暂不采纳。 |
 
 ## 6. 后置事项与不采纳的范围
 

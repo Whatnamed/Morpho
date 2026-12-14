@@ -1,11 +1,11 @@
 # 资产与真实资料服务
 
-PM-03 已通过网页端最终复审（accepted，[`46761bd`](https://github.com/Whatnamed/Morpho/commit/46761bd6e00922bbb00f8ff53fd6e6245b6f142e) / [CI 46572718313](https://github.com/Whatnamed/Morpho/actions/runs/46572718313)）；PM-04 画布接入、外部拖放/剪贴板与扫描/缓存一致性加固也已 accepted，固定基线 [`3604bc2a3bfaf0a575818d2c5be168caadfe99f6`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6) / [CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315)。项目与领域命令见 [项目服务](project-services.md)，验收证据见 [M0 阶段验收记录](../operations/m0-validation.md#pm-04-工作台与主画布验证)。
+> 本文说明 `AssetService` 与 `ResourceFiles` 的现行运行边界、文件发布、文档读取与 worker 隔离、文件生命周期及受限 `morpho-asset://` 协议。项目目录所有权与备份格式见 [项目存储](project-storage.md)，领域命令见 [项目与 Workspace 服务](project-services.md)，验收证据见 [Program Map](../operations/program-map.md)。
 
 ## 所有权和存储
 
-- `AssetService(ProjectService)` 位于 `src/backend/assets/service.ts`，业务无 Electron 依赖，PDF 使用 Node worker_threads；Main 只负责系统选择和流式协议响应。
-- PM-03 的 Schema 2 迁移在 PM-02 Schema 1 基础上增加 `project_files` 和 `asset_metadata`。这是加表迁移，不改原对象、修订、引用或布局；沿用 PM-02 不可逆迁移的一致备份机制，该次加表不另行备份。当前 Schema 见[项目服务](project-services.md)。
+- `AssetService(ProjectService)` 位于 `src/backend/assets/service.ts`，业务无 Electron 依赖，PDF 与 Office 解析使用 Node `worker_threads`；Main 只负责系统选择和流式协议响应。
+- 文件登记与生命周期表（`project_files`、`asset_metadata`、`file_observations`、`file_aliases`、`asset_locations`、`resource_trash*`、`resource_excluded_files`、`resource_move` 等）以 [`src/backend/storage/database.ts`](../../src/backend/storage/database.ts)（Schema 18）为唯一来源，概览见 [项目服务](project-services.md#schema-与迁移)。
 - ProjectFile：稳定 `id`、POSIX `path`、`name/type/bytes/mtime/status/assetId`。`scan` 核对磁盘并发布 `available/changed/missing` 事实，`listFiles` 读取最近提交的索引和目录树。扫描保留缺失记录和绑定，权限异常保留上一次索引并返回实际原因。
 - Asset 沿用原合同 `{id,path,ownership,mime,bytes,sha256}`；尺寸、PDF 页数及登记时的文件状态在 `asset_metadata`，不可变资产、元数据与本次公开文件索引/assetId 绑定在同一领域事务提交；snapshot 不登记普通 ProjectFile。
 - 普通目录扫描与每次按 ID 读取均排除实际数据库/sidecar、入口及内部存储（包括 `.morpho` 或数据库合法项目内重定向后的实际路径别名）；旧索引中的受保护 ID 也拒读。冻结引用保存项目相对临时路径，读取、释放及关闭清理重新执行项目边界检查，越界不读取/删除。
@@ -14,23 +14,17 @@ PM-03 已通过网页端最终复审（accepted，[`46761bd`](https://github.com
 
 ## 正式调用入口
 
-`src/shared/assets.ts` 定义 Zod 合同与 TS 类型。`request(AssetRequest)` 返回 `{ok:true,value}` 或 `{ok:false,error:string,saveFailed?,publishedPath?}`；错误内容保留实际解析、缺失、变化、关闭及 I/O 原因。
+[`src/shared/assets.ts`](../../src/shared/assets.ts) 是全部 `AssetRequest`（32 类请求）与返回类型的唯一来源。`request(AssetRequest)` 返回 `{ok:true,value}` 或 `{ok:false,error:string,saveFailed?,publishedPath?}`；错误保留实际解析、缺失、变化、关闭及 I/O 原因。
 
-`Source={kind:'file'|'asset'|'frozen',id:UUID}`；ID 始终在当前 projectId 下解析，不接受 Renderer 自由路径。
+`Source = { kind: 'file' | 'asset' | 'frozen', id: UUID }`；ID 始终在当前 `projectId` 下解析，不接受 Renderer 自由路径。能力按五组边界划分：
 
-| 请求 | 输入与返回 |
-| --- | --- |
-| scan | projectId；返回 files，补扫当前磁盘状态 |
-| import | projectId、Main 选择授权的 path；返回 asset、metadata 和普通文件 file；Renderer 直接请求 import 被拒绝 |
-| read | projectId、source、start、count；范围从 1 开始，count 1–20，返回 metadata、parts、total/start/end/truncated |
-| freeze | projectId、source；返回本次稳定 source；Morpho 不变产物直接复用资产 |
-| release | projectId、source；释放临时冻结，原件和永久资产不受影响 |
-| persist | projectId、source、reason；返回不可变 asset；reason 为 paid-input / derived-source / history / attachment / adopt-version |
-| resolve | projectId、source、variant(original/thumb/page)、page；仅可信 Main 或后端调用，返回实际受控 path，Renderer 直接调用被拒绝 |
+- **扫描与受控导入**：`scan` / `listFiles` 补扫并返回磁盘状态；`import` 仅接受 Main 系统选择/受信拖放/剪贴板授权路径（Renderer 直接调用被拒）。
+- **读取与摘录**：`document` / `read` / `excerpt` / `excerptArea` / `copyReaderSelection` / `openReaderExternal` 按真实 PDF 页或 Markdown/Office 段落范围读取与摘录。
+- **临时冻结与持久化快照**：`freeze` / `release` 管运行期临时副本，`persist` 发布不可变快照（`paid-input / derived-source / history / attachment / adopt-version`），`resolve` 仅限可信 Main 或后端解析受控路径。
+- **文件与内容生命周期**：目录/文件操作（`mkdir`/`rename`/`move`/`fileVersion`/`adopt`/`relink`/`dismissMissing`/`resourceShell`）、对象与文件回收站（`trashObject`/`trashFiles`/`listTrash`/`restoreTrash`/`purgeTrash`）与探索清理（`cleanExploration`）。
+- **协议与宿主操作**：Renderer 经 `window.morpho.asset`、`importFiles`、`importDroppedFiles`（Preload 仅对受信 `drop` 事件真实 OS `File` 用 `webUtils.getPathForFile` 提取路径）与 `pasteClipboard`（仅显式 `Ctrl+V` 读取剪贴板落盘，零 Base64 IPC）接入。普通未导入 `ProjectFile` 上画布通过 `revision_files` 绑定原文件，不强制永久复制。
 
-Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morpho.importFiles(projectId)` 由可信 Main 打开多选系统对话框，交同一发布服务。PM-04 接入外部拖放与智能粘贴：Preload 仅对浏览器可信 `drop` 事件中的真实 OS `File` 通过 `webUtils.getPathForFile` 提取路径并交给 Main `importDroppedFiles`（拒绝 Renderer 字符串路径或伪造 `File`，仅允许支持的资料扩展名）；`pasteClipboard(projectId)` 由 Main 仅在用户显式 `Ctrl+V` 时读取系统剪贴板（图片字节在 Main 落盘临时文件后复用同一发布服务，零 Base64 IPC，不监控剪贴板）。普通未导入的 `ProjectFile` 上画布时通过 `revision_files` 绑定原文件，不强制永久复制。
-
-## 文件发布（PM-04 / PM-08）
+## 文件发布
 
 `publish(projectId, source, name, folder)` 是后端共用入口，folder 为 `sources/generated/deliverables/.morpho/snapshots`，source 必须由调用方在可信宿主或后端取得权限。
 
@@ -46,7 +40,7 @@ Renderer 通过 `window.morpho.asset` 调用查询/冻结/固化；`window.morph
 
 PM-27 在资源串行边界中准备 `deliverables/html/<标题>--<UUID>/`。后端将入口、实际选用的图片、CSS 和字体先写入暂存目录，按相对依赖和 SHA-256 核对后发布版本包，再通过同一 Workspace 事务登记 `morpho_output` 资产、修订和摆放。附件复制是独立包的文件，已有素材资产继续由其原对象持有。包目录由已登记入口识别，普通资料扫描跳过其子文件。
 
-## 阅读与稳定输入（PM-06 / PM-07 / PM-13）
+## 阅读与稳定输入
 
 - 普通文件直接按当前磁盘读取，不建立永久快照。有效 ProjectFile.assetId 绑定经真实路径及资产状态核验后可复用；未变化的 Morpho 产物经 file/asset 两种身份 freeze/persist 均直接返回该资产。外部改写后普通文件读取当前字节，固定资产拒绝错误版本。
 - 显式 freeze 从稳定句柄复制到 `.morpho/tmp`；冻结后原文件修改不改变本次内容。调用者在完成/取消后 release；正常关闭项目或退出清理已知冻结。崩溃遗留文件不自动清扫，重连也不复用旧冻结身份。
@@ -66,13 +60,13 @@ PM-27 在资源串行边界中准备 `deliverables/html/<标题>--<UUID>/`。后
 - 协议只挂载工作台 session，Main 核对当前可信工作台仍有效，再交后端解析。关闭、断连后新请求拒绝。原件由 net.fetch 流式输出，不经 Base64 IPC。响应使用 no-store，可变文件的媒体地址增加数字刷新标记，避免 Chromium 重用已解码的旧图。标记不参与路径或权限判定。
 - 缩略图和页图缓存绑定资产哈希或普通文件路径与真实状态；命中与写入均通过 `cacheDirectory/cachePath` 核对 `.morpho/cache` realpath 与普通文件身份，拒绝经符号链接或目录 junction 指向数据库、sidecar、入口、临时冻结或非缓存目录。临时生成后原子发布，检查生成期间源未变化；并发生成不会暴露半个缓存文件，删除缓存可重建。
 - 每个实际打开的连接维护扫描序号和文件写入代次。旧扫描迟到时读取已提交状态，期间发生文件写入时有界重扫。`fs.watch` 合并递归事件后核对磁盘，打开、回焦和手动刷新为同一入口。
-- 资料请求不进入 ProjectService 的串行链，文档 worker 不占 SQLite 事务。Main 资料请求上限 300 秒，PDF worker 60 秒，文本/Office worker 15 秒。超时不自动重放写入，调用者应查询实际状态。普通小请求维持原有 5 秒超时。
+- 资料请求不进入 ProjectService 的串行链，文档 worker 不占 SQLite 事务。具体宿主请求与 worker 超时以 [`src/main/backend.ts`](../../src/main/backend.ts) 及对应文档 worker 源码为准；超时绝不自动重放写入，调用方应查询实际状态。
 - Main 复制真实选择文字或 PNG，仅接受受信项目/Source、版本及选区。固定文档在外部应用打开经过哈希验证的临时副本。
 - PM-12 资源面板接入目录、文件操作、采用新版、重新关联、隐藏和项目回收站。已有按范围读取、冻结、固化及 HTML 隔离预览继续可用。文件可以按真实读取类型显式带入 Agent，无需先创建对象。
 
-## 文件生命周期（PM-12）
+## 文件生命周期
 
-`dismissMissing` 仅在二次检查实际路径仍缺失、文件身份未变且无保护依赖后登记到既有排除表。它不删除字节、修订、已采用资产或回收记录，不伪造恢复能力；扫描发现同路径文件重新出现时按现有规则重新纳入。
+`dismissMissing` 仅在二次检查实际路径仍缺失、文件身份未变且无保护依赖（活动/固定/回收站内容、撤销重做历史、摘录、未决图像计划及待登记发布路径）后登记到 `resource_excluded_files`。它不删除字节、修订、已采用资产或回收记录，不伪造恢复能力；扫描发现同路径文件重新出现时重新纳入。此后执行回收站 `restoreTrash` 或文件 `move`/`rename` 命中该已移出缺失路径时，若该缺失行无历史 `revision_files` / `revision_excerpts` / `file_aliases` 外键引用，则在磁盘移动后的同一数据库事务内清理该孤立缺失登记并允许恢复/改名；若仍存在历史外键引用，则在移动任何磁盘文件前明确拒绝并提示改名或换目录，避免触碰 `UNIQUE` 约束冲突或无谓磁盘回滚。
 
 - Schema 9 保持 PM-03/04 的旧记录和外键。`file_observations` 补充 ctime，`asset_locations` 记录重新校验的固定字节位置，`file_aliases` 将重新关联前的普通文件引用解析到唯一当前行。原修订与原 Asset 登记不改写。
 - 文件移动以同卷真实操作和 SQLite 短事务完成。`resource_move` 持久记录源、目的地与磁盘身份，提交失败按实际情况安全回移。无法回移时，记录保留并在项目重开或再次操作时重查。

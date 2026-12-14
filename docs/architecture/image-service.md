@@ -1,6 +1,6 @@
 # 统一 ImageService
 
-> PM-08 的画布快速生图、Pi 确认、GrsAI 异步执行、逐槽物化与恢复已通过网页端最终复审（accepted）及 V01–V12 验收。编辑器、矩阵、样品盘与交付入口按各自阶段实施。[验收实现、CI 与真实端点证据](../operations/pm-08-image-validation.md)。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)。
+> 本文说明统一 `ImageService` 的付费账本、GrsAI 与 fal Queue 接入、扩图几何与语义命名及编辑/探索/交付集成边界。验证边界：GrsAI 国内节点已完成历史真实端点实测（[PM-08 验证](../operations/pm-08-image-validation.md)）；fal Queue 接入（[GR-04 验证](../operations/gr-04-model-protocols-validation.md)）与自由扩图几何/裁剪（[GR-05 验证](../operations/gr-05-image-outpaint-publication-validation.md)）已完成离线与回环验证，**生产连接当前维持固定支持比例联动，真网账号/计费/自由扩图构图保真待授权实测**。产品行为见 [图像生成与编辑](../product/image-generation-and-editor.md)。历史研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)。
 
 ## 视觉生成、编辑与防重扣费
 
@@ -77,7 +77,7 @@ sequenceDiagram
 
 冻结的 `editor.outpaint` v1 记录工作画幅及其中原图、目标的半开像素框。引导图、干净原图和选中参考按实际字节固化，优化之后仍附加坐标约束。返回按 EXIF 正向像素映射，两轴缩放比之比上限为 1.015。以较小缩放比计算目标宽高并取整，按归一化中心定位裁剪框，不重采样。整幅保留原字节，实际裁剪输出 PNG。明显偏离时保持远端成功、原始结果可抢救，不创建成品。旧计划无该字段时不裁剪。
 
-### PM-18 编辑输入与结果
+### 编辑输入与结果
 
 编辑器通过既有 `image` IPC 打开项目内的对象和实际修订，获得临时固定图像及像素证明。执行前复核实际来源、对象版本、裁剪、选区和已勾选批注。GrsAI 按实际模型档案接收单张引导或引导在前、干净原图在后的双图，扩图使用有确定像素偏移的留白底图。附加参考和图像能力在授权落盘前校验。`image_operation_refs` 关联实际发送输入，`image_edit_assets` 外键保留编辑前有效像素、原图及原坐标和有效坐标的选区 PNG。显式指令优化使用视觉 `ModelAdapter`、有界记忆与图像预算，失败或取消先于图像授权。编辑器主动发送的任务共享原 operation、slot、attempt 和恢复路径。
 
@@ -89,11 +89,11 @@ Agent 计划按实际参考顺序保存资产、用途和可选区域。确认�
 
 编辑器单张结果自动落在源摆放附近，多张保存在原批次供逐项比较和放置。普通快速生图及会话仍采用 1–2 张自动摆放。保留未选区域需原图、选区与原始结果的有效尺寸匹配及用户确认像素位置；采用后写本地修订，原 attempt 字节继续按原身份保存。扩图与尺寸不同时提供视觉比较。
 
-### PM-19 探索关联
+### 探索关联
 
 ImageService 按最终授权的目的地和张数关联探索批次，编辑器多变体保留胶片条。既有结果发布事务同时保存图像结果、Workspace 实体和探索条目。成功、失败和恢复仍以槽位与 attempt 为准。方向预览在同一批次内关联原方向，结果修订固定指向生成时的方向修订。原位自然全留决定与现有摆放一起提交，仍在处理的正常槽位用该工作点计算后续空位。
 
-### PM-21 成品图落盘
+### 成品图落盘与交付区/矩阵接入
 
 成品由已授权 `ImagePlan.output = 'deliverable'` 决定。每槽以冻结文件主名和实际格式发布到 `deliverables/`，复用同一暂存字节、哈希、Workspace 发布事务及原 task 恢复；原生成修订作为回执导出身份。画布按实际像素比例放置各张成品。旧计划和普通生图缺省仍写入 `generated/`，原有探索及编辑分流继续按各自计划执行。
 
@@ -101,9 +101,9 @@ PM-26 由快速生图或 Agent 确认卡显式选择 `deliverySectionId`。授�
 
 矩阵补图每格登记一个 ImageOperation，每张图沿用现有槽位。提交前核对格子仍为空、行列匹配授权意图及实际参考版本。可变文件按选择时的 SHA-256 冻结。计划可保存共享设计分类，生成对象在结果发布事务中写入该分类。矩阵操作在发布时按稳定行列 ID 解析最新名称，再按主画布目的地放置。
 
-## PM-08 桌面运行边界
+## 桌面运行边界
 
-`src/backend/images/service.ts` 与 ProjectService、ModelService、AssetService 共用 utilityProcess。Schema 6 在原项目中登记计划、冻结资产的外键引用、逐槽 attempts 和结果关联。提交使用授权时选定的端点、模型和凭证身份；已知服务商 ID、下载地址与本地发布状态分别保存。
+`src/backend/images/service.ts` 与 `ProjectService`、`ModelService`、`AssetService` 共用 utilityProcess。图像账本表（`image_operations`、`image_operation_refs`、`image_edit_assets`、`image_draft_materials`、`image_slots`、`image_attempts`、`image_results`）以 [`database.ts`](../../src/backend/storage/database.ts) 为唯一来源。提交使用授权时选定的端点、模型和凭证身份；已知服务商 ID、下载地址与本地发布状态分别保存。
 
 `AssetService.publishResult` 把完整文件同步到项目临时目录，再以硬链接发布到预分配路径。普通生成的原下载证明直接用于发布。扩图先同步暂存原下载，按冻结几何处理后另存最终 SHA-256 和格式。恢复先用有最终证明的暂存文件，已发布时还须同一硬链接。无可用成品时优先从原始暂存重建，有旧成品证明时必须完全匹配。成功登记后释放暂存。缺少可靠字节时，用原 Provider 身份查询原 task ID 取得下载地址，核验已记录的 SHA-256 与格式。过期或不匹配通过原 attempt 报告。持久化失败时未保存回执和可用字节进入项目抢救导出。
 

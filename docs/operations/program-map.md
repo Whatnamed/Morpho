@@ -1,7 +1,7 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-12 · 总体工程规划已确认。M0 的 PM-01～PM-09 及 M0-Fix-01～03 均已 accepted，**I0 本地闭环与 I1 Agent 和图像闭环均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24～PM-30 及[阶段复审整改](v1-stage-review-validation.md)已通过网页端最终复审（accepted）。
-> 规划检查基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
+> 2026-12-14 · 总体工程规划已确认。M0（PM-01～PM-09、M0-Fix-01～03）、V1 工程主干（PM-10～PM-22）、V2 工程功能（PM-24～PM-30）、[阶段复审整改](v1-stage-review-validation.md)及[全局审查整改 Map](morpho-global-review-remediation-map-2026-12-12.md) 的 GR-01～07（含 GR-07a/b）均已通过网页端最终复审（accepted）。**I0 本地闭环与 I1 Agent 和图像闭环已达成**；I2 与 I3 的工程功能已交付，但整体产品/设计里程碑尚未达成——正式视觉定案、PM-23 专业设计质量/真实项目验收及真网模型/平台人工验收仍待完成。GR-08 正在提交收口复审。
+> 原始规划基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
 
@@ -23,8 +23,8 @@
 | --- | --- | --- |
 | I0 · 本地闭环（已达成） | M0：PM-01～04 均已 accepted。创建项目 → 导入图片/PDF → 画布编辑 → 关闭重开，真实文件与内容均保留 | 已在开发态及 Windows 打包产物验收，PM-04 基线 [`3604bc2`](https://github.com/Whatnamed/Morpho/commit/3604bc2a3bfaf0a575818d2c5be168caadfe99f6) / [CI 46584870315](https://github.com/Whatnamed/Morpho/actions/runs/46584870315) |
 | I1 · Agent 与图像闭环（已达成） | M0：PM-05～09 均已 accepted。读取真实资料 → 主题卡 → 连续记忆 → 授权生图 → 保存与重开；Lab 调同一内核 | [PM-08 图像生成与恢复验收](pm-08-image-validation.md) · [PM-09 同核 Lab 与真实 Responses 验收](pm-09-agent-lab-validation.md) |
-| I2 · 日常设计工作台（V1） | PM-10～23。多项目/多会话 → 阅读摘录 → 发散筛选 → 局部迭代/同步比较 → 成品图、文案、素材输出 → 备份恢复 | 每条链随所属任务合入即可使用；专业任务调试从 I1 开始，不等待所有 V1 UI |
-| I3 · 完整已确认产品（V2） | PM-24～30。演进追溯、矩阵补图、演示与完整交付、多窗口及低频管理补齐 | 直接消费 V1 的修订、资产、任务及公共组件；新增事实只在出现真实消费者时建模 |
+| I2 · 日常设计工作台（V1 · 工程主干已交付，整体验收待定） | PM-10～22 及 GR-01～07 已 accepted；PM-23 后置。多项目/多会话 → 阅读摘录 → 发散筛选 → 局部迭代/同步比较 → 成品图、文案、素材输出 → 备份恢复的工程链已可运行 | 正式视觉定案与 PM-23 真实项目设计质量尚未验收，不据此宣称 I2 完整产品目标已达成 |
+| I3 · 完整已确认产品（V2 · 工程功能已交付，整体验收待定） | PM-24～30 及 GR-01～07 已 accepted。演进追溯、矩阵补图、演示与完整交付、HTML 轻改、多窗口及低频管理工程能力已就绪 | 依赖 I2 正式视觉与 PM-23 专业质量验收，及真网 Provider/自由扩图与平台人工验收 |
 
 ```mermaid
 flowchart LR
@@ -47,11 +47,11 @@ flowchart LR
 
 PM-01 已将根工程从旧 Next.js/tldraw/Supabase Web 工程切换为 `main/preload/renderer/backend/shared` 单一 Electron 桌面运行线，旧入口、构建配置、226 个旧源码测试及 Ubuntu Web CI 均已退役；旧源码与 Web 规范通过[固定 Git 基线](../archive/README.md)（`e1d989f` / `6edb1dd`）保留，不长期留存 `legacy/` 兼容层。负责人已确认旧 Web 在线部署保留并断开 Production/Preview Git 自动部署，详见[运行手册](runbook.md#旧-web-保留与隔离v01)。
 
-V1/V2 仍可按真实消费者从历史基线选择性萃取纯逻辑，不整体平移旧状态或 UI：
-- 文本分段/PPTX 顺序与解析防护（`documentParsing.ts`）→ PM-13/14
-- 纯几何/尺寸与快捷键焦点规则（`canvasPlacement.ts`、`workspaceShortcuts.ts`）→ PM-11/18/20
-- ZIP 预算与路径拒绝规则（`boundedZip.ts`）→ PM-21/22（旧 JSON 备份导入器不迁入）
-- 设计方法内容（`designMethodPack.ts`）按需转为 Skills → PM-17/23
+V1/V2 实施过程中已按真实消费者从历史基线选择性萃取所需纯逻辑（不整体平移旧状态或 UI），设计方法内容在 PM-17 转为内置 Skill 种子后由 PM-23 按真实项目深化：
+- 文本分段/PPTX 顺序与解析防护（`documentParsing.ts`）→ PM-13/14 已落地
+- 纯几何/尺寸与快捷键焦点规则（`canvasPlacement.ts`、`workspaceShortcuts.ts`）→ PM-11/18/20 已落地
+- ZIP 预算与路径拒绝规则（`boundedZip.ts`）→ PM-21/22 已落地（旧 JSON 备份导入器不迁入）
+- 设计方法内容（`designMethodPack.ts`）→ PM-17 已建内置种子，PM-23 深化调优
 
 ## M0：真实桌面工程原型
 
@@ -279,6 +279,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，I0 与 I1 均已达成。V1 的 PM-10～PM-22、V2 的 PM-24～PM-30 已 accepted；[阶段复审整改](v1-stage-review-validation.md)已 accepted，联合验证中远端 CI 为部分通过。PM-28 与 PM-29 按本机与远端联合证据验收，最终受测提交的远端 CI 未记为全绿。PM-23 按原安排后置。
+**当前进度** · M0 已 accepted，**I0 与 I1 均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24～PM-30、[阶段复审整改](v1-stage-review-validation.md)及[全局审查整改 Map](morpho-global-review-remediation-map-2026-12-12.md) 的 GR-01～07（含 GR-07a/b）均已 accepted；GR-08 正在提交收口复审。其中阶段复审、PM-22、PM-26、PM-28、PM-29 及 GR-03/04/06/07a/07b 均以远端部分通过与同 SHA 本机补验的联合证据验收，不记为远端全绿；GR-04 新三协议与 fal Queue、GR-05 自由扩图均为离线/回环验证。I2 与 I3 仅代表工程功能已交付，**正式视觉定案与 PM-23 专业设计质量/真实项目验收仍未完成**。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立。负责人持续授权后续开发中合理必要的真实文本、图片及联网测试，按需使用隔离测试项目和已配置连接并记录用量。桌面产品继续使用原付费确认。PM-23 专业设计调优由负责人安排后置，可独立推进。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选。

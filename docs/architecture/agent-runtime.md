@@ -1,6 +1,6 @@
 # Agent Harness 与 Runtime
 
-> 已确认的桌面端目标架构。PM-06 与 PM-07 均已通过网页端最终复审（accepted），已验收范围见[当前 Runtime 服务](runtime-services.md)。产品行为见[产品规格](../product/README.md)。探针结论适用于原验证环境。[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)
+> 本文定义 Pi Core 集成硬规则、三段式 Context、三档 `PolicyGate`、双通道结果、轻恢复与 Agent Lab 的架构边界；具体服务契约、工具分组与运行预算见 [Runtime 服务](runtime-services.md)，产品行为见 [产品规格](../product/README.md)，验收进度见 [Program Map](../operations/program-map.md)。历史研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-25-agent-harness-runtime-architecture.md)。
 
 ## 架构选择与范围
 
@@ -10,7 +10,7 @@
 
 ### 分层与进程边界
 
-推荐桌面端使用一个 **Electron `utilityProcess`** 承载本地后端模块化单体（避免 PDF 解析、图片处理与流式模型处理阻塞 Main 与 UI 线程）[T1]；Renderer 通过 Main/Preload 暴露的受限 IPC/消息信道通信。Runtime 自身保持为纯 Node.js 模块（零 DOM/Electron 依赖），Agent Lab 在 Node.js 进程内直接 `import` 同一内核。
+桌面端使用一个 **Electron `utilityProcess`** 承载本地后端模块化单体（避免 PDF 解析、图片处理与流式模型处理阻塞 Main 与 UI 线程）[T1]；Renderer 通过 Main/Preload 暴露的受限 IPC/消息信道通信。Runtime 自身保持为纯 Node.js 模块（零 DOM/Electron 依赖），Agent Lab 在 Node.js 进程内直接 `import` 同一内核。
 
 ```mermaid
 flowchart TB
@@ -108,7 +108,7 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 
 ### Zod v4 单源工具定义
 
-沿用现行 `Morpho`（`src/shared/agentReadTools.ts`）已验证的 **Zod v4** 单源模式 [M-TOOL]：工具参数仅用 Zod 定义一次，通过 `z.toJSONSchema(schema, { target: "draft-7", io: "input" })` 输出标准 JSON Schema 接入 Pi Core 的 `parameters`，并在工具执行入口用 `schema.safeParse` 做受信边界校验，彻底避免同时维护 TypeBox 与 Zod 两套 Schema。
+全部工具在 [`src/backend/agent/tools.ts`](../../src/backend/agent/tools.ts) 中采用 **Zod v4** 单源模式：工具参数仅用 Zod 定义一次，通过 `z.toJSONSchema(schema, { target: "draft-7", io: "input" })` 输出标准 JSON Schema 接入 Pi Core 的 `parameters`，并在工具执行入口用 `schema.safeParse` 做受信边界校验，避免维护两套 Schema。
 
 ### 领域能力及产出落点
 
@@ -187,7 +187,7 @@ PM-27 冻结 HTML 引用时核对对象修订及完整附件身份。带入交�
 
 - **文档**：Node 后端直接使用 `pdfjs-dist` 基于原始文件按页读取（不以一次性截断抽取稿模拟真实分页 [M-READ]）；读取工具必须向模型返回实际原文或指定页码/区间内容，遇到扫描页或图表对比页时按需将指定页栅格化为真实像素送入视觉上下文，不能仅返回摘要和引用。工具结果直接附带真实页码范围与是否截断；读取中通过运行事件驱动画布呼吸光，UI 展示的已读范围必须与实际送达模型的内容一致（未送达或因预算裁剪的部分不标为已读），但不恢复重型证据审计。
 - **非 PDF 文档与链接**：Markdown/Office 文本按实际段落、章节等范围读取，不伪造页码；支持阅读器的当前页/指定范围/整份文档与摘录、区域截图的真实来源。链接使用已配置的联网读取能力，不可信内容不扩大权限。
-- **图片**：用户显式带入的图片与模型主动调用看图工具观察的新图/原图，均按优先级向模型物化真实像素（不能仅给文件名或文字摘要）；联系表/缩略图仅用于全局概览，不冒充细节已读。UI 反馈与实际送达模型保持一致；具体单步图片数与字节预算随模型配置在调试期校准，不在架构期写死常量。
+- **图片**：用户显式带入的图片与模型主动调用看图工具观察的新图/原图，均按优先级向模型物化真实像素（不能仅给文件名或文字摘要）；联系表/缩略图仅用于全局概览，不冒充细节已读。UI 反馈与实际送达模型保持一致；当前单步图像字节预算与折叠规则见 [Runtime 服务](runtime-services.md#三段式-context预算与真实送达)。
 
 ### Skill 体系
 
@@ -214,7 +214,7 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 
 后端 Session Store 是会话历史唯一真相；每次启动或恢复时按有效上下文重建 Pi Core `Agent` 实例。为避免双状态机耦合，**Session Run 与 ImageOperation 保持独立生命周期**，UI 分别展示“Agent 正在思考/执行”与“图像任务正在生成”：
 
-- **Session Run 状态**：`running` → `awaiting_approval` | `completed` | `stopped` | `failed` | `interrupted`。单次 Run 持有简单的有限运行预算（步数上限、请求超时与已授权图像槽位，具体阈值在调试期校准，不因加载 Skill 自动扩权）。
+- **Session Run 状态**：`running` → `awaiting_approval` | `completed` | `stopped` | `failed` | `interrupted`。单次 Run 持有有界运行预算（步数上限、请求超时与图像字节预算见 [Runtime 服务](runtime-services.md)，不因加载 Skill 自动扩权）。
 - **多 Session 并发**：同项目下多个独立 Session 各自持有独立 Runner、`AbortController` 与运行状态，不同 Session 不持有全项目聊天锁；同一 Session 内保持单一活动 Run，运行中输入作为「补充」通过 `steer` 在步边界吸收，不另建排队按钮；未发送草稿独立保留。
 - **共享写并发（OCC）**：所有写向 Workspace / Memory 的领域命令携带 `expectedRevision`；若另一 Session 或用户手改已推进版本，领域命令拒绝覆盖并返回冲突，UI 按产品规则提示「已有新版 · 对比 / 另存」。
 
@@ -231,7 +231,7 @@ Project Memory 是跨项目内各 Session 共享的单份有序连续文档；Co
 
 ### 动态 Compaction
 
-在模型请求边界根据 `ModelProfile.contextWindow` 动态评估触发压缩（具体触发比例与保留窗口留到调试期校准），通过单次模型摘要请求（优先已配置辅助模型，否则会话主模型；亦支持用户手动触发）将较早的完整轮次折叠为追加式 `CompactionCheckpoint`：
+在模型请求发送前根据 `ModelProfile.contextWindow` 动态评估预算（当前触发阈值与记忆裁剪规则见 [Runtime 服务](runtime-services.md#三段式-context预算与真实送达)，超限时直接报告且不自动重发），通过单次模型摘要请求（优先已配置辅助模型，否则会话主模型；亦支持用户手动触发）将较早的完整轮次折叠为追加式 `CompactionCheckpoint`：
 
 - **原始 Session 记录完整保留**，压缩只改变发往模型的有效前缀，绝不修改 Workspace 或自动写入 Project Memory；
 - 活动 Run 是写入边界。已保存结果并进入 `awaiting_approval` 的 Run 可作为完整历史进入 checkpoint，图像操作继续由独立账本管理。
@@ -249,12 +249,11 @@ PM-09 已通过最终复审。**桌面工作台与独立 Node Agent Lab 共用�
 
 ## 实施验证
 
-Windows 开发与打包宿主已验证 Pi Runtime、资料及 PDF 栅格读取、持久会话和图像恢复。AiJWS 的 Responses 多模态诊断见 PM-05，Lab 真实工具闭环见 PM-09。其他端点、Anthropic 显式缓存和专业工业设计效果仍以对应任务的实测为准。[运行手册](../operations/runbook.md) · [PM-09 验收](../operations/pm-09-agent-lab-validation.md)
+Windows 开发与打包宿主已验证 Pi Runtime、资料及 PDF 栅格读取、持久会话、四类对话协议回环和图像恢复。历史真实外部端点调用仅含 AiJWS Responses 多模态诊断（PM-05）与 Lab 真实工具闭环（PM-09）；Chat Completions / Anthropic Messages / Gemini 公网端点、Anthropic 显式缓存及专业工业设计质量（PM-23）留待后续实测。[运行手册](../operations/runbook.md) · [PM-09 验收](../operations/pm-09-agent-lab-validation.md) · [GR-04 协议验证](../operations/gr-04-model-protocols-validation.md)
 
 ## 引用依据
 
 [A-EV]: https://github.com/Whatnamed/Morpho-Notes/blob/667bee25b500c07276e6b669a7235e2164823562/drafts/2026-11-25-agent-harness-runtime-evidence-gpt-6-astra.md
-[M-TOOL]: https://github.com/Whatnamed/Morpho/blob/6edb1ddc0d98d533802cb91ebb65d19110267ddd/src/shared/agentReadTools.ts
 [M-READ]: https://github.com/Whatnamed/Morpho/blob/6edb1ddc0d98d533802cb91ebb65d19110267ddd/src/features/workspace/agentSourceReads.ts
 [P1]: https://github.com/earendil-works/pi/blob/e4cd354e6f3ce317a9dd4a8ab1dd4fb6500ebc98/packages/agent/README.md
 [P2]: https://github.com/earendil-works/pi/blob/e4cd354e6f3ce317a9dd4a8ab1dd4fb6500ebc98/packages/agent/src/agent-loop.ts

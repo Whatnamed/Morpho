@@ -1,8 +1,6 @@
 # 本地项目存储与文件管理
 
-当前宿主使用每项目独立的 SQLite，版本和迁移以 [database.ts](../../src/backend/storage/database.ts) 为准。已实施的项目管理、资源与版本、文档阅读和项目检索分别见 [PM-10](../operations/pm-10-desktop-projects-validation.md)、[PM-12](../operations/pm-12-resources-validation.md)、[PM-13](../operations/pm-13-document-reader-validation.md) 与 [PM-14](../operations/pm-14-project-search-validation.md) 的验收记录；基础存储和资产接口见[当前项目服务](project-services.md)及[资产服务](asset-services.md)。项目复制、可编辑备份及恢复见 [PM-22](../operations/pm-22-project-backup-validation.md)。
-
-> 以下描述已确认的桌面端架构，现有实现与后续能力按上方边界区分。产品行为见 [产品规格](../product/README.md)。研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)；探针结论仅适用于原验证环境。
+> 本文说明每项目 SQLite 底座、开放目录与文件所有权、按需固化策略、FTS5 本地检索、导出与备份格式及 Schema 迁移边界。Schema 18 唯一定义见 [`database.ts`](../../src/backend/storage/database.ts)，服务接口见 [项目与 Workspace 服务](project-services.md) 与 [资产与真实资料](asset-services.md)，产品行为见 [产品规格](../product/README.md)，阶段验收见 [Program Map](../operations/program-map.md)。历史研究依据：[技术收口稿](https://github.com/Whatnamed/Morpho-Notes/blob/fbb8a58ae17a3d7369769fc47f82d5f9d5d878c2/drafts/2026-11-26-local-data-workspace-architecture.md)。
 
 ## 本地存储底座、开放目录与文件所有权
 
@@ -38,10 +36,9 @@
     ├── project.sqlite                 # 项目结构化真相（含 projectId 与 schemaVersion）
     ├── project.sqlite-wal / -shm      # SQLite 自行管理，不手工删改
     ├── skills/                        # 项目专属 Skills；是否启用由项目配置决定
-    ├── snapshots/                     # 【按需固化快照】仅在确有版本稳定需求时为可变用户文件固化不可变副本
-    │   └── <assetId>/<原文件名>
-    ├── internal/                      # 【内部二进制】局部编辑 Mask PNG、多文件交付内部附件等
-    ├── cache/                         # 【可重建衍生缓存】缩略图、PDF 页栅格/文本提取缓存（导出包排除）
+    ├── snapshots/                     # 【按需固化快照与编辑器冻结资产】<assetId>/<原文件名>（含编辑器 Mask/引导图）
+    ├── internal/                      # 【备份与抢救保留位】当前编辑器资产落 snapshots/、局部提取落 generated/、HTML 包落 deliverables/html/
+    ├── cache/                         # 【可重建衍生缓存】扁平命名 <version>-<variant>-<page>.png（导出包排除）
     ├── tmp/                           # 【临时工作区】同卷原子落盘与单次 Run 显式发送的可变输入临时副本（任务结束清理）
     └── trash/                         # 【项目回收站】仅放显式移入的项目内文件（永不删项目外文件）
 ```
@@ -70,8 +67,8 @@
 
 Electron Main Process 注册特权自定义协议 **`morpho-asset://`**：
 
-- **严格按 ID 授权**：仅接受 `(projectId, assetId)`（如 `morpho-asset://thumb/<projectId>/<assetId>` 与 `morpho-asset://original/<projectId>/<assetId>`），由后端查当前已打开项目的 DB 解析为项目相对路径，**严禁暴露任意 `?path=` 本地文件读取**，并在解析层拒绝 `..`、越界与 symlink / junction 逃出项目根目录。
-- **流式直出与按需缩略图**：画布与面板默认请求缩略图，未命中 `.morpho/cache/thumbs/` 时在后台任务按需生成并落盘缓存；进入 Image Editor、高清放大或交付预览时再通过 Electron `net.fetch(pathToFileURL(...))` 流式读取原件，零 Base64 IPC 拷贝。PM-03 采用 sharp 单一实现，PDF 栅格化采用 pdfjs-dist 与 @napi-rs/canvas，当前宿主证据见运行手册。
+- **严格按 ID 授权**：`morpho-asset://` 仅接受已登记 ID（完整前缀规则见 [资产服务](asset-services.md#协议和执行边界) 与 [`src/main/security.ts`](../../src/main/security.ts)），由后端核对当前打开项目并解析相对路径，**严禁暴露任意 `?path=` 本地文件读取**，拒绝 `..`、越界与 symlink / junction 逃出项目根目录。
+- **流式直出与按需缩略图**：画布与面板默认请求缩略图，未命中 `.morpho/cache/<version>-<variant>-<page>.png` 时按需生成并原子发布缓存；进入 Image Editor、高清放大或交付预览时经 Electron `net.fetch(pathToFileURL(...))` 流式读取原件，零 Base64 IPC 拷贝。当前采用 `sharp` 生成缩略图，`pdfjs-dist` 与 `@napi-rs/canvas` 负责 PDF 原页栅格化。
 
 ## Agent 资料读取与本地检索
 
@@ -83,21 +80,12 @@ Electron Main Process 注册特权自定义协议 **`morpho-asset://`**：
 
 ## 数据完整性、项目管理与备份
 
-### 文件与 DB 提交顺序、校验和收敛及删除/回收站
+### 文件与 DB 提交顺序、迁移保障、校验和及删除/回收站
 
-Schema 13 增加编辑计划保留材料与 AI 草稿冻结材料的外键表，继续读取 Schema 12 的既有图像计划。裁剪、镜像、旋转与回贴采用独立不可变有效像素资产，原图以 `revision_assets` 保留真实引用。编辑器原图预览使用受项目保护的临时正向 PNG，离开编辑器或关闭项目时释放。本地编辑仍由同一 Workspace 事务提交资产与内容变更，固定摆放更换所绑定的独立内容时保留同一摆放身份。
-
-Schema 15 为继承的图像操作增加持久化只读历史标记。原项目迁移时既有操作保持可按原规则恢复。
-
-Schema 18 对 `image_attempts` 作可逆增列。可空的 `stem` 是 POST 前固定的相对目录与文件主名，按大小写不敏感的唯一索引预留。历史行仍用原 UUID。原下载由 `digest/format` 证明，扩图由 `finalDigest/finalFormat` 另记最终字节。实际尺寸和当前路径以登记后的资产元数据及资源位置为准，不随历史主名回退。
-
-扩图原始结果暂存于 `.morpho/tmp/<assetId>-0`，最终暂存沿用 `.morpho/tmp/<assetId>`。登记成功后释放暂存。扫描、资源移动和备份使用[同一发布路径](../../src/backend/images/publication.ts)识别未登记文件。原始或最终暂存仍在时，应回原项目恢复或抢救导出，不能将其打包成普通资料。继承任务沿用 Schema 15 的只读历史规则。
-
-Schema 17 为 `revision_inputs` 增加可空的 `media` JSON 列，保留同一条来源边上各次选用的资产、范围或方向附图次序。写入时检查资产也在同一修订的 `revision_assets` 中，沿用资产外键、回收保护与一致性备份。旧行保持空值，不推算历史媒体或改写旧边。该增列迁移按现有可逆迁移规则执行。
-
-Schema 16 将交付区标记加入 `canvas_groups`，迁移后的既有分区默认为普通分区。交付来源表随数据库快照保留，固定素材继续通过 `revision_assets` 和摘录引用进入文件清单。演示编排随 `view_settings` 一同保留。
-
-Schema 14 从已授权图像计划、槽位、已保存结果和实例历史迁移探索批次。迁移沿用原结果、对象、修订、资产和会话身份，由正常项目迁移备份流程保护。探索清理使用项目回收站，并检查既有摆放、消费引用和图像任务。
+- **当前 Schema 与迁移保障（唯一定义见 [`database.ts`](../../src/backend/storage/database.ts)）**：
+  - 当前为 Schema 18（覆盖编辑与草稿冻结表、探索批次、继承任务只读 `archived` 标记、交付区与 `delivery_sources`、来源边媒体明细 `revision_inputs.media`、以及生图语义主名 `stem` 与原始/最终字节证明 `digest/format` vs `finalDigest/finalFormat`）。
+  - 扩图原始结果暂存于 `.morpho/tmp/<assetId>-0`，最终暂存沿用 `.morpho/tmp/<assetId>`，登记成功后释放；扫描、资源移动和备份共用 [`publication.ts`](../../src/backend/images/publication.ts) 识别未登记文件，暂存仍在时须回原项目恢复或抢救，不得打包为普通资料。
+  - **迁移备份真实触发条件**：`migrate()` 仅在待执行步骤中存在 `irreversible: true` 时于升级前自动调用 `consistentBackup` 创建并校验预升级副本。现行 Schema 2→18 全部 17 条迁移均为只增表/增可空或默认列的可逆步骤（`irreversible: false`），不改写既有用户行，每步在独立事务内经 `quick_check` 与 `foreign_key_check` 校验后才推进 `user_version`。
 
 - **先写文件再提引用（绝对顺序）**：新增资产或固化快照时，先写入项目同卷 `.morpho/tmp/` 临时文件、完成格式/尺寸检查并 flush/close → 原子发布到唯一最终路径（`generated/`、`deliverables/`、`sources/`、`.morpho/snapshots/` 或 `.morpho/internal/`，绝不覆盖已有版本）→ 最后在短 SQLite 事务中完成 OCC 并提交 `Asset`、`Revision` 及引用关系。该顺序确保异常中断最多留下无害的未引用文件，绝不产生指向半成品或空路径的悬空 DB 引用（已在探针 #5 验证 [C-EV]）。
 - **校验和（`sha256`）收敛范围**：不扫描全项目做周期性哈希，也不做每次读取校验。仅在三类真实边界计算/核验：

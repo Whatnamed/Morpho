@@ -1,12 +1,12 @@
-# 当前 Agent Runtime、Context、记忆与 Skill 服务
+# Agent Runtime、Context、记忆与 Skill 服务
 
-PM-06（[`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe49b73c0edd92822151b33a69) / [CI 46622234089](https://github.com/Whatnamed/Morpho/actions/runs/46622234089)）与 PM-07（[`27325d9`](https://github.com/Whatnamed/Morpho/commit/27325d981ba5929db570ff245f1c041414bdacdf) / [CI 46655938188](https://github.com/Whatnamed/Morpho/actions/runs/46655938188)）均已通过网页端最终复审（accepted）。PM-07 补齐三段式 Context、按需资料与像素读取、连续项目记忆及 Skill 读取。PM-08 的 Tier 2 图像提案和确认、PM-09 的同核 Lab 和实际 Responses 调试入口均已验收。I1 已达成。[PM-08 验收](../operations/pm-08-image-validation.md) · [PM-09 验收](../operations/pm-09-agent-lab-validation.md)
+> 本文说明 `AgentRuntime`、`AppPreferencesService`、`MemoryService` 与 `SkillService` 的现行服务契约、19 项工具分组、预算与预压缩规则。整体架构边界见 [Agent Runtime](agent-runtime.md)，模型协议见 [模型与出站服务](model-access.md)，验收证据见 [Program Map](../operations/program-map.md)。
 
-纯 Node 入口为 `src/backend/agent/runtime.ts` 的 `AgentRuntime(projects, assets, models, emit, options?)`，并通过 `options` 共享纯 Node `AppPreferencesService`、`MemoryService` 与 `SkillService`。PM-09 直接实例化该 Runtime、Workspace、Asset 和 ImageService。离线只注入 `streamFn` 与回环服务商，保留生产工具和权限。纯 Node `inspect` 复用输入准备与请求投影。
+纯 Node 入口为 `src/backend/agent/runtime.ts` 的 `AgentRuntime(projects, assets, models, emit, options?)`，并通过 `options` 共享纯 Node `AppPreferencesService`、`MemoryService` 与 `SkillService`。Agent Lab 直接实例化该 Runtime、Workspace、Asset 和 ImageService；离线只注入 `streamFn` 与回环服务商，保留生产工具和权限，纯 Node `inspect` 复用输入准备与请求投影。
 
 ## 运行服务与存储所有权
 
-当前项目库见[项目存储](project-storage.md)。 PM-07 的 Schema 5 通过加表迁移（4→5）在原项目 SQLite 中追加：`project_settings`（项目概况与项目指令，含 `row_version` OCC）、`project_skill_overrides`（项目级 Skill `inherit/enable/disable`）、`memory_revisions`（不可变记忆修订与来源存根）、`memory_state`（唯一当前指针与 OCC `row_version`）、`revision_memory_refs`（产物修订实际带入的记忆版本/覆盖范围，不可变触发器保护）、`run_deliveries`（单次 Run 实际送达模型的最大消息序号及记忆送达范围）。全局自定义指令与 Skill 全局配置/外部挂载目录存于应用数据目录 `preferences.json`，独立于 `model-config.json` 与安全凭证。
+项目 SQLite 表结构（含 `project_settings`、`project_skill_overrides`、`memory_revisions`、`memory_state`、`revision_memory_refs`、`run_deliveries` 及会话表）统一见 [`database.ts`](../../src/backend/storage/database.ts) 与 [项目服务](project-services.md#schema-与迁移)。全局自定义指令与 Skill 全局配置/外部挂载目录存于应用数据目录 `preferences.json`，独立于 `model-config.json` 与安全凭证。
 
 | 入口 | 行为与边界 |
 | --- | --- |
@@ -16,13 +16,13 @@ PM-06（[`bb326f9`](https://github.com/Whatnamed/Morpho/commit/bb326f9926220afe4
 | `SkillService` / `window.morpho.skills` | 四类来源：内置只读 `resources/skills`（打包经 `extraResources` 位于 `resources/skills`）、`<dataDir>/skills`、经 Main 原生对话框挂载的外部目录（`mountSkillDirectory`）、`<project>/.morpho/skills`。扫描与读取均校验来源根目录及包内完整权限链（拒根目录 junction/重定向与包内逃逸）；安全 YAML 1.2 解析拒绝自定义标签；内置默认启用、非内置与项目专属默认停用；同名启用的副本标记冲突并排除出有效 L1。 |
 | `window.morpho.onSession` / `onMemoryChange` | 增量文本、思考、工具进度、画布对象读取呼吸事件（`reading`）、记忆更新轻回执（`memory`）及保存告警均按 `projectId/sessionId/runId` 隔离。 |
 
-PM-17 在同一个 `SkillService` 中实现 `manageSkill`（详情、参考文件、新建、复制、删除）和 `openSkill`。管理读取可访问未生效的包，Agent 的 `skill_read` 仍须通过项目有效集合。详情按 UTF-8 读取单个不超过 256 KiB 的文件。复制接受至多 2,000 个文件和目录、合计 64 MiB，写入临时同级目录后发布新身份。移动、重定向、链接与不支持的目标在宿主校验，设置窗口沿用独立 preload。`openSkill` 由后端从身份解析真实目标，Main 调用系统打开或定位，Renderer 收到操作结果。
+同一 `SkillService` 提供 `manageSkill`（详情、参考文件、新建、复制、删除与就地保存）和 `openSkill`。管理读取可访问未生效的包，Agent 的 `skill_read` 仍须通过项目有效集合。详情与编辑按 UTF-8 读取单个不超过 256 KiB 的文件。复制接受至多 2,000 个文件和目录、合计 64 MiB，写入临时同级目录后发布新身份，显示名与安全目录名分离。移动、重定向、链接与不支持的目标在宿主校验；设置窗口复用单入口 preload 的设置子集（见 [桌面工程](desktop.md)）。`openSkill` 由后端从身份解析真实目标，Main 调用系统打开或定位，Renderer 收到操作结果。
 
-PM-29 在 `manageSkill` 增加 `save`。Renderer 提交作用域、包身份、文件相对路径、读取时的版本和 UTF-8 文本，不提供任意磁盘路径。只有自管来源的安全可读文本携带编辑版本。后端复核路径、文件身份、字节内容和 256 KiB 上限，再通过公用的同目录原子写入替换；写入后复用 `SkillChangeEvent` 及现有文件监听更新管理与 Agent 有效集合。该版本仅用于当前文件的乐观并发检查，不持久化、不冻结全目录。草稿仅留在拥有编辑器的 Renderer，接入既有窗口保存状态与关闭风险检查。
+自管来源的安全可读 UTF-8 文本支持通过 `manageSkill.save` 就地保存：Renderer 仅提交作用域、包身份、相对路径、读取版本与正文，后端复核路径、身份、字节与 256 KiB 上限后同目录原子替换，并复用 `SkillChangeEvent` 与文件监听刷新目录与 Agent 有效集合。编辑草稿仅留在拥有编辑器的 Renderer，接入窗口保存状态与关闭风险检查。
 
-PM-30 扩展现有应用偏好合同。版本 1 配置缺少新字段时沿用默认值。更新按具体字段针对最新已提交配置写入，个人资料保存校对编辑基线。Agent 继续从同一模块读取 `globalInstructions`，个人资料和界面语言留在桌面偏好。
+`AppPreferencesService` 维护版本 1 应用偏好（缺字段沿用默认值），按字段基于最新提交写入，个人资料保存校验编辑基线；Agent 仅读取 `globalInstructions`，个人资料与界面语言留在桌面偏好。
 
-Windows 仅对已授权来源根递归监听，对上级监听命名条目的创建或替换。重叠来源共用监听，变更按全局或项目作用域合并后经 `onSkillChange` 通知消费者。目录与详情按请求重新扫描和读取，手动刷新重建监听，项目关闭及解除挂载释放对应监听。配置继续写入原 `preferences.json` 与项目 SQLite 表。[PM-17 实施验证](../operations/pm-17-skill-management-validation.md)
+Windows 对已授权来源根递归监听，对上级监听命名条目的创建或替换；重叠来源共用监听，变更按全局或项目作用域合并后经 `onSkillChange` 通知消费者，项目关闭与解除挂载释放对应监听。
 
 ## 三段式 Context、预算与真实送达
 
@@ -33,9 +33,11 @@ Windows 仅对已授权来源根递归监听，对上级监听命名条目的创
 - **分级预算与能力护栏**：先折叠较早轮次的历史像素，再折叠陈旧大块工具正文（>800 字符，保留原 `seq`、范围与 ID，不改 SQLite、不拆 call/result 对）。自动压缩沿用 72% 阈值，可让出的记忆正文不会单独触发辅助请求。最终投影使用同一序列化 UTF-8 估算裁剪记忆正文，保留版本与实际 `full/partial/omitted/empty` 范围，整步通过预算后方可出站。请求级总图像字节预算默认 12 MB，优先收敛较早历史像素，当前显式图片或本轮工具图像超限时明确报错并保留草稿。纯文本续聊沿用带图历史文字与引用；本轮含显式图片或运行中已产生图像观察时，切至无视觉模型立即以 `vision-required` 阻断。
 - **诚实送达状态**：`ModelAdapter` 仅在服务商返回 HTTP 2xx 接受请求后回调 `onDispatched` 更新 `run_deliveries.delivered_through_seq`，且序号严格取自本次实际进入有效模型输入的消息集合。发送前网络/代理/鉴权失败或工具后停止均保持「已读取，尚未送达」。
 
-## 工具、Tier 1 授权与 PM-08/09 接口
+## 工具、Tier 1/2 授权与消费边界
 
-`workspaceTools` 提供 `list_workspace`（分页/过滤发现超 20 项对象、摆放与文件）、`read_workspace`、`read_object`（读取项目保存的链接信息）、`search_project`（**Tier 0** 项目内检索）、`read_material`（真实 PDF 页、Markdown/DOCX 段和 PPTX 幻灯片，PDF 可读原页像素）、`read_image`（`overview` 默认 512px / `detail` 默认 1536px / `region` 原图坐标裁切，`maxSide` 参数上限 2048px，区分原图与送达尺寸，普通文件记录观察时 SHA-256 防止改写后冒充历史）、`memory_read`、`memory_update`（**Tier 1**）、`skill_read`（严格校验来源根目录授权、有效作用域及词法+`realpath` 边界，拒绝 `..`/绝对路径/盘符/UNC/符号链接/Windows junction 逃逸）、`create_topic`、`edit_topic`、`layout_canvas`。
+[`src/backend/agent/tools.ts`](../../src/backend/agent/tools.ts) 当前提供 **19 项工具**：13 项常驻工作区工具（`list_workspace`、`read_workspace`、`read_object`、`search_project`、`read_material`、`read_image`、`memory_read`、`memory_update`、`skill_read`、`create_topic`、`edit_topic`、`layout_canvas`、`create_exploration`）、1 项常驻图像提案工具（`propose_image`）、2 项按 Tavily 配置与凭证注册的联网工具（`search_web`、`read_link`），以及 3 项在带入 HTML 交付稿或调用 `read_workspace({ html: true })` 后按需注册的交付工具（`read_html_delivery`、`read_delivery_file`、`save_html_delivery`）。单次 Run 最多 12 步，模型单步与全部四协议均禁用自动重试（`maxRetries: 0`）。
+
+- **观察与图像读取**：`read_image` 支持 `overview`（默认 512px）、`detail`（默认 1536px）与 `region`（原图坐标裁切），`maxSide` 限 64–2048px，区分原图与送达尺寸，普通文件记录观察时 SHA-256；无视觉能力模型返回未读取状态及 `modelRequired: 'vision'` 引导。`skill_read` 严格校验来源根目录授权、有效作用域及词法+`realpath` 边界。
 
 Tavily 已启用且应用能取得相应凭证时，Runtime 注册 Tier 0 的 `search_web` 和 `read_link`。前者只发送查询和结果限制，返回至多 10 条真实 URL、标题和有界摘要。后者向固定 Extract API 发送单条公开 URL，保留实际来源和最多 4,000 字符的 Markdown，并标记截断。工具执行前复核当前配置与凭证，出站使用 Run 的取消信号。网页资料使用现有 ToolResult 持久化、预算和送达记录，在会话执行过程可打开或复制 URL。
 
@@ -57,16 +59,16 @@ Tavily 已启用且应用能取得相应凭证时，Runtime 注册 Tier 0 的 `s
   - `MemoryProvenance`（`memoryRevisionId/memoryVersion/coverage/deliveredChars/totalChars/sessionId/runId`）：随每步模型请求记录并在 `create_topic`/`edit_topic` 事务内写入不可变 `revision_memory_refs`，记录模型实际看到的版本（不被并发新版漂移），供 PM-08 `ImageService` 直接复用。
   - `AgentRuntime` 与 `ModelAdapter` 按项目、会话、Run、step 和 request 关联调试记录。每个模型请求在工具批次结束、进入下一步或 Run 结束时归档。摘要另以 `compaction` 标记。摘要输入去除助手的内部思考、签名及加密内容，保留可见事实、引用和工具配对。各协议历史及调试脱敏规则见[模型接入](model-access.md)。
 
-## PM-15 会话与消息
+## 会话与消息
 
 `stopped`、`failed`、`interrupted` 均为已结束的运行。继续动作只准备原 session 的本地输入，显式 send 才以新 runId 使用已有历史；不复用旧运行、重放工具或触发 ImageService。存储阻塞、活动运行和待确认图像沿用各自入口。
 
 `SessionRequest` 通过原会话 IPC 管理新建、选择、名称、删除和位置。轻量列表以最新活动排序，聚合实际运行、待确认和图像处理状态。Renderer 仅刷新当前会话的详细消息，切换前保存原草稿。首步使用准备阶段捕获的模型与思考档位，后续请求在 step 边界读取该会话配置。
 
-PM-22 在独立快照中把继承的活动与待审批 Run 记作中断，保留已提交历史，拒绝继续执行原任务。排除完整对话时，删除正文、工具消息、压缩摘要与草稿，保留项目记忆及必要来源身份。
+项目备份与独立复制在隔离快照中将继承的活动与待审批 Run 记作中断，保留已提交历史，拒绝继续执行原任务；排除完整对话时清理正文、工具消息、压缩摘要与草稿，保留项目记忆及必要来源身份。
 
-Schema 12 的删除事务清理草稿、正文、压缩摘要和会话恢复偏好。记忆已有不可变来源摘录和 Session/Run/seq。图像账本和修订记忆引用需要的 Session/Run 作为内部来源存根保留。活动、未保存、待确认及未决图像阻止删除。删除结束后仍可从工作台生图结果处理原任务，自动评阅只针对有效会话。
+会话删除事务清理草稿、正文、压缩摘要和会话恢复偏好；记忆已有不可变来源摘录与 Session/Run/seq，图像账本和修订记忆引用需要的 Session/Run 作为内部来源存根保留。活动、未保存、待确认及未决图像阻止删除；删除结束后仍可从工作台生图结果处理原任务，自动评阅只针对有效会话。
 
 消息投影区分正文、执行过程、已读取范围和 Run 的实际送达。读取文档时记录真实版本和定位，历史文件变动时应查看稳定资产或已存摘录。主题卡并发冲突保留实际基线、当前版本与拟议内容，另存经同一 Workspace 命令提交。
 
-操作与验收入口见[桌面运行手册](../operations/runbook.md#当前桌面操作入口)及[M0 阶段验收记录](../operations/m0-validation.md#pm-07-context连续记忆与-skill-验证)。
+操作入口见 [桌面运行手册](../operations/runbook.md#当前桌面操作入口)。
