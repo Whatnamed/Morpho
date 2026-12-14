@@ -85,7 +85,7 @@ Electron Main Process 注册特权自定义协议 **`morpho-asset://`**：
 - **当前 Schema 与迁移保障（唯一定义见 [`database.ts`](../../src/backend/storage/database.ts)）**：
   - 当前为 Schema 18（覆盖编辑与草稿冻结表、探索批次、继承任务只读 `archived` 标记、交付区与 `delivery_sources`、来源边媒体明细 `revision_inputs.media`、以及生图语义主名 `stem` 与原始/最终字节证明 `digest/format` vs `finalDigest/finalFormat`）。
   - 扩图原始结果暂存于 `.morpho/tmp/<assetId>-0`，最终暂存沿用 `.morpho/tmp/<assetId>`，登记成功后释放；扫描、资源移动和备份共用 [`publication.ts`](../../src/backend/images/publication.ts) 识别未登记文件，暂存仍在时须回原项目恢复或抢救，不得打包为普通资料。
-  - **迁移备份真实触发条件**：`migrate()` 仅在待执行步骤中存在 `irreversible: true` 时于升级前自动调用 `consistentBackup` 创建并校验预升级副本。现行 Schema 2→18 全部 17 条迁移均为只增表/增可空或默认列的可逆步骤（`irreversible: false`），不改写既有用户行，每步在独立事务内经 `quick_check` 与 `foreign_key_check` 校验后才推进 `user_version`。
+  - **迁移备份真实触发条件**：`migrate()` 仅在待执行步骤中存在 `irreversible: true` 时于升级前自动调用 `consistentBackup` 创建并校验预升级副本。现行目标版本为 Schema 2～18 的 17 个步骤均标记为 `irreversible: false`，因此不触发该自动备份。这是备份触发分类，不表示迁移只增表、增列、不改写既有行，也不保证可降级。例如 Schema 12 初始化既有会话的 `named` 标记，并新增、替换触发器。每一步单独在事务内执行 SQL，经 `quick_check` 与 `foreign_key_check` 校验后才更新 `user_version` 并提交；失败回滚当前步骤，不撤销此前已提交的步骤。
 
 - **先写文件再提引用（绝对顺序）**：新增资产或固化快照时，先写入项目同卷 `.morpho/tmp/` 临时文件、完成格式/尺寸检查并 flush/close → 原子发布到唯一最终路径（`generated/`、`deliverables/`、`sources/`、`.morpho/snapshots/` 或 `.morpho/internal/`，绝不覆盖已有版本）→ 最后在短 SQLite 事务中完成 OCC 并提交 `Asset`、`Revision` 及引用关系。该顺序确保异常中断最多留下无害的未引用文件，绝不产生指向半成品或空路径的悬空 DB 引用（已在探针 #5 验证 [C-EV]）。
 - **校验和（`sha256`）收敛范围**：不扫描全项目做周期性哈希，也不做每次读取校验。仅在三类真实边界计算/核验：

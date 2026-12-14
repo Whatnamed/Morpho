@@ -1,6 +1,6 @@
 # Morpho 桌面端 Program Map
 
-> 2026-12-14 · 总体工程规划已确认。M0（PM-01～PM-09、M0-Fix-01～03）、V1 工程主干（PM-10～PM-22）、V2 工程功能（PM-24～PM-30）、[阶段复审整改](v1-stage-review-validation.md)及[全局审查整改 Map](morpho-global-review-remediation-map-2026-12-12.md) 的 GR-01～07（含 GR-07a/b）均已通过网页端最终复审（accepted）。**I0 本地闭环与 I1 Agent 和图像闭环已达成**；I2 与 I3 的工程功能已交付，但整体产品/设计里程碑尚未达成——正式视觉定案、PM-23 专业设计质量/真实项目验收及真网模型/平台人工验收仍待完成。GR-08 正在提交收口复审。
+> 2026-12-15 · 总体工程规划已确认。M0（PM-01～PM-09、M0-Fix-01～03）、V1 工程主干（PM-10～PM-22）、V2 工程功能（PM-24～PM-30）、[阶段复审整改](v1-stage-review-validation.md)及[全局审查整改 Map](morpho-global-review-remediation-map-2026-12-12.md) 的 GR-01～08（含 GR-07a/b）均已通过网页端最终复审（accepted）。**I0 本地闭环与 I1 Agent 和图像闭环已达成**；I2 与 I3 的工程功能已交付，但整体产品/设计里程碑尚未达成——正式视觉定案、PM-23 专业设计质量/真实项目验收及真网模型/平台人工验收仍待完成。本轮全局审查整改已关闭。
 > 原始规划基线：Morpho [`e62c562`](https://github.com/Whatnamed/Morpho/commit/e62c562abae517df3d5dd93410e1a16c431447de)，Notes [`7b84785`](https://github.com/Whatnamed/Morpho-Notes/commit/7b847851fe7d6800e4d171d2187d74d11e9d6aa3)。
 
 ## 使用与维护
@@ -279,6 +279,6 @@ M0 全部任务（PM-01～PM-09）及工程整改批次（M0-Fix-01～03）均�
 | 演进、矩阵与同步看图 | PM-11 提供实际属性/来源，PM-20/24/25 完成视图 |
 | 演示、交付、导出和备份 | PM-21/22/26/27；基础交付物节点/安全预览 PM-11 |
 
-**当前进度** · M0 已 accepted，**I0 与 I1 均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24～PM-30、[阶段复审整改](v1-stage-review-validation.md)及[全局审查整改 Map](morpho-global-review-remediation-map-2026-12-12.md) 的 GR-01～07（含 GR-07a/b）均已 accepted；GR-08 正在提交收口复审。其中阶段复审、PM-22、PM-26、PM-28、PM-29 及 GR-03/04/06/07a/07b 均以远端部分通过与同 SHA 本机补验的联合证据验收，不记为远端全绿；GR-04 新三协议与 fal Queue、GR-05 自由扩图均为离线/回环验证。I2 与 I3 仅代表工程功能已交付，**正式视觉定案与 PM-23 专业设计质量/真实项目验收仍未完成**。
+**当前进度** · M0 已 accepted，**I0 与 I1 均已达成**。V1 的 PM-10～PM-22、V2 的 PM-24～PM-30、[阶段复审整改](v1-stage-review-validation.md)及[全局审查整改 Map](morpho-global-review-remediation-map-2026-12-12.md) 的 GR-01～08（含 GR-07a/b）均已 accepted；本轮全局审查整改已关闭。其中阶段复审、PM-22、PM-26、PM-28、PM-29 及 GR-03/04/06/07a/07b/08 均以远端部分通过与同 SHA 本机补验的联合证据验收，不记为远端全绿；GR-04 新三协议与 fal Queue、GR-05 自由扩图均为离线/回环验证。I2 与 I3 仅代表工程功能已交付，**正式视觉定案与 PM-23 专业设计质量/真实项目验收仍未完成**。
 
 **后续实施输入：**旧 Web 已由负责人确认保留并隔离 Git 自动部署，合入 main 前仍确认隔离成立。负责人持续授权后续开发中合理必要的真实文本、图片及联网测试，按需使用隔离测试项目和已配置连接并记录用量。桌面产品继续使用原付费确认。PM-23 专业设计调优由负责人安排后置，可独立推进。跨项目复制程度、暂定生图分流体验、HTML 文字轻改范围在对应任务实测后决定。MCP、灵感库、独立知识库/调研空间、智能分割和额外交付格式仍属候选。

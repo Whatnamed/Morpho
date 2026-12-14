@@ -1,6 +1,6 @@
 # Morpho 全局审查整改 Map
 
-> 2026-12-14 · GR-01～07（含 GR-07a/b）均已通过网页端最终复审（accepted），GR-08 候选提交待最终复审（本 Map 尚未关闭）。审查基线与制定时 main 均为 [`9d13c49`](https://github.com/Whatnamed/Morpho/commit/9d13c49fd028474944fe0ddee746e94919641045)。M0、PM-10～22、PM-24～30 及 V1 阶段复审已 accepted；PM-23 后置。本 Map 不撤销已有验收，不另立产品版本或重做桌面架构。
+> 2026-12-15 · GR-01～08（含 GR-07a/b）均已通过网页端最终复审（accepted）。本轮全局审查整改关闭，本 Map 保留为阶段记录。审查基线与制定时 main 均为 [`9d13c49`](https://github.com/Whatnamed/Morpho/commit/9d13c49fd028474944fe0ddee746e94919641045)。M0、PM-10～22、PM-24～30 及 V1 阶段复审已 accepted；PM-23 后置。本 Map 不撤销已有验收，不另立产品版本或重做桌面架构。
 
 ## 1. 用途、依据与维护
 
@@ -36,7 +36,7 @@
 | GR-05 | 自由扩图、自动命名与生成发布 · accepted | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
 | GR-06 | 画布/矩阵投影与刷新性能 · accepted | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
 | GR-07 | 产品交互与跨模块接入补齐 · accepted（GR-07a、GR-07b 均已完成） | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
-| GR-08 | 文档、规格、后置交接与最终验收 · candidate（待网页端复审） | GR-01～07 | Antigravity · Neon High/XHigh；网页端最终核对 | 中等 |
+| GR-08 | 文档、规格、后置交接与最终验收 · accepted | GR-01～07 | Antigravity · Neon High/XHigh；网页端最终核对 | 中等 |
 
 GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充原报告已复现 Bug。GR-07 可在开工时按画布/探索/编辑和资源/导航/AI 两组拆分；不要为每条发现另建任务。GR-01/02/04/05 需要开工时详细 Plan 或由强模型提出具体工程设计；其他按最新代码和实际范围决定。选择相关本机 Skills：共享命令/身份/接口用 `codebase-design`、`api-and-interface-design`、必要时 `improve-codebase-architecture`；交互用 `product-ux-review`、`personal-ui-delivery`（既有 UI）；复现用 `repro-first-debug`；文档/验收用 `spec-and-diff-review`。按宿主规则读取原版、按需选用，不机械叠加；全程遵循 Stop That Shit 的范围、有效防御及停止原则。
 
@@ -195,7 +195,7 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 - **本机联合证据**：`d2ab9ff` 对应实现的 lint、typecheck、生产构建和 dev 1/1 通过；开发中修复了图像“定位”误开旧版预览等问题，最终相关 built 分批去重 12 项通过。完整 Vitest 初跑 261/264，新增工具声明挤占小上下文预算；`502526f` 仅精简工具说明，原三项及主题落点定向 4/4，远端这三项亦通过。该 SHA 的 `npm run package` 通过，`npm run test:e2e:package` 定向 12/12：PM-06/07/10/15/17/25/26/27/30 与 P12/13/14。覆盖实际后端断连后新运行及副作用计数、回收时版本冲突、历史记忆显示原先关闭、文档跨视图返回、矩阵选区拖入、宿主英文菜单及离线导出等。
 - 另在相同 Windows 包实测：磁盘文档换版后，隐藏摘录聚焦确切 instance、移出后聚焦原 object，返回新文档并可读取不可变旧版；命令搜索到回收站、还原后聚焦原对象，只恢复一个原摆放。矩阵过滤全空以仅星标筛选验证，未把每种筛选组合都算作实测。真实 Provider 请求 0；正式视觉、macOS、PM-23 专业质量及 GR-08 后置。
 
-### GR-08 · 文档、规格与最终收口
+### GR-08 · 文档、规格与最终收口（accepted）
 
 **范围**：A §3/§4.1/§5、A-D05/D08；B §静态文档偏差；汇总 GR-01～07 已接受的事实及后续范围。以最终 SHA 为准，不按基线行号机械覆盖后来的真实变更。
 
@@ -206,7 +206,7 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 
 **验收**：文档相对链接/锚点有效、职责与单一事实源清楚、通常约 300 行以内；状态只从 Program Map/本整改 Map 及原验收记录读取。当前能力与真实代码一致，目标/待验证/延后明确；没有为修文档而削减已确认产品需求。所有本轮必修项 accepted，无法真实验证的 Provider/扩图与平台项准确记录条件与去向，不能冒充通过。
 
-**2026-12-14 候选（待网页端最终复审）**　分支 `agy/gr-08-final-consolidation`，基于 `main` [`405feaa`](https://github.com/Whatnamed/Morpho/commit/405feaa22fb96a9ff6ef8dc25628256a9d22c954)；产品修复 [`30428be`](https://github.com/Whatnamed/Morpho/commit/30428bea95a9286932efb67bac3861cd89905a61)，canonical 文档归位 [`aa8a6e9`](https://github.com/Whatnamed/Morpho/commit/aa8a6e9e2899634f88854486f7228ead23212c30)，最终受测代码/测试提交 [`1b93863`](https://github.com/Whatnamed/Morpho/commit/1b938631b0fcbe0b5d493806b8ddea4abc056321)（本条验收记录提交仅更新本文件、带 `[skip ci]`）。通过同基线只读 Swarm 三工作面（`eng-arch` 工程集成与架构、`product-ux` 产品交互与产品/设计文档、`evidence-ops` 原报告覆盖与验收/入口文档）完成跨批次组合复核，主 Agent 逐项核实源码、实施 5 项确凿定点修复并完成 canonical 文档归位：
+**2026-12-15 网页端最终验收（accepted）**　最终候选 [`c0d3d80`](https://github.com/Whatnamed/Morpho/commit/c0d3d80da234e20394834b77d1d625977e7c6773)，分支 `agy/gr-08-final-consolidation`，基于 `main` [`405feaa`](https://github.com/Whatnamed/Morpho/commit/405feaa22fb96a9ff6ef8dc25628256a9d22c954)；产品修复 [`30428be`](https://github.com/Whatnamed/Morpho/commit/30428bea95a9286932efb67bac3861cd89905a61)，canonical 文档归位 [`aa8a6e9`](https://github.com/Whatnamed/Morpho/commit/aa8a6e9e2899634f88854486f7228ead23212c30)，最终受测代码/测试提交 [`1b93863`](https://github.com/Whatnamed/Morpho/commit/1b938631b0fcbe0b5d493806b8ddea4abc056321)（候选 `c0d3d80` 在该提交上仅补记本 Map）。通过同基线只读 Swarm 三工作面（`eng-arch` 工程集成与架构、`product-ux` 产品交互与产品/设计文档、`evidence-ops` 原报告覆盖与验收/入口文档）完成跨批次组合复核，主 Agent 逐项核实源码、实施 5 项确凿定点修复并完成 canonical 文档归位：
 
 - **跨批次定点修复与回归（5 项确凿缺陷）**：
   1. **GR-07b `dismissMissing` 与回收站恢复/文件移动碰撞**：`ResourceFiles.restore()` 此前只查 `active_project_files`，命中已移出缺失路径时会先移动磁盘文件再触发 `SqliteError: UNIQUE constraint failed: project_files.path`；`move()`/`rename` 亦会被无引用的已移出缺失记录阻塞。现统一校验 `project_files` 占用：无历史 `revision_files`/`revision_excerpts`/`file_aliases` 外键引用时在同事务清理孤立缺失登记并允许恢复/改名；存在历史引用时在动盘前明确拒绝。已补 `src/backend/assets/resource-files.test.ts` 回归。
@@ -214,12 +214,12 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
   3. **交付区成员边界保护（A-F02 / A-D02）**：`CanvasView.tsx` 的 `S` 拖画普通分区改用中心包含（含叠卡几何）并排除交付区成员，右键「包入分区」排除交付区成员，跨交付/非交付区「收成叠卡」提示拒绝；后端 `WorkspaceService` 的 `organize` 同步禁止无位移将交付区成员改挂普通分区或混入跨区叠卡（保留显式解散/移出与同交付区叠卡）。已补 `src/backend/projects/service.test.ts` 与 `tests/workspace-canvas.spec.ts` 回归。
   4. **固定英文界面文案漏接 `t()`（A-D05 / B 静态疑点）**：补齐 `matrixTaskStatus`（`已保存`/`待处理`/`已取消`）、`workbench.tsx`（`selectionLabel`/`returnLabel`）、`project-backup.tsx` 标题及 `resources.tsx`/`resource-files.tsx`/`ask-ai.tsx`/`image-generation.tsx`/`ObjectDetails.tsx` 动态映射的 `t()` 接入，并在 `english.ts` 补齐对应词条。已补 `src/renderer/src/matrix-sync.test.ts` 与 `tests/matrix-view.spec.ts` 英文切换回归。
   5. **GR-07b 异步图片 `askSelection` 触发的演进视图 E2E 时序回归**：联调复验时 `tests/evolution-view.spec.ts:301` 在 `built` 与 `packaged` 均确定性失败。定位根因为 GR-07b 将 `EvolutionView.onAsk` 改为异步 `attachToChat`（先经 IPC `asset.read` 校验图片），但用例第 288～292 行第二轮点击「问 AI」后未等待引用数增至 2 即改写 `refs.last()` 下拉框，误改首项用途并导致 `TurnMaterials.image()` 拒绝 `propose_image`。补齐与第 275 行一致的 `toHaveCount` 等待（不放宽超时或断言）。
-- **静态疑点与边界裁定**：核实 `database.ts` 迁移备份仅在 `irreversible: true` 时触发，现行 Schema 2→18 全部 17 条迁移均为只增可逆且带事务/完整性检查，无工程缺口，修正文档措辞；图像编辑器 `Esc` 两段退与 `operation-settings.tsx` 一致（先退当前工具或未应用裁剪、不误清已绘选区，再请求退出），同步收口产品文档；GR-06 矩阵命令期间的后台 `loadCanvas()` 属既定行为，GR-07 未引入投影回归。
+- **静态疑点与边界裁定**：核实 `database.ts` 只在待执行步骤含 `irreversible: true` 时创建并校验迁移前备份。现行目标版本为 Schema 2～18 的步骤均标记 `false`，不触发这项备份；这不等同于只增表、增列、不改既有行或支持降级。Schema 12 会初始化既有会话命名标记，并新增、替换触发器。各步骤独立执行事务和完整性检查，失败回滚当前步骤。收尾仅修正文档，不改数据库实现；图像编辑器 `Esc` 两段退与 `operation-settings.tsx` 一致（先退当前工具或未应用裁剪、不误清已绘选区，再请求退出），同步收口产品文档；GR-06 矩阵命令期间的后台 `loadCanvas()` 属既定行为，GR-07 未引入投影回归。
 - **canonical 文档归位**：同步收口根 `README.md`、`docs/design/README.md`、`docs/operations/`（补全 V2 PM-24～30 与 GR 专题入口、修正 PM-21/22 顺序、统一 Program Map 首尾及 I2/I3 仅工程已交付而正式视觉/PM-23 未达成状态、归位 `runbook.md` 章节与单入口 preload/协议/超时/Schema 18 唯一来源）、`docs/architecture/`（十篇明确不变量与服务实现分工，删除 `object_links` 幽灵表与旧 `user_version=12`/`.morpho/cache/thumbs/`/虚构目录树/独立 preload 等漂移，Schema/IPC/超时指向源码唯一来源）、`docs/product/`（十一篇去重进度快照与工程常量，补明独立无参考文字生图 A-D03、统一整篇记忆版本级关联 A-D06、修复 GFM Alert 格式与能力边界）。另在 `Morpho-Notes` 独立候选分支 `agy/gr-08-entry-links`（`5f6cb54`，基于 `origin/main` `e16c0d0`）为 `CONTEXT.md` 与 `DECISIONS.md` 顶部补充 2026-11-30 历史快照说明与主仓库入口链接，不改写历史正文。全仓 60 份 Markdown 实测 467 条相对链接、68 处锚点 0 断裂，正式规格单篇均未超 300 行。
 - **验证与联合证据（不记为远端全绿）**：未改动 `.github/workflows/quality.yml`、未放宽任何超时/重试，真实外部付费 Provider / Tavily 调用 **0 次**。
   - 首轮远端 [Windows Quality #49309432831](https://github.com/Whatnamed/Morpho/actions/runs/49309432831)（Node 24，`aa8a6e9`，`src/` 与 `1b93863` 完全一致）：`npm ci`、`lint`、`typecheck`、`npm test` **28/28 文件、267/267**、`test:e2e:dev` **1/1**、`build` 通过；`test:e2e`（`built`）**48/52**（失败：`desktop.spec.ts:323` 60s 超时、`evolution-view.spec.ts:15` 5s 凭证超时、`html-delivery.spec.ts:18` 第 116 行缩放轮询、`pm07-context-memory-skills.spec.ts:24` 清理 `project.sqlite` `EBUSY`）；远端 `package` 与 `test:e2e:package` 跳过。本机复验时暴露上述第 5 项确定性回归并修复提交为 `1b93863`。
   - 最终受测提交 `1b93863` 远端 [Windows Quality #49315089004](https://github.com/Whatnamed/Morpho/actions/runs/49315089004)（Node 24）：`npm ci`、`lint`、`typecheck` 通过；`npm test` **265/267**，仅 `src/backend/images/service.test.ts:305` 与 `:1780` 触发 5 秒 runner 超时（两项在 `#49309432831` 同 `src/` 下均通过），后续 Electron 与打包步骤跳过。
-  - 同受测 SHA `1b93863` 本机 Windows x64 原时限联合补验（本机 Node `v22.23.5`，Electron `45.5.0` 内置 Node `24.22.3`、SQLite `3.54.1`）：`lint`、`typecheck` 通过；`npx vitest run src/backend/images/service.test.ts src/backend/assets/resource-files.test.ts src/backend/projects/service.test.ts src/renderer/src/matrix-sync.test.ts --maxWorkers=1` 原 5 秒时限 **105/105** 通过（`:305` 787 ms、`:1780` 1,015 ms）；`test:e2e:dev` **1/1**、`build`、`package` 通过；`--project=built` 定向 **10/10** 通过（含全部 4 项 `#49309432831` 远端失败用例及 GR-08 修改规格）；`--project=packaged` 定向 **17/17** 通过（覆盖 `desktop:323`、`evolution-view`、`html-delivery`、`local-reliability` 5/5、`matrix-view` 2/2、`pm07`、`presentation-delivery`、`resources` 2/2、`workspace-canvas` 3/3）。上述联合证据不等同于远端全绿或完整 52/52 打包套件全跑。正式 UI、PM-23 真实模型质量、真实扩图/付费 Provider、macOS/Linux 实机及 Windows 文件关联按 §6 后置。本 Map 保持未关闭状态，待网页端最终复审决定 accepted。
+  - 同受测 SHA `1b93863` 本机 Windows x64 原时限联合补验（本机 Node `v22.23.5`，Electron `45.5.0` 内置 Node `24.22.3`、SQLite `3.54.1`）：`lint`、`typecheck` 通过；`npx vitest run src/backend/images/service.test.ts src/backend/assets/resource-files.test.ts src/backend/projects/service.test.ts src/renderer/src/matrix-sync.test.ts --maxWorkers=1` 原 5 秒时限 **105/105** 通过（`:305` 787 ms、`:1780` 1,015 ms）；`test:e2e:dev` **1/1**、`build`、`package` 通过；`--project=built` 定向 **10/10** 通过（含全部 4 项 `#49309432831` 远端失败用例及 GR-08 修改规格）；`--project=packaged` 定向 **17/17** 通过（覆盖 `desktop:323`、`evolution-view`、`html-delivery`、`local-reliability` 5/5、`matrix-view` 2/2、`pm07`、`presentation-delivery`、`resources` 2/2、`workspace-canvas` 3/3）。上述联合证据不等同于远端全绿或完整 52/52 打包套件全跑。正式 UI、PM-23 真实模型质量、真实扩图/付费 Provider、macOS/Linux 实机及 Windows 文件关联按 §6 后置。网页端接受上述联合证据，GR-08 与本轮全局审查整改至此关闭。
 
 ## 5. 原报告处置索引（覆盖校验）
 
