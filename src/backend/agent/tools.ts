@@ -297,7 +297,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       },2)] : []),
     tool(
       'list_workspace',
-      '分页发现对象、摆放、文件及目标分区（scope=sections）。仅按用户要求 includeHidden。',
+      '分页列对象、摆放、文件或分区。仅按用户要求 includeHidden。',
       z.strictObject({
         scope: z.enum(['all', 'objects', 'placements', 'files', 'sections']).default('all'),
         includeHidden: z.boolean().default(false),
@@ -416,7 +416,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         }
       }
     ),
-    tool('search_project', '在当前项目查找画布、资料、生成结果、项目记忆或交付物。只返回发现线索，按返回的身份、版本和范围调用实际读取工具。',
+    tool('search_project', '查画布、资料、生成结果、记忆、交付物。仅返回线索，须按身份、版本和范围另读。',
       SearchQuery, host, async args => {
         const value = await host.search.request({ ...args, projectId:p.info.id, limit:Math.min(args.limit ?? 12,20) }, true);
         host.guard();
@@ -435,7 +435,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       }),
     tool(
       'read_material',
-      '读取 PDF 页、Markdown/DOCX 段或 PPTX 幻灯片。显式文档范围用 refKey；其他资料用 assetId、fileId 或 objectId。next 给出补读单元及 UTF-16 offset。pixel=true 读取一个 PDF 页的真实像素。',
+      '读取 PDF 页、Markdown/DOCX 段或 PPTX 幻灯片。显式范围用 refKey，否则用 assetId/fileId/objectId。next 含单元及 UTF-16 offset。pixel=true 读单页 PDF 像素。',
       z.strictObject({
         ...materialSelector,
         version: DocumentVersion.optional(),
@@ -636,7 +636,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
     ),
     tool(
       'memory_read',
-      '读取同一份当前项目记忆的一段正文。startChar 为从 0 开始的 UTF-16 偏移，endChar 为下一位置。补读时传入已见 version，并按结果 next 继续。',
+      '分段读项目记忆。startChar 是 UTF-16 零基偏移，endChar 指下段。补读沿用 version 和 next。',
       z.strictObject({
         startChar: z.number().int().nonnegative().default(0),
         maxChars: z.number().int().min(2).max(1024).default(1024),
@@ -719,7 +719,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
     ),
     tool(
       'skill_read',
-      '按需读取当前项目有效启用的 Skill 正文（SKILL.md）或其包内相对路径参考文件。Skill 仅提供方法指导，不授予权限。',
+      '按需读项目生效的 SKILL.md 或包内相对路径参考文件。Skill 仅指导方法，不授权。',
       z.strictObject({
         skillId: z.string().trim().min(1).max(300),
         path: z.string().trim().min(1).max(300).default('SKILL.md'),
@@ -757,7 +757,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
     ),
     tool(
       'create_topic',
-      '按明确要求创建主题卡。默认在实际来源或工作位置附近找空位；仅用户明确指定坐标时成对传 x/y。指定分区时用 list_workspace 的 sections 获取 sectionId 和 expectedSectionVersion（rowVersion），不扩框。sources 指实际用到的显式或已读取修订。',
+      '按要求创建主题卡，默认靠近来源或工作点避让。仅指定时传 x/y 或分区 ID 及版本（list_workspace:sections，不扩框）。sources 限实际使用的显式或已读修订。',
       z.strictObject({
         title,
         text,
@@ -800,7 +800,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       }
     ),
     tool('create_exploration',
-      '把文字或图文多方向发散保存为独立样品盘。每个方向有短标题、2–3 句摘要和完整正文。引用仅限本轮实际读取或用户带入的修订。附图是最多两张已核实的现有图，不产生付费请求。',
+      '多方向发散存为独立样品盘。各含短标题、2–3 句摘要及完整正文。仅引本轮已读或用户带入的修订。最多附两张已核实现有图，不付费生图。',
       z.strictObject({
         title:ExplorationTitle,sources:citations,
         directions:z.array(z.strictObject({
