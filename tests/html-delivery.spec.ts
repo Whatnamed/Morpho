@@ -220,15 +220,35 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
     await exportDialog.getByRole('button',{name:'关闭',exact:true}).click();
     const zipPath=join(profile,'original.zip');
     await app.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:file});},zipPath);
-    const oldPreview=await preview(()=>receipt.first().click());
+    await page.evaluate(()=>window.morpho.preferences({type:'setLocale',locale:'en'}));
+    await app.evaluate(({BrowserWindow})=>{
+      const original=BrowserWindow.prototype.setMenu;
+      BrowserWindow.prototype.setMenu=function(menu) {
+        if (menu) Reflect.set(this,'labels',menu.items[0]?.submenu?.items.map(item=>item.label));
+        return original.call(this,menu);
+      };
+    });
+    const oldPreview=await preview(()=>ai.getByRole('button',{name:'Preview deliverable'}).first().click());
+    const host=await app.browserWindow(oldPreview);
+    expect(await host.evaluate(win=>win.getTitle())).toMatch(/^Deliverable preview · /);
+    if(process.platform!=='darwin') expect(await host.evaluate(win=>Reflect.get(win,'labels'))).toEqual([
+      'Ask AI','Edit text','Open in browser','Export','Full screen (F11)','Close (Esc)'
+    ]);
     await expect(oldPreview.getByRole('heading',{name:'第一页原稿'})).toBeVisible();
     await app.evaluate(({dialog,shell})=>{
-      dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});
+      dialog.showMessageBox=async(...args:unknown[])=>{
+        Reflect.set(dialog.showMessageBox,'options',args.at(-1));
+        return {response:1,checkboxChecked:false};
+      };
       shell.openPath=async path=>{Reflect.set(shell.openPath,'requested',path);return '';};
     });
     await hostShortcut(oldPreview,'B');
     const browserTarget=()=>app!.evaluate(({shell})=>Reflect.get(shell.openPath,'requested') as string|undefined);
     await expect.poll(browserTarget).toMatch(/index\.html$/);
+    expect(await app.evaluate(({dialog})=>Reflect.get(dialog.showMessageBox,'options'))).toMatchObject({
+      buttons:['Cancel','Open in browser'],detail:expect.stringContaining('outside the Morpho preview sandbox')
+    });
+    await page.evaluate(()=>window.morpho.preferences({type:'setLocale',locale:'zh-CN'}));
     const entryPath=(await browserTarget())!;
     expect(await readFile(entryPath,'utf8')).toContain('第一页原稿');
     expect(await readFile(join(dirname(entryPath),'media','sketch.png'))).toEqual(original);

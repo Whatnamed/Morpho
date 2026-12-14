@@ -71,6 +71,21 @@ it('GR-01 clears only the covered view failure and reopens matrix and backup aft
   expect((await project(view)).project!.saveError).toBe('unregistered asset');
 });
 
+it('GR-07b preserves a dismissed registration across backup and restore until the file reappears',async()=>{
+  const disk=join(source.path,'absent.md');
+  await writeFile(disk,'old');
+  const [file]=await assets.scan(source.id);
+  await unlink(disk);
+  await assets.scan(source.id);
+  expect(await assets.request({type:'dismissMissing',projectId:source.id,fileIds:[file.id]}))
+    .toMatchObject({ok:true,value:{outcomes:[{name:file.path}],trash:[]}});
+  const zip=completed(await exportTo('Missing.zip'));
+  const restored=completed(await backups.request({type:'restore',source:zip.path,parent:root,name:'Restored',appData:appData()})).project!;
+  expect(await assets.scan(restored.id)).toEqual([]);
+  await writeFile(join(restored.path,file.path),'returned');
+  expect(await assets.scan(restored.id)).toMatchObject([{id:file.id,status:'changed'}]);
+});
+
 function completed(result: BackupHostResult) {
   if (result.status !== 'complete') throw new Error(JSON.stringify(result));
   return result;

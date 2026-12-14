@@ -120,7 +120,7 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await assets.scan(projectId);
     expect(workspace.canvas().nodes.find(n=>n.instanceId===beta.instanceId)).toMatchObject({
       primaryFile:{status:'missing'},primaryAsset:{ownership:'snapshot',width:60}});
-    await seed('Alpha alternate',52,'orange',{route:'Alpha',role:'主视图'});
+    const alternate=await seed('Alpha alternate',52,'orange',{route:'Alpha',role:'主视图'});
     const hidden = await seed('Hidden side',42,'purple',{route:'Alpha',role:'细节'},'hidden');
     await seed('Removed view',44,'gray',{route:'Alpha',role:'使用场景'},'removed');
     const loose = await seed('New reference',72,'blue',{round:'V1'});
@@ -244,6 +244,11 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await page.keyboard.press('Escape');
     await expect(button('待归位 (2)')).toBeVisible();
     await expect(bench.locator('.m-canvas-layer')).toHaveAttribute('inert','');
+    await matrix.getByText('显示',{exact:true}).click();
+    await matrix.getByLabel('仅看星标').check();
+    await expect(matrix.getByText('暂无方案图片',{exact:true})).toBeVisible();
+    await matrix.getByLabel('仅看星标').uncheck();
+    await matrix.getByText('显示',{exact:true}).click();
     await expect(cell('Alpha · 细节')).toContainText('筛选隐藏');
     await expect(cell('Alpha · 细节').getByRole('button',{name:/补图/})).toHaveCount(0);
     await expect(cell('Alpha · 使用场景')).toContainText('筛选隐藏');
@@ -263,6 +268,23 @@ test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and r
     await expect.poll(()=>viewer.locator('img').evaluateAll(images=>images.map(image=>(image as HTMLImageElement).naturalWidth))).toEqual([52,60]);
     await page.keyboard.press('Escape');
     await expect(button('Alpha alternate')).toHaveAttribute('aria-pressed','true');
+    await page.keyboard.press('Control+l');
+    const panel=bench.getByTestId('ask-ai-panel'),input=panel.getByTestId('chat-input');
+    const refs=panel.getByTestId('ai-ref-item');
+    await button('Alpha alternate').dragTo(input);
+    await expect(refs).toHaveCount(2);
+    const adoptedHead=(await read());
+    if(!adoptedHead.ok)throw Error(adoptedHead.error.message);
+    const actual=adoptedHead.value.matrix!.images.find(i=>i.objectId===beta.objectId)!;
+    await expect(panel.locator(`[data-object-id="${beta.objectId}"][data-revision-id="${actual.headRevisionId}"]`)).toHaveCount(1);
+    await expect(panel.locator(`[data-object-id="${alternate.objectId}"][data-revision-id="${alternate.revisionId}"]`)).toHaveCount(1);
+    for(const name of ['Alpha alternate','Beta reference'])await panel.getByRole('button',{name:'移除 '+name,exact:true}).click();
+    await button('Alpha alternate').click();
+    await button('Beta reference').dragTo(input);
+    await expect(refs).toHaveCount(1);
+    await expect(refs).toHaveAttribute('data-object-id',beta.objectId);
+    await panel.getByRole('button',{name:'移除 Beta reference',exact:true}).click();
+    await panel.getByRole('button',{name:'收起',exact:true}).click();
     await button('Beta reference').click();
     await page.keyboard.press('i');
     await expect(bench.getByRole('complementary',{name:'对象详情'})).toContainText('Beta reference');

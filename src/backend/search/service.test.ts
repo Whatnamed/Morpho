@@ -51,6 +51,22 @@ afterEach(async()=>{
   await projects.shutdown();await rm(root,{recursive:true,force:true});vi.restoreAllMocks();
 });
 
+it('GR-07b indexes an actual presentation and delivery section, hiding steps from the Agent and removing stale entries',async()=>{
+  const sectionId=randomUUID(),stepId=randomUUID();
+  run({type:'group',groupId:sectionId,kind:'section',title:'Review wall',delivery:true,geometry});
+  const delivery=(query:string)=>search.request({projectId,query,category:'delivery'});
+  expect((await delivery('Review wall')).hits.map(h=>h.target)).toEqual([{kind:'section',sectionId}]);
+  expect((await search.request({projectId,query:'Review wall',category:'canvas'})).hits).toHaveLength(1);
+  const step={id:stepId,target:{kind:'section' as const,id:sectionId},cue:'private speaker notes'};
+  expect((await projects.request({type:'presentation',projectId,steps:[step]})).ok).toBe(true);
+  expect((await delivery('画布演示')).hits.map(h=>h.target)).toEqual([{kind:'presentation',stepId,target:step.target}]);
+  expect((await delivery('presentation')).hits).toHaveLength(1);
+  expect((await query('Review wall',true)).hits.map(h=>h.target)).toEqual([{kind:'section',sectionId}]);
+  expect((await query('private speaker notes')).hits).toHaveLength(0);
+  await projects.request({type:'presentation',projectId,steps:[]});
+  expect((await delivery('画布演示')).hits).toHaveLength(0);
+});
+
 it('P14-01 indexes literals, overlapping UTF-16 fragments and independent objects, and can rebuild its cache',async()=>{
   const sectionId=randomUUID(), one=object('磁吸加湿器','磁吸壳及 10cm USB-C，实体边界'), two=object('磁吸加湿器');
   run({type:'group',groupId:sectionId,kind:'section',title:'材料试验分区',geometry},

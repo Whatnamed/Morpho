@@ -210,6 +210,7 @@ it('P12-03 adopts each bound revision independently, preserves readable versions
   await expectPinnedInput();
   expect(await projects.request({type:'details',projectId:id,objectId:original.objectId,instanceId:original.instanceId,
     revisionId:revision.id})).toMatchObject({ok:true,value:{details:{mediaSource:{kind:'asset',id:snapshotId}}}});
+  expect((await request({type:'dismissMissing',fileIds:[fileId]})).outcomes?.[0].error).toContain('仍在使用');
   const elsewhere=files.find(f=>f.name==='elsewhere.md')!;
   expect((await request({type:'relink',fileId,targetId:elsewhere.id})).notice).toContain('指定内容保存新修订');
   files=await assets.scan(id);
@@ -306,6 +307,44 @@ it('P12-04 preserves file bytes through trash, restart, conflict and restore, an
   ]));
   expect(await readFile(join(root,'.morpho','trash',first.id,'external.md'),'utf8')).toBe('unregistered');
   expect((await request({type:'listTrash'})).trash?.map(item=>item.id)).toEqual([first.id]);
+});
+
+it('GR-07b checks missing records individually, including aliases, redo, recovery and pending plans',async()=>{
+  for(const name of ['a.md','b.md','c.md','d.md'])await writeFile(join(root,name),name);
+  const [a,b,c,d]=await assets.scan(id);
+  const obj=document(b.id);
+  const snapshot=await request({type:'persist',source:{kind:'file',id:b.id},reason:'history'});
+  await rm(join(root,a.path));await assets.scan(id);
+  await request({type:'relink',fileId:a.id,targetId:b.id});
+  for(const f of [b,c,d])await rm(join(root,f.path));
+  await assets.scan(id);
+  await writeFile(join(root,c.path),'new bytes');
+  const dismiss=async(...fileIds:string[])=>(await request({type:'dismissMissing',fileIds})).outcomes!;
+  expect(await dismiss(a.id,b.id,c.id,d.id)).toEqual([
+    {name:b.path,error:expect.stringContaining('仍在使用')},{name:b.path,error:expect.stringContaining('登记已变化')},
+    {name:c.path,error:expect.stringContaining('请先刷新')},{name:d.path}
+  ]);
+  expect(await readFile(join(root,c.path),'utf8')).toBe('new bytes');
+  expect((await assets.scan(id)).map(f=>f.id)).toEqual([a.id,c.id]);
+  expect((await request({type:'listTrash'})).trash).toEqual([]);
+  const {workspace,db}=project();
+  expect(db.prepare('SELECT * FROM resource_move').all()).toEqual([]);
+  workspace.execute({type:'undo'});
+  expect((await dismiss(a.id))[0].error).toContain('撤销或重做');
+  const op=randomUUID();
+  db.prepare("INSERT INTO image_operations(id,projectId,status,plan) VALUES (?,?,'pending','{}')").run(op,id);
+  db.prepare('INSERT INTO image_operation_refs VALUES (?,?,?,?,?,?)').run(op,0,snapshot.asset!.id,obj.objectId,obj.revisionId,'fixture');
+  expect((await dismiss(a.id))[0].error).toContain(op);
+  db.prepare("UPDATE image_operations SET status='cancelled' WHERE id=?").run(op);
+  workspace.execute({type:'redo'});
+  await request({type:'trashObject',objectId:obj.objectId,expectedRowVersion:3});
+  expect((await dismiss(a.id))[0].error).toContain('仍在使用');
+  await request({type:'purgeTrash',ids:[obj.objectId],confirmed:true});
+  expect(await dismiss(a.id)).toEqual([{name:b.path}]);
+  expect((await request({type:'read',source:{kind:'asset',id:snapshot.asset!.id},start:1,count:1})).parts![0].text).toBe('b.md');
+  expect((await assets.scan(id)).map(f=>f.id)).toEqual([c.id]);
+  await writeFile(join(root,d.path),'back');
+  expect(await assets.scan(id)).toContainEqual(expect.objectContaining({id:d.id,path:d.path,status:'changed'}));
 });
 
 it('P12-04 protects active content, undo and redo, image plans, and nested project paths',async()=>{

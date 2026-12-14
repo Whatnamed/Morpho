@@ -104,6 +104,8 @@ Renderer 保持 `nodeIntegration: false`、`contextIsolation: true`，API Key �
 
 ## Zod 工具体系、双通道结果与三档权限
 
+`create_topic` 接受成对的有限 x/y 或省略两者。自动位置从显式来源或当前工作点出发，每次重新读取工作区与折叠叠卡占用，不移动已有对象。指定目标先用 `list_workspace(scope="sections")` 取得 sectionId 与版本，写入时提交 expectedSectionVersion。按现有中心归属和 OCC 校验，空间不足或版本冲突明确失败；交付区创建原生主题卡，不派生固定副本。内容、来源和摆放仍走同一 Workspace 命令。
+
 ### Zod v4 单源工具定义
 
 沿用现行 `Morpho`（`src/shared/agentReadTools.ts`）已验证的 **Zod v4** 单源模式 [M-TOOL]：工具参数仅用 Zod 定义一次，通过 `z.toJSONSchema(schema, { target: "draft-7", io: "input" })` 输出标准 JSON Schema 接入 Pi Core 的 `parameters`，并在工具执行入口用 `schema.safeParse` 做受信边界校验，彻底避免同时维护 TypeBox 与 Zod 两套 Schema。

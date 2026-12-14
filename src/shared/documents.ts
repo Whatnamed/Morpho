@@ -92,7 +92,7 @@ export const DocumentExcerpt = z.strictObject({
 });
 export type DocumentExcerpt = z.infer<typeof DocumentExcerpt>;
 export const ExcerptEntry = z.strictObject({
-  objectId: z.uuid(), title: z.string(), excerpt: DocumentExcerpt,
+  objectId: z.uuid(), revisionId:z.uuid(), instanceId:z.uuid().optional(), title: z.string(), excerpt: DocumentExcerpt,
   placement: z.enum(['visible','hidden','unplaced'])
 });
 export type ExcerptEntry = z.infer<typeof ExcerptEntry>;

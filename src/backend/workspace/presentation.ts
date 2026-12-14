@@ -11,6 +11,7 @@ export function presentationOrder(project:ReadableProject, steps?:PresentationSt
   if (steps) {
     project.db.prepare(`INSERT INTO view_settings VALUES ('presentation',?,?) ON CONFLICT(key) DO UPDATE
       SET value=excluded.value,updated_at=excluded.updated_at`).run(JSON.stringify(steps),Date.now());
+    project.workspace.presentationChanged();
     return steps;
   }
   const row=project.db.prepare("SELECT value FROM view_settings WHERE key='presentation'").get();

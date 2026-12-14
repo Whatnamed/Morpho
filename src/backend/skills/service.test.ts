@@ -85,12 +85,12 @@ it('notifies the requested scope after manual refresh and keeps list queries sil
 });
 
 it('creates distinct disabled packages before preferences exist, persists scoped config, and removes only the selected package', async () => {
-  const create = { type: 'create', name: '结构方案', description: 'when: aliases *name\n---\n触发' } as const;
+  const create = { type: 'create', name: '结构方案: A + B?', description: 'when: aliases *name\n---\n触发' } as const;
   const user = changed(create);
   const other = changed(create);
   expect(user).not.toBe(other);
   expect(skills.catalog().effectiveIds).toEqual([]);
-  expect(skills.catalog().skills.find(item => item.id === user)).toMatchObject({ status: 'valid', description: create.description });
+  expect(skills.catalog().skills.find(item => item.id === user)).toMatchObject({ status: 'valid', name:create.name, description: create.description });
   const alpha = await startProject('Alpha');
   const beta = await startProject('Beta');
   const project = changed({ ...create, projectId: alpha.id, name: 'Local alpha' });

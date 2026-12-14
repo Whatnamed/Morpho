@@ -1,3 +1,4 @@
+import { dragRefs } from './ai-drag';
 import { imageSelection } from '../../shared/image-capabilities';
 import { useAppLocale, useText } from "./text";
 import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from 'react';
@@ -73,6 +74,7 @@ export function ExplorationHistory({batches,contents,projectId,actions,matrixExc
   const t = useText();
   const locale = useAppLocale();
   const [query,setQuery] = useState('');
+  const [picked,setPicked]=useState<string[]>([]);
   const [rename,setRename] = useState<{id:string;title:string}>();
   const map = new Map(contents.map(c=>[c.objectId,c]));
   const needle=query.trim().toLocaleLowerCase();
@@ -86,9 +88,11 @@ export function ExplorationHistory({batches,contents,projectId,actions,matrixExc
       const attachment=b.items.flatMap(i=>i.attachments)[0];
       const thumbnail=thumb ? projectedMaterial(thumb) : attachment ? {kind:'asset' as const,id:attachment.assetId} : null;
       const waiting=b.items.filter(i=>map.get(i.objectId)?.placedCount===0);
-      return <article key={b.id} className="m-exploration-history-row" data-resource-id={b.id}
+      const candidates=b.items.flatMap(item=>map.get(item.objectId)??[]);
+      const chosen=candidates.filter(item=>picked.includes(item.objectId));
+      return <article key={b.id} tabIndex={-1} className="m-exploration-history-row" data-resource-id={b.id}
         draggable={!!waiting.length} onDragStart={e=>dragCandidates(e,b.id,waiting.map(i=>i.objectId))}>
-        {thumbnail && <img alt="" src={materialUrl(projectId,thumbnail,'thumb') ?? undefined} />}
+        {thumbnail && <img draggable={false} alt="" src={materialUrl(projectId,thumbnail,'thumb') ?? undefined} />}
         <div>
           <button className="m-exploration-history-title" onClick={()=>actions.open(b.id,'float')}>{b.title}</button>
           <small>{waiting.length} {' '}{t("项未放置 ·")}{' '} {b.updatedAt ? new Date(b.updatedAt).toLocaleString(locale) : t("时间未知")}</small>
@@ -103,6 +107,16 @@ export function ExplorationHistory({batches,contents,projectId,actions,matrixExc
               <button type="submit">{t("保存")}</button><button type="button" onClick={()=>setRename(undefined)}>{t("取消")}</button>
             </form> : <button onClick={()=>setRename({id:b.id,title:b.title})}>{t("重命名")}</button>}
             <CleanExploration id={b.id} clean={actions.clean} />
+            {!!chosen.length&&<button onClick={()=>actions.ask(chosen.map(toExplicitAiRef))}>{t("问 AI")} ({chosen.length})</button>}
+            {candidates.map(item=><label key={item.objectId} draggable onDragStart={event=>{
+              event.stopPropagation();
+              const items=picked.includes(item.objectId)?chosen:[item];
+              dragCandidates(event,b.id,items.map(c=>c.objectId));
+              dragRefs(event.dataTransfer,projectId,items.map(toExplicitAiRef));
+            }}>
+              <input type="checkbox" checked={picked.includes(item.objectId)} onChange={event=>setPicked(event.target.checked?
+                [...picked,item.objectId]:picked.filter(id=>id!==item.objectId))}/>{item.title}
+            </label>)}
             {b.items.flatMap(item=>{
               const image = map.get(item.objectId);
               return item.promotedAt===null && image?.kind==='image' && matrixExcluded?.includes(item.objectId) ?
@@ -248,7 +262,11 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
         const latest=generated.at(-1);
         return <article key={item.objectId} data-object-id={item.objectId} className={selected.includes(item.objectId)?'is-selected':''}
           data-focused={state.focus===item.objectId||undefined}
-          draggable onDragStart={e=>dragCandidates(e,batch.id,selected.includes(item.objectId)?selected:[item.objectId])}
+          draggable onDragStart={e=>{
+            const items=selected.includes(item.objectId)?selectedContents:[content];
+            dragCandidates(e,batch.id,items.map(c=>c.objectId));
+            dragRefs(e.dataTransfer,projectId,items.map(toExplicitAiRef));
+          }}
           onDragOver={e=>{if(e.dataTransfer.types.includes(explorationDrag)){e.preventDefault();e.stopPropagation();}}}
           onDrop={e=>{
             const moved=readExplorationDrag(e.dataTransfer);
@@ -273,7 +291,12 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
           </button>
           {item.attachments.length>0 && <div className="m-exploration-attachments">{item.attachments.map(attachment=>{
             const ref=contents.get(attachment.objectId);
-            return <div key={attachment.assetId}><button title={attachment.purpose} aria-label={attachment.title}
+            const reference:ExplicitAiRef={...attachment,key:item.originalRevisionId+':'+attachment.assetId,
+              kind:'image',isFixedRevision:true,previewRevisionId:item.originalRevisionId};
+            return <div key={attachment.assetId}><button draggable={!!ref} onDragStart={event=>{
+              event.stopPropagation();event.dataTransfer.effectAllowed='copy';
+              if(ref)dragRefs(event.dataTransfer,projectId,[reference]);
+            }} title={attachment.purpose} aria-label={attachment.title}
               onClick={()=>actions.preview([{
                 key:`explore-att:${attachment.revisionId}:${attachment.assetId}`,
                 title:attachment.title,
@@ -284,8 +307,7 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
                 readOnly:!ref
               }])}>
               <img draggable={false} alt="" src={materialUrl(projectId,{kind:'asset',id:attachment.assetId},'thumb') ?? undefined}/></button>
-              {ref && details===item.objectId && <button onClick={()=>actions.ask([{...attachment,key:item.originalRevisionId+':'+attachment.assetId,
-                kind:'image',isFixedRevision:true,previewRevisionId:item.originalRevisionId}])}>{t("带入参考图")}</button>}
+              {ref && details===item.objectId && <button onClick={()=>actions.ask([reference])}>{t("带入参考图")}</button>}
             </div>;
           })}</div>}
           {latest && <button className="m-exploration-direction-preview" onClick={()=>preview(latest)}>

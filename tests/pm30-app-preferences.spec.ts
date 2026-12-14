@@ -153,6 +153,18 @@ test('PM-30 applies profile, language, appearance, home preferences and scoped d
     await card(other, env.first.name).click();
     const workbench = activeWorkbench(other);
     await expect(workbench.getByRole('navigation', { name: 'Workspace views' })).toBeVisible();
+    await workbench.getByRole('button',{name:'Project settings',exact:true}).click();
+    await expect(workbench.getByTestId('project-settings-panel').getByRole('button',{name:'Trash',exact:true})).toBeEnabled();
+    await workbench.getByTestId('project-settings-panel').getByRole('button',{name:'Collapse',exact:true}).first().click();
+    await other.keyboard.press('Control+k');
+    const search=other.getByRole('dialog',{name:'Project search'});
+    await search.getByRole('button',{name:'Commands',exact:true}).click();
+    await search.getByRole('combobox').fill('matrix');
+    await search.getByRole('button',{name:/Switch to matrix/}).click();
+    const matrix=workbench.getByRole('region',{name:'Design matrix'});
+    await matrix.getByText('Display',{exact:true}).click();
+    await expect(matrix.getByLabel('Show exploration previews')).toBeVisible();
+    await workbench.getByRole('button',{name:'Main canvas',exact:true}).click();
     await other.getByRole('button', { name: /^Ask AI/ }).click();
     await expect(other.getByRole('textbox', { name: 'Ask AI', exact: true })).toBeVisible();
     await expect(tabs(other)).toContainText(env.first.name);

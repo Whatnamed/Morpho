@@ -3,8 +3,10 @@ import type { AssetService } from '../assets/service';
 import type { MemoryService } from '../memory/service';
 import type { ProjectService } from '../projects/service';
 import { materialSource, type Source } from '../../shared/assets';
-import { documentMime, DocumentMime, documentUnit } from '../../shared/documents';
+import { documentMime, DocumentMime } from '../../shared/documents';
 import type { SearchCategory, SearchHit, SearchRequest, SearchResponse, SearchTarget } from '../../shared/search';
+import { presentationOrder } from '../workspace/presentation';
+import { presentationSubject } from '../../shared/canvas-placement';
 import { transaction } from '../storage/database';
 import { fragments, literal, matchTerms, words, type DocumentIndex } from './text';
 
@@ -149,7 +151,7 @@ export class SearchService {
         const target: SearchTarget = { kind:'object', objectId, revisionId, objectKind:kind, instanceId:placement?.instanceId,
           fixed:!!placement?.fixedRevisionId, operationId,batchId,state };
         const section = placement?.sectionId && sectionNames.get(placement.sectionId);
-        return {target,categories,title,detail:[section,placement?.fixedRevisionId && `固定版本 ${revisionId.slice(0, 8)}`].filter(Boolean).join(' · ') || undefined,
+        return {target,categories,title,detail:section || undefined,
           agent:state!=='hidden' && (!!batchId || discoverable.has(objectId))};
       };
       const entry = entryFor(node);
@@ -176,8 +178,19 @@ export class SearchService {
       const node = placements[0];
       if (!headIds.has(node.revisionId)) objectEntry(node.objectId,node.revisionId,node.kind,node.content.title,node.content.text,true,false,null);
     }
-    for (const [sectionId,title] of sectionNames) add(`section:${sectionId}`, title,
-      { target:{kind:'section',sectionId}, categories:['canvas'],title,agent:true },[title]);
+    for (const group of canvas.groups??[]) {
+      if(group.kind!=='section'||group.removed)continue;
+      const {id:sectionId,title,delivery}=group;
+      add(`section:${sectionId}`, JSON.stringify([title,delivery]),
+        { target:{kind:'section',sectionId}, categories:delivery?['delivery','canvas']:['canvas'],title,agent:true },
+        delivery?[title,'交付区 Delivery section']:[title]);
+    }
+    for(const {id,target} of presentationOrder(p)) {
+      const subject=presentationSubject(canvas,target);
+      if(!subject)continue;
+      add('presentation:'+id,subject.title,{target:{kind:'presentation',stepId:id,target},categories:['delivery'],
+        title:subject.title,agent:false},[subject.title,'画布演示 Canvas presentation']);
+    }
     for (const batch of canvas.exploration ?? []) if (batch.items.length || batch.images.length) {
       add(`exploration:${batch.id}`,batch.title,{target:{kind:'exploration',batchId:batch.id},
         categories:['exploration'],title:batch.title,agent:true},[batch.title]);
@@ -308,12 +321,11 @@ export class SearchService {
           (state.documents.has(`file:${target.fileId}`)?'pending':undefined)};
         if (category==='resources' && !document && target.kind==='object' && target.state==='visible') target = {...target,instanceId:undefined};
         const key = target.kind==='object' ? `${target.objectId}:${target.revisionId}` : target.kind==='file' ? target.fileId :
-          target.kind==='section' ? target.sectionId : target.kind==='exploration' ? target.batchId : target.revisionId;
+          target.kind==='presentation' ? target.stepId : target.kind==='section' ? target.sectionId : target.kind==='exploration' ? target.batchId : target.revisionId;
         const rank = (new RegExp(literal(query),'iu').test(entry.title) ? -10 : 0) +
           (found[0].length === query.length ? -2 : 0) + (match.unit===-1 && target.kind!=='memory' ? -1 : 0) + Math.max(-1,match.score/100);
-        const detail = [entry.detail,doc && (doc.mime==='text/html'?'HTML 交付物':`第 ${match.unit} ${documentUnit(doc.mime)}`)].filter(Boolean).join(' · ') || undefined;
         const hit: SearchHit = { id:`${key}:${match.source}:${match.unit}:${start}`, category:category??entry.categories[0],
-          title:entry.title,snippet,detail,target,document };
+          title:entry.title,snippet,detail:entry.detail,target,document };
         hits.push({hit,rank,key:document?`${match.source}:${cached?.version}:${match.unit}:${key}`:key,document:!!document});
       }
     }

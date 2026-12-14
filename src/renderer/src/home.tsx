@@ -132,7 +132,7 @@ export function HomeView({ ready, busy, catalog, catalogError, sampleError, prob
       { label: t("打开所在文件夹"), run: () => hostAction('folder', item), disabled: !available },
       { label: t("复制项目"), disabled: !available, run: () => onBackup({ type: 'copy', projectId: item.id, name: item.name }) },
       { label: t("项目备份"), disabled: !available, run: () => onBackup({ type: 'backup', projectId: item.id, name: item.name }) },
-      { label: t("打包导出"), run: () => setShareProject(item.id) },
+      { label: t("打包导出"), disabled: !available, run: () => setShareProject(item.id) },
       { label: item.archived ? t("取消归档") : t("归档"), run: () => flags(item, { archived: !item.archived }) },
       { label: t("从列表移除"), run: () => showDialog({ type: 'remove', item, trash: false }) },
       { label: t("删除项目"), run: () => showDialog({ type: 'remove', item, trash: true }), disabled: !available }

@@ -1,6 +1,6 @@
 import { useText } from "./text";
 import { useEffect, useRef, useState } from 'react';
-import type { MemoryState } from '../../shared/memory';
+import type { MemoryState, MemoryRevisionInfo } from '../../shared/memory';
 import type { SearchTarget } from '../../shared/search';
 
 export type UnsavedMemoryDraft = { expectedVersion: number; content: string };
@@ -14,7 +14,7 @@ export function MemoryPanel({
   onReload,
   onUnsavedChange,
   onMemorySaved,
-  onClose,onEvolution
+  onClose,onEvolution,onSource,hasSession
 }: {
   projectId: string;
   memory: MemoryState | null;
@@ -25,8 +25,20 @@ export function MemoryPanel({
   onMemorySaved: (info: { version: number; summary: string; undoToken?: string }) => void;
   onClose: () => void;
   onEvolution:(revisionId?:string)=>void;
+  onSource:(info:MemoryRevisionInfo)=>void;
+  hasSession:boolean;
 }) {
   const t = useText();
+  const [availableSource,setAvailableSource]=useState<string>();
+  const source=memory?.lastChange;
+  useEffect(()=>{
+    if(!source?.sourceSeq || !hasSession)return;
+    let current=true;
+    void window.morpho.memory({type:'revision',projectId,revisionId:source.id}).then(result=>{
+      if(current)setAvailableSource(result.ok && result.value.revision?.sourceAvailable ? source.id : undefined);
+    });
+    return ()=>{current=false;};
+  },[projectId,source,hasSession]);
   const [editing, setEditing] = useState(Boolean(unsavedDraft));
   const [draft, setDraft] = useState(unsavedDraft?.content ?? memory?.content ?? '');
   const [expectedVersion, setExpectedVersion] = useState(unsavedDraft?.expectedVersion ?? memory?.version ?? 0);
@@ -249,9 +261,11 @@ export function MemoryPanel({
           )}
           {memory?.lastChange && (
             <small className="m-muted" data-testid="memory-last-source">
-              {t("最近更新：v")}{memory.lastChange.version} · {memory.lastChange.summary}{t("（来源：")}{memory.lastChange.sourceKind}
+              {t("最近更新：v")}{memory.lastChange.version} · {memory.lastChange.summary}{t("（来源：")}{t(({user_edit:'手动编辑',user_message:'用户消息',ui_explicit:'显式记入',undo:'撤销'})[memory.lastChange.sourceKind])}
               {memory.lastChange.sourceSeq ? t(" · 消息 #{0}", (memory.lastChange.sourceSeq)) : ''}
               {memory.lastChange.sourceExcerpt ? ` · “${memory.lastChange.sourceExcerpt.slice(0, 60)}”` : ''}）
+              {hasSession && source && source.id===availableSource &&
+                <button type="button" onClick={()=>onSource(source)}>{t('查看来源消息')}</button>}
             </small>
           )}
         </div>

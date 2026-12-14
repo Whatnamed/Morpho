@@ -265,6 +265,9 @@ test('PM-10 sample startup failure leaves the home usable and manual creation ca
     await home(page).getByRole('button', { name: '重新创建示例项目' }).click();
     await expect(card(page, sampleName)).toBeVisible();
     const saved = (await listProjects(page)).catalog!.find(item => item.example)!;
+    await card(page,sampleName).click({button:'right'});
+    await expect(menu(page,'打包导出')).toBeEnabled();
+    await page.keyboard.press('Escape');
     const moved = join(profile, 'moved-example');
     await rename(saved.path, moved);
     await mkdir(saved.path);
@@ -273,6 +276,13 @@ test('PM-10 sample startup failure leaves the home usable and manual creation ca
     await deletion.getByRole('button', { name: '移到系统回收站' }).click();
     await expect(deletion.getByRole('alert')).toContainText('No project database');
     await deletion.getByRole('button', { name: '取消', exact: true }).click();
+    await rename(saved.path,join(profile,'empty-placeholder'));
+    await home(page).getByRole('button',{name:'刷新目录'}).click();
+    await expect(home(page).getByText('路径未找到',{exact:true})).toBeVisible();
+    await card(page,sampleName).click({button:'right'});
+    await expect(menu(page,'打包导出')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await rename(join(profile,'empty-placeholder'),saved.path);
     await cardAction(page, sampleName, '从列表移除');
     await page.getByRole('button', { name: '确认移除' }).click();
     await expect(card(page, sampleName)).toHaveCount(0);

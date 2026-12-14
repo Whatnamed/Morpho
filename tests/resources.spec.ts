@@ -66,6 +66,9 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await expect(relink).toBeVisible();
     await relink.getByRole('button',{name:'取消',exact:true}).click();
     await expect(row('renamed.md')).toContainText('缺失');
+    await row('renamed.md').getByRole('button',{name:'移出记录'}).click();
+    await page.getByRole('button',{name:'确认移出缺失记录'}).click();
+    await expect(row('renamed.md')).toHaveCount(0);
     await writeFile(join(root,'renamed.md'),'# Loose file');
     await row('renamed.md').getByRole('button',{name:'问 AI'}).click();
     await expect(bench.getByTestId('ai-ref-item')).toContainText('renamed.md');
@@ -80,12 +83,17 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await row('renamed.md').getByRole('button',{name:'移入回收站'}).click();
     await page.getByRole('button',{name:'确认移入回收站'}).click();
     await expect(row('renamed.md')).toHaveCount(0);
-    await panel.getByRole('button',{name:'回收站',exact:true}).click();
+    await bench.getByRole('button',{name:'项目设置',exact:true}).click();
+    await bench.getByTestId('project-settings-panel').getByRole('button',{name:'回收站',exact:true}).click();
     const trash=panel.getByTestId('resource-trash');
+    await expect(trash).toContainText('renamed.md');
+    await panel.getByRole('button',{name:'收起',exact:true}).first().click();
+    await bench.getByRole('button',{name:/^资料/}).click();
     await expect(trash).toContainText('renamed.md');
     await trash.getByRole('button',{name:'还原'}).click();
     await page.getByRole('button',{name:'确认还原回收项'}).click();
     await expect(trash.getByRole('listitem')).toHaveCount(0);
+    await expect(row('renamed.md')).toBeFocused();
     expect(await readFile(join(root,'renamed.md'),'utf8')).toBe('# Loose file');
 
     await panel.getByRole('tab',{name:/^文件/}).click();
@@ -129,6 +137,15 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await expect(contents.getByTestId('workspace-object').first()).toContainText('A.md');
     await panel.getByLabel('选择 A.md',{exact:true}).check();
     await panel.getByLabel('选择 B.md',{exact:true}).check();
+    await panel.getByRole('button',{name:'问 AI (2)',exact:true}).click();
+    const refs=chat.getByTestId('ai-ref-item');
+    await expect(refs.filter({hasText:/A\.md|B\.md/})).toHaveCount(2);
+    expect(await chat.evaluate(el=>['axis','folder'].map(type=>{
+      const dataTransfer=new DataTransfer();
+      dataTransfer.setData('application/x-morpho-'+type,'ignored');
+      return el.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer}));
+    }))).toEqual([true,true]);
+    await chat.getByRole('button',{name:'收起',exact:true}).click();
     await contents.getByTestId('workspace-object').first().dragTo(canvas,{targetPosition:{...target,y:target.y+90}});
     await expect(bench.getByTestId('canvas-node')).toHaveCount(4);
     await expect(contents.getByTestId('workspace-object')).toHaveCount(4);
@@ -174,6 +191,37 @@ test('P12-02/05 resources watch, file tree, grouped placement and both trash lif
     await rename.getByRole('button',{name:'确认重命名'}).click();
     await expect(row('sources/材质色板.png')).toBeVisible();
     expect(await readFile(join(root,'sources','材质色板.png'))).toEqual(clipboardFile);
+    await panel.getByLabel('选择 图纸/A.md',{exact:true}).check();
+    await panel.getByLabel('选择 图纸/B.md',{exact:true}).check();
+    await panel.getByRole('button',{name:'问 AI (2)',exact:true}).click();
+    await expect(refs.filter({hasText:/A\.md|B\.md/})).toHaveCount(4);
+    await chat.getByRole('button',{name:'收起',exact:true}).click();
+    await panel.getByRole('tab',{name:/^内容/}).click();
+    const clear=panel.getByRole('button',{name:'取消选择',exact:true});
+    if(await clear.isVisible())await clear.click();
+    const rows=contents.getByTestId('workspace-object');
+    await expect(rows).toHaveCount(3);
+    const [stale,valid,untouched]=await rows.evaluateAll(items=>items.map(item=>item.dataset.objectId!));
+    for(const id of [stale,valid])await contents.locator('[data-object-id="'+id+'"]').getByRole('checkbox').check();
+    await panel.getByRole('button',{name:'回收所选',exact:true}).click();
+    const confirmation=page.getByRole('dialog',{name:'移入回收站',exact:true});
+    await expect(confirmation).toContainText('2 项内容');
+    const projectId=(await bench.getAttribute('data-project-id'))!;
+    expect(await page.evaluate(async({projectId,stale})=>{
+      const result=await window.morpho.project({type:'canvas',projectId});
+      if(!result.ok)throw new Error(result.error.message);
+      const item=result.value.canvas!.contents.find(item=>item.objectId===stale)!;
+      return window.morpho.project({type:'command',projectId,command:{type:'batch',actions:[{
+        type:'editText',objectId:stale,revisionId:crypto.randomUUID(),title:'Updated elsewhere',expectedRowVersion:item.rowVersion
+      }]}});
+    },{projectId,stale})).toMatchObject({ok:true});
+    await confirmation.getByRole('button',{name:'确认移入回收站'}).click();
+    await expect(contents.locator('[data-object-id="'+valid+'"]')).toHaveCount(0);
+    await expect(contents.locator('[data-object-id="'+stale+'"]').getByRole('checkbox')).toBeChecked();
+    await expect(contents.locator('[data-object-id="'+untouched+'"]')).toBeVisible();
+    await panel.getByRole('button',{name:'回收站',exact:true}).click();
+    await expect(trash.locator('[data-resource-id="'+valid+'"]')).toBeVisible();
+    await expect(trash.getByRole('listitem')).toHaveCount(1);
   } finally {
     await app.close();
     await rm(profile,{recursive:true,force:true,maxRetries:5});

@@ -78,6 +78,9 @@ export class WorkspaceService {
     if (media) this.db.exec('UPDATE project_presentation SET canvasRevision=canvasRevision+1 WHERE id=1');
     this.notify({ projectId: this.projectId, objects: [], instances: [], assets: [], resources: true, media, resourceError, resourceAdded });
   }
+  presentationChanged() {
+    this.notify({projectId:this.projectId,objects:[],instances:[],assets:[]});
+  }
   explorationChanged() {
     this.notify({projectId:this.projectId,objects:[],instances:[],assets:[],exploration:true});
   }
@@ -118,6 +121,7 @@ export class WorkspaceService {
     return sections.find(group => group.id === previousId)?.id ??
       sections.filter(group=>!group.delivery || nativeContent).sort((a, b) => b.geometry.order - a.geometry.order)[0]?.id ?? null;
   }
+  nativeSectionAt(geometry: Geometry) { return this.sectionAt(geometry, null, true); }
   private reframeSection(before: CanvasGroup, geometry: Geometry, changes: Saved[]) {
     this.write({...before, geometry}, 'canvas_groups', before.rowVersion);
     changes.push({table:'canvas_groups', before, after:this.group(before.id), expected:before.rowVersion+1});

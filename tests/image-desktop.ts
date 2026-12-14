@@ -500,6 +500,7 @@ export async function imageDesktop(
     const receipt=panel.getByRole('button',{name:/打开样品盘 · 已保存探索「真实方向样品盘」/});
     await expect(receipt).toBeVisible();
     await expect(tray).toHaveAttribute('data-mode','inline');
+    const wood=(await state()).exploration!.find(batch=>batch.title==='真实方向样品盘')!.items[0];
     await panel.getByRole('button',{name:'收起',exact:true}).click();
     const beforePick=(await state()).nodes.map(n=>n.instanceId);
     await tray.getByRole('button',{name:/金属方向/}).click();
@@ -519,6 +520,11 @@ export async function imageDesktop(
     await expect(tray).toHaveCount(0);
     await receipt.click();
     await expect(tray).toHaveAttribute('data-mode','float');
+    await tray.locator(`article[data-object-id="${wood.objectId}"] .m-exploration-candidate`).dragTo(panel.getByTestId('chat-input'));
+    await expect(panel.getByTestId('ai-ref-item')).toHaveAttribute('data-object-id',wood.objectId);
+    await expect(panel.getByTestId('ai-ref-item')).toHaveAttribute('data-revision-id',wood.originalRevisionId);
+    await panel.getByRole('button',{name:'移除 木纹方向',exact:true}).click();
+    expect((await state()).nodes.some(n=>n.objectId===wood.objectId)).toBe(false);
     await panel.getByRole('button',{name:'收起',exact:true}).click();
     const floatBox=(await tray.boundingBox())!;
     await page.mouse.move(floatBox.x+80,floatBox.y+19);

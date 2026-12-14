@@ -473,7 +473,7 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle(channels.selectionAction,async(event,input:unknown)=>{
       const window = trusted(event), request = SelectionAction.parse(input);
       windows.requireOwner(window, request.projectId);
-      return selectionAction(backend, window, request, openDocumentCopy);
+      return selectionAction(backend, window, request, openDocumentCopy, text);
     });
     const clipboardMime = 'web application/x-morpho-canvas';
     ipcMain.handle(channels.copyCanvas, async (event,input:unknown) => {

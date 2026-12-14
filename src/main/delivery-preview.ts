@@ -23,14 +23,14 @@ export function closePreviews(project?: string) {
     }
 }
 export async function selectionAction(backend: Backend, parent: BrowserWindow, input: z.infer<typeof SelectionAction>,
-  openDocumentCopy:(projectId:string,source:Source)=>Promise<AssetResult>) {
+  openDocumentCopy:(projectId:string,source:Source)=>Promise<AssetResult>, text:(zh:string,en:string)=>string) {
   const { action, ...identity } = input;
   const controller = new AbortController(),
     view: { project: string; window?: BrowserWindow } = { project: input.projectId };
   previews.set(controller, view);
   try {
     const found = await backend.project({ type: 'details', ...identity });
-    if (!found.ok || !found.value.details) throw new Error(found.ok ? '修订不可用' : found.error.message);
+    if (!found.ok || !found.value.details) throw new Error(found.ok ? text('修订不可用',"Revision unavailable") : found.error.message);
     const { revision, kind } = found.value.details;
     const primary = revision.assets.find((a) => a.role === 'entry') ?? revision.assets[0];
     async function resolve(source: { kind: 'asset' | 'file'; id: string }) {
@@ -42,13 +42,13 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
         page: 1
       });
       controller.signal.throwIfAborted();
-      if (!r.ok || !r.value.path) throw new Error(r.ok ? '文件不可用' : r.error);
+      if (!r.ok || !r.value.path) throw new Error(r.ok ? text('文件不可用',"File unavailable") : r.error);
       return { ...r.value, path: r.value.path };
     }
     if (action === 'cover' || action === 'folder' || action === 'open') {
-      if (action === 'cover' && kind !== 'image') throw new Error('请选择图片');
+      if (action === 'cover' && kind !== 'image') throw new Error(text('请选择图片',"Select an image"));
       const source = found.value.details.mediaSource;
-      if (!source) throw new Error('无可用源文件');
+      if (!source) throw new Error(text('无可用源文件',"No source file available"));
       if (action==='open' && kind==='document' && source.kind==='asset') {
         const result=await openDocumentCopy(input.projectId,source);
         if (!result.ok) throw new Error(result.error);
@@ -69,18 +69,18 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
           extname(path).toLowerCase()
         )
       )
-        throw new Error('此文件类型无法直接打开');
+        throw new Error(text('此文件类型无法直接打开',"This file type cannot be opened directly"));
       const error = await shell.openPath(path);
       if (error) throw new Error(error);
       return;
     }
-    if (kind !== 'deliverable' || !primary || primary.role !== 'entry') throw new Error('交付物缺少 HTML 入口');
+    if (kind !== 'deliverable' || !primary || primary.role !== 'entry') throw new Error(text('交付物缺少 HTML 入口',"The deliverable has no HTML entry point"));
     if (action === 'browser') {
       const answer = await dialog.showMessageBox(parent, {
         type: 'question',
-        message: '将在外部浏览器打开所选修订及已登记附件。',
-        detail: '外部浏览器不使用 Morpho 预览沙盒。导入稿可能含外部依赖，也可能与最新原始文件不同。',
-        buttons: ['取消', '浏览器打开'],
+        message: text('将在外部浏览器打开所选修订及已登记附件。',"Open the selected revision and registered attachments in your browser?"),
+        detail: text('外部浏览器不使用 Morpho 预览沙盒。导入稿可能含外部依赖，也可能与最新原始文件不同。',"Your browser runs outside the Morpho preview sandbox. Imported content may load external resources and may differ from the current source file."),
+        buttons: [text('取消',"Cancel"), text('浏览器打开',"Open in browser")],
         cancelId: 0,
         defaultId: 0
       });
@@ -88,7 +88,7 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
     }
     const entry = await resolve({ kind: 'asset', id: primary.assetId });
     if (entry.asset?.mime !== 'text/html' || deliveryMime(entry.path) !== 'text/html')
-      throw new Error('入口不是已登记的 HTML');
+      throw new Error(text('入口不是已登记的 HTML',"Not a registered HTML entry point"));
     const manifest=htmlGroup(revision);
     const cacheKey=input.projectId+':'+revision.id+':'+entry.asset.id;
     if (action==='thumbnail' && covers.has(cacheKey)) return covers.get(cacheKey);
@@ -98,7 +98,7 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
       const mime=deliveryMime(path);
       const file = path==='index.html' ? entry : await resolve({kind:'asset',id:assetId});
       if (!file.asset || file.asset.mime!==mime || (bytes += file.asset.bytes) > HTML_DELIVERY_BYTES)
-        throw new Error('附件类型不符或交付物超过 64 MiB');
+        throw new Error(text('附件类型不符或交付物超过 64 MiB',"Invalid attachment type or deliverable exceeds 64 MiB"));
       const data = await readFixedBytes(file.path,file.asset);
       packageFiles.push({path,disk:file.path,mime,bytes:Uint8Array.from(data)});
     }
@@ -110,9 +110,9 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
           staging=await mkdtemp(join(app.getPath('temp'),'morpho-delivery-'));
           const result=await backend.exportFiles({type:'write',projectId:input.projectId,format:'directory',destination:staging,
             selection:{kind:'selection',items:[{kind:'object',objectId:input.objectId,revisionId:input.revisionId}]}});
-          if (result.status!=='complete') throw new Error(result.status==='failed'?result.message:'无法准备所选修订的完整附件。');
+          if (result.status!=='complete') throw new Error(result.status==='failed'?result.message:text('无法准备所选修订的完整附件。',"Could not prepare all attachments for this revision."));
           const folder=(await readdir(result.path,{withFileTypes:true})).find(item=>item.isDirectory());
-          if (!folder) throw new Error('未找到交付包入口。');
+          if (!folder) throw new Error(text('未找到交付包入口。',"Delivery entry point not found."));
           openPath=join(result.path,folder.name,'index.html');
         }
         controller.signal.throwIfAborted();
@@ -169,7 +169,7 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
       width: 960,
       height: 640,
       show: false,
-      title: '交付物预览 · '+revision.content.title,
+      title: text('交付物预览 · ',"Deliverable preview · ")+revision.content.title,
       webPreferences: {
         session: isolated,
         sandbox: true,
@@ -181,14 +181,15 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
       }
     });
     win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+    win.on('page-title-updated',event=>event.preventDefault());
     view.window = win;
     win.setMenu(null);
     const previewCommands = action==='preview' ? [
-      {label:'问 AI', key:'Y', run:()=>emit('ask')},
-      {label:'修改文字', key:'T', run:()=>emit('text')},
-      {label:'浏览器打开', key:'B', run:()=>void selectionAction(backend,win,{...identity,instanceId:undefined,action:'browser'},openDocumentCopy)
+      {label:text('问 AI',"Ask AI"), key:'Y', run:()=>emit('ask')},
+      {label:text('修改文字',"Edit text"), key:'T', run:()=>emit('text')},
+      {label:text('浏览器打开',"Open in browser"), key:'B', run:()=>void selectionAction(backend,win,{...identity,instanceId:undefined,action:'browser'},openDocumentCopy,text)
         .catch(error=>emit('error',String(error)))},
-      {label:'导出', key:'E', run:()=>emit('export')}
+      {label:text('导出',"Export"), key:'E', run:()=>emit('export')}
     ] : [];
     function emit(action:'ask'|'export'|'text'|'error', message?:string) {
       if (controller.signal.aborted || parent.isDestroyed()) return;
@@ -196,10 +197,10 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
       parent.webContents.send(channels.deliveryPreviewAction,{...identity,action,message});
     }
     if (previewCommands.length && process.platform!=='darwin') {
-      win.setMenu(Menu.buildFromTemplate([{label:'交付物',submenu:[
+      win.setMenu(Menu.buildFromTemplate([{label:text('交付物',"Deliverable"),submenu:[
         ...previewCommands.map(command=>({label:command.label,accelerator:'CmdOrCtrl+Shift+'+command.key,click:command.run})),
-        {label:'全屏 (F11)',click:()=>win.setFullScreen(!win.isFullScreen())},
-        {label:'退出 (Esc)',click:()=>win.close()}
+        {label:text('全屏 (F11)',"Full screen (F11)"),click:()=>win.setFullScreen(!win.isFullScreen())},
+        {label:text('退出 (Esc)',"Close (Esc)"),click:()=>win.close()}
       ]}]));
     }
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

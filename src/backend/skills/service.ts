@@ -614,7 +614,9 @@ export class SkillService {
       const request = SkillManagementRequest.parse(raw);
       const { projectId } = request;
       if (request.type === 'create') {
-        resourceName(request.name);
+        // Titles are never used as paths. Keep path, control and reserved-name checks,
+        // but allow ordinary editorial punctuation in the display name.
+        resourceName(request.name.replace(/[<>:"|?*]/g,'-'));
         const fields = Frontmatter.parse(request);
         const markdown = `---\n${stringify(fields)}---\n\n# ${fields.name}\n`;
         const id = this.publish(fields.name, projectId, path => writeFileSync(join(path, SKILL_FILE), markdown, { flag: 'wx' }));

@@ -339,6 +339,7 @@ export function SlotActions({
             {a.canCancelRemote && <button disabled={busy} onClick={() => void act({ type: 'cancelRemote', projectId, attemptId: a.id })}>
               {t("请求远程取消（以查询结果为准）")}
             </button>}
+            {a.recovery === 'query' && <small>{t("只查询已提交的任务，不会重新生成。")}</small>}
             {a.recovery === 'noTask' && <small>{t("没有任务 ID，无法查询原任务。")}</small>}
             {a.recovery === 'connection' && <small>{t("请恢复原服务商、模型与凭证后查询。")}</small>}
             {(a.recovery === 'query' || a.recovery === 'save') && (

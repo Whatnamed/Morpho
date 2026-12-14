@@ -1,3 +1,4 @@
+import { dragRefs } from './ai-drag';
 import { ImageSources } from './canvas/ImageSources';
 import { useAppLocale, useText } from "./text";
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -13,6 +14,8 @@ export { materialKind } from './resource-files';
 
 export type ResourceLocation = {tab:'files'|'contents'|'hidden'|'trash'|'exploration'; focus?:string};
 interface Props {
+  resourceVersion:number;
+  batches:{id:string;items:{objectId:string}[]}[];
   hiddenNodes:CanvasNodeProjection[];
   onRestore:(nodes:CanvasNodeProjection[],locate:boolean)=>Promise<void>;
   onLocateObject:(id:string)=>void;
@@ -49,7 +52,7 @@ const kinds={image:'图片',document:'文档',topic:'主题卡',link:'链接',de
 const origins={import:'导入',ai:'AI 生成',manual:'手动创建',unknown:'未知'};
 const placements={placed:'已上画布',removed:'已移出',unplaced:'从未摆放'};
 const placementOf=(item:WorkspaceContentSummary)=>item.placedCount>0?'placed':item.previouslyPlaced?'removed':'unplaced';
-type ContentDialog={type:'rename'|'trash';item:WorkspaceContentSummary}|{type:'restore'|'purge';entry:TrashEntry}|{type:'empty'};
+type ContentDialog={type:'rename';item:WorkspaceContentSummary}|{type:'trash';items:WorkspaceContentSummary[]}|{type:'restore'|'purge';entry:TrashEntry}|{type:'empty'};
 function toggle<T>(previous:Set<T>,id:T) {const next=new Set(previous);if(next.has(id))next.delete(id);else next.add(id);return next;}
 
 export function ResourcesPanel(props:Props) {
@@ -70,7 +73,31 @@ export function ResourcesPanel(props:Props) {
   const [selected,setSelected]=useState<Set<string>>(new Set());
   const [hiddenQuery,setHiddenQuery]=useState('');
   const [hidden,setHidden]=useState<Set<string>>(new Set());
-  const [trash,setTrash]=useState<TrashEntry[]>([]);
+  const [listing,setListing]=useState<{entries:TrashEntry[];issue?:string}>();
+  const trash=listing?.entries??[];
+  const [restored,setRestored]=useState<string>();
+  const focused=useRef<ResourceLocation|null>(null);
+  const {location,resourceVersion}=props;
+  useEffect(()=>{
+    if(!open||tab!=='trash'){setListing(undefined);return;}
+    let live=true;
+    setListing(undefined);
+    void window.morpho.asset({type:'listTrash',projectId}).then(result=>{
+      if(live)setListing(result.ok?{entries:result.value.trash??[],issue:result.value.notice}:{entries:[],issue:result.error});
+    }).catch(error=>{if(live)setListing({entries:[],issue:String(error)});});
+    return ()=>{live=false;};
+  },[projectId,open,tab,location,resourceVersion]);
+
+  useEffect(()=>{
+    if(!restored)return;
+    const content=contents.find(item=>item.objectId===restored);
+    if(!content)return;
+    const hidden=props.hiddenNodes.find(n=>n.objectId===restored);
+    const batch=content.explorationOnly&&props.batches.find(b=>b.items.some(item=>item.objectId===restored));
+    setRestored(undefined);
+    if(open&&tab==='trash')props.onLocation(batch?{tab:'exploration',focus:batch.id}:
+      hidden&&!content.visibleCount?{tab:'hidden',focus:hidden.instanceId}:{tab:'contents',focus:restored});
+  },[restored,contents,props,open,tab]);
   const [feedback,setFeedback]=useState('');
   const [actionBusy,setActionBusy]=useState(false);
   const [details,setDetails]=useState<NonNullable<ProjectValue['details']>|null>(null);
@@ -90,26 +117,27 @@ export function ResourcesPanel(props:Props) {
         setFeedback(response.error);
         return false;
       }
-      if (response.value.trash) setTrash(response.value.trash);
       const outcomes=response.value.outcomes?.map(item=>item.name+(item.error?'：'+item.error:'：完成'));
       setFeedback([response.value.notice,...(outcomes??[])].filter(Boolean).join('；'));
-      if (!response.value.cancelled && ['mkdir','rename','move','restoreTrash','trashFiles','purgeTrash','adopt','relink','chooseRelink'].includes(request.type)) await onRefreshFiles();
+      if (!response.value.cancelled && ['mkdir','rename','move','restoreTrash','dismissMissing','trashFiles','purgeTrash','adopt','relink','chooseRelink'].includes(request.type)) await onRefreshFiles();
       return !response.value.cancelled && !response.value.outcomes?.some(item=>item.error);
     } catch (err) {setFeedback(String(err));return false;}
     finally {setActionBusy(false);}
   }
 
   useEffect(()=>{
-    if (!open || !focus) return;
+    if (!open || !focus) {focused.current=null;return;}
+    if(focused.current===location||tab==='trash'&&!listing)return;
     const frame=requestAnimationFrame(()=>{
       const row=root.current?.querySelector<HTMLElement>(`[data-resource-id="${CSS.escape(focus)}"]`);
+      if(row)focused.current=location;
       row?.scrollIntoView({block:'nearest'});row?.focus({preventScroll:true});
     });
     return ()=>cancelAnimationFrame(frame);
-  },[open,tab,focus,props.location]);
+  },[open,tab,focus,location,listing,files,contents,props.hiddenNodes,props.directories]);
 
   const needle=query.trim().toLowerCase();
-  const rows=contents.filter(item=>(item.visibleCount??item.placedCount)>0||item.placedCount===0).filter(item=>focus===item.objectId||
+  const rows=contents.filter(item=>!item.explorationOnly).filter(item=>(item.visibleCount??item.placedCount)>0||item.placedCount===0).filter(item=>focus===item.objectId||
     (!kind||item.kind===kind)&&(!origin||(item.origin??'unknown')===origin)&&(!placement||placementOf(item)===placement)&&
     (!needle||[item.title,item.text,item.url].some(value=>value?.toLowerCase().includes(needle))))
     .sort((a,b)=>(sort==='time'?(b.modifiedAt??0)-(a.modifiedAt??0):0)||a.title.localeCompare(b.title)||a.objectId.localeCompare(b.objectId));
@@ -132,11 +160,36 @@ export function ResourcesPanel(props:Props) {
   }
   async function submit() {
     if(!dialog)return;
+    if(dialog.type==='trash'){
+      setActionBusy(true);
+      const outcomes:string[]=[],done=new Set<string>();
+      for(const item of dialog.items){
+        try {
+          const response=await window.morpho.asset({type:'trashObject',projectId,objectId:item.objectId,expectedRowVersion:item.rowVersion});
+          if(response.ok)done.add(item.objectId);
+          outcomes.push(item.title+' · '+(response.ok?t('已移入回收站'):response.error));
+        } catch(error){ outcomes.push(item.title+' · '+String(error)); }
+      }
+      setActionBusy(false);setFeedback(outcomes.join('；'));
+      setSelected(old=>new Set([...old].filter(id=>!done.has(id))));
+      setDialog(null);return;
+    }
     const ok=dialog.type==='rename'?await props.onRenameContent(dialog.item,name):
-      dialog.type==='trash'?await action({type:'trashObject',objectId:dialog.item.objectId,expectedRowVersion:dialog.item.rowVersion}):
       dialog.type==='restore'?await action({type:'restoreTrash',id:dialog.entry.id,...(name?{name}:{}),parent:destination}):
       await action({type:'purgeTrash',confirmed:true,...(dialog.type==='purge'?{ids:[dialog.entry.id]}:{})});
-    if(ok)setDialog(null);
+    if(ok){
+      setDialog(null);
+      if(dialog.type==='restore'){
+        const {entry}=dialog;
+        if(entry.kind==='object')setRestored(entry.id);
+        else {
+          const original=(entry.original??'').split('/');
+          const leaf=original.pop();
+          const path=[destination??original.join('/'),name||leaf].filter(Boolean).join('/');
+          props.onLocation({tab:'files',focus:(entry.kind==='folder'?'folder:':'path:')+path});
+        }
+      }
+    }
     else if(dialog.type==='rename')setFeedback('名称未保存，请核对项目状态和最新版本。');
   }
   function preview(item:WorkspaceContentSummary,media:Source|null) {
@@ -162,7 +215,7 @@ export function ResourcesPanel(props:Props) {
   return <aside hidden={!open} ref={root} className="m-side-panel m-resources-panel" aria-label={t("项目资料")} data-testid="resources-panel">
     <div className="m-panel-header"><strong>{t("资源")}</strong><button onClick={onClose}>{t("收起")}</button></div>
     <div className="m-tabs" role="tablist">
-      <button role="tab" aria-selected={tab==='contents'} onClick={()=>setTab('contents')}>{t("内容 (")}{contents.length})</button>
+      <button role="tab" aria-selected={tab==='contents'} onClick={()=>setTab('contents')}>{t("内容 (")}{rows.length})</button>
       <button role="tab" aria-selected={tab==='files'} onClick={()=>setTab('files')}>{t("文件 (")}{files.length})</button>
       <button role="tab" aria-selected={tab==='hidden'} onClick={()=>setTab('hidden')}>{t("隐藏 (")}{props.hiddenNodes.length})</button>
       <button role="tab" aria-selected={tab==='exploration'} onClick={()=>setTab('exploration')}>{t("探索")}</button>
@@ -191,6 +244,8 @@ export function ResourcesPanel(props:Props) {
           {showContentCompare&&<button type="button" disabled={disabled||(!contentCompare.ok&&contentCompare.kind==='mixed')} title={contentCompare.ok?undefined:contentCompare.message}
             onClick={()=>{if(contentCompare.ok)onPreviewImages(picked.map(item=>contentViewerItem(item)));else setFeedback(contentCompare.message);}}>{t("对比")}</button>}
           <button disabled={disabled} onClick={()=>void onPlaceContents(picked)}>{t("放置所选 (")}{picked.length})</button>
+          <button disabled={disabled} onClick={()=>onAskAi(picked.map(toExplicitAiRef))}>{t("问 AI")} ({picked.length})</button>
+          <button disabled={disabled} onClick={()=>begin({type:'trash',items:picked})}>{t("回收所选")}</button>
           <button disabled={disabled} onClick={()=>exportContent(picked)}>{t("导出所选")}</button>
           <button onClick={()=>setSelected(new Set())}>{t("取消选择")}</button>
         </div>}
@@ -200,15 +255,20 @@ export function ResourcesPanel(props:Props) {
             const media=projectedMaterial(item);
             const thumb=materialUrl(projectId,media,'thumb',1,props.mediaNonce);
             return <li key={item.objectId} data-testid="workspace-object" data-object-id={item.objectId} data-resource-id={item.objectId} tabIndex={focus===item.objectId?0:undefined} draggable
-            onDragStart={e=>{e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData('application/x-morpho-object',(selected.has(item.objectId)?picked:[item]).map(row=>row.objectId).join(','));}}>
+            onDragStart={e=>{
+              const items=selected.has(item.objectId)?picked:[item];
+              e.dataTransfer.effectAllowed='copy';
+              dragRefs(e.dataTransfer,projectId,items.map(toExplicitAiRef));
+              e.dataTransfer.setData('application/x-morpho-object',items.map(row=>row.objectId).join(','));
+            }}>
             <div className="m-resource-meta">
               <input type="checkbox" aria-label={t("选择 ")+item.title} checked={selected.has(item.objectId)} onChange={()=>setSelected(value=>toggle(value,item.objectId))}/>
-              <span className="m-badge">{kinds[item.kind]}</span><strong>{item.title||t("未命名")}</strong>
+              <span className="m-badge">{t(kinds[item.kind])}</span><strong>{item.title||t("未命名")}</strong>
               {item.attributes?.starred&&<span className="m-badge">{t("星标")}</span>}
               {item.attributes?.benchmark&&<span className="m-badge">{t("视觉基准")}</span>}
-              <span>{placements[placementOf(item)]}</span>
+              <span>{t(placements[placementOf(item)])}</span>
             </div>
-            {grid&&item.kind==='image'&&thumb&&<img className="m-resource-thumbnail" loading="lazy" alt="" src={thumb}/>}
+            {grid&&item.kind==='image'&&thumb&&<img draggable={false} className="m-resource-thumbnail" loading="lazy" alt="" src={thumb}/>}
             {item.text&&<p className="m-content-snippet">{item.text}</p>}
             <div className="actions">
               {item.placedCount>0&&<button onClick={()=>props.onLocateObject(item.objectId)}>{t("定位摆放")}</button>}
@@ -224,7 +284,7 @@ export function ResourcesPanel(props:Props) {
                 <button disabled={disabled} onClick={()=>begin({type:'rename',item})}>{t("重命名")}</button>
                 <button onClick={()=>void showDetails(item)}>{t("详情")}</button>
                 <button disabled={disabled} onClick={()=>exportContent([item])}>{t("导出内容")}</button>
-                <button disabled={disabled} onClick={()=>begin({type:'trash',item})}>{t("移入回收站")}</button>
+                <button disabled={disabled} onClick={()=>begin({type:'trash',items:[item]})}>{t("移入回收站")}</button>
               </div></details>
             </div>
           </li>;})}
@@ -243,8 +303,11 @@ export function ResourcesPanel(props:Props) {
       </>}
       {tab==='trash'&&<>
         <div className="m-panel-header"><strong>{t("项目回收站")}</strong><button disabled={disabled||!trash.length} onClick={()=>begin({type:'empty'})}>{t("清空回收站")}</button></div>
-        {!trash.length&&<p className="m-muted">{t("回收站为空。")}</p>}
-        <ul className="m-resource-list" data-testid="resource-trash">{trash.map(entry=><li key={entry.id}>
+        {listing?.issue&&<p role="alert">{listing.issue}</p>}
+        {!listing&&<p role="status">{t("正在读取回收站…")}</p>}
+        {listing&&focus&&!listing.issue&&!trash.some(entry=>entry.id===focus)&&<p role="status">{t("回收项已还原或永久删除。")}</p>}
+        {listing&&!listing.issue&&!focus&&!trash.length&&<p className="m-muted">{t("回收站为空。")}</p>}
+        <ul className="m-resource-list" data-testid="resource-trash">{trash.map(entry=><li key={entry.id} data-resource-id={entry.id} tabIndex={focus===entry.id?0:undefined}>
           <strong>{entry.name}</strong><span>{entry.objectKind?t(kinds[entry.objectKind]):entry.kind==='folder'?t("文件夹"):t("文件")} · {new Date(entry.deletedAt).toLocaleString(locale)}</span>
           {entry.original&&<small>{entry.original}</small>}{entry.missing&&<span>{t("字节缺失")}</span>}{entry.issue&&<p role="alert">{entry.issue}</p>}
           <div className="actions"><button disabled={disabled||entry.missing||!!entry.issue} onClick={()=>begin({type:'restore',entry})}>{t("还原")}</button>
@@ -253,12 +316,13 @@ export function ResourcesPanel(props:Props) {
       </>}
     </div>
     <div className="actions m-resource-footer">
-      <button aria-pressed={tab==='trash'} onClick={()=>{setTab('trash');void action({type:'listTrash'});}}>{t("回收站")}</button>
+      <button aria-pressed={tab==='trash'} onClick={()=>setTab('trash')}>{t("回收站")}</button>
       <button onClick={()=>void action({type:'resourceShell',target:{kind:'folder',path:''},action:'directory'})}>{t("打开项目目录")}</button>
     </div>
     {dialog&&<dialog aria-label={dialogLabel??undefined} ref={element=>{if(element&&!element.open)element.showModal();}} onCancel={()=>setDialog(null)}>
       <form onSubmit={e=>{e.preventDefault();void submit();}}>
         <strong>{dialogLabel}</strong>
+        {dialog.type==='trash'&&<p>{t("将以下 {0} 项内容及其全部摆放移入回收站，保留原文件。",dialog.items.length)} {dialog.items.map(item=>item.title).join('、')}</p>}
         {'item' in dialog&&<p>{dialog.item.title}</p>}{'entry' in dialog&&<p>{dialog.entry.name}</p>}
         {dialog.type==='rename'&&<label>{t("名称")}{' '} <input required value={name} onChange={e=>setName(e.target.value)}/></label>}
         {dialog.type==='restore'&&dialog.entry.kind!=='object'&&<>

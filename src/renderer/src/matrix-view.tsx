@@ -1,3 +1,4 @@
+import { dragRefs } from './ai-drag';
 import { useText } from "./text";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import type { CanvasPoint, MatrixAxis, MatrixCell, MatrixCommand, MatrixDisplay, MatrixImage, MatrixTarget, WorkLocation } from '../../shared/projects';
@@ -28,6 +29,7 @@ type Props = {
   projectId:string;matrix:ReturnType<typeof useMatrix>;active:boolean;interactive:boolean;navigation:CanvasNavigation;shortcuts:ShortcutOverrides;
   mediaNonce:number;request?:MatrixFocus;settings:ModelSettings|null;cards:ImageCard[];
   onRegister:(bridge:MatrixBridge|null)=>void;onPreview:(images:MatrixImage[])=>void;onCompare:(images:MatrixImage[])=>void;
+  reference:(image:MatrixImage)=>import('../../shared/projects').ExplicitAiRef;
   onAsk:(images:MatrixImage[])=>void;onExport:(images:MatrixImage[])=>void;onJoinDelivery:(images:MatrixImage[])=>void;onLocate:(image:MatrixImage)=>void;
   onDetails:(image:MatrixImage)=>void;onEdit:(image:MatrixImage)=>void;onToggle:(image:MatrixImage,key:'starred'|'benchmark')=>void;
   onHistory:(type:'undo'|'redo')=>void;
@@ -40,7 +42,7 @@ function MatrixThumb({image,projectId,nonce}:{image:MatrixImage;projectId:string
   const t = useText();
   const url = materialUrl(projectId,projectedMaterial(image),'thumb',1,nonce);
   const [broken,setBroken] = useState<string>();
-  return url && broken!==url ? <img src={url} loading="lazy" alt="" onError={()=>setBroken(url)}/> : <span>{t("图片不可用")}</span>;
+  return url && broken!==url ? <img draggable={false} src={url} loading="lazy" alt="" onError={()=>setBroken(url)}/> : <span>{t("图片不可用")}</span>;
 }
 
 export function MatrixView(props:Props) {
@@ -256,7 +258,9 @@ export function MatrixView(props:Props) {
     draggable onDragStart={event=>{
       const multiple = !target && selected.some(item=>item.objectId===image.objectId);
       drag.current = {images:multiple?selected.filter(item=>unassigned.some(other=>other.objectId===item.objectId)):[image]};
-      event.dataTransfer.setData('application/x-morpho-matrix-image',image.objectId);event.dataTransfer.effectAllowed='move';
+      const refs=selected.some(item=>item.objectId===image.objectId)?selected:[image];
+      dragRefs(event.dataTransfer,projectId,refs.map(props.reference));
+      event.dataTransfer.setData('application/x-morpho-matrix-image',image.objectId);event.dataTransfer.effectAllowed='copyMove';
     }} onDragEnd={()=>{drag.current=null;}}
     onClick={event=>{event.stopPropagation();select([image],target?[target]:[],event,true);}}
     onDoubleClick={()=>props.onPreview([image])}>
@@ -325,7 +329,8 @@ export function MatrixView(props:Props) {
   const taskTarget = taskCard?.plan.matrix;
   const taskRoute = routes.find(item=>item.id===taskTarget?.routeId);
   const taskColumn = taskTarget && config?.axes[taskTarget.dimension].find(item=>item.id===taskTarget.columnId);
-  const visibleCount = (membership?.unassigned.length ?? 0)+[...(membership?.cells.values() ?? [])].reduce((sum,images)=>sum+images.length,0);
+  const visibleCount = unassigned.length + [...(membership?.cells.values() ?? [])]
+    .reduce((sum,images)=>sum+images.filter(image=>visibility.has(image.objectId)).length,0);
 
   return <section ref={root} className={'m-matrix'+(!active?' is-background':'')} inert={!active} tabIndex={-1}
     aria-label={t("方案矩阵")} onBlur={event=>{if (!event.currentTarget.contains(event.relatedTarget)) space.current=false;}}
@@ -377,7 +382,7 @@ export function MatrixView(props:Props) {
         } as React.CSSProperties}>
           <header className="m-matrix-corner">
             <button type="button" onClick={()=>setEdit({axis:'route',name:''})}>{t("+ 路线")}</button>
-            <button type="button" onClick={()=>setEdit({axis:dimension,name:''})}>+ {dimensionLabel[dimension]}</button>
+            <button type="button" onClick={()=>setEdit({axis:dimension,name:''})}>+ {t(dimensionLabel[dimension])}</button>
           </header>
           {horizontal.map(item=>axisHeader(display.transpose?'route':dimension,item,false))}
           {!horizontal.length && <span />}
@@ -428,7 +433,7 @@ export function MatrixView(props:Props) {
         .then(result=>{if (result) select([],[]);})}>{t("移出矩阵")}</button>
     </div>}
     {unplaced && !!unassigned.length && <aside className="m-matrix-panel m-matrix-unplaced" aria-label={t("待归位")}>
-      <header><strong>{t("待归位 ·")}{' '} {dimensionLabel[dimension]}</strong><button type="button" onClick={()=>setUnplaced(false)}>{t("关闭")}</button></header>
+      <header><strong>{t("待归位 ·")}{' '} {t(dimensionLabel[dimension])}</strong><button type="button" onClick={()=>setUnplaced(false)}>{t("关闭")}</button></header>
       <button type="button" onClick={()=>setSelections(old=>({...old,[dimension]:{
         selected:sameSelection(selection.selected,unassigned.map(image=>image.objectId)),cells:selection.cells}}))}>{t("全选待归位图片")}</button>
       <div>{unassigned.map(image=>imageCard(image))}</div>
@@ -438,7 +443,7 @@ export function MatrixView(props:Props) {
       const result = await command(edit.id?{type:'rename',axis:edit.axis,id:edit.id,name:edit.name}:{type:'add',axis:edit.axis,name:edit.name});
       if (result) setEdit(undefined);
     }}>
-      <header><strong>{edit.axis==='route'?t("路线"):dimensionLabel[edit.axis]}</strong><button type="button" onClick={()=>setEdit(undefined)}>{t("关闭")}</button></header>
+      <header><strong>{edit.axis==='route'?t("路线"):t(dimensionLabel[edit.axis])}</strong><button type="button" onClick={()=>setEdit(undefined)}>{t("关闭")}</button></header>
       <input autoFocus aria-label={t("行列名称")} value={edit.name} maxLength={200} required onChange={event=>setEdit({...edit,name:event.target.value})}/>
       <button type="submit">{edit.id?t("保存名称"):t("添加")}</button>
       {edit.id && <div>

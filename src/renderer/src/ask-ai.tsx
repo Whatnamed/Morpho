@@ -1,3 +1,4 @@
+import { acceptsRefs } from './ai-drag';
 import { imagePurposes } from '../../shared/images';
 import { useText } from "./text";
 import { scopeLabel, scopeUsesVision } from '../../shared/documents';
@@ -5,7 +6,7 @@ import type { ExportItems } from './delivery-export';
 import type { Source } from '../../shared/assets';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type Ref } from 'react';
 import { autoCompactRatio, inputBudget, type ModelSettings } from '../../shared/model-config';
-import type { MemoryState } from '../../shared/memory';
+import type { MemoryState, MemoryRevisionInfo } from '../../shared/memory';
 import type { SkillCatalog } from '../../shared/skills';
 import type { Chat } from './use-chat';
 import { ImageOperationCard } from './image-generation';
@@ -51,7 +52,7 @@ export function AskAiPanel({
   shortcut,
   skillCatalog,
   unsavedMemory,
-  memoryView,onMemoryView,onMemoryEvolution,memorySourceJump,
+  memoryView,onMemoryView,onMemoryEvolution,onMemorySource,memorySourceJump,
   onUnsavedMemoryChange,
   onClose,
   onSettings,
@@ -91,6 +92,7 @@ export function AskAiPanel({
   memoryView: { hit?:MemoryMatch } | null;
   onMemoryView:(value:{ hit?:MemoryMatch } | null)=>void;
   onMemoryEvolution:(revisionId?:string)=>void;
+  onMemorySource:(info:MemoryRevisionInfo)=>void;
   memorySourceJump?:{sessionId:string;seq:number};
   onUnsavedMemoryChange: (draft: UnsavedMemoryDraft | null) => void;
   onClose: () => void;
@@ -166,7 +168,11 @@ export function AskAiPanel({
     const row = rows.find(candidate => candidate.querySelector('mark')) ?? rows[0];
     const details = row?.closest('details');
     if (details) details.open = true;
-    row?.scrollIntoView({block:'nearest'});
+    if(row) {
+      row.scrollIntoView({block:'center'});
+      // Persist the jump before the history resize observer restores the old session anchor.
+      history.onScroll();
+    }
   }, [hitSeq, firstRun, history.history,memorySourceJump]);
   const run = view?.runs.at(-1);
   const active = run?.status === 'running' && view?.live?.runId === run.id;
@@ -318,6 +324,22 @@ export function AskAiPanel({
     const thumb = materialUrl(projectId, attachmentSource(ref), 'thumb', page, mediaNonce);
     return thumb && <img alt="" src={thumb} />;
   }
+  async function showMemoryVersion(version:number) {
+    const result=await window.morpho.memory({type:'history',projectId});
+    if(chat.currentSession()!==session?.id)return;
+    const info=result.ok && result.value.history?.revisions.find(item=>item.version===version);
+    if(info)onMemoryEvolution(info.id);
+    else setMemoryFeedback(t('该记忆版本不可用。'));
+  }
+  function resultActions(e:ChatEntry) {
+    return <>
+      {e.sources?.map((source, index) => <button key={index} onClick={() => onSource(source)}>{t("查看来源 ·")}{' '} {highlighted(source.title, needle)}{source.purpose ? ' · ' + source.purpose : ''}</button>)}
+        {e.instanceId && <button onClick={() => onLocate(e.instanceId!)}>{t("定位到画布")}</button>}
+        {!e.instanceId && e.resultObjectId && <button onClick={() => onLocateObject(e.resultObjectId!)}>{t("定位到项目")}</button>}
+        {e.memoryUpdate && <button onClick={() => void showMemoryVersion(e.memoryUpdate!.version)}>{t("查看记忆 v")}{e.memoryUpdate.version}</button>}
+        {e.memoryUpdate?.undoToken && <button onClick={() => void handleUndoMemory(e.memoryUpdate!.undoToken)}>{t("撤销记忆 v")}{e.memoryUpdate.version}</button>}
+    </>;
+  }
   function renderEntry(e: ChatEntry, process = false) {
     const body = e.htmlResult ? [e.htmlResult.title,e.htmlResult.placementNote].filter(Boolean).join(' · ') :
       process && e.role === 'assistant' ? [e.reasoning, ...(e.calls ?? [])].filter(Boolean).join('\n') : e.text;
@@ -339,14 +361,10 @@ export function AskAiPanel({
         <button title={url} onClick={() => void window.morpho.openExternal(url)
           .catch(error => setFeedback(String(error)))}>{t("打开网页")}</button>
       </div>)}
-      {e.sources?.map((source, index) => <button key={index} onClick={() => onSource(source)}>{t("查看来源 ·")}{' '} {highlighted(source.title, needle)}{source.purpose ? ' · ' + source.purpose : ''}</button>)}
+      {!process && resultActions(e)}
       <div className="actions">
         {e.htmlResult && <button onClick={()=>void window.morpho.selectionAction({action:'preview',projectId,
           objectId:e.htmlResult!.objectId,revisionId:e.htmlResult!.revisionId}).catch(error=>setFeedback(String(error)))}>{t("预览交付稿")}</button>}
-        {e.instanceId && <button onClick={() => onLocate(e.instanceId!)}>{t("定位到画布")}</button>}
-        {!e.instanceId && e.resultObjectId && <button onClick={() => onLocateObject(e.resultObjectId!)}>{t("定位到项目")}</button>}
-        {e.memoryUpdate && <button onClick={() => onMemoryView({})}>{t("查看记忆 v")}{e.memoryUpdate.version}</button>}
-        {e.memoryUpdate?.undoToken && <button onClick={() => void handleUndoMemory(e.memoryUpdate!.undoToken)}>{t("撤销记忆 v")}{e.memoryUpdate.version}</button>}
         {actions && <>
           <button onClick={() => void window.morpho.session({ ...id, type:'copyEntry', seq:e.seq, runId:e.runId })
             .then(result => setFeedback(result.kind === 'sessionError' ? result.message : '已复制正文'))
@@ -367,6 +385,13 @@ export function AskAiPanel({
   }
   return (
     <aside ref={panel.frame} hidden={!open} className={`m-side-panel m-ai-panel m-chat-${layout.mode}`} style={panel.style}
+      onDragOver={event=>{
+        if(!memoryOpen && session && acceptsRefs(event.dataTransfer,projectId)) {
+          event.preventDefault();event.dataTransfer.dropEffect='copy';
+        }
+      }} onDrop={event=>{
+        if(!memoryOpen && session && acceptsRefs(event.dataTransfer,projectId))onDrop(event);
+      }}
       aria-label={t("AI 会话")} data-testid="ask-ai-panel" data-layout={layout.mode} onKeyDown={event => {
         if (event.defaultPrevented || composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
@@ -417,6 +442,7 @@ export function AskAiPanel({
             <button type="button" className="m-btn-sm" onClick={() => onMemoryView({})}>
               {t("查看/编辑记忆")}
             </button>
+            <button type="button" className="m-btn-sm" onClick={()=>void showMemoryVersion(memoryReceipt.version)}>{t("查看记忆 v")}{memoryReceipt.version}</button>
             {memoryReceipt.undoToken && (
               <button
                 type="button"
@@ -440,7 +466,8 @@ export function AskAiPanel({
           onReload={loadMemory}
           onUnsavedChange={onUnsavedMemoryChange}
           onMemorySaved={(info) => setMemoryReceipt(info)}
-          onEvolution={onMemoryEvolution}
+          onEvolution={onMemoryEvolution} onSource={onMemorySource}
+          hasSession={items.some(item=>item.id===memory?.lastChange?.sourceSessionId)}
           onClose={() => onMemoryView(null)}
         />
       )}
@@ -466,6 +493,8 @@ export function AskAiPanel({
           return <section key={item.id} data-chat-run={item.id}>
             {entries.filter(e => e.htmlResult || e.role !== 'toolResult' && (e.role !== 'assistant' || e.text)).map(e => renderEntry(e))}
             {entries.flatMap(e=>e.explorationId ? [<button key={e.seq} onClick={()=>onOpenExploration(e.explorationId!)}>{t("打开样品盘 ·")}{' '} {e.text}</button>] : [])}
+            {process.filter(e=>e.role==='toolResult' && (e.sources?.length||e.instanceId||e.resultObjectId||e.memoryUpdate))
+              .map(e=><div className="actions" key={e.seq}>{resultActions(e)}</div>)}
             {!!process.length && <details className="m-chat-process" open={processExpanded} onToggle={event => {
               const open = event.currentTarget.open;
               if (open !== processExpanded) setProcessOpen(previous => ({ ...previous, [item.id]: open }));
@@ -482,6 +511,15 @@ export function AskAiPanel({
             {cards.filter(c => !c.archived && c.plan.review && c.reviewState !== 'started' && c.slots.some(s => s.attempts.some(a => a.saved))).map(c =>
               <button key={c.id} disabled={busy || active} onClick={() => void action({ ...id, type: 'reviewImages', operationId: c.id })}>{t("继续评阅结果")}</button>)}
             <small>{t(labels[item.status])} {item.reason}</small>
+            {item.id===run?.id && ['stopped','failed','interrupted'].includes(item.status) && !view?.live &&
+              !view?.saveError && !cards.some(c=>!c.archived && c.status==='pending') &&
+              <button type="button" disabled={!activeProject||busy||preparing||!session} onClick={()=>{
+                const instruction=t('请基于已有结果继续，先核对上轮操作，不要重复执行。');
+                const text=[draft.text,instruction].filter(Boolean).join('\n\n');
+                if(!draft.text.endsWith(instruction) && text.length<=64000)change({...draft,text},session?.id);
+                setFeedback(t('发送后将开始新一轮，不会自动重放上轮操作。'));
+                focusInput();
+              }}>{t('准备继续对话')}</button>}
           </section>;
         })}
         {view?.checkpoint && <p className="m-muted">{t("上下文已压缩至消息 #")}{view.checkpoint}{t("，原消息仍可查看。")}</p>}
@@ -496,11 +534,7 @@ export function AskAiPanel({
       {!history.bottom && !memoryOpen && <button className="m-chat-bottom" onClick={history.goBottom}>
         {history.unread ? t("有新消息 · ") : ''}{t("回到底部")}</button>}
 
-      <div className="m-chat-composer" hidden={memoryOpen} onDragOver={e => {
-        if (e.dataTransfer.types.some(t => t === 'Files' || t.startsWith('application/x-morpho-'))) {
-          e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
-        }
-      }} onDrop={onDrop}>
+      <div className="m-chat-composer" hidden={memoryOpen}>
         {draft.refs.length ? (
           <ul className="m-ref-list" aria-label={t("已带入引用")} data-testid="ai-ref-list">
             {draft.refs.map((ref) => (

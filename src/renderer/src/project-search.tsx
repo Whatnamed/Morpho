@@ -1,8 +1,11 @@
+import { documentUnit, locatorUnit } from '../../shared/documents';
+import { english } from './english';
 import { useText } from "./text";
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SearchCategory, SearchHit, SearchResponse } from '../../shared/search';
 
-export const searchCommands = { section:'绘制分区', resources:'打开资源', ai:'聚焦 AI', fit:'适应全画布' };
+export const searchCommands = { section:'绘制分区', resources:'打开资源', ai:'聚焦 AI', fit:'适应全画布',
+  canvas:'切换主画布',matrix:'切换矩阵',evolution:'切换演进',presentation:'画布演示',backup:'导出备份',share:'打包导出',trash:'回收站' };
 export type SearchCommand = keyof typeof searchCommands;
 export type SearchAction = 'open' | 'restore' | 'locate' | 'resources';
 const filters = { all:'全部', canvas:'画布', resources:'资源', exploration:'探索', memory:'记忆', delivery:'交付', command:'命令' };
@@ -43,7 +46,8 @@ export function ProjectSearch({ projectId, close, onHit, onCommand }: {
   },[key,filter,projectId,query]);
 
   const commands = (filter==='all' || filter==='command' ? Object.keys(searchCommands) as SearchCommand[] : [])
-    .filter(command=>searchCommands[command].toLowerCase().includes(query.trim().toLowerCase()));
+    .filter(command=>[searchCommands[command],english[searchCommands[command]],command,command==='section'?'新建分区':'']
+      .some(label=>label?.toLowerCase().includes(query.trim().toLowerCase())));
   const items = [...(data?.hits ?? []),...commands];
   const index = Math.min(selected,items.length-1), active = items[index];
   const pick = async (item: SearchHit | SearchCommand, action: SearchAction = 'open') => {
@@ -90,19 +94,22 @@ export function ProjectSearch({ projectId, close, onHit, onCommand }: {
     </div>
     {error && <p role="alert">{error}</p>}
     {filter!=='command' && <div className="m-search-status">
-      <span role="status">{[data?.scanning?'正在扫描项目文件':null,data?.pending?`${data.pending} 份文档待索引，结果可能不完整`:null,
-        data?.incomplete?`${data.incomplete} 份文档未能完整索引`:null,data?.error].filter(Boolean).join(' · ')}</span>
+      <span role="status">{[data?.scanning?t('正在扫描项目文件'):null,data?.pending?t('{0} 份文档待索引，结果可能不完整',data.pending):null,
+        data?.incomplete?t('{0} 份文档未能完整索引',data.incomplete):null,data?.error].filter(Boolean).join(' · ')}</span>
       <button onClick={()=>void rebuild()} disabled={busy}>{t("重新索引")}</button>
     </div>}
     <ul id="project-search-results" role="listbox" aria-label={t("搜索结果")}>
       {items.map((item,i)=>{
         const command = typeof item==='string', target = command ? undefined : item.target;
-        const state = target?.kind==='object' ? placement[target.state] : target?.kind==='file' ?
-          [target.state==='missing'?'缺失':target.state==='changed'?'文件已更新':'',target.body&&coverage[target.body]].filter(Boolean).join(' · ') : '';
+        const state = target?.kind==='object' ? t(placement[target.state]) : target?.kind==='file' ?
+          [target.state==='missing'?t('缺失'):target.state==='changed'?t('文件已更新'):'',target.body&&t(coverage[target.body])].filter(Boolean).join(' · ') : '';
         return <li id={`project-search-option-${i}`} role="option" aria-selected={i===index} key={command?item:item.id}>
           <button disabled={busy} className="m-search-hit" onClick={()=>void pick(item)}>
-            <strong>{command?searchCommands[item]:item.title||t("未命名")}</strong>
-            <small>{command?t("命令"):[filters[item.category], item.detail,state].filter(Boolean).join(' · ')}</small>
+            <strong>{command?t(searchCommands[item]):target?.kind==='memory'?t('项目记忆'):item.title||t("未命名")}</strong>
+            <small>{command?t("命令"):[t(filters[item.category]),target?.kind==='presentation'?t('画布演示'):item.detail,
+              target?.kind==='object' && target.fixed && t('固定版本')+' '+target.revisionId.slice(0,8),
+              target?.kind==='object' && target.objectKind==='deliverable' && t('HTML 交付物'),
+              item.document&&t('第 {0} {1}',locatorUnit(item.document.locator),t(documentUnit(item.document.mime))),state].filter(Boolean).join(' · ')}</small>
             {!command && item.snippet && <span>{item.snippet}</span>}
           </button>
           {!command && target?.kind==='object' && target.state==='hidden' && <button disabled={busy} onClick={()=>void pick(item,'restore')}>{t("恢复并定位")}</button>}

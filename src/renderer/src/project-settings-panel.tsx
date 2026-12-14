@@ -16,7 +16,7 @@ export function ProjectSettingsPanel({
   project,
   onRename,
   ready,
-  onShare, onBackup,
+  onShare, onBackup, onTrash,
   draft = {}, change, saving,
   onClose, skillEditor, skillDraft, onSkillDraft
 }: {
@@ -25,6 +25,7 @@ export function ProjectSettingsPanel({
   onRename: (name: string, expectedName: string) => Promise<boolean>;
   ready: boolean;
   onShare: () => void;
+  onTrash: () => void;
   onBackup: (type: 'backup' | 'copy') => void;
   draft?: ProjectSettingsDraft;
   change: (patch: Partial<ProjectSettingsDraft>) => void;
@@ -193,6 +194,7 @@ export function ProjectSettingsPanel({
       <section className="m-panel-section" aria-label={t("管理 · 导出与备份")}>
         <strong>{t("导出与备份")}</strong>
         <div className="actions">
+          <button type="button" disabled={!ready} onClick={onTrash}>{t("回收站")}</button>
           <button type="button" disabled={!ready} onClick={onShare}>{t("打包导出")}</button>
           <button type="button" disabled={!ready} onClick={() => onBackup('backup')}>{t("项目备份")}</button>
           <button type="button" disabled={!ready} onClick={() => onBackup('copy')}>{t("复制项目")}</button>

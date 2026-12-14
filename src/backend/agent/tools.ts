@@ -6,7 +6,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { mergeSources, externalInputs, ExplorationTitle, Geometry, Id, ImageRegion, ObjectKind, type CanvasPoint, type MemoryProvenance, type WorkspaceAction } from '../../shared/projects';
-import { canvasWorkPoint } from '../../shared/canvas-placement';
+import { canvasWorkPoint, clearPlacement, collapsedCanvasCards } from '../../shared/canvas-placement';
 import { citations, materialSelector, materialSourceOf, TurnMaterials } from './materials';
 import { DocumentVersion, documentUnit, scopeLabel } from '../../shared/documents';
 import { SearchQuery } from '../../shared/search';
@@ -124,6 +124,48 @@ export function webTools(host: ToolHost): RuntimeTool[] {
           { webLinks: [page.url], readingRange: page.truncated ? '网页正文（已截断）' : '提取到的网页正文' });
       })
   ];
+}
+
+function topicLanding(host:ToolHost, sources:string[], args:{
+  x?:number; y?:number; sectionId?:string; expectedSectionVersion?:number;
+}) {
+  const ws=host.project.workspace;
+  const {x,y,sectionId,expectedSectionVersion}=args;
+  if ((x===undefined)!==(y===undefined) || !!sectionId !== (expectedSectionVersion!==undefined))
+    throw new ProjectError('invalid','请成对提供坐标或目标分区及版本。');
+  const section=sectionId ? ws.group(sectionId) : undefined;
+  if(section && (section.removed || section.kind!=='section'))throw new ProjectError('invalid','目标分区已不可用。');
+  if(section && section.rowVersion!==expectedSectionVersion)
+    throw new ProjectError('conflict','目标分区已变化。',expectedSectionVersion,section);
+  const canvas=ws.canvas(), occupied=ws.canvasObstacles();
+  const cards=collapsedCanvasCards(canvas);
+  occupied.push(...cards.filter(c=>c.stackId).map(c=>c.geometry));
+  const size={width:260,height:150,order:occupied.reduce((m,g)=>Math.max(m,g.order),-1)+1};
+  if(x!==undefined && y!==undefined) {
+    const exact={x,y,...size};
+    if(section && ws.nativeSectionAt(exact)!==section.id)throw new ProjectError('invalid','指定坐标不在目标分区内。');
+    return exact;
+  }
+  if(section) {
+    const frame=section.geometry;
+    const rows=new Set([frame.y+16,...occupied.map(g=>g.y+g.height+16)]);
+    for(const top of [...rows].sort((a,b)=>a-b)) {
+      if(top<frame.y || top+size.height>frame.y+frame.height)continue;
+      const slot=clearPlacement({x:frame.x+16,y:top,...size},'x',occupied,16);
+      if(slot.x+size.width<=frame.x+frame.width && ws.nativeSectionAt(slot)===section.id)return slot;
+    }
+    throw new ProjectError('invalid','目标分区没有可用空位，请调整分区或指定其他位置。');
+  }
+  const source=canvas.nodes.find(n=>!n.hidden && sources.includes(n.instanceId));
+  const anchor=source?.stackId ? cards.find(n=>n.stackId===source.stackId) : source;
+  const point=host.workPoint ?? canvasWorkPoint(canvas.viewState?.viewport);
+  const start=anchor ? {x:anchor.geometry.x+anchor.geometry.width+24,y:anchor.geometry.y}
+    : {x:point.x-size.width/2,y:point.y-size.height/2};
+  // Only join a section by explicit target or by the user's exact coordinates.
+  occupied.push(...(canvas.groups??[]).filter(g=>g.kind==='section'&&!g.removed).map(g=>g.geometry));
+  const right=clearPlacement({...start,...size},'x',occupied,24);
+  const down=clearPlacement({...start,...size},'y',occupied,24);
+  return right.x-start.x<=down.y-start.y ? right : down;
 }
 
 export function workspaceTools(host: ToolHost): RuntimeTool[] {
@@ -255,9 +297,9 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
       },2)] : []),
     tool(
       'list_workspace',
-      '分页发现对象、摆放与文件。仅按用户要求 includeHidden。',
+      '分页发现对象、摆放、文件及目标分区（scope=sections）。仅按用户要求 includeHidden。',
       z.strictObject({
-        scope: z.enum(['all', 'objects', 'placements', 'files']).default('all'),
+        scope: z.enum(['all', 'objects', 'placements', 'files', 'sections']).default('all'),
         includeHidden: z.boolean().default(false),
         objectKind: ObjectKind.optional(),
         query: z.string().trim().max(200).optional(),
@@ -287,6 +329,11 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
           out.objectsTotal = all.length;
           out.objectsHasMore = args.offset + args.limit < all.length;
           out.objects = all.slice(args.offset, args.offset + args.limit);
+        }
+        if (args.scope === 'sections') {
+          const sections=(ws.canvas().groups??[]).filter(g=>g.kind==='section' && !g.removed && g.title.toLowerCase().includes(needle));
+          out.sections=sections.slice(args.offset,args.offset+args.limit).map(({id,title,delivery,rowVersion,geometry})=>({id,title,delivery,rowVersion,geometry}));
+          out.sectionsTotal=sections.length;
         }
         if (args.scope === 'all' || args.scope === 'placements') {
           const all = p.db
@@ -710,12 +757,14 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
     ),
     tool(
       'create_topic',
-      '按明确要求创建主题卡并放到主画布。sources 指实际用到的显式或已读取修订。',
+      '按明确要求创建主题卡。默认在实际来源或工作位置附近找空位；仅用户明确指定坐标时成对传 x/y。指定分区时用 list_workspace 的 sections 获取 sectionId 和 expectedSectionVersion（rowVersion），不扩框。sources 指实际用到的显式或已读取修订。',
       z.strictObject({
         title,
         text,
-        x: z.number(),
-        y: z.number(),
+        x: z.number().finite().optional(),
+        y: z.number().finite().optional(),
+        sectionId: Id.optional(),
+        expectedSectionVersion: version.optional(),
         sources: citations
       }),
       host,
@@ -724,7 +773,9 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
         const revisionId = randomUUID();
         const instanceId = randomUUID();
         const memoryRef = host.currentMemoryDelivery();
-        const {assets,inputs}=(await materials.sources(args.sources)).refs();
+        const sources=await materials.sources(args.sources);
+        const {assets,inputs}=sources.refs();
+        const geometry=topicLanding(host,sources.instances,args);
         return commit(
           [
             {
@@ -741,7 +792,7 @@ export function workspaceTools(host: ToolHost): RuntimeTool[] {
               type: 'place',
               objectId,
               instanceId,
-              geometry: { x: args.x, y: args.y, width: 260, height: 150, order: 0 }
+              geometry
             }
           ],
           instanceId

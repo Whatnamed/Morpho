@@ -171,5 +171,25 @@ test('P13 real host reader, Office navigation, PDF selection, clipboard and fixe
     await expect(reader.getByRole('spinbutton',{name:'页码'})).toHaveValue('1');
     await expect(draft).toHaveValue('保留已有草稿');
     await page.screenshot({path:info.outputPath('reader-proof.png')});
+    for(const view of ['矩阵','演进']) {
+      await reader.getByRole('button',{name:'关闭查看'}).click();
+      const origin=bench.getByRole('button',{name:view,exact:true}).first();
+      await origin.click();
+      await resources.getByTestId('workspace-object').filter({hasText:'First real page'}).getByRole('button',{name:'查看原文'}).click();
+      await expect(reader.locator('[data-reader-unit="1"] mark[data-reader-hit="active"]')).toContainText('First real page');
+      await reader.getByRole('button',{name:'下一页'}).click();
+      await expect(reader.getByRole('spinbutton',{name:'页码'})).toHaveValue('2');
+      await reader.getByRole('button',{name:'导览'}).click();
+      await reader.getByRole('button',{name:'摘录',exact:true}).click();
+      await expect(reader.getByRole('spinbutton',{name:'页码'})).toHaveValue('2');
+      await reader.getByRole('button',{name:'定位画布'}).first().click();
+      await expect(reader).toHaveCount(0);
+      await expect(bench.getByRole('button',{name:'主画布',exact:true})).toHaveAttribute('aria-pressed','true');
+      await expect(bench.locator('.react-flow__node.selected')).toHaveCount(1);
+      await page.keyboard.press('Alt+ArrowLeft');
+      await expect(origin).toHaveAttribute('aria-pressed','true');
+      await expect(reader.getByRole('spinbutton',{name:'页码'})).toHaveValue('2');
+      await expect(reader).toContainText('固定版本');
+    }
   } finally {await app.close();await rm(profile,{recursive:true,force:true,maxRetries:5});}
 });

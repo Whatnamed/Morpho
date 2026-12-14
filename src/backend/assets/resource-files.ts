@@ -75,14 +75,14 @@ export class ResourceFiles {
     if (!(target.kind === 'file' ? info?.isFile() : info?.isDirectory())) throw new Error(path+'：文件或文件夹已缺失。');
     return {path,disk,info:info!};
   }
-  assertTask(p: Project, object?: string, assetIds: string[] = [], scoped = false) {
+  assertTask(p: Project, object?: string, assetIds: string[] = [], scoped = false, usesRevision?: (id:string)=>boolean) {
     if (this.activeRun(p)) throw new Error('当前项目有运行中的 AI 会话，请完成或停止会话后重试。');
     if (p.imageRescue.size || (!scoped && imageRecoveryPending(p.db,p.info.id,true)))
       throw new Error('当前项目有待恢复或保存的图像结果，请在图像任务中处理后重试。');
-    const refs = p.db.prepare(`SELECT DISTINCT r.objectId,r.assetId,r.operationId FROM (
-      SELECT objectId,assetId,operationId FROM image_operation_refs UNION ALL
-      SELECT NULL,assetId,operationId FROM image_edit_assets UNION ALL
-      SELECT direction_id,NULL,operation_id FROM exploration_images WHERE direction_id IS NOT NULL
+    const refs = p.db.prepare(`SELECT DISTINCT r.objectId,r.assetId,r.operationId,r.revisionId FROM (
+      SELECT objectId,assetId,operationId,revisionId FROM image_operation_refs UNION ALL
+      SELECT NULL,assetId,operationId,NULL FROM image_edit_assets UNION ALL
+      SELECT direction_id,NULL,operation_id,NULL FROM exploration_images WHERE direction_id IS NOT NULL
     ) r
       JOIN image_operations o ON o.id=r.operationId WHERE o.archived=0 AND (o.status='pending' OR
         (o.status='approved' AND EXISTS (
@@ -92,7 +92,8 @@ export class ResourceFiles {
               WHERE a.slotId=s.id AND a.remote!='failed' AND done.attemptId IS NULL
             ))
         )))`).all();
-    const protectedRef = refs.find(row => row.objectId===object || assetIds.includes(String(row.assetId)));
+    const protectedRef = refs.find(row => row.objectId===object || assetIds.includes(String(row.assetId)) ||
+      (row.revisionId && usesRevision?.(String(row.revisionId))));
     if (protectedRef) throw new Error('图像计划 '+protectedRef.operationId+' 正在使用此资料，请先处理该计划。');
   }
   cleanExploration(p: Project, batchId: string, preview: boolean) {
@@ -140,8 +141,27 @@ export class ResourceFiles {
       }
     });
   }
-  private protectFiles(p: Project, fileIds: string[], assetIds: string[]) {
-    this.assertTask(p,undefined,assetIds);
+  dismissMissing(p: Project, fileIds: string[]) {
+    return [...new Set(fileIds)].map(id=>{
+      let name=id;
+      try {
+        const file=resourceFile(p,id);
+        name=file.path;
+        if (file.id!==id || file.status!=='missing') throw new Error('文件登记已变化，请刷新后重试。');
+        const disk=this.publicPath(p,file.path);
+        if (unpublishedImageFiles(p.db).some(({final})=>final && pathKey(final.path)===pathKey(file.path)))
+          throw new Error('此位置有待登记的图像结果，请先恢复保存。');
+        const assets=new Set(p.db.prepare('SELECT id,path FROM located_assets WHERE path IS NOT NULL').all()
+          .filter(row=>pathKey(String(row.path))===pathKey(file.path)).map(row=>String(row.id)));
+        if(file.assetId)assets.add(file.assetId);
+        this.protectFiles(p,[id],[...assets],true);
+        if(inspect(disk))throw new Error('原位置已有文件或目录，请先刷新。');
+        p.db.prepare('INSERT INTO resource_excluded_files VALUES (?)').run(id);
+        return {name};
+      } catch(error) { return {name,error:error instanceof Error?error.message:String(error)}; }
+    });
+  }
+  private protectFiles(p: Project, fileIds: string[], assetIds: string[], dismiss = false) {
     const immutableIds = new Set(fileIds);
     for (const row of p.db.prepare('SELECT * FROM file_aliases').all()) if (immutableIds.has(String(row.target_id))) immutableIds.add(String(row.file_id));
     const activeRevisions = p.db.prepare(`SELECT o.head_revision_id AS id,o.id AS objectId FROM objects o WHERE o.active=1 OR
@@ -151,8 +171,10 @@ export class ResourceFiles {
     const matches = (id: string) => {
       const revision = p.workspace.revision(id);
       return revision.files.some(f => immutableIds.has(f.fileId)) || revision.assets.some(a => assetIds.includes(a.assetId)) ||
-        !!revision.excerpt && assetIds.includes(revision.excerpt.assetId);
+        !!revision.excerpt && (assetIds.includes(revision.excerpt.assetId) ||
+          dismiss && !!revision.excerpt.fileId && immutableIds.has(revision.excerpt.fileId));
     };
+    this.assertTask(p,undefined,assetIds,false,dismiss ? matches : undefined);
     const found = activeRevisions.find(row => matches(String(row.id)));
     if (found) throw new Error('内容「'+p.workspace.revision(String(found.id)).content.title+'」仍在使用此资料，请先处理该内容及其固定摆放。');
     if (p.workspace.historyRevisions().some(matches)) throw new Error('此资料仍由画布撤销或重做使用，关闭并重新打开项目后可重新检查。');

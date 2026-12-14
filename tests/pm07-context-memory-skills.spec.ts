@@ -219,10 +219,28 @@ test('PM-07 workbench loop: instructions, material purpose, skills, memory updat
     expect(secondSessWire).toContain('防滑哑光织物与阳极铝');
     expect(secondSessWire).not.toContain('正式拍板：采用防滑哑光织物与阳极铝，并生成结论卡');
 
+    await button('演进').click();
+    const graph=page.getByTestId('evolution-view');
+    await graph.getByText('显示',{exact:true}).click();
+    const showMemory=graph.getByLabel('历史记忆',{exact:true});
+    await showMemory.uncheck();
+    await expect(showMemory).not.toBeChecked();
+    await button('主画布').click();
+
     // 7. Open Memory panel, edit manually (v2), export Markdown via native dialog, then independent Undo (v3)
     await aiPanel.getByRole('button', { name: /项目记忆 \(v1\)/ }).click();
     const memPanel = aiPanel.getByTestId('memory-panel');
     await expect(memPanel.getByTestId('memory-content')).toContainText('防滑哑光织物与阳极铝');
+    const secondSession=await selectedSession.inputValue();
+    await memPanel.getByRole('button',{name:'查看来源消息'}).click();
+    await expect(selectedSession).toHaveValue(firstSession);
+    await expect(aiPanel.getByLabel('消息历史').getByText('正式拍板：采用防滑哑光织物与阳极铝，并生成结论卡',{exact:true})).toBeInViewport();
+    await selectedSession.selectOption(secondSession);
+    await aiPanel.getByRole('button', { name: /项目记忆 \(v1\)/ }).click();
+    await memPanel.getByRole('button',{name:'查看此版本关联'}).click();
+    await expect(showMemory).toBeChecked();
+    await expect(graph.getByLabel('历史记忆正文')).toContainText('防滑哑光织物与阳极铝');
+    await page.getByRole('button',{name:'返回上一位置',exact:true}).click();
     await memPanel.getByRole('button', { name: '编辑记忆', exact: true }).click();
     await memPanel.getByLabel('项目记忆正文', { exact: true }).fill('# 已确认约束\n- 材质采用防滑哑光织物\n- 增加挂绳孔');
     await memPanel.getByRole('button', { name: '保存记忆', exact: true }).click();

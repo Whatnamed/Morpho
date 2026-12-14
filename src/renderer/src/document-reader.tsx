@@ -11,7 +11,7 @@ import { matchesShortcut, type ShortcutOverrides } from '../../shared/shortcuts'
 export type DocumentTarget = {source:Exclude<Source,{kind:'frozen'}>; identity?:DocumentIdentity; name?:string;
   historicalObjectId?:string; readOnly?:boolean;
   locator?:DocumentLocator; version?:string; fromSearch?:boolean;
-  location?:{position:ReadingPosition; top:number; left:number; full:boolean; guide:'navigation'|'excerpts'|null}};
+  location?:{highlight?:DocumentLocator; position:ReadingPosition; top:number; left:number; full:boolean; guide:'navigation'|'excerpts'|null}};
 export function originalDocument(excerpt:DocumentExcerpt):DocumentTarget {
   return {source:{kind:'asset',id:excerpt.assetId},identity:{fileId:excerpt.fileId,revisionId:excerpt.revisionId},
     name:excerpt.name,locator:excerpt.selection,version:excerpt.version};
@@ -20,7 +20,7 @@ type Props = {
   projectId:string; target:DocumentTarget; active:boolean; changed:boolean; changeToken:unknown;
   shortcuts:ShortcutOverrides;
   onClose:()=>void; onBack:()=>void; onRefresh:(unit:number)=>void; onOpen:(target:DocumentTarget)=>void;
-  onAsk:(refs:ExplicitAiRef[])=>boolean; onLocate:(objectId:string,placement:ExcerptEntry['placement'])=>void;
+  onAsk:(refs:ExplicitAiRef[])=>boolean; onLocate:(item:ExcerptEntry)=>void;
   anchor:()=>{x:number;y:number}; registerFlush:(flush:()=>Promise<void>)=>void;
   captureLocation?:(read:()=>DocumentTarget)=>void;
 };
@@ -107,7 +107,7 @@ export function DocumentReader(props:Props) {
   const [search,setSearch]=useState(false), [query,setQuery]=useState(''), [hits,setHits]=useState<Match[]>([]);
   const [searchStatus,setSearchStatus]=useState(''), [match,setMatch]=useState(-1);
   const [regionMode,setRegionMode]=useState(false), [selection,setSelection]=useState<DocumentSelection|null>(null);
-  const [highlight,setHighlight]=useState<DocumentLocator|undefined>(target.locator), [rubber,setRubber]=useState<PdfRegion|null>(null);
+  const [highlight,setHighlight]=useState<DocumentLocator|undefined>(target.location?.highlight??target.locator), [rubber,setRubber]=useState<PdfRegion|null>(null);
   const [aiMenu,setAiMenu]=useState(false), [range,setRange]=useState(false), [rangeStart,setRangeStart]=useState(1), [rangeEnd,setRangeEnd]=useState(1);
   const [operation,setOperation]=useState(false), [notice,setNotice]=useState('');
   const [area,setArea]=useState({width:640,height:600}), [parts,setParts]=useState<Record<number,DocumentPart>>({});
@@ -116,7 +116,7 @@ export function DocumentReader(props:Props) {
   const positionRef=useRef(position), saved=useRef(''), firstJump=useRef<number|null>(null);
   positionRef.current=position;
   const current=useRef(true), alive=useRef(0);
-  const positioned=useRef<DocumentLocator|Match|undefined>(undefined);
+  const positioned=useRef<DocumentLocator|Match|undefined>(target.location?.highlight);
   const drag=useRef<{page:number;x:number;y:number}|null>(null);
   const pending=useRef(new Set<number>()), heights=useRef(new Map<number,number>());
   const info=read?.info, pdf=info?.mime==='application/pdf', unitLabel=documentUnit(info?.mime ?? '');
@@ -128,7 +128,7 @@ export function DocumentReader(props:Props) {
       const position=positionRef.current, viewport=scroll.current;
       const unit=viewport?.querySelector<HTMLElement>(`[data-reader-unit="${position.unit}"]`);
       return {...target,version:info?.version??target.version,locator:undefined,
-        location:{position,top:Math.max(0,(viewport?.scrollTop??0)-(unit?.offsetTop??0)),left:viewport?.scrollLeft??0,full,guide}};
+        location:{highlight:selection??highlight,position,top:Math.max(0,(viewport?.scrollTop??0)-(unit?.offsetTop??0)),left:viewport?.scrollLeft??0,full,guide}};
     });
   });
 
@@ -206,15 +206,16 @@ export function DocumentReader(props:Props) {
     setVisible(old=>old.includes(valid)?old:[valid]);
     setPageInput('');
     positioned.current=undefined;
-    if (focus) setHighlight({...focus});
+    setHighlight(focus?{...focus}:undefined);
   }
   useLayoutEffect(()=>{
     const unit=firstJump.current;
     if (!info||unit===null) return;
+    if(target.location && !parts[unit] && !errors[unit])return;
     firstJump.current=null;
     const element=scroll.current?.querySelector<HTMLElement>(`[data-reader-unit="${unit}"]`);
     if (element && scroll.current) scroll.current.scrollTo({top:element.offsetTop+(target.location?.top??0),left:target.location?.left??0});
-  },[info,target.location]);
+  },[info,target.location,parts,errors]);
 
   useEffect(()=>{
     if(!info || !active || !scroll.current) return;
@@ -351,7 +352,7 @@ export function DocumentReader(props:Props) {
 
   function onScroll() {
     const viewport=scroll.current;
-    if(!viewport||!info)return;
+    if(!viewport||!info||firstJump.current!==null)return;
     let low=0,high=viewport.children.length-1;
     while(low<high) {
       const n=Math.ceil((low+high)/2);
@@ -553,7 +554,7 @@ export function DocumentReader(props:Props) {
             else props.onOpen(originalDocument(item.excerpt));
           }}>{item.title} · {scopeLabel(item.excerpt.selection,item.excerpt.mime)}</button>
           <small>{item.excerpt.version===currentVersion?t("当前所读版本"):t("历史版本")} {item.excerpt.version.slice(0,8)}</small>
-          <button onClick={()=>props.onLocate(item.objectId,item.placement)}>{item.placement==='visible'?t("定位画布"):item.placement==='hidden'?t("已隐藏 · 查看"):t("未摆放 · 查看")}</button>
+          <button onClick={()=>props.onLocate(item)}>{item.placement==='visible'?t("定位画布"):item.placement==='hidden'?t("已隐藏 · 查看"):t("未摆放 · 查看")}</button>
         </div>))}
       </nav>}
       <div className="m-document-scroll" tabIndex={0} ref={scroll} onScroll={onScroll}

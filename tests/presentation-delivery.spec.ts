@@ -217,6 +217,14 @@ test('PM-26 joins through real canvas and matrix, exports the area, and plays a 
     await bench.getByRole('button',{name:'演示',exact:true}).click();
     await expect(composer.getByText('步骤不可定位')).toBeVisible();
     await composer.getByRole('button',{name:'退出编排'}).click();
+    await page.keyboard.press('Control+k');
+    const search=page.getByRole('dialog',{name:'项目搜索'});
+    await search.getByRole('button',{name:'交付',exact:true}).click();
+    await search.getByRole('combobox').fill('画布演示');
+    await search.getByRole('option').filter({hasText:'Design Review'}).getByRole('button').click();
+    await expect(composer.getByRole('textbox',{name:'步骤 1 提词'})).toHaveValue('Review the sketch');
+    await composer.getByRole('button',{name:'退出编排'}).click();
+    await expect(bench.getByRole('button',{name:'矩阵',exact:true})).toHaveAttribute('aria-pressed','true');
     await test.step('close and reopen the project through the desktop UI',async()=>{
       const close=page.getByRole('button',{name:'关闭标签：PM26 Studio'});
       await close.click();

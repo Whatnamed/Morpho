@@ -1,3 +1,4 @@
+import { dragRefs } from '../ai-drag';
 import { useText } from "../text";
 import type { CanvasSelection } from '../../../shared/contracts';
 import { ObjectDetails } from './ObjectDetails';
@@ -1121,7 +1122,7 @@ export function CanvasView(props: CanvasViewProps) {
             draggable
             onDragStart={event => {
               event.dataTransfer.effectAllowed = 'copy';
-              event.dataTransfer.setData('application/x-morpho-placement', selected.map(n => n.instanceId).join(','));
+              dragRefs(event.dataTransfer,projectId,selected.map(toExplicitAiRef));
             }}
             onClick={() => onAskAi(selected.map(toExplicitAiRef))}
           >

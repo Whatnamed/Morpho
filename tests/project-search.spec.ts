@@ -115,7 +115,12 @@ test('P14 real host project search, versioned document hits and return to the wo
     await expect(dialog).toBeHidden();
     await expect(bench.locator('[data-resource-id]').filter({hasText:'Unparsed.txt'})).toBeFocused();
     await page.keyboard.press('Control+k');await dialog.getByRole('button',{name:'命令',exact:true}).click();
-    await expect(hits.getByRole('option')).toHaveCount(4);
+    await expect(hits.getByRole('option')).toHaveCount(11);
+    await input.fill('matrix');await input.press('Enter');
+    await expect(bench.getByRole('button',{name:'矩阵',exact:true})).toHaveAttribute('aria-pressed','true');
+    await page.keyboard.press('Alt+ArrowLeft');
+    await expect(bench.getByRole('button',{name:'主画布',exact:true})).toHaveAttribute('aria-pressed','true');
+    await page.keyboard.press('Control+k');await dialog.getByRole('button',{name:'命令',exact:true}).click();
     await input.fill('绘制分区');await input.press('Enter');
     await expect(bench.getByTestId('canvas-toolbar').getByRole('button',{name:'分区 (S)'})).toHaveAttribute('aria-pressed','true');
 

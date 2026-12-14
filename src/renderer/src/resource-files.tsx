@@ -1,3 +1,4 @@
+import { dragRefs } from './ai-drag';
 import { useAppLocale, useText } from "./text";
 import { useEffect, useMemo, useState, type DragEvent } from 'react';
 import { ResourceTarget, type AssetRequest, type FileVersion, type ProjectFile } from '../../shared/assets';
@@ -14,6 +15,11 @@ export function materialKind(file: ProjectFile) {
   if (documentMime(file.type)) return 'document';
 }
 
+export function refForFile(file:ProjectFile):ExplicitAiRef[] {
+  const kind=materialKind(file);
+  return kind ? [{key:'file:'+file.id,fileId:file.id,kind,title:file.name,isFixedRevision:false}] : [];
+}
+
 export type ResourceRequest = AssetRequest extends infer T ? T extends {projectId:string} ? Omit<T,'projectId'> : never : never;
 type FileAction =
   | {type:'mkdir';parent:string}
@@ -21,6 +27,7 @@ type FileAction =
   | {type:'move';targets:ResourceTarget[]}
   | {type:'relink';file:ProjectFile}
   | {type:'adopt';file:ProjectFile}
+  | {type:'dismissMissing';fileIds:string[]}
   | {type:'trashFiles';targets:ResourceTarget[]};
 
 const targetMime='application/x-morpho-resource-targets';
@@ -74,35 +81,8 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
   const queryText=query.trim().toLowerCase();
   const fileKey=(file:ProjectFile)=>'file:'+file.id;
   const folderKey=(folder:string)=>'folder:'+folder;
-  const directorySet=new Set(directories);
-  const fileById=new Map(files.map(file=>[file.id,file]));
-  const selectedTargets:ResourceTarget[]=[...selected].flatMap<ResourceTarget>(key=>{
-    if (key.startsWith('folder:')) {
-      const path=key.slice(7);
-      return directorySet.has(path)?[{kind:'folder',path}]:[];
-    }
-    if (key.startsWith('file:')) {
-      const id=key.slice(5);
-      return fileById.has(id)?[{kind:'file',id}]:[];
-    }
-    return [];
-  });
-  const selectedDirectImages=selectedTargets.flatMap(target=>{
-    if (target.kind!=='file') return [];
-    const file=fileById.get(target.id);
-    return file && materialKind(file)==='image' && file.status!=='missing' ? [file] : [];
-  });
-  const fileCompare=validateCompareSelection(selectedTargets.length,selectedDirectImages.length);
-  const showFileCompare=selectedTargets.length>=2 && selectedTargets.some(target=>target.kind==='file' && materialKind(fileById.get(target.id)!)==='image');
-  const fileCompareMessage=!fileCompare.ok && fileCompare.kind==='mixed'
-    ? '同步看图仅支持可用图片，请取消选择文件夹、非图片或缺失文件。'
-    : !fileCompare.ok ? fileCompare.message : undefined;
-  const fileViewerItem=(file:ProjectFile):ImageViewerItem=>({
-    key:'file:'+file.id,title:file.name,source:{kind:'file',id:file.id},readOnly:true
-  });
-
   const tree=useMemo(()=>{
-    const focusedPath=files.find(file=>file.id===focus)?.path;
+    const focusedPath=focus?.startsWith('folder:')?focus.slice(7):files.find(file=>file.id===focus||'path:'+file.path===focus)?.path;
     const folders=new Map<string,string[]>(), children=new Map<string,ProjectFile[]>(), directorySet=new Set(directories);
     for(const path of directories) {const dir=parent(path);const list=folders.get(dir)??[];list.push(path);folders.set(dir,list);}
     for(const file of files) {
@@ -112,16 +92,36 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
     function branch(path:string,depth:number):{folder?:string;file?:ProjectFile;depth:number}[] {
       const sub=(folders.get(path)??[]).sort(compare).flatMap(folder=>{
         const visible=queryText||!closed.has(folder)||focusedPath?.startsWith(folder+'/')?branch(folder,depth+1):[];
-        return !queryText || folder.toLowerCase().includes(queryText) || visible.length
+        return focusedPath===folder || !queryText || folder.toLowerCase().includes(queryText) || visible.length
           ? [{folder,depth},...visible] : [];
       });
-      const items=(children.get(path)??[]).filter(f=>f.id===focus||!queryText||f.path.toLowerCase().includes(queryText))
+      const items=(children.get(path)??[]).filter(f=>f.path===focusedPath||!queryText||f.path.toLowerCase().includes(queryText))
         .sort((a,b)=> (sort==='time'?b.mtime-a.mtime:0)||compare(a.name,b.name));
       return [...sub,...items.map(file=>({file,depth}))];
     }
     return branch('',0);
   },[files,directories,closed,queryText,sort,focus]);
 
+  const fileById=new Map(files.map(file=>[file.id,file]));
+  const visibleKeys=new Set(tree.map(({folder,file})=>folder?folderKey(folder):fileKey(file!)));
+  const selectedTargets:ResourceTarget[]=[...selected].filter(key=>visibleKeys.has(key)).map(key=>
+    key.startsWith('folder:')?{kind:'folder',path:key.slice(7)}:{kind:'file',id:key.slice(5)});
+  const directFiles=(targets:ResourceTarget[])=>targets.flatMap(target=>target.kind==='file'?[fileById.get(target.id)!]:[]);
+  const direct=directFiles(selectedTargets), missingIds=direct.filter(file=>file.status==='missing').map(file=>file.id);
+  const readable=(targets:ResourceTarget[])=>{
+    const refs=directFiles(targets).flatMap(file=>file.status==='missing'?[]:refForFile(file));
+    return refs.length===targets.length?refs:[];
+  };
+  const selectedRefs=readable(selectedTargets);
+  const selectedDirectImages=direct.filter(file=>materialKind(file)==='image'&&file.status!=='missing');
+  const fileCompare=validateCompareSelection(selectedTargets.length,selectedDirectImages.length);
+  const showFileCompare=selectedTargets.length>=2 && direct.some(file=>materialKind(file)==='image');
+  const fileCompareMessage=!fileCompare.ok && fileCompare.kind==='mixed'
+    ? '同步看图仅支持可用图片，请取消选择文件夹、非图片或缺失文件。'
+    : !fileCompare.ok ? fileCompare.message : undefined;
+  const fileViewerItem=(file:ProjectFile):ImageViewerItem=>({
+    key:'file:'+file.id,title:file.name,source:{kind:'file',id:file.id},readOnly:true
+  });
   function toggle(id:string) {
     setSelected(previous=>{const next=new Set(previous);if(next.has(id))next.delete(id);else next.add(id);return next;});
   }
@@ -138,6 +138,7 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
   function drag(event:DragEvent,key:string,target:ResourceTarget) {
     const targets=selected.has(key)?selectedTargets:[target];
     event.dataTransfer.effectAllowed='copyMove';
+    dragRefs(event.dataTransfer,projectId,readable(targets));
     event.dataTransfer.setData(targetMime,JSON.stringify(targets));
     event.dataTransfer.setData('application/x-morpho-file',targetsFiles(targets).map(f=>f.id).join(','));
     if (target.kind==='folder') event.dataTransfer.setData('application/x-morpho-folder',target.path);
@@ -177,7 +178,7 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
   const canSubmitVersion=!!version?.current && (canConfirmVersion || version.bindings.some(item=>item.objectId===dest&&item.canAdopt));
   const pending=version?.bindings.filter(item=>item.canAdopt)??[];
   const formLabel=action?.type==='adopt'?(action.file.status==='changed'?'采用新版':'版本状态'):
-    action&&({mkdir:'新建文件夹',rename:'重命名',move:'移动所选',relink:'重新关联',trashFiles:'移入回收站'})[action.type];
+    action&&({mkdir:'新建文件夹',rename:'重命名',move:'移动所选',relink:'重新关联',dismissMissing:'移出缺失记录',trashFiles:'移入回收站'})[action.type];
   const needsName=action?.type==='mkdir'||action?.type==='rename';
   const selectedFiles=targetsFiles(selectedTargets);
   return <>
@@ -195,8 +196,10 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
         onClick={()=>{if(fileCompare.ok)onPreviewImages(selectedDirectImages.map(fileViewerItem));else onNotice(fileCompareMessage!);}}>{t("对比")}</button>}
       <button disabled={busy||!selectedFiles.length} onClick={()=>void onPlace(selectedFiles)}>{t("放置所选")}</button>
       {selectedTargets.every(target=>target.kind==='file')&&<button disabled={busy} onClick={()=>onExport(selectedFiles.map(file=>({kind:'file',fileId:file.id})))}>{t("导出所选")}</button>}
-      <button disabled={busy} onClick={()=>begin({type:'move',targets:selectedTargets})}>{t("移动所选")}</button>
-      <button disabled={busy} onClick={()=>begin({type:'trashFiles',targets:selectedTargets})}>{t("回收所选")}</button>
+      <button disabled={busy||!selectedRefs.length} onClick={()=>onAskAi(selectedRefs)}>{t("问 AI")} ({selectedTargets.length})</button>
+      {!!missingIds.length&&<button disabled={busy} onClick={()=>begin({type:'dismissMissing',fileIds:missingIds})}>{t("移出缺失记录")} ({missingIds.length})</button>}
+      <button disabled={busy||!!missingIds.length} onClick={()=>begin({type:'move',targets:selectedTargets})}>{t("移动所选")}</button>
+      <button disabled={busy||!!missingIds.length} onClick={()=>begin({type:'trashFiles',targets:selectedTargets})}>{t("回收所选")}</button>
       <button onClick={()=>setSelected(new Set())}>{t("取消选择")}</button>
     </div>}
     <div onDragOver={event=>{if(event.dataTransfer.types.includes(targetMime))event.preventDefault();}} onDrop={event=>void drop(event,'')}>
@@ -211,7 +214,8 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
         const read=file&&materialKind(file);
         const canPlace=!!read||!!file&&deliveryMime(file.name)==='text/html';
         const missing=file?.status==='missing';
-        return <li key={key} data-resource-id={file?.id} tabIndex={focus&&file?.id===focus?0:undefined} style={{marginInlineStart:Math.min(depth,8)*12}} draggable={!missing}
+        const rowId=folder?key:focus==='path:'+label?focus:file!.id;
+        return <li key={key} data-resource-id={rowId} tabIndex={focus===rowId?0:undefined} style={{marginInlineStart:Math.min(depth,8)*12}} draggable={!missing}
           onDragStart={event=>drag(event,key,target)}
           onDragOver={event=>{if(folder&&event.dataTransfer.types.includes(targetMime))event.preventDefault();}}
           onDrop={event=>{if(folder)void drop(event,folder);}}>
@@ -232,11 +236,12 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
               if (read==='document') onReadDocument({source,name:file.name,identity:{fileId:file.id}});
               else onPreviewImages([fileViewerItem(file)]);
             }}>{t("读取")}</button>}
-            {file&&read&&<button disabled={busy||missing} onClick={()=>onAskAi([{key:'file:'+file.id,fileId:file.id,kind:read,title:file.name,isFixedRevision:false}])}>{t("问 AI")}</button>}
+            {file&&read&&<button disabled={busy||missing} onClick={()=>onAskAi(refForFile(file))}>{t("问 AI")}</button>}
             {file&&(file.status==='changed'||boundFileIds.has(file.id))&&<button disabled={busy} onClick={()=>begin({type:'adopt',file})}>
               {file.status==='changed'?t("采用新版"):t("版本状态")}
             </button>}
             {missing&&<button disabled={busy} onClick={()=>begin({type:'relink',file})}>{t("重新关联")}</button>}
+            {missing&&<button disabled={busy} onClick={()=>begin({type:'dismissMissing',fileIds:[file.id]})}>{t("移出记录")}</button>}
             {!missing&&<details><summary>{t("文件操作")}</summary><div className="actions">
               {file&&<button onClick={()=>void onAction({type:'resourceShell',target,action:'open'})}>{t("打开原文件")}</button>}
               {file&&<button disabled={busy} onClick={()=>onExport([{kind:'file',fileId:file.id}])}>{t("导出文件")}</button>}
@@ -250,15 +255,16 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
         </li>;
       })}
     </ul>
-    {action&&<dialog aria-label={formLabel??undefined} ref={el=>{if(el&&!el.open)el.showModal();}} onCancel={()=>setAction(null)}>
+    {action&&<dialog aria-label={formLabel?t(formLabel):undefined} ref={el=>{if(el&&!el.open)el.showModal();}} onCancel={()=>setAction(null)}>
       <form onSubmit={event=>{event.preventDefault();void submit();}}>
-        <strong>{formLabel}</strong>
+        <strong>{formLabel&&t(formLabel)}</strong>
         {feedback&&<p role="status">{feedback}</p>}
         {needsName&&<label>{t("名称")}{' '} <input required value={name} onChange={event=>setName(event.target.value)}/></label>}
         {(action.type==='mkdir'||action.type==='move')&&<label>{t("目标文件夹")}{' '} <select value={dest} onChange={event=>setDest(event.target.value)}>
           <option value="">{t("项目根目录")}</option>{directories.map(path=><option key={path} value={path}>{path}</option>)}
         </select></label>}
-        {action.type==='trashFiles'&&<p>{t("将")}{' '} {action.targets.length} {' '}{t("项移入项目回收站。")}</p>}
+        {action.type==='dismissMissing'&&<p>{t("仅移出缺失的登记，文件重新出现时会再次列出。")} {action.fileIds.map(id=>fileById.get(id)?.path??id).join('、')}</p>}
+        {action.type==='trashFiles'&&<p>{action.targets.map(target=>target.kind==='folder'?target.path+'/':fileById.get(target.id)?.path??target.id).join('、')} {t("将")}{' '} {action.targets.length} {' '}{t("项移入项目回收站。")}</p>}
         {action.type==='adopt'&&<>
           <p>{action.file.path}</p>
           {!version&&!versionError&&<p role="status">{t("正在核对文件版本…")}</p>}
@@ -298,7 +304,7 @@ export function ResourceFilesPanel({projectId,files,directories,contents,busy,fe
         </>}
         <div className="actions">
           {(action.type!=='adopt'||pending.length>0||canConfirmVersion)&&
-            <button type="submit" disabled={busy||action.type==='relink'&&!dest||action.type==='adopt'&&!canSubmitVersion}>{t("确认")}{action.type==='adopt'?t("采用新版"):formLabel}</button>}
+            <button type="submit" disabled={busy||action.type==='relink'&&!dest||action.type==='adopt'&&!canSubmitVersion}>{t("确认")}{action.type==='adopt'?t("采用新版"):formLabel&&t(formLabel)}</button>}
           <button type="button" onClick={()=>setAction(null)}>{action.type==='adopt'?t("关闭"):t("取消")}</button>
         </div>
       </form>

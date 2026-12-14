@@ -247,11 +247,20 @@ test('PM-17 manages and previews Skill packages and streams scoped invalidation 
     await expect(chat.getByTestId('selected-skill-chip')).not.toContainText('当前不可用');
     await switchProject(homeProjectNames[0], alpha);
     await projectSkill.locator('select').selectOption('disable');
+    await expect(projectSkill).toContainText('未生效');
+    await button(row(project,'research-synthesis').first(),/^research-synthesis/).click();
+    const projectDetail=project.getByTestId('skill-detail');
+    await expect(project.getByTestId('skill-preview').getByRole('heading',{name:'研究综合'})).toBeVisible();
+    await button(projectDetail,'复制到我的 Skills').click();
+    await expect(projectDetail).toContainText('我的 Skills');
+    await expect(projectDetail).toContainText('全局停用');
+    await button(projectDetail,'evidence-levels.md').click();
+    await expect(project.getByTestId('skill-preview')).toContainText('证据分级参考');
     await button(project, '新建').click();
-    await project.getByLabel('名称', { exact: true }).fill('Project Only');
+    await project.getByLabel('名称', { exact: true }).fill('项目: Project Only?');
     await project.getByLabel('触发描述').fill('Only the first studio may use this');
     await button(project, '创建 Skill').click();
-    const own = row(project, 'Project Only');
+    const own = row(project, '项目: Project Only?');
     await expect(own).toContainText('未生效');
     const ownId = (await own.getAttribute('data-skill-id'))!;
     await own.locator('select').selectOption('enable');
@@ -265,7 +274,7 @@ test('PM-17 manages and previews Skill packages and streams scoped invalidation 
     await expect((await menu(chat)).locator('option[value="' + ownId + '"]')).toHaveCount(0);
 
     await button(nav, '主页').click();
-    await expect(row(global, 'Project Only')).toHaveCount(0);
+    await expect(row(global, '项目: Project Only?')).toHaveCount(0);
     await rename(diskPack, join(profile, 'parked-pack'));
     await expect(diskRow).toHaveCount(0);
     await mkdir(diskPack);

@@ -32,6 +32,7 @@ export const AssetRequest = z.discriminatedUnion('type', [
  z.strictObject({ type: z.literal('rename'), projectId: Id, target: ResourceTarget, name: z.string().max(255) }),
  z.strictObject({ type: z.literal('move'), projectId: Id, targets: z.array(ResourceTarget).min(1).max(1024), parent: Directory }),
  z.strictObject({ type: z.literal('trashFiles'), projectId: Id, targets: z.array(ResourceTarget).min(1).max(1024) }),
+ z.strictObject({ type: z.literal('dismissMissing'), projectId: Id, fileIds: z.array(Id).min(1).max(1024) }),
  z.strictObject({ type: z.literal('trashObject'), projectId: Id, objectId: Id, expectedRowVersion: z.number().int().positive() }),
  z.strictObject({ type: z.literal('cleanExploration'), projectId: Id, batchId: Id, preview: z.boolean() }),
  z.strictObject({ type: z.literal('restoreTrash'), projectId: Id, id: Id, parent: Directory.optional(), name: z.string().max(255).optional() }),

@@ -317,6 +317,8 @@ export class AssetService {
             }
             continue;
           }
+          // A dismissed missing file stays out of active_project_files until observed again.
+          if (row.excluded && row.status==='missing') continue;
           if (row.excluded) {
             p.db.prepare('DELETE FROM resource_excluded_files WHERE file_id=?').run(row.id!);
             changed=media=true;
@@ -671,7 +673,7 @@ export class AssetService {
     if (r.type === 'resourceShell') return {path:r.action==='directory' && r.target.kind==='folder' && !r.target.path
       ? this.resources.directory(p,'') : this.resources.target(p,r.target).disk};
     if (r.type==='adopt' || r.type==='relink' || r.type==='relinkExternal' || r.type==='mkdir' ||
-        r.type==='rename' || r.type==='move' || r.type==='trashFiles' || r.type==='trashObject' ||
+        r.type==='rename' || r.type==='move' || r.type==='trashFiles' || r.type==='dismissMissing' || r.type==='trashObject' ||
         r.type==='restoreTrash' || r.type==='purgeTrash' || r.type==='cleanExploration') return this.mutate(p,async()=>{
       const issues=this.resources.recoverMoves(p);
       if (issues.length) throw new Error(issues.join('；'));
@@ -681,6 +683,7 @@ export class AssetService {
         const {path}=this.resources.target(p,r.target), parent=dirname(path);
         await this.resources.move(p,r.target,(parent==='.'?'':parent.replaceAll('\\','/')+'/')+resourceName(r.name));
       } else if (r.type==='move' || r.type==='trashFiles') value={outcomes:await this.resources.batch(p,r.targets,r.type==='move'?r.parent:undefined)};
+      else if (r.type==='dismissMissing') value={outcomes:this.resources.dismissMissing(p,r.fileIds)};
       else if (r.type==='trashObject') {
         this.resources.assertTask(p,r.objectId);
         p.workspace.trashObject(r.objectId,r.expectedRowVersion);
@@ -703,7 +706,7 @@ export class AssetService {
         value={notice:await this.resources.relink(p,from,to)};
       }
       p.workspace.resourcesChanged(r.type==='rename'||r.type==='restoreTrash'||r.type==='relink'||r.type==='relinkExternal'||
-        ((r.type==='move'||r.type==='trashFiles')&&!!value.outcomes?.some(item=>!item.error)));
+        ((r.type==='move'||r.type==='trashFiles'||r.type==='dismissMissing')&&!!value.outcomes?.some(item=>!item.error)));
       return {...value,trash:this.resources.list(p)};
     },true);
     if (r.type === 'readingPosition') {
@@ -850,11 +853,12 @@ export class AssetService {
       )))
       OR (:fileId IS NULL AND :revisionId IS NULL AND e.file_id IS NULL AND e.source_revision_id IS NULL AND e.asset_id=:assetId))`)
       .all({fileId,revisionId,documentId,assetId:r.source.id});
-    const placed = p.db.prepare('SELECT hidden FROM instances WHERE object_id=? AND removed=0');
+    const placed = p.db.prepare(`SELECT id,hidden FROM instances WHERE object_id=? AND removed=0
+      AND (fixed_revision_id IS NULL OR fixed_revision_id=?) ORDER BY hidden,fixed_revision_id IS NOT NULL,id LIMIT 1`);
     const excerpts = rows.map(row => {
-      const objectId = String(row.id), rev = p.workspace.revision(String(row.revisionId)), instances = placed.all(objectId);
-      const placement = !instances.length ? 'unplaced' as const : instances.every(i=>i.hidden) ? 'hidden' as const : 'visible' as const;
-      return { objectId, title:rev.content.title, excerpt:rev.excerpt!, placement };
+      const objectId = String(row.id), rev = p.workspace.revision(String(row.revisionId)), instance = placed.get(objectId,rev.id);
+      const placement = !instance ? 'unplaced' as const : instance.hidden ? 'hidden' as const : 'visible' as const;
+      return { objectId, revisionId:rev.id, instanceId:instance?String(instance.id):undefined, title:rev.content.title, excerpt:rev.excerpt!, placement };
     });
     excerpts.sort((a,b)=>Number(b.excerpt.version===r.version)-Number(a.excerpt.version===r.version) ||
       locatorUnit(a.excerpt.selection)-locatorUnit(b.excerpt.selection));

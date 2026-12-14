@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Source } from './assets';
 import { DocumentLocator, DocumentMime, DocumentVersion } from './documents';
-import { Id, ObjectKind } from './projects';
+import { Id, ObjectKind, PresentationTarget } from './projects';
 
 export const SearchCategory = z.enum(['canvas', 'resources', 'exploration', 'memory', 'delivery']);
 export type SearchCategory = z.infer<typeof SearchCategory>;
@@ -16,6 +16,7 @@ const SearchTarget = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('file'), fileId: Id, state: z.enum(['available','changed','missing']),
     body: z.enum(['pending','complete','empty','budget','failed']).optional() }),
   z.strictObject({ kind: z.literal('section'), sectionId: Id }),
+  z.strictObject({ kind: z.literal('presentation'), stepId: Id, target: PresentationTarget }),
   z.strictObject({ kind: z.literal('exploration'), batchId: Id }),
   z.strictObject({ kind: z.literal('memory'), revisionId: Id, version: z.number().int().positive(), start: z.number().int().nonnegative(), end: z.number().int().nonnegative() })
 ]);

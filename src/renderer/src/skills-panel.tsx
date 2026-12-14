@@ -209,7 +209,7 @@ export function SkillsPanel({ projectId, ready, editor, draft, onDraft, creation
   function rows(skills: SkillSummary[]) {
     return <ul className="m-skill-list">
       {skills.map(skill => <li key={skill.id} data-testid="skill-item" data-skill-id={skill.id}>
-        <button type="button" aria-pressed={id === skill.id} className="m-skill-select"
+        <button type="button" disabled={unavailable} aria-pressed={id === skill.id} className="m-skill-select"
           onClick={() => navigate({ id: skill.id, file: mainFile })}>
           <strong>{skill.name}</strong>
           <small>{skill.relativePath} · {skill.status === 'invalid' ? t("无效") : skill.conflict ? t("同名冲突") :
@@ -305,7 +305,7 @@ export function SkillsPanel({ projectId, ready, editor, draft, onDraft, creation
             <div className="actions">
               {detail.value.canOpen && <button type="button" className="m-btn-sm" disabled={unavailable}
                 onClick={() => open({ type: 'package', projectId, skillId: selected.id })}>{t("打开包目录")}</button>}
-              {selected.status === 'valid' && detail.value.canOpen && (!projectId || selected.source === 'project') &&
+              {selected.status === 'valid' && detail.value.canOpen && selected.source !== 'user' &&
                 <button type="button" className="m-btn-sm" disabled={unavailable}
                   onClick={() => { if (confirmLeave()) manage({ type: 'copy', projectId, skillId: selected.id }); }}>{t("复制到我的 Skills")}</button>}
               {detail.value.canDelete && (!projectId || selected.source === 'project') &&

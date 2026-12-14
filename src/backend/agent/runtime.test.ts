@@ -155,6 +155,52 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+it('GR-07b lands topics at real free positions, honors section versions, coordinates and atomic undo',async()=>{
+  const ws=p().workspace, sectionId=randomUUID(),deliveryId=randomUUID(), stackId=randomUUID();
+  const group=(groupId:string,x:number,delivery=false)=>({type:'group' as const,kind:'section' as const,
+    groupId,title:'Target',delivery:delivery?true as const:undefined,geometry:{...geometry,x,width:460,height:260}});
+  const path=join(root,'stack.png');
+  await sharp({create:{width:16,height:16,channels:3,background:'red'}}).png().toFile(path);
+  const {asset}=await assets.publish(projectId,path,'stack.png','.morpho/snapshots');
+  const imageId=randomUUID(),revisionId=randomUUID(),instances=[randomUUID(),randomUUID()];
+  ws.execute({type:'batch',actions:[group(sectionId,1600),group(deliveryId,2200,true),
+    {type:'group',kind:'stack',groupId:stackId,title:'Stack',geometry},
+    {type:'create',kind:'image',objectId:imageId,revisionId,content:{version:1,title:'Reference',text:''},
+      assets:[{role:'entry',assetId:asset.id}],inputs:[]},
+    ...instances.map(instanceId=>({type:'place' as const,instanceId,objectId:imageId,geometry:{...geometry,x:-640}})),
+    ...instances.map(instanceId=>({type:'organize' as const,instanceId,stackId,expectedRowVersion:1}))]});
+  const topic=(title:string,more:Record<string,unknown>={})=>call('create_topic',{title,text:'Details',...more});
+  let step=0;
+  wire({streamFn:scripted(()=>{
+    if(++step===1)return [call('list_workspace',{scope:'sections'}),topic('first'),topic('second'),topic('exact',{x:10,y:-40}),
+      topic('inside',{sectionId,expectedSectionVersion:1}),topic('native',{sectionId:deliveryId,expectedSectionVersion:1})];
+    if(step===2) {
+      ws.execute({type:'batch',actions:[{type:'updateGroup',groupId:sectionId,title:'Changed',expectedRowVersion:2}]});
+      return [topic('stale',{sectionId,expectedSectionVersion:1}),topic('full',{sectionId,expectedSectionVersion:3}),
+        topic('missing',{sectionId:randomUUID(),expectedSectionVersion:1}),topic('half',{x:10}),
+        topic('outside',{sectionId,expectedSectionVersion:3,x:0,y:0})];
+    }
+    return reply;
+  })});
+  await req({type:'send',projectId,sessionId,workPoint:{x:210,y:145},draft:{text:'Create distinct topics',refs:[]}});
+  expect((await settled()).status).toBe('completed');
+  const nodes=ws.canvas().nodes.filter(n=>n.kind==='topic');
+  expect(nodes).toHaveLength(5);
+  const find=(title:string)=>nodes.find(n=>n.content.title===title)!;
+  expect(find('exact').geometry).toMatchObject({x:10,y:-40});
+  expect(find('inside').sectionId).toBe(sectionId);
+  expect(find('native')).toMatchObject({sectionId:deliveryId,fixedRevisionId:null});
+  const a=find('first').geometry,b=find('second').geometry;
+  const separate=(a:typeof geometry,b:typeof geometry)=>Math.abs(a.x-b.x)>=260 || Math.abs(a.y-b.y)>=150;
+  expect(separate(a,geometry)&&separate(b,geometry)&&separate(a,b)).toBe(true);
+  expect(b.order).toBeGreaterThan(a.order);
+  expect((await view()).entries.filter(e=>e.role==='toolResult'&&e.isError)).toHaveLength(5);
+  ws.execute({type:'undo'}); // rename
+  ws.execute({type:'undo'});
+  expect(ws.canvas().nodes.some(n=>n.instanceId===find('native').instanceId)).toBe(false);
+  expect(ws.canvas().contents.some(c=>c.objectId===find('native').objectId)).toBe(false);
+});
+
 it('P19-02/P19-06 saves real directions, validates references and protects consumers during cleanup',async()=>{
   const [source,original,instance]=Array.from({length:3},()=>randomUUID());
   const local=join(root,'reference.png');
