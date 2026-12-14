@@ -31,7 +31,7 @@
 │   ├── Brief.pdf                      #   从外部拖入/粘贴到画布的新文件默认落入 sources/
 │   └── 参考图/竞品-A.jpg
 ├── generated/                         # 【Morpho 产出 · 直接可读可拖用 · 只追加不覆盖】
-│   └── 2026-11-26_磁吸方案-v1_a1b2.png # AI 生成/局部编辑/扩图无损原件，保留可读文件名
+│   └── 磁吸铝壳-a1b2c3d4e5f6.png        # 生成、编辑或扩图的实际成品
 ├── deliverables/                      # 【Morpho 交付产物 · 直接可读可打开】
 │   └── html/<稿名>--<UUID>/             # 每个 HTML 版本包的 index.html 和相对附件
 └── .morpho/                           # 【Morpho 独占内部目录；不覆盖非 Morpho 同名目录】
@@ -88,6 +88,10 @@ Electron Main Process 注册特权自定义协议 **`morpho-asset://`**：
 Schema 13 增加编辑计划保留材料与 AI 草稿冻结材料的外键表，继续读取 Schema 12 的既有图像计划。裁剪、镜像、旋转与回贴采用独立不可变有效像素资产，原图以 `revision_assets` 保留真实引用。编辑器原图预览使用受项目保护的临时正向 PNG，离开编辑器或关闭项目时释放。本地编辑仍由同一 Workspace 事务提交资产与内容变更，固定摆放更换所绑定的独立内容时保留同一摆放身份。
 
 Schema 15 为继承的图像操作增加持久化只读历史标记。原项目迁移时既有操作保持可按原规则恢复。
+
+Schema 18 对 `image_attempts` 作可逆增列。可空的 `stem` 是 POST 前固定的相对目录与文件主名，按大小写不敏感的唯一索引预留。历史行仍用原 UUID。原下载由 `digest/format` 证明，扩图由 `finalDigest/finalFormat` 另记最终字节。实际尺寸和当前路径以登记后的资产元数据及资源位置为准，不随历史主名回退。
+
+扩图原始结果暂存于 `.morpho/tmp/<assetId>-0`，最终暂存沿用 `.morpho/tmp/<assetId>`。登记成功后释放暂存。扫描、资源移动和备份使用[同一发布路径](../../src/backend/images/publication.ts)识别未登记文件。原始或最终暂存仍在时，应回原项目恢复或抢救导出，不能将其打包成普通资料。继承任务沿用 Schema 15 的只读历史规则。
 
 Schema 17 为 `revision_inputs` 增加可空的 `media` JSON 列，保留同一条来源边上各次选用的资产、范围或方向附图次序。写入时检查资产也在同一修订的 `revision_assets` 中，沿用资产外键、回收保护与一致性备份。旧行保持空值，不推算历史媒体或改写旧边。该增列迁移按现有可逆迁移规则执行。
 

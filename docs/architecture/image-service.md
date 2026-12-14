@@ -66,8 +66,16 @@ sequenceDiagram
 - **三层记录**：`ImageOperation`（最终冻结计划、模型、张数与授权；执行前确认卡可临改参数，授权仅覆盖最终计划）→ `ImageSlot`（批量内独立位次与落点，支持部分成功与单张重试）→ `ImageAttempt`（单次外部提交意图、Provider 命名空间与 `providerTaskId`、执行状态、结果落盘状态与错误）。
 - **与会话压缩的关系**：已保存的提案可进入压缩范围。批准仍核对原 `awaiting_approval` Run 与持久化工具结果，未决图像任务的身份和状态从账本读取。
 - **远端状态与本地落盘分离**：严格区分 Provider 执行结果与本地落盘成功——远端已成功但本地写盘失败时，绝不把槽位改回失败后重新扣费生图，而是保留已收到字节或原结果下载地址供重试/抢救导出。
-- **确定性结果路径与去重**：attempt 预先分配 `resultAssetId` 对应 `generated/` 或交付成品 `deliverables/` 的唯一落盘路径，并用 `(attemptId, resultIndex)` 唯一约束防止重复轮询创建两份对象；文件已发布但 DB 提交中断时，重启可按该路径找回已下载文件直接完成入库，**绝不二次调用付费接口**。
+- **确定性结果路径与去重**。授权时在 `ImagePlan.resultName` 冻结本地提取的短语。新 attempt 在 POST 前与结果 ID 一起写入 `stem`，包含目标目录、可读名、资产 UUID 前 12 个十六进制字符和必要的冲突编号。此时检查路径长度、已登记项及可能扩展名的磁盘占用。文件扩展名取最终格式，旧 attempt 沿用资产 UUID。后续同名冲突不覆盖、不换名。结果以 `(attemptId, resultIndex)` 防重，重发使用独立 attempt。
 - **副本与备份防二次扣费**：无论是「复制项目」还是从备份恢复创建的新项目，均须中和活动 Run 并将原项目未决的外部 `ImageAttempt` 降为仅保留历史的静态记录，**绝不在副本打开时自动续跑、自动轮询或重发原项目的付费任务**。
+
+### 扩图工作画幅与返回映射
+
+[共享参数](../../src/shared/image-capabilities.ts)按档案、实际接口和分辨率过滤有限画幅，排除 auto。GrsAI 未声明参考上限时仅 PM-08 实测端点的 GPT Image 2.6 和 Nano Banana 2.1 分别按 1、2 张处理，其他未知为 0。fal 取声明值与 8 的较小值，未知为 0。未启用编辑时容量为 0。普通编辑或全选无批注用一张，视觉引导占一张，容量允许时再加干净原图。附加参考在其后，审批、编辑器、快速生成与矩阵都按实际张数校验。
+
+[扩图几何](../../src/shared/outpaint.ts)以变换后的有效原图为准。自由模式保留四边，将目标居中放入可覆盖它的最小支持画幅，首选画幅占用面积在最小值 110% 内时优先保留。像素型请求按真实宽高计算。当前生产连接均未验证自由扩图效果，使用固定画幅联动。后端按所选连接重新计算，固定模式要求目标和工作画幅在整数取整后吻合。Renderer 只传边界与编辑输入。
+
+冻结的 `editor.outpaint` v1 记录工作画幅及其中原图、目标的半开像素框。引导图、干净原图和选中参考按实际字节固化，优化之后仍附加坐标约束。返回按 EXIF 正向像素映射，两轴缩放比之比上限为 1.015。以较小缩放比计算目标宽高并取整，按归一化中心定位裁剪框，不重采样。整幅保留原字节，实际裁剪输出 PNG。明显偏离时保持远端成功、原始结果可抢救，不创建成品。旧计划无该字段时不裁剪。
 
 ### PM-18 编辑输入与结果
 
@@ -87,7 +95,7 @@ ImageService 按最终授权的目的地和张数关联探索批次，编辑器�
 
 ### PM-21 成品图落盘
 
-成品由已授权 `ImagePlan.output = 'deliverable'` 决定。每槽以预分配资产 ID 和实际格式发布到 `deliverables/`，复用同一暂存字节、哈希、Workspace 发布事务及原 task 恢复；原生成修订作为回执导出身份。画布按实际像素比例放置各张成品。旧计划和普通生图缺省仍写入 `generated/`，原有探索及编辑分流继续按各自计划执行。
+成品由已授权 `ImagePlan.output = 'deliverable'` 决定。每槽以冻结文件主名和实际格式发布到 `deliverables/`，复用同一暂存字节、哈希、Workspace 发布事务及原 task 恢复；原生成修订作为回执导出身份。画布按实际像素比例放置各张成品。旧计划和普通生图缺省仍写入 `generated/`，原有探索及编辑分流继续按各自计划执行。
 
 PM-26 由快速生图或 Agent 确认卡显式选择 `deliverySectionId`。授权前验证目标仍为活动交付区，并随完整计划持久化。每个成功槽位在原发布事务内计算交付区空位并登记成员。区已解散或锁定且空间不足时保留主画布成品及对应回执说明。重试、恢复和备份继承任务继续使用原授权及任务状态。
 
@@ -97,7 +105,7 @@ PM-26 由快速生图或 Agent 确认卡显式选择 `deliverySectionId`。授�
 
 `src/backend/images/service.ts` 与 ProjectService、ModelService、AssetService 共用 utilityProcess。Schema 6 在原项目中登记计划、冻结资产的外键引用、逐槽 attempts 和结果关联。提交使用授权时选定的端点、模型和凭证身份；已知服务商 ID、下载地址与本地发布状态分别保存。
 
-`AssetService.publishResult` 把完整文件同步到项目临时目录，再以硬链接发布到预分配路径。恢复时优先核验并复用本地暂存字节或已发布的同一文件。缺少可靠字节时，用原 Provider 身份查询原 task ID 取得下载地址，核验已记录的 SHA-256 与格式。过期或不匹配通过原 attempt 报告。持久化失败时未保存回执和可用字节进入项目抢救导出。
+`AssetService.publishResult` 把完整文件同步到项目临时目录，再以硬链接发布到预分配路径。普通生成的原下载证明直接用于发布。扩图先同步暂存原下载，按冻结几何处理后另存最终 SHA-256 和格式。恢复先用有最终证明的暂存文件，已发布时还须同一硬链接。无可用成品时优先从原始暂存重建，有旧成品证明时必须完全匹配。成功登记后释放暂存。缺少可靠字节时，用原 Provider 身份查询原 task ID 取得下载地址，核验已记录的 SHA-256 与格式。过期或不匹配通过原 attempt 报告。持久化失败时未保存回执和可用字节进入项目抢救导出。
 
 Workspace 在同一事务内登记资产、修订、可选摆放和结果关联。自动摆放在提交前读取最新画布几何，优先使用源实例，未找到源实例时使用发起时的画布工作位置。撤销生成图的摆放后，批次中仍可找到原对象。
 
@@ -109,7 +117,7 @@ Workspace 在同一事务内登记资产、修订、可选摆放和结果关联�
 
 ## 当前图像接入
 
-[ImageProvider](../../src/backend/images/provider.ts) 负责参数、单次提交、原 ID 查询和受限下载。授权与失败恢复归 [ImageService](../../src/backend/images/service.ts)。两种协议都使用同一 `OutboundNetwork`、静态媒体解码、大小及像素上限、结果摘要和落盘事务。远端状态与本地保存分开处理，已知成功但下载或写库失败时只恢复原结果。
+[ImageProvider](../../src/backend/images/provider.ts) 按共享参数执行单次提交、原 ID 查询和受限下载。授权与失败恢复归 [ImageService](../../src/backend/images/service.ts)。两种协议都使用同一 `OutboundNetwork`、静态媒体解码、大小及像素上限、结果摘要和落盘事务。远端状态与本地保存分开处理，已知成功但下载或写库失败时只恢复原结果。
 
 - GrsAI 使用 `/v1/api/generate` 和 `/v1/api/result`。`gpt-image-2`、`gpt-image-2.6` 使用像素尺寸和 PNG，`nano-banana-2.1` 使用画幅与 1K/2K/4K。仅对 PM-08 指定端点和两种已测模型提供实测预设。下载逐跳限制在 HTTPS 标准端口 `file<数字>.aitohumanize.com`。
 - fal Queue 绑定 `https://queue.fal.run`。`fal-ai/nano-banana-2` [文生图](https://fal.ai/models/fal-ai/nano-banana-2/api)按槽位提交，带参考时使用 [/edit](https://fal.ai/models/fal-ai/nano-banana-2/edit/api)，`image_urls` 按冻结顺序发送 data URI。沿用 Morpho 最多 8 张及档案上限，开放 1K/2K/4K 和协议允许的画幅。两种路由都不发送原生 Mask / Outpaint 字段。
@@ -118,6 +126,8 @@ Workspace 在同一事务内登记资产、修订、可选摆放和结果关联�
 - [原结果](https://fal.ai/docs/api-reference/inference-api/queue/result)一般只保留 1 小时，结果载荷达到 10 KB 时可能只有 6 分钟。及时取回单图地址，下载逐跳限制为标准 HTTPS、`v3` 后可带一位小写字母的 `fal.media` 子域及 `/files/` 路径，参见 [fal CDN](https://fal.ai/docs/documentation/model-apis/fal-cdn)。两种服务都不向下载地址发送凭证。新域名和服务商实际可用性须单独核对。
 
 ## 实施验证
+
+[GR-05 扩图、命名与发布验证](../operations/gr-05-image-outpaint-publication-validation.md)
 
 - 已验收的国内 GrsAI 异步路由无原生 Mask / Outpaint 字段。V11 验证了视觉引导、留白扩图和反遮罩本地合成。参考图上限仍未知，内置档案只开放观察到的参考图数量及参数。已知 task ID 的重启恢复含真实 L1 和离线故障回归。[实际能力与样图](../operations/pm-08-image-validation.md)
 

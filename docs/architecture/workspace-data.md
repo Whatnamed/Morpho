@@ -56,7 +56,7 @@ flowchart LR
 | **`exploration_batches` / `exploration_items`** | 探索批次的来源修订集合、来源消息、展示锚点、清空态；条目直接指向真实 `Object / Revision`、`promotedAt` | **样品盘与主画布共享同一套 Workspace 对象体系**，绝不另建影子内容表。 |
 | **记忆文档与修订及引用** | 单份有序连续文档、当前版本、不可变历史修订、必要段落身份与真实来源/关联 | 整体编辑与 Agent 局部更新使用同一权威，OCC 防覆盖；历史关联指向实际带入的版本或段落。 |
 | **`sessions` / `session_entries` / `runs` / `compaction_checkpoints`** | 独立会话、有序消息/工具调用与实际返回的有界文本结果、冻结 `TurnInputSnapshot`、Run 状态、追加式压缩边界 | `(sessionId, seq)` 唯一；实际送达模型的有界文本原样保存，图片与需引用原件的内容存稳定资产引用（不存 Base64）；压缩不删原消息。 |
-| **`image_operations` / `image_slots` / `image_attempts`** | 冻结视觉计划与授权、槽位落点、单次提交 attempt、Provider 命名空间与任务 ID、远端状态 vs 本地保存状态 | 精确持久状态机仅用于外部付费边界；`(attemptId, resultIndex)` 唯一防重物化；编辑输入通过真实资产外键关联计划。 |
+| **`image_operations` / `image_slots` / `image_attempts`** | 冻结视觉计划、扩图坐标和语义名，槽位落点，单次 attempt 与预分配结果 ID、发布主名、Provider 命名空间与任务 ID、原下载及裁剪成品证明 | 精确持久状态机仅用于外部付费边界；`(attemptId, resultIndex)` 唯一防重物化；编辑输入通过真实资产外键关联计划。结果修订只引用实际成品，完整指令存正文，标题可独立修改。后续资源改名沿资产 ID 解析。 |
 
 ---
 
