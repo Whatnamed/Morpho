@@ -12,6 +12,77 @@ import { imageFixture } from './image-fixture';
 import { canary } from './model-fixtures';
 import { activeWorkbench, openSettingsWindow } from './project-ui';
 
+test('GR-06 matrix consumes the committed placement once and refreshes for an independent change',async({},info)=>{
+  test.skip(info.project.name==='dev','Built and packaged Electron validation');
+  const profile = await mkdtemp(join(tmpdir(),'morpho-gr06-ui-')), data = join(profile,'catalog');
+  const projects = new ProjectService(data);
+  let app:ElectronApplication|undefined;
+  try {
+    const created = await projects.request({type:'create',parent:profile,name:'Refresh Studio'});
+    if (!created.ok) throw new Error(created.error.message);
+    const projectId = created.value.project!.id, {workspace} = projects.context(projectId);
+    const objectId = randomUUID(), revisionId = randomUUID();
+    workspace.execute({type:'batch',actions:[
+      {type:'create',kind:'image',objectId:randomUUID(),revisionId:randomUUID(),content:{version:1,title:'Anchor',text:''},
+        attributes:{route:'Route',role:'主视图'},assets:[],inputs:[]},
+      {type:'create',kind:'image',objectId,revisionId,content:{version:1,title:'Pending',text:''},assets:[],inputs:[]}
+    ]});
+    await projects.shutdown();
+    const packaged = info.project.name==='packaged';
+    app = await electron.launch({
+      ...(packaged?{executablePath:resolve('dist/win-unpacked/Morpho.exe')}:{}),
+      args:[...(packaged?[]:['.']),'--user-data-dir='+profile],
+      env:{...process.env,MORPHO_DATA_DIRECTORY:data,ELECTRON_RENDERER_URL:''}
+    });
+    const page = await app.firstWindow();
+    await expect(page.locator('.m-status-pill')).toHaveAttribute('data-status','ready');
+    // Observe Main IPC without replacing authorization, forwarding or validation.
+    await app.evaluate(({ipcMain},id)=>{
+      type Handler = (event:Electron.IpcMainInvokeEvent,request:{type:string;projectId?:string})=>unknown;
+      const channel = 'project:request';
+      const handler = (ipcMain as typeof ipcMain & {_invokeHandlers:Map<string,Handler>})._invokeHandlers.get(channel)!;
+      const calls: string[] = [];
+      Object.assign(globalThis,{matrixPlacementCalls:calls});
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel,(event,request:{type:string;projectId?:string})=>{
+        if (request.projectId===id && ['canvas','matrix','matrixCommand'].includes(request.type)) calls.push(request.type);
+        return handler(event,request);
+      });
+    },projectId);
+    const drain = ()=>app!.evaluate(()=>{
+      const calls = (globalThis as typeof globalThis & {matrixPlacementCalls:string[]}).matrixPlacementCalls;
+      return calls.splice(0);
+    });
+    await page.getByTestId('project-catalog').getByRole('button',{name:'Refresh Studio',exact:true}).click();
+    await activeWorkbench(page).getByRole('navigation',{name:'工作台视图'}).getByRole('button',{name:'矩阵',exact:true}).click();
+    const matrix = activeWorkbench(page).getByRole('region',{name:'方案矩阵'});
+    const tray = matrix.getByRole('button',{name:'待归位 (1)',exact:true});
+    await tray.click();
+    const initial = await drain();
+    expect(initial.filter(type=>type==='matrix')).toEqual(['matrix']);
+    const cell = (role:string)=>matrix.getByRole('article',{name:'Route · '+role,exact:true});
+    await matrix.getByRole('button',{name:'Pending',exact:true}).dragTo(cell('背面'));
+    await expect(cell('背面').getByRole('button',{name:'Pending',exact:true})).toBeVisible();
+    // Allow the notice debounce to fire if the same commit incorrectly triggers a read.
+    await page.waitForTimeout(250);
+    const placement = await drain();
+    await info.attach('matrix-placement-ipc',{body:JSON.stringify({initial,placement}),contentType:'application/json'});
+    if (!process.env.MORPHO_PROJECTION_RECORD_BASELINE) expect(placement.sort()).toEqual(['canvas','matrixCommand']);
+
+    const external = await page.evaluate(({projectId,objectId})=>window.morpho.project({type:'command',projectId,
+      command:{type:'batch',actions:[{type:'attributes',objectId,expectedRowVersion:2,attributes:{role:'细节'}}]}
+    }),{projectId,objectId});
+    expect(external).toMatchObject({ok:true});
+    await expect(cell('细节').getByRole('button',{name:'Pending',exact:true})).toBeVisible();
+    await expect(cell('背面')).toHaveAttribute('data-empty','true');
+    expect((await drain()).sort()).toEqual(['canvas','matrix']);
+  } finally {
+    await app?.close();
+    await projects.shutdown();
+    await rm(profile,{recursive:true,force:true});
+  }
+});
+
 test('PM-25 matrix edits real objects, compares current bytes, fills gaps, and restores the view',async({},info)=>{
   test.skip(info.project.name==='dev','Built and packaged Electron validation');
   test.setTimeout(110_000);

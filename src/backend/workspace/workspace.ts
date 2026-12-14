@@ -1,21 +1,19 @@
-import { materialSource, Metadata, type ProjectFile } from '../../shared/assets';
+import { materialSource, type ProjectFile } from '../../shared/assets';
 import { containsBox, MAX_EDIT_PIXELS } from '../../shared/image-edit';
 import { randomUUID, createHash } from 'node:crypto';
 import { openSync, readSync, closeSync, statSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import {
   Asset,
-  CanvasAssetSummary,
   CanvasFileSummary,
   CanvasInstance, CanvasGroup, DeliverySource,
-  CanvasNodeProjection,
   CanvasProjection,
   CanvasViewState,
   PREVIOUS_REVISION_PURPOSE, externalInputs, isPreviousRevision,
   Revision,
   WorkspaceCommand,
-  WorkspaceContentSummary,
+  type WorkspaceContentSummary,
   WorkspaceObject,
   type Change,
   type Geometry,
@@ -25,6 +23,8 @@ import {
 } from '../../shared/projects';
 import { ProjectError, transaction } from '../storage/database';
 import { explorationBatches } from './exploration';
+import { contentOrigins, deliverySources, groupColumns, instanceColumns, objectColumns, placementCounts,
+  primaryAsset, projectionMedia, readRevisions } from './projection-rows';
 import { matrixName } from '../../shared/matrix';
 import { pathKey, projectDatabaseFiles, projectPath, materialPath } from '../storage/project-paths';
 
@@ -43,14 +43,35 @@ function containsCenter(box: Geometry, placement: Geometry) {
   const x = placement.x + placement.width / 2, y = placement.y + placement.height / 2;
   return x >= box.x && y >= box.y && x <= box.x + box.width && y <= box.y + box.height;
 }
+type Row = Record<string, SQLOutputValue>;
+function decodeObject(row: Row) {
+  return WorkspaceObject.parse({...row,attributes:JSON.parse(String(row.attributes)),active:Boolean(row.active)});
+}
+function decodeInstance(row: Row) {
+  return CanvasInstance.parse({...row,hidden:Boolean(row.hidden),locked:Boolean(row.locked),
+    geometry:JSON.parse(String(row.geometry)),removed:Boolean(row.removed)});
+}
+function decodeGroup(row: Row) {
+  return CanvasGroup.parse({...row,delivery:row.delivery ? true : undefined,locked:!!row.locked,
+    geometry:JSON.parse(String(row.geometry)),removed:Boolean(row.removed)});
+}
+
 export class WorkspaceService {
   private undo: History[] = [];
   private redo: History[] = [];
   private listeners = new Set<(change: Change) => void>();
   private closed = false;
+  private readonly workspaceId = randomUUID();
+  private matrixSequence = 0;
   constructor(private db: DatabaseSync, readonly projectId: string, private root: string) {}
+  matrixVersion() { return {workspaceId:this.workspaceId,sequence:this.matrixSequence}; }
   subscribe(listener: (change: Change) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
-  private notify(change: Change) {
+  private notify(change: Change, matrixConfig = false) {
+    if (matrixConfig || change.objects.length || change.instances.length || change.assets.length ||
+        change.exploration || change.media || (change.resources && !change.resourceError)) {
+      this.matrixSequence++;
+      change.matrixVersion = this.matrixVersion();
+    }
     for (const listener of this.listeners) { try { listener(change); } catch (error) { console.error('Project subscriber failed:', error); } }
   }
   resourcesChanged(media = false, resourceError?: string, resourceAdded?:number) {
@@ -67,30 +88,30 @@ export class WorkspaceService {
     else {
       register();
       if (retired) this.discardHistoryFor(new Set(),retired);
-      this.notify({projectId:this.projectId,objects:[],instances:[],assets:[],history:!!retired});
+      this.notify({projectId:this.projectId,objects:[],instances:[],assets:[],history:!!retired},true);
     }
   }
   close() { this.closed = true; this.listeners.clear(); this.undo = []; this.redo = []; }
   private assertOpen() { if (this.closed) throw new ProjectError('closed', 'Project is closed'); }
   object(id: string): WorkspaceObject {
     this.assertOpen();
-    const row = this.db.prepare('SELECT id,kind,head_revision_id AS headRevisionId,row_version AS rowVersion,active,attributes FROM objects WHERE id=?').get(id);
+    const row = this.db.prepare(`SELECT ${objectColumns} FROM objects WHERE id=?`).get(id);
     if (!row) throw new ProjectError('invalid', `Object not found: ${id}`);
-    return WorkspaceObject.parse({ ...row, attributes: JSON.parse(String(row.attributes)), active: Boolean(row.active) });
+    return decodeObject(row);
   }
   instance(id: string): CanvasInstance {
     this.assertOpen();
-    const row = this.db.prepare('SELECT id,object_id AS objectId,fixed_revision_id AS fixedRevisionId,geometry,row_version AS rowVersion,hidden,locked,sectionId,stackId,removed FROM instances WHERE id=?').get(id);
+    const row = this.db.prepare(`SELECT ${instanceColumns} FROM instances i WHERE i.id=?`).get(id);
     if (!row) throw new ProjectError('invalid', `Instance not found: ${id}`);
-    return CanvasInstance.parse({ ...row, hidden: Boolean(row.hidden), locked: Boolean(row.locked), geometry: JSON.parse(String(row.geometry)), removed: Boolean(row.removed) });
+    return decodeInstance(row);
   }
   group(id: string): CanvasGroup {
-    const row = this.db.prepare('SELECT id,kind,title,geometry,delivery,locked,coverId,row_version AS rowVersion,removed FROM canvas_groups WHERE id=?').get(id);
+    const row = this.db.prepare(`SELECT ${groupColumns} FROM canvas_groups WHERE id=?`).get(id);
     if (!row) throw new ProjectError('invalid','空间容器不存在');
-    return CanvasGroup.parse({...row, delivery:row.delivery ? true : undefined, locked:!!row.locked, geometry: JSON.parse(String(row.geometry)), removed: Boolean(row.removed)});
+    return decodeGroup(row);
   }
   private groups(activeOnly: boolean) {
-    return this.db.prepare('SELECT id FROM canvas_groups' + (activeOnly ? ' WHERE removed=0' : '') + ' ORDER BY id').all().map(row => this.group(String(row.id)));
+    return this.db.prepare(`SELECT ${groupColumns} FROM canvas_groups ${activeOnly ? 'WHERE removed=0' : ''} ORDER BY id`).all().map(decodeGroup);
   }
   private sectionAt(geometry: Geometry, previousId?: string | null, nativeContent = false) {
     const sections = this.groups(true).filter(group => group.kind === 'section' && containsCenter(group.geometry, geometry));
@@ -107,10 +128,7 @@ export class WorkspaceService {
       .map(row=>moved.get(String(row.id))??JSON.parse(String(row.geometry)));
   }
   deliverySource(revisionId: string): DeliverySource | undefined {
-    const row = this.db.prepare(`SELECT r.object_id AS objectId,r.id AS revisionId,
-      json_extract(r.content,'$.title') AS title,source_instance_id AS instanceId,sha256
-      FROM delivery_sources d JOIN revisions r ON r.id=d.source_revision_id WHERE d.revision_id=?`).get(revisionId);
-    return row ? DeliverySource.parse({...row,instanceId:row.instanceId??undefined,sha256:row.sha256??undefined}) : undefined;
+    return deliverySources(this.db,[revisionId]).get(revisionId);
   }
   historyRevisions() {
     const ids = new Set<string>();
@@ -226,27 +244,9 @@ export class WorkspaceService {
   }
   revision(id: string): Revision {
     this.assertOpen();
-    const row = this.db.prepare('SELECT id,object_id AS objectId,content FROM revisions WHERE id=?').get(id);
-    if (!row) throw new ProjectError('invalid', `Revision not found: ${id}`);
-    const memRow = this.db.prepare('SELECT memory_revision_id AS memoryRevisionId,memory_version AS memoryVersion,coverage,delivered_chars AS deliveredChars,total_chars AS totalChars,session_id AS sessionId,run_id AS runId FROM revision_memory_refs WHERE revision_id=?').get(id);
-    const excerpt = this.db.prepare(`SELECT e.asset_id AS assetId,e.file_id AS fileId,e.source_revision_id AS revisionId,
-      e.name,e.selection,a.mime,a.sha256 AS version FROM revision_excerpts e JOIN assets a ON a.id=e.asset_id WHERE e.revision_id=?`).get(id);
-    return Revision.parse({ ...row, content: JSON.parse(String(row.content)),
-      assets: this.db.prepare('SELECT asset_id AS assetId,role FROM revision_assets WHERE revision_id=?').all(id),
-      inputs: this.db.prepare('SELECT input_id AS revisionId,purpose,intent,media FROM revision_inputs WHERE revision_id=? ORDER BY rowid').all(id)
-        .map(({media,...input})=>media ? {...input,media:JSON.parse(String(media))} : input),
-      files: this.db.prepare('SELECT file_id AS fileId,role FROM revision_files WHERE revision_id=?').all(id),
-      ...(excerpt ? { excerpt: { ...excerpt, fileId:excerpt.fileId ?? undefined, revisionId:excerpt.revisionId ?? undefined,
-        selection: JSON.parse(String(excerpt.selection)) } } : {}),
-      ...(memRow ? { memoryRef: {
-        memoryRevisionId: memRow.memoryRevisionId ? String(memRow.memoryRevisionId) : null,
-        memoryVersion: Number(memRow.memoryVersion),
-        coverage: String(memRow.coverage),
-        deliveredChars: Number(memRow.deliveredChars),
-        totalChars: Number(memRow.totalChars),
-        ...(memRow.sessionId ? { sessionId: String(memRow.sessionId) } : {}),
-        ...(memRow.runId ? { runId: String(memRow.runId) } : {})
-      } } : {}) });
+    const found = readRevisions(this.db,[id]).get(id);
+    if (!found) throw new ProjectError('invalid', `Revision not found: ${id}`);
+    return found.revision;
   }
   state(): WorkspaceState {
     this.assertOpen();
@@ -254,24 +254,6 @@ export class WorkspaceService {
       revisions: this.db.prepare('SELECT id FROM revisions').all().map(row => this.revision(String(row.id))),
       assets: this.db.prepare('SELECT * FROM assets').all().map(row => Asset.parse(row)),
       instances: this.db.prepare('SELECT id FROM instances').all().map(row => this.instance(String(row.id))) };
-  }
-  private assetSummary(assetId: string): CanvasAssetSummary | null {
-    const row = this.db.prepare(`SELECT a.id,a.ownership,a.mime,a.bytes,a.sha256,coalesce(a.path,(
-      SELECT s.path FROM located_assets s WHERE s.ownership='snapshot' AND s.sha256=a.sha256 AND s.path IS NOT NULL LIMIT 1
-      )) AS path FROM located_assets a WHERE a.id=?`).get(assetId);
-    if (!row?.path) return null;
-    const asset = Asset.parse(row);
-    const metaRow = this.db.prepare('SELECT metadata FROM asset_metadata WHERE asset_id=?').get(assetId);
-    const meta = metaRow ? Metadata.parse(JSON.parse(String(metaRow.metadata))) : undefined;
-    return CanvasAssetSummary.parse({
-      id: asset.id,
-      path: asset.path,
-      ownership: asset.ownership,
-      mime: meta?.mime ?? asset.mime,
-      ...(meta?.width !== undefined ? { width: meta.width } : {}),
-      ...(meta?.height !== undefined ? { height: meta.height } : {}),
-      ...(meta?.pages !== undefined ? { pages: meta.pages } : {})
-    });
   }
   private fileSummary(fileId: string): CanvasFileSummary | null {
     const row = this.db.prepare('SELECT id,path,name,type,status,assetId FROM active_project_files WHERE id=coalesce((SELECT target_id FROM file_aliases WHERE file_id=?),?)').get(fileId,fileId);
@@ -282,7 +264,7 @@ export class WorkspaceService {
     return row ? CanvasFileSummary.parse(row) : null;
   }
   revisionMediaSource(rev: Revision, fixed: boolean) {
-    const ref = rev.assets.find(a=>a.role==='entry') ?? rev.assets[0];
+    const ref = primaryAsset(rev.assets);
     const row = ref && this.db.prepare('SELECT ownership FROM assets WHERE id=?').get(ref.assetId);
     const asset = row && ref ? {id:ref.assetId,ownership:Asset.shape.ownership.parse(row.ownership)} : null;
     const fileId = rev.files[0]?.fileId ?? (asset?.ownership==='user_file' ? this.fileSummaryByAsset(asset.id)?.id : undefined);
@@ -321,32 +303,31 @@ export class WorkspaceService {
   }
   canvas(): CanvasProjection {
     this.assertOpen();
-    const activeObjects = this.db.prepare('SELECT id FROM objects WHERE active=1').all().map(row => this.object(String(row.id)));
+    const activeObjects = this.db.prepare(`SELECT ${objectColumns} FROM objects WHERE active=1 ORDER BY rowid`).all().map(decodeObject);
     const objectMap = new Map(activeObjects.map(o => [o.id, o]));
-    const activeInstances = this.db.prepare('SELECT id FROM instances WHERE removed=0').all()
-      .map(row => this.instance(String(row.id)))
-      .filter(inst => objectMap.has(inst.objectId))
+    const activeInstances = this.db.prepare(`SELECT ${instanceColumns} FROM instances i
+      JOIN objects o ON o.id=i.object_id WHERE i.removed=0 AND o.active=1`).all().map(decodeInstance)
       .sort((a, b) => a.geometry.order - b.geometry.order || a.id.localeCompare(b.id));
-    const placements = new Map(this.db.prepare('SELECT object_id, sum(removed=0) AS placed, sum(removed=0 AND hidden=0) AS visible FROM instances GROUP BY object_id').all().map(row => [row.object_id, row]));
-    const modified = new Map(this.db.prepare('SELECT revision_id,created_at FROM revision_activity').all().map(row => [row.revision_id, row.created_at]));
+    const revisionIds = new Set(activeObjects.map(obj=>obj.headRevisionId));
+    for (const instance of activeInstances) if (instance.fixedRevisionId) revisionIds.add(instance.fixedRevisionId);
+    const revisions = readRevisions(this.db,revisionIds);
+    const revisionAt = (id: string) => {
+      const row = revisions.get(id);
+      if (!row) throw new ProjectError('invalid', `Revision not found: ${id}`);
+      return row;
+    };
+    const resolveMedia = projectionMedia(this.db,[...revisionIds],revisions);
+    const sources = deliverySources(this.db,revisionIds);
+    const origins = new Map(contentOrigins(this.db));
+    const placements = placementCounts(this.db);
     const exploration = explorationBatches(this.db);
     const explorationOnly = new Set(exploration.flatMap(b=>b.items.filter(i=>i.promotedAt===null).map(i=>i.objectId)));
-    const resolveMedia = (rev: Revision, isFixed: boolean) => {
-      const primary=rev.assets.find(a=>a.role==='entry')??rev.assets[0];
-      const primaryAsset = primary ? this.assetSummary(primary.assetId) : null;
-      let primaryFile = !isFixed && rev.files[0] ? this.fileSummary(rev.files[0].fileId) : null;
-      if (primary && !primaryAsset && primaryFile && this.revisionMediaSource(rev,isFixed)?.kind==='asset') primaryFile=null;
-      if (!primaryFile && !isFixed && primaryAsset && primaryAsset.ownership === 'user_file') {
-        primaryFile = this.fileSummaryByAsset(primaryAsset.id);
-      }
-      return { primaryAsset, primaryFile };
-    };
     const nodes = activeInstances.map(inst => {
       const obj = objectMap.get(inst.objectId)!;
       const revId = inst.fixedRevisionId ?? obj.headRevisionId;
-      const rev = this.revision(revId);
-      const { primaryAsset, primaryFile } = resolveMedia(rev, inst.fixedRevisionId !== null);
-      return CanvasNodeProjection.parse({
+      const {revision:rev} = revisionAt(revId);
+      const { primaryAsset, primaryFile } = resolveMedia(revId, inst.fixedRevisionId !== null);
+      return {
         instanceId: inst.id,
         objectId: obj.id,
         kind: obj.kind,
@@ -363,13 +344,13 @@ export class WorkspaceService {
         ...(rev.excerpt ? {excerpt:rev.excerpt} : {}),
         primaryAsset,
         primaryFile,
-        deliverySource:this.deliverySource(rev.id)
-      });
+        deliverySource:sources.get(rev.id)
+      };
     });
     const contents = activeObjects.map(obj => {
-      const rev = this.revision(obj.headRevisionId);
-      const { primaryAsset, primaryFile } = resolveMedia(rev, false);
-      return WorkspaceContentSummary.parse({
+      const {revision:rev,modifiedAt} = revisionAt(obj.headRevisionId);
+      const { primaryAsset, primaryFile } = resolveMedia(rev.id);
+      return {
         objectId: obj.id,
         kind: obj.kind,
         headRevisionId: obj.headRevisionId,
@@ -382,26 +363,19 @@ export class WorkspaceService {
         visibleCount: Number(placements.get(obj.id)?.visible ?? 0),
         previouslyPlaced: placements.has(obj.id),
         ...(explorationOnly.has(obj.id) ? {explorationOnly:true} : {}),
-        origin: this.contentOrigin(obj.id),
-        modifiedAt: modified.get(rev.id) ?? null,
+        origin: origins.get(obj.id) ?? 'unknown',
+        modifiedAt,
         ...(rev.excerpt ? {excerpt:rev.excerpt} : {}),
         ...(rev.content.imageEdit ? { imageEdit: rev.content.imageEdit } : {}),
         primaryAsset,
         primaryFile
-      });
+      };
     });
     return CanvasProjection.parse({ groups: this.groups(true), nodes, contents, viewState: this.viewState(), exploration,
       canUndo: this.undo.length > 0, canRedo: this.redo.length > 0 });
   }
   private contentOrigin(objectId: string): NonNullable<WorkspaceContentSummary['origin']> {
-    const recorded=this.db.prepare('SELECT origin FROM resource_origins WHERE object_id=?').get(objectId);
-    if (recorded) return recorded.origin as NonNullable<WorkspaceContentSummary['origin']>;
-    if (this.db.prepare('SELECT 1 FROM image_results WHERE objectId=?').get(objectId)) return 'ai';
-    const first = this.db.prepare('SELECT id FROM revisions WHERE object_id=? ORDER BY rowid LIMIT 1').get(objectId);
-    if (!first) return 'unknown';
-    if (this.db.prepare('SELECT 1 FROM revision_files WHERE revision_id=?').get(first.id)) return 'import';
-    if (this.db.prepare('SELECT 1 FROM revision_memory_refs WHERE revision_id=?').get(first.id)) return 'ai';
-    return 'unknown';
+    return contentOrigins(this.db,objectId)[0]?.[1] ?? 'unknown';
   }
   private expect(entity: Entity, version: number) {
     if (entity.rowVersion !== version) throw new ProjectError('conflict', '已有新版', version, entity);
@@ -762,7 +736,7 @@ export class WorkspaceService {
       groups: [...new Map(changes.filter(c => c.table === 'canvas_groups').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()],
       objects: [...new Map(changes.filter(c => c.table === 'objects').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()],
       instances: [...new Map(changes.filter(c => c.table === 'instances').map(c => [c.after.id, { id: c.after.id, rowVersion: c.after.rowVersion }])).values()], assets };
-    this.notify(change);
+    this.notify(change,generated?.matrix);
     return { change, ...(token ? { undoToken: token } : {}) };
   }
 }

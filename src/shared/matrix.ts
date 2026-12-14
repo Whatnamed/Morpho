@@ -12,10 +12,10 @@ export const initialMatrixView: MatrixViewState = {
   dimension:'role',displays:{role:initialMatrixDisplay,cmf:initialMatrixDisplay,round:initialMatrixDisplay}
 };
 
-export function matrixMembership(config: MatrixConfig, images: MatrixImage[], dimension: MatrixDimension) {
+export function matrixMembership<T extends Pick<MatrixImage, 'objectId'|'attributes'>>(config: MatrixConfig, images: T[], dimension: MatrixDimension) {
   const routes = new Map(config.axes.route.map(item=>[matrixName(item.name),item.id]));
   const columns = new Map(config.axes[dimension].map(item=>[matrixName(item.name),item.id]));
-  const excluded = new Set(config.excluded), cells = new Map<string,MatrixImage[]>(), unassigned: MatrixImage[] = [];
+  const excluded = new Set(config.excluded), cells = new Map<string,T[]>(), unassigned: T[] = [];
   for (const image of images) {
     if (excluded.has(image.objectId)) continue;
     const routeId = routes.get(matrixName(image.attributes?.route));

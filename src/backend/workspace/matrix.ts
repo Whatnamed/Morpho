@@ -1,29 +1,36 @@
 import { randomUUID } from 'node:crypto';
-import { MatrixConfig, MatrixImage, MatrixViewState, WorkspaceObject,
+import type { SQLOutputValue } from 'node:sqlite';
+import { MatrixConfig, MatrixViewState, WorkspaceObject,
   type DesignClassification, type MatrixCell, type MatrixCommand, type MatrixDimension,
-  type MatrixProjection, type MatrixTarget, type WorkspaceAction } from '../../shared/projects';
+  type MatrixImage, type MatrixProjection, type MatrixTarget, type WorkspaceAction } from '../../shared/projects';
 import { matrixAxes, matrixCoverKey, matrixKey, matrixMembership, matrixName } from '../../shared/matrix';
 import type { ReadableProject } from '../projects/service';
 import { ProjectError } from '../storage/database';
+import { placementCounts, projectionMedia } from './projection-rows';
 
 function viewSetting(project: ReadableProject, key: string) {
   const row = project.db.prepare('SELECT value FROM view_settings WHERE key=?').get(key);
   return row ? JSON.parse(String(row.value)) as unknown : undefined;
 }
 
-function imageAttributes(project: ReadableProject, activeOnly: boolean) {
-  return project.db.prepare(`SELECT id,row_version AS rowVersion,attributes FROM objects WHERE kind='image'${activeOnly?' AND active=1':''}`)
-    .all().map(row=>({id:String(row.id),rowVersion:Number(row.rowVersion),attributes:WorkspaceObject.shape.attributes.parse(JSON.parse(String(row.attributes)))}));
+function decodeImageAttributes(row: Record<string,SQLOutputValue>) {
+  return {objectId:String(row.objectId),rowVersion:Number(row.rowVersion),
+    attributes:WorkspaceObject.shape.attributes.parse(JSON.parse(String(row.attributes)))};
 }
 
-function configFor(project: ReadableProject, discover = false) {
+function imageAttributes(project: ReadableProject, activeOnly: boolean) {
+  return project.db.prepare(`SELECT id AS objectId,row_version AS rowVersion,attributes FROM objects
+    WHERE kind='image'${activeOnly?' AND active=1':''} ORDER BY rowid`)
+    .all().map(decodeImageAttributes);
+}
+
+function configFor(project: ReadableProject, images?: ReturnType<typeof imageAttributes>) {
   const saved = viewSetting(project,'matrix');
   const config: MatrixConfig = saved ? MatrixConfig.parse(saved) : {
     axes:{route:[],role:['主视图','背面','细节','使用场景'].map(name=>({id:randomUUID(),name})),cmf:[],round:[]},
     retired:{route:[],role:[],cmf:[],round:[]},excluded:[],pinned:null,covers:{}
   };
-  if (!discover) return config;
-  const images = imageAttributes(project,true);
+  if (!images) return config;
   for (const axis of matrixAxes) {
     const known = new Set([...config.retired[axis],...config.axes[axis].map(item=>matrixName(item.name))]);
     for (const image of images) {
@@ -40,21 +47,30 @@ function configFor(project: ReadableProject, discover = false) {
 }
 
 export function readMatrix(project: ReadableProject): MatrixProjection {
-  const config = configFor(project,true), canvas = project.workspace.canvas();
-  const ordinary = new Map<string,string>(), batches = new Map<string,string>();
-  for (const node of canvas.nodes)
-    if (!node.hidden && !node.fixedRevisionId) ordinary.set(node.objectId,node.instanceId);
-  for (const batch of canvas.exploration ?? []) {
-    for (const item of batch.items) if (item.promotedAt===null) batches.set(item.objectId,batch.id);
-  }
-  const images = canvas.contents.filter(content=>content.kind==='image').map(content=>MatrixImage.parse({
-    objectId:content.objectId,headRevisionId:content.headRevisionId,rowVersion:content.rowVersion,title:content.title,
-    attributes:content.attributes,primaryAsset:content.primaryAsset,primaryFile:content.primaryFile,
-    instanceId:ordinary.get(content.objectId),batchId:batches.get(content.objectId),
-    visibility:content.explorationOnly ? 'exploration' : content.visibleCount ? 'normal' :
-      content.placedCount ? 'hidden' : content.previouslyPlaced ? 'removed' : 'normal'
-  }));
-  return {config,images};
+  const {db,workspace} = project;
+  const heads = db.prepare(`SELECT o.id AS objectId,o.head_revision_id AS headRevisionId,o.row_version AS rowVersion,o.attributes,
+    json_extract(r.content,'$.title') AS title,e.batch_id AS batchId FROM objects o
+    LEFT JOIN revisions r ON r.id=o.head_revision_id LEFT JOIN exploration_items e ON e.object_id=o.id AND e.promoted_at IS NULL
+    WHERE o.active=1 AND o.kind='image' ORDER BY o.rowid`).all();
+  const placements = placementCounts(db,true);
+  const ordinary = new Map<string,string>();
+  const visible = db.prepare(`SELECT i.id,i.object_id AS objectId,json_extract(i.geometry,'$.order') AS placementOrder
+    FROM objects o JOIN instances i ON i.object_id=o.id WHERE o.active=1 AND o.kind='image'
+    AND i.removed=0 AND i.hidden=0 AND i.fixed_revision_id IS NULL`).all()
+    .map(row=>({id:String(row.id),objectId:String(row.objectId),order:Number(row.placementOrder)}));
+  for (const {id,objectId} of visible.sort((a,b)=>a.order-b.order || a.id.localeCompare(b.id)))
+    ordinary.set(objectId,id);
+  const resolveMedia = projectionMedia(db,[...new Set(heads.map(row=>String(row.headRevisionId)))]);
+  const images = heads.map((head):MatrixImage=>{
+    const image = decodeImageAttributes(head);
+    const headRevisionId = String(head.headRevisionId), placed = placements.get(image.objectId);
+    if (typeof head.title !== 'string') throw new ProjectError('invalid', `Revision not found or invalid: ${headRevisionId}`);
+    return {...image,headRevisionId,title:head.title,
+      ...resolveMedia(headRevisionId),instanceId:ordinary.get(image.objectId),batchId:(head.batchId as string|null) ?? undefined,
+      visibility: head.batchId ? 'exploration' : Number(placed?.visible) ? 'normal' :
+        Number(placed?.placed) ? 'hidden' : placed ? 'removed' : 'normal'};
+  });
+  return {config:configFor(project,images),images,version:workspace.matrixVersion()};
 }
 
 export function matrixView(project: ReadableProject, state?: MatrixViewState) {
@@ -81,7 +97,7 @@ export function assertMatrixGap(project: ReadableProject, target: MatrixTarget) 
   const {route,column} = labels(config,target.dimension,target);
   if (route!==target.route || column!==target.column) throw new ProjectError('invalid','目标行列已变化，请重新选择补图位置。');
   const excluded = new Set(config.excluded);
-  if (imageAttributes(project,true).some(image=>!excluded.has(image.id) &&
+  if (imageAttributes(project,true).some(image=>!excluded.has(image.objectId) &&
       matrixName(image.attributes?.route)===matrixName(route) &&
       matrixName(image.attributes?.[target.dimension])===matrixName(column)))
     throw new ProjectError('invalid','目标格已有图片。');
@@ -89,7 +105,8 @@ export function assertMatrixGap(project: ReadableProject, target: MatrixTarget) 
 
 export function changeMatrix(project: ReadableProject, command: MatrixCommand) {
   if (project.info.saveError) throw new ProjectError('storage',project.info.saveError);
-  const {config,images} = readMatrix(project);
+  const images = imageAttributes(project,true);
+  const config = configFor(project,images);
   const actions:WorkspaceAction[] = [];
   let retired: {axis: keyof MatrixConfig['retired']; name: string} | undefined;
   if (command.type==='pin') {
@@ -112,7 +129,8 @@ export function changeMatrix(project: ReadableProject, command: MatrixCommand) {
       if (!members?.some(image=>image.objectId===command.objectId)) throw new ProjectError('invalid','主显图必须属于该格。');
       config.covers[matrixCoverKey(command.dimension,command.cell)] = command.objectId;
     } else {
-      const active = new Set(images.filter(image=>!config.excluded.includes(image.objectId)).map(image=>image.objectId));
+      const excluded = new Set(config.excluded);
+      const active = new Set(images.filter(image=>!excluded.has(image.objectId)).map(image=>image.objectId));
       for (const {objectId,rowVersion} of new Map(command.images.map(image=>[image.objectId,image])).values()) {
         if (!active.has(objectId)) throw new ProjectError('invalid','图片已移出矩阵或资源。');
         actions.push({type:'attributes',objectId,expectedRowVersion:rowVersion,attributes:{route,[command.dimension]:column}});
@@ -145,7 +163,7 @@ export function changeMatrix(project: ReadableProject, command: MatrixCommand) {
           retired = {axis,name:previous};
         }
         for (const image of imageAttributes(project,false)) if (matrixName(image.attributes?.[axis])===previous)
-          actions.push({type:'attributes',objectId:image.id,expectedRowVersion:image.rowVersion,
+          actions.push({type:'attributes',objectId:image.objectId,expectedRowVersion:image.rowVersion,
             attributes:{[axis]:command.type==='rename'?command.name:null}});
         if (command.type==='rename') item.name = command.name;
         else {

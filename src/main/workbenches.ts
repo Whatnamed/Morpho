@@ -304,6 +304,7 @@ export class Workbenches {
     }
     const result = await this.backend.project(request);
     if (!result.ok) return result;
+    if (request.type === 'matrix' || request.type === 'matrixCommand') this.requireOwner(window, request.projectId);
     if (request.type === 'close') this.releaseProject(request.projectId);
     if (result.value.project && ['open', 'create', 'initialize', 'relocate'].includes(request.type)) {
       this.claim(window, result.value.project);
