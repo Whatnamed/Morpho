@@ -267,11 +267,12 @@ it('PM-15 migrates a populated Schema 11 database and retains only referenced se
       .run(attempt,slot,'fixture','task-original',asset,object,revision,randomUUID());
     db.prepare('INSERT INTO image_results VALUES(?,0,?,?,?)').run(attempt,asset,object,revision);
     db.prepare("INSERT INTO search_documents VALUES('fixed','indexed',NULL,'complete')").run();
-    const snapshot = () => ['objects','revision_excerpts','memory_revisions','revision_memory_refs','search_documents','image_attempts','image_results']
-      .map(table => db.prepare('SELECT * FROM ' + table).all());
+    const tables = ['objects','revision_excerpts','memory_revisions','revision_memory_refs','search_documents','image_attempts','image_results'];
+    const snapshot = () => tables.map(table => db.prepare('SELECT * FROM ' + table).all());
     const before = snapshot(), history = entries(db,old);
+    Object.assign(before[tables.indexOf('image_attempts')][0], { stem: null, finalDigest: null, finalFormat: null });
     await migrate(db,projectMigrations,path + '.backup');
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(18);
     expect(snapshot()).toEqual(before);
     expect(entries(db,old)).toEqual(history);
     expect(db.prepare('SELECT named FROM sessions WHERE id=?').get(old)?.named).toBe(1);
@@ -1130,7 +1131,7 @@ it('migrates a populated schema 3 fixture and recovers a real unpaired call with
   db.exec('COMMIT');
   db.close();
   const opened = await projects.request({ type: 'open', path: old });
-  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 17 } } });
+  expect(opened).toMatchObject({ ok: true, value: { project: { schemaVersion: 18 } } });
   const migrated = projects.context(id);
   expect(migrated.workspace.revision(rev)).toMatchObject({
     assets: [{ assetId: asset }],

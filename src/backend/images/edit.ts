@@ -1,4 +1,6 @@
 import sharp from 'sharp';
+import { editorReferenceCount } from '../../shared/image-capabilities';
+import { guideEdges, outputCrop, type Outpaint } from '../../shared/outpaint';
 import { z } from 'zod';
 import { createCanvas } from '@napi-rs/canvas';
 import { containsBox, drawMask, effectiveSize, noteInFrame, MAX_EDIT_PIXELS, MAX_EDIT_SIDE, overlap, pixelBox, pixelFrame, toImage,
@@ -23,13 +25,13 @@ const Edit = z.discriminatedUnion('kind', [
 ]);
 type RectangleEdit = z.infer<typeof Edit>;
 type EditorCompile = { kind: 'editor'; root: PixelSize; transform: PixelTransform; selection: Selection;
-  notes: ImageNote[]; expansion?: Expansion };
+  notes: ImageNote[]; expansion?: Expansion; outpaint?: Outpaint };
 export function compileEdit(original: Buffer, edit: RectangleEdit, maxReferences: number, prompt: string): ReturnType<typeof compileRectangles>;
 export function compileEdit(original: Buffer, edit: EditorCompile, maxReferences: number): ReturnType<typeof compileEditorEdit>;
 export async function compileEdit(original: Buffer, edit: RectangleEdit | EditorCompile, maxReferences: number, prompt = '') {
   if (maxReferences < 1) throw new Error('模型不能传入编辑参考图。');
   if (edit.kind === 'editor')
-    return compileEditorEdit(original, edit.root, edit.transform, edit.selection, edit.notes, edit.expansion, maxReferences > 1);
+    return compileEditorEdit(original, edit.root, edit.transform, edit.selection, edit.notes, edit.expansion, maxReferences, edit.outpaint);
   return compileRectangles(original, edit, maxReferences, prompt);
 }
 async function compileRectangles(original: Buffer, edit: RectangleEdit, maxReferences: number, prompt: string) {
@@ -141,7 +143,7 @@ export async function extractSelection(clean: Buffer, selection: NonNullable<Sel
 }
 
 async function compileEditorEdit(clean: Buffer, root: PixelSize, transform: PixelTransform,
-  selection: Selection, notes: ImageNote[], expansion: Expansion | undefined, includeClean: boolean) {
+  selection: Selection, notes: ImageNote[], expansion: Expansion | undefined, capacity: number, outpaint?: Outpaint) {
   const frame = pixelFrame(root, transform);
   const { width, height } = effectiveSize(root, transform);
   const mapped = notes.filter(note => noteInFrame(note, frame)).map(note => {
@@ -192,12 +194,19 @@ async function compileEditorEdit(clean: Buffer, root: PixelSize, transform: Pixe
     const w = width + left + right, h = height + top + bottom;
     if (!(left + right + top + bottom) || w > MAX_EDIT_SIDE || h > MAX_EDIT_SIDE || w * h > MAX_EDIT_PIXELS)
       throw new Error('扩图边界无效或超出像素上限。');
-    guide = await sharp(guide).extend({ ...expansion, background: '#ffffff' }).png().toBuffer();
-    constraints.push('图1为扩展底图。仅补全新增留白（左 ' + left + '，上 ' + top + '，右 ' + right + '，下 ' + bottom +
+    const margins = outpaint ? guideEdges(outpaint) : expansion;
+    guide = await sharp(guide).extend({ ...margins, background: '#ffffff' }).png().toBuffer();
+    constraints.push('图1为扩展底图。仅补全新增留白，目标内扩展（左 ' + left + '，上 ' + top + '，右 ' + right + '，下 ' + bottom +
       ' 像素），保留原主体的尺度与位置。');
+    if (outpaint) {
+      const { source, target, work } = outpaint;
+      constraints.push('图1画幅 ' + work.width + '×' + work.height + '，原图左上角 (' + source.x + ',' + source.y +
+        ')，尺寸 ' + width + '×' + height + '。目标区域左上角 (' + target.x + ',' + target.y + ')，尺寸 ' + w + '×' + h +
+        '。目标外延续背景，不要移动、缩放或裁切原图。');
+    }
   }
   const images = [guide];
-  if (guide !== clean && includeClean) {
+  if (editorReferenceCount(capacity, guide !== clean) === 2) {
     images.push(clean);
     constraints.push('图2是同一编辑版本的干净原图，用于参照。');
   }
@@ -239,4 +248,13 @@ export async function preserveOutside(original: Buffer, result: Buffer, mask: Bu
     a.data[offset + 3] = Math.round(alpha);
   }
   return sharp(a.data, { raw: { width, height, channels } }).png().toBuffer();
+}
+
+export async function finishOutpaint(bytes: Buffer, format: string, geometry: Outpaint) {
+  const image = sharp(bytes, { limitInputPixels: MAX_EDIT_PIXELS, failOn: 'warning' });
+  const { autoOrient: size } = await image.metadata();
+  const crop = outputCrop(geometry, size);
+  if (crop.width === size.width && crop.height === size.height) return { bytes, format };
+  const result = await image.autoOrient().extract(crop).png().toBuffer();
+  return { bytes: result, format: 'png' };
 }

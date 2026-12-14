@@ -2,7 +2,8 @@ import { expect, it } from 'vitest';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { compileEdit, editorMask, extractSelection, normalizeEditorImage, preserveOutside, transformImage } from './edit';
+import { expandedSize, linkedExpansion, outputCrop, planOutpaint } from '../../shared/outpaint';
+import { compileEdit, finishOutpaint, editorMask, extractSelection, normalizeEditorImage, preserveOutside, transformImage } from './edit';
 import { identityTransform, toImage, toRoot, type MaskStroke } from '../../shared/image-edit';
 
 it('V10 compiles numbered selections, clean reference and expanded canvas in original pixels; blends only when aligned', async () => {
@@ -121,4 +122,32 @@ it('shares half-open pixel mapping across EXIF, crop, rotation, mirror, union, e
     expansion: { top: 1, left: 3, bottom: 2, right: 4 } }, 2);
   expect(await sharp(composed.images[0]).metadata()).toMatchObject({ width: 14, height: 12 });
   expect(composed.images[1]).toEqual(clean);
+});
+
+it('GR-05 links fixed edges and selects bounded work frames without changing a free target', async () => {
+  const base = { width: 96, height: 64 };
+  const right = { left: 0, right: 24, top: 0, bottom: 0 };
+  const square = linkedExpansion(base, right, 1, 'right');
+  expect(square).toEqual({ left: 0, right: 24, top: 28, bottom: 28 });
+  expect(linkedExpansion(base, { ...square, right: 4 }, 1, 'right')).toEqual({ ...square, right: 4, top: 18, bottom: 18 });
+  const frames = [{ ratio: '1:1', aspect: 1 }, { ratio: '16:9', aspect: 16/9 }];
+  const { geometry, ratio } = planOutpaint(base, right, frames, '1:1', 'free');
+  expect(ratio).toBe('16:9');
+  expect(geometry).toMatchObject({ work: { width: 120, height: 68 }, target: { x: 0, y: 2, width: 120, height: 64 },
+    source: { x: 0, y: 2, ...base } });
+  expect(planOutpaint(base, { ...right, bottom: 24 }, frames, '1:1', 'free').ratio).toBe('1:1');
+  expect(() => planOutpaint(base, right, [], 'auto', 'free')).toThrow('比例');
+  expect(() => planOutpaint(base, { ...right, right: 16384 }, frames, '1:1', 'free')).toThrow('上限');
+  expect(() => planOutpaint({ width: 6000, height: 6000 }, right, [frames[1]], '16:9', 'free')).toThrow('上限');
+  const all = { left: 9, top: 6, right: 8, bottom: 2 };
+  const tall = planOutpaint({ width: 64, height: 96 }, all, frames, '16:9', 'free');
+  expect(tall.geometry.target).toEqual({ ...expandedSize({ width: 64, height: 96 }, all), x: 11, y: 0 });
+  expect(tall.geometry.source).toEqual({ width: 64, height: 96, x: 20, y: 6 });
+  const l4 = planOutpaint({ width: 640, height: 480 }, { left:128,right:128,top:12,bottom:12 }, frames, '16:9','fixed');
+  expect(outputCrop(l4.geometry, {width:1376,height:768})).toEqual({left:6,top:0,width:1365,height:768});
+  expect(() => outputCrop(l4.geometry, {width:768,height:1376})).toThrow('画幅');
+  const rotated = await sharp({create:{width:136,height:240,channels:3,background:'yellow'}})
+    .withMetadata({orientation:6}).jpeg().toBuffer();
+  const final = await finishOutpaint(rotated, 'jpeg', geometry);
+  expect(await sharp(final.bytes).metadata()).toMatchObject({width:240,height:128,format:'png'});
 });

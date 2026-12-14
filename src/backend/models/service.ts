@@ -1,4 +1,4 @@
-import { imagePreset } from '../images/provider';
+import { imagePreset } from '../../shared/image-capabilities';
 import type { Context } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 import sharp from 'sharp';

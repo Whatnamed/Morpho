@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { linkSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
 import { ProjectFile, type ResourceTarget, TrashEntry } from '../../shared/assets';
-import { imageRecoveryPending } from '../images/store';
+import { imageRecoveryPending, unpublishedImageFiles } from '../images/store';
 import type { ProjectService } from '../projects/service';
 import { transaction } from '../storage/database';
 import { pathKey, resourceName, resourcePath, trashPath, within } from '../storage/project-paths';
@@ -244,6 +244,8 @@ export class ResourceFiles {
   async move(p: Project,target: ResourceTarget,destination: string,trash = false) {
     const {path,disk,info} = this.target(p,target);
     if (!trash && path===destination) return;
+    if (unpublishedImageFiles(p.db).some(({final}) => final && (childOf(final.path,path) || childOf(final.path,destination))))
+      throw new Error('此位置有待登记的图像结果，请先恢复保存。');
     const nested = this.projects.nestedProjectRoots(p.info.path);
     if (nested.some(project => within(project,disk))) throw new Error('文件夹包含其他已登记项目。');
     const tree = checkedTree(disk,relative=>this.publicPath(p,at(path,relative),nested));

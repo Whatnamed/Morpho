@@ -299,7 +299,7 @@ it('P22-01/02/03 round trips live WAL, real files, historical versions, trash an
   } finally { redacted.close(); }
   const full = completed(await exportTo('Studio.zip'));
   const manifest = await readBackupArchive(full.path);
-  expect(manifest).toMatchObject({ projectId:id, schema:17, includesChat:true });
+  expect(manifest).toMatchObject({ projectId:id, schema:18, includesChat:true });
   expect(manifest.directories).toContain('User materials/Empty');
   expect(manifest.files.map(file=>file.path)).toEqual(expect.arrayContaining([databasePath,
     'User materials/brief.md', imported.path, frozen.path, edited.path, html.path, css.path, '.morpho/trash/'+trashId,

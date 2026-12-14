@@ -89,9 +89,9 @@ export class ProjectBackupService {
         if (snapshot.projectId !== input.projectId || snapshot.schema !== schemaVersion) throw new Error('快照项目身份已变化。');
         removeUnusedDraftMaterials(db, input.includesChat);
         const refs = fileReferences(db);
-        for (const { path, temporary } of unpublishedImageFiles(db)) {
-          if (lstatSync(join(project.info.path, path), { throwIfNoEntry: false }) ||
-              lstatSync(join(project.info.path, temporary), { throwIfNoEntry: false }))
+        for (const { original, final } of unpublishedImageFiles(db)) {
+          if ([original?.temporary, final?.path, final?.temporary].some(path => path &&
+              lstatSync(join(project.info.path, path), { throwIfNoEntry: false })))
             throw new Error('有尚未登记的图像文件。请在原项目恢复保存或使用抢救导出。');
         }
         const excluded = roots.filter(path => pathKey(path) !== pathKey(project.info.path));

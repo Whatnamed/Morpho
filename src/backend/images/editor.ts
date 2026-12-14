@@ -13,7 +13,9 @@ import { collapsedCanvasCards } from '../../shared/canvas-placement';
 import { assetRequest, estimate, MAX_STEP_IMAGE_BYTES, renderImageObservation, memoryCharBoundary, type Project } from '../agent/context';
 import { ProjectError } from '../storage/database';
 import { compileEdit, editorMask, extractSelection, normalizeEditorImage, transformImage, validateEditorGeometry } from './edit';
-import { namespace, parameters, referenceCapacity } from './provider';
+import { namespace } from './provider';
+import { planOutpaint } from '../../shared/outpaint';
+import { outpaintFrames, outpaintMode, parameters, referenceCapacity } from '../../shared/image-capabilities';
 import { generationClassification } from './classification';
 
 type EditWork = Extract<ImageRequest, { type: 'editApply' | 'editExtract' | 'editGenerate' | 'editAsk' }>;
@@ -211,22 +213,17 @@ export class ImageEditor {
       title: revision.content.title, objectId: ref.objectId, revisionId: ref.revisionId, create: false };
   }
 
-  private async preparePrompt(p: Project, r: EditPrompt, limit: number, guard: () => void) {
+  private async preparePrompt(p: Project, r: EditPrompt, limit: number, guard: () => void, frames?: ReturnType<typeof outpaintFrames>) {
     const { view, entry, clean, selection } = await this.prepare(p, r);
     if (r.strokes.length && !selection) throw new Error('选区中没有有效像素，请清空选区或重新选择。');
-    if (r.type === 'editGenerate' && r.expand) {
-      const { width, height } = effectiveSize(view.root, r.transform);
-      const [w, h] = r.parameters.ratio.split(':').map(Number);
-      const x = width + r.expand.left + r.expand.right, y = height + r.expand.top + r.expand.bottom;
-      if (!w || !h || Math.abs(x - y * w / h) > Math.max(0.5, w / h / 2))
-        throw new Error('扩图边界与生成比例不一致，请调整边界或选择支持的比例。');
-    }
+    const expansion = r.type === 'editGenerate' && r.expand
+      ? planOutpaint(effectiveSize(view.root, r.transform), r.expand, frames ?? [], r.parameters.ratio, outpaintMode()) : undefined;
     const frame = pixelFrame(view.root, r.transform);
     const notes = r.notes.filter(n => r.selectedNotes.includes(n.id) && noteInFrame(n, frame));
     if (r.type === 'editGenerate' && !r.prompt.trim() && !r.expand && !notes.some(note => note.text.trim()))
       throw new Error('请输入生成指令或选择裁剪范围内有文字的批注。');
     const compiled = await compileEdit(clean, { kind: 'editor', root: view.root, transform: r.transform,
-      selection, notes, expansion: r.expand }, limit);
+      selection, notes, expansion: r.expand, outpaint: expansion?.geometry }, limit);
     if (compiled.images.length + r.extra.length > limit) throw new Error('引导图、原图及所选参考超出模型上限，请减少参考或选择其他模型。');
     const extras = await Promise.all(r.extra.map(ref => this.extra(p, ref)));
     const sent = [...compiled.images.map((data, index) => ({ data, source: view.source,
@@ -270,8 +267,8 @@ export class ImageEditor {
           registered[index].id, item.objectId, item.revisionId);
       } : undefined);
       const refs = sent.map((item, i) => ({ objectId: item.objectId, revisionId: item.revisionId, title: item.title,
-        purpose: item.purpose, assetId: assets[i].id }));
-      return { refs, constraints, view, slots, assets, selection, notes, draftIds };
+        purpose: item.purpose, assetId: assets[i].id, ...(r.type === 'editGenerate' && { sha256: assets[i].sha256 }) }));
+      return { refs, constraints, view, slots, assets, selection, notes, draftIds, expansion };
     } finally {
       for (const source of temp) await this.releaseSource(p, source);
     }
@@ -307,9 +304,11 @@ export class ImageEditor {
     const connection = await this.models.imageConnection(r.parameters.profileId);
     const { profile, provider } = connection;
     const limit = referenceCapacity(profile, provider);
-    parameters(profile, r.parameters, 1, provider);
-    const { refs, constraints, view, slots, assets, selection, notes } = await this.preparePrompt(p, r, limit, guard);
-    parameters(profile, r.parameters, refs.length, provider);
+    if (!r.expand) parameters(profile, r.parameters, 1, provider);
+    const { refs, constraints, view, slots, assets, selection, notes, expansion } = await this.preparePrompt(p, r, limit, guard,
+      r.expand ? outpaintFrames(profile, provider, r.parameters) : undefined);
+    const selected = expansion ? { ...r.parameters, ratio: expansion.ratio } : r.parameters;
+    parameters(profile, selected, refs.length, provider);
     const basePrompt = ImagePrompt.parse([r.prompt, constraints].filter(Boolean).join('\n\n'));
     let optimized: string | undefined, memory: ImagePlan['memory'];
     if (r.optimize) {
@@ -350,13 +349,13 @@ export class ImageEditor {
     }
     const prompt = ImagePrompt.parse([r.prompt, optimized && '优化指令：' + optimized, constraints].filter(Boolean).join('\n\n'));
     guard();
-    await authorize({ refs, prompt, parameters: r.parameters, review: false, memory,
+    await authorize({ refs, prompt, parameters: selected, review: false, memory,
       classification:generationClassification(r.classification,p.workspace.object(view.target.objectId)),
       sourceInstanceId: view.target.instanceId, workPoint: r.workPoint,
       editor: { source: view.target, rootAssetId: assets[slots.root].id, cleanAssetId: assets[slots.clean].id,
         maskAssetId: assets[slots.mask]?.id, rootMaskAssetId: assets[slots.rootMask]?.id,
         partial: !!selection && !selection.full, transform: r.transform, notes,
-        selectionBounds: selection?.rootBounds, expand: r.expand, userPrompt: r.prompt, optimizedPrompt: optimized } }, identity => {
+        selectionBounds: selection?.rootBounds, expand: r.expand, outpaint: expansion?.geometry, userPrompt: r.prompt, optimizedPrompt: optimized } }, identity => {
       guard();
       if (view.target.historical) targetImage(p,view.target);
       for (const ref of r.extra) if ('historical' in ref && ref.historical) targetImage(p,ref);

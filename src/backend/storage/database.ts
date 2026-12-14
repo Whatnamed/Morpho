@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 
-export const schemaVersion = 17;
+export const schemaVersion = 18;
 export const applicationId = 0x4d4f5250;
 export class ProjectError extends Error {
   constructor(readonly code: 'conflict' | 'invalid' | 'closed' | 'corrupt' | 'newer-schema' | 'storage' | 'identity' | 'not-project', message: string, readonly baseline?: number, readonly current?: unknown) { super(message); }
@@ -392,7 +392,13 @@ export const projectMigrations: Migration[] = [
       sha256 TEXT
     ) STRICT;
   ` },
-  { version: 17, irreversible: false, sql: 'ALTER TABLE revision_inputs ADD COLUMN media TEXT CHECK(media IS NULL OR json_valid(media));' }
+  { version: 17, irreversible: false, sql: 'ALTER TABLE revision_inputs ADD COLUMN media TEXT CHECK(media IS NULL OR json_valid(media));' },
+  { version: 18, irreversible: false, sql: `
+    ALTER TABLE image_attempts ADD COLUMN stem TEXT;
+    ALTER TABLE image_attempts ADD COLUMN finalDigest TEXT;
+    ALTER TABLE image_attempts ADD COLUMN finalFormat TEXT;
+    CREATE UNIQUE INDEX image_attempt_stem ON image_attempts(stem COLLATE NOCASE);
+  ` }
 ];
 export async function migrate(db: DatabaseSync, migrations: Migration[], destination: string) {
   let version = Number(db.prepare('PRAGMA user_version').get()!.user_version);

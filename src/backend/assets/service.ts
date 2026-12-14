@@ -1,4 +1,6 @@
 import { deliveryMime, deliveryNames, HTML_DELIVERY_BYTES } from '../../shared/deliverables';
+import { publicationPaths, type Publication } from '../images/publication';
+import { unpublishedImageFiles } from '../images/store';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { createReadStream, watch, type FSWatcher } from 'node:fs';
@@ -78,6 +80,11 @@ const statIfPresent = (path: string) => lstat(path).catch((error: NodeJS.ErrnoEx
 });
 type Project = ReturnType<ProjectService['context']>;
 type PreparedAssets = NonNullable<Parameters<Project['workspace']['execute']>[1]>;
+function resultStage(root: string, relative: string) {
+  const path = temporaryPath(root, relative);
+  if (pathKey(path) !== pathKey(join(root, relative))) throw new Error('图像暂存路径已重定向。');
+  return path;
+}
 type PackageAttachment = { path: string; source: Source; sha256?: string };
 type FileState = {
   tail: Promise<unknown>; reads: Set<Promise<unknown>>; generation: number; ticket: number; committed: number;
@@ -258,6 +265,7 @@ export class AssetService {
       if(pendingRecovery) throw new Error(pendingRecovery);
       const packages=p.db.prepare("SELECT path FROM assets WHERE ownership='morpho_output' AND path LIKE 'deliverables/html/%/index.html'").all();
       const protectedPaths=[...internalMaterialPaths(root),...this.projects.nestedProjectRoots(root),
+        ...unpublishedImageFiles(p.db).flatMap(row=>row.final ? [join(root,row.final.path)] : []),
         ...packages.map(row=>projectPath(root,dirname(String(row.path))))];
       let observed;
       try { observed=await this.walkFiles(root,protectedPaths); }
@@ -588,31 +596,50 @@ export class AssetService {
       return {asset,metadata:meta,...(file ? {file} : {})};
     } finally { await unlink(temp).catch(() => {}); }
   }
-  async publishResult(projectId:string, ids:{objectId:string;assetId:string;digest:string;format:string}, folder:'generated'|'deliverables', bytes:Buffer|undefined,
+  // Keep a recoverable provider file only while an expansion is being processed.
+  async originalResult(p: Project, temporary: string, digest: string, bytes?: Buffer) {
+    return this.mutate(p, async () => {
+      const stage = resultStage(p.info.path, temporary);
+      const info = await statIfPresent(stage);
+      if (info?.isFile() && info.nlink === 1 && info.size <= 16 * 1024 * 1024) {
+        const local = await readFile(stage);
+        if (createHash('sha256').update(local).digest('hex') === digest) return local;
+      }
+      if (!bytes) return;
+      await this.stageResult(p.info.path, stage, digest, bytes);
+      return bytes;
+    });
+  }
+
+  private async stageResult(root: string, stage: string, digest: string, bytes: Buffer) {
+    if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('已保存的结果字节与原任务不符。');
+    await mkdir(dirname(stage), { recursive: true });
+    const temp = resultStage(root, '.morpho/tmp/' + randomUUID());
+    const fd = await open(temp, 'wx');
+    try {
+      try { await fd.writeFile(bytes); await fd.sync(); } finally { await fd.close(); }
+      await rename(temp, stage);
+    } finally { await unlink(temp).catch(() => {}); }
+  }
+
+  async publishResult(projectId:string, ids:Publication, output:'deliverable'|undefined, bytes:Buffer|undefined,
     actions:(size?: { width: number; height: number })=>WorkspaceAction[], commit:()=>void, deliveryPlacements?: ReadonlyMap<string,string>) {
     const p=this.projects.context(projectId);
-    return this.mutate(p,()=>this.publishImageResult(p,ids,folder,bytes,actions,commit,deliveryPlacements));
+    return this.mutate(p,()=>this.publishImageResult(p,ids,output,bytes,actions,commit,deliveryPlacements));
   }
-  private async publishImageResult(p: Project, ids:{objectId:string;assetId:string;digest:string;format:string}, folder:'generated'|'deliverables', bytes:Buffer|undefined,
+  private async publishImageResult(p: Project, ids:Publication, output:'deliverable'|undefined, bytes:Buffer|undefined,
     actions:(size?: { width: number; height: number })=>WorkspaceAction[], commit:()=>void, deliveryPlacements?: ReadonlyMap<string,string>) {
     const {id:projectId,path:root}=p.info;
-    if (!['png','jpeg','webp'].includes(ids.format) || !/^[a-f0-9-]{36}$/.test(ids.assetId)) throw new Error('无效的图像文件身份。');
-    const path=folder+'/'+ids.assetId+'.'+ids.format, actual=resourcePath(root,path,this.projects.nestedProjectRoots(root));
-    const tmp=projectPath(root,'.morpho/tmp'), stage=join(tmp,ids.assetId);
+    const paths=publicationPaths(ids,output);
+    const path=paths.path(ids.format), actual=resourcePath(root,path,this.projects.nestedProjectRoots(root));
+    const stage=resultStage(root,paths.temporary);
     const info=await statIfPresent(actual), staged=await statIfPresent(stage);
+    if (!staged?.isFile() || await hashFile(stage)!==ids.digest) {
+      if (!bytes) return false;
+      await this.stageResult(root,stage,ids.digest,bytes);
+    }
     if (!info) {
-      if (!staged?.isFile() || await hashFile(stage)!==ids.digest) {
-        if (!bytes) return false;
-        if (createHash('sha256').update(bytes).digest('hex')!==ids.digest) throw new Error('已保存的结果字节与原任务不符。');
-        await mkdir(tmp,{recursive:true});
-        const temp=temporaryPath(root,'.morpho/tmp/'+randomUUID());
-        const fd=await open(temp,'wx');
-        try {
-          try { await fd.writeFile(bytes); await fd.sync(); } finally { await fd.close(); }
-          await rename(temp,stage);
-        } finally { await unlink(temp).catch(()=>{}); }
-      }
-      await mkdir(projectPath(root,folder),{recursive:true});
+      await mkdir(projectPath(root,paths.folder),{recursive:true});
       await link(stage,actual);
     }
     const published=await lstat(actual), proof=await statIfPresent(stage);
@@ -628,6 +655,9 @@ export class AssetService {
     p.workspace.execute({type:'batch',actions:[{type:'asset',asset},...actions(size)]},new Map([[asset.id,{asset,mtime:published.mtimeMs,ctime:published.ctimeMs,metadata:meta,file}]]),
       {objectId:ids.objectId,register:commit,deliveryPlacements});
     await unlink(stage).catch(()=>{});
+    if (ids.processed) {
+      try { await unlink(resultStage(root,paths.original)); } catch { /* Already registered, source staging is disposable. */ }
+    }
     return true;
   }
   private async dispatch(r: AssetRequest): Promise<AssetValue> {

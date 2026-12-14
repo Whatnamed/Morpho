@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Id, ImageRegion, Geometry, MemoryProvenance, CanvasPoint, ExplicitAiRef, DesignClassification, MatrixTarget, type CanvasProjection } from './projects';
 import { Expansion, ImageNotes, MaskStrokes, PixelBox, PixelSize, PixelTransform } from './image-edit';
+import { Outpaint } from './outpaint';
 import { Source } from './assets';
 import { collapsedCanvasCards, canvasWorkPoint, clearPlacement, nextOrder } from './canvas-placement';
 
@@ -71,11 +72,13 @@ const FrozenEdit = z.strictObject({
   selectionBounds: PixelBox.optional(),
   notes: ImageNotes.optional(),
   expand: Expansion.optional(),
+  outpaint: Outpaint.optional(),
   userPrompt: z.string().max(8000),
   optimizedPrompt: z.string().max(4000).optional()
 });
 export const ImagePlan = z.strictObject({
   prompt: ImagePrompt,
+  resultName: z.string().min(1).max(64).optional(),
   refs: z.array(FrozenReference).max(16),
   parameters: ImageParameters,
   anchor: Geometry.optional(),

@@ -45,7 +45,7 @@ export async function rescueFiles(project: ReturnType<ProjectService['context']>
   }
   try {
     const collected = await collectBackupFiles(root, target, refs,
-      [...excluded, ...protectedPaths, ...unpublished.map(row => join(root, row.path))], notices);
+      [...excluded, ...protectedPaths, ...unpublished.flatMap(row => row.final ? [join(root, row.final.path)] : [])], notices);
     missing.push(...collected.notices);
   } catch (error) { missing.push('无法收集全部项目资料：' + String(error)); }
   missing.push(...notices);
@@ -56,11 +56,22 @@ export async function rescueFiles(project: ReturnType<ProjectService['context']>
     }
   }
   const rescuedImages = [];
-  for (const { id, taskId, path, temporary, digest } of unpublished) {
-    // ImageService may have published a hard link to its verified temporary result before registration failed.
-    if (await rescue(path, path, temporary, digest, true) || await rescue(temporary, path, path, digest, true))
-      rescuedImages.push({ id, taskId, path: 'files/' + path });
-    else if (!project.imageRescue.get(id)?.bytes) missing.push('未取得图像任务字节：' + id + '（' + path + '）');
+  for (const { id, taskId, original, final } of unpublished) {
+    if (final) {
+      const { path, temporary, digest } = final;
+      if (await rescue(path, path, temporary, digest, true) || await rescue(temporary, path, path, digest, true)) {
+        rescuedImages.push({ id, taskId, path: 'files/' + path });
+        continue;
+      }
+    }
+    if (original && ['png', 'jpeg', 'webp'].includes(original.format)) {
+      const relative = 'provider-results/' + id + '.' + original.format;
+      if (await rescue(original.temporary, relative, undefined, original.digest, true)) {
+        rescuedImages.push({ id, taskId, path: 'files/' + relative, original: true });
+        continue;
+      }
+    }
+    if (!project.imageRescue.get(id)?.bytes) missing.push('未取得图像任务字节：' + id + '（' + (final?.path ?? original?.temporary) + '）');
   }
   const known = new Set(unpublished.map(row => row.id));
   for (const [id, entry] of project.imageRescue) {

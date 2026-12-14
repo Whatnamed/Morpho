@@ -25,13 +25,13 @@ export async function imageFixture(port = 0) {
   let next: 'running' | 'failed' | 'succeeded' | 'lost' = 'succeeded',
     downloadable = true,
     downloadVersion = 0,
-    downloadBytes = bytes;
+    downloadBytes = bytes, downloadMime = 'image/png';
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, origin);
     if (url.pathname === '/image.png') {
       downloads.push(req.headers.authorization);
       if (downloadable && url.searchParams.get('v') === String(downloadVersion))
-        res.writeHead(200, { 'Content-Type': 'image/png' }).end(downloadBytes);
+        res.writeHead(200, { 'Content-Type': downloadMime }).end(downloadBytes);
       else res.writeHead(410).end();
       return;
     }
@@ -115,7 +115,8 @@ export async function imageFixture(port = 0) {
     setDownloadable(value: boolean) {
       downloadable = value;
     },
-    rotateDownload(value = bytes) {
+    rotateDownload(value = bytes, mime = 'image/png') {
+      downloadMime = mime;
       downloadVersion++;
       downloadBytes = value;
     },

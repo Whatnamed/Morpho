@@ -19,10 +19,12 @@ import type { ProjectService } from '../projects/service';
 import type { ModelService } from '../models/service';
 import { ProjectError, transaction } from '../storage/database';
 import { canApprovePlan, attempt, cards, imageRecoveryPending, insertPlan, operation, queryProfiles, slot } from './store';
-import { ImageProvider, namespace, parameters, raster, type Receipt } from './provider';
+import { ImageProvider, namespace, raster, type Receipt } from './provider';
+import { parameters } from '../../shared/image-capabilities';
 import { ImageEditor, targetImage } from './editor';
 import { MemoryService } from '../memory/service';
-import { normalizeEditorImage, preserveOutside } from './edit';
+import { publicationPaths, reserveStem, resultName } from './publication';
+import { finishOutpaint, normalizeEditorImage, preserveOutside } from './edit';
 import { addExplorationSources, explorationAnchor, insertExploration } from '../workspace/exploration';
 import { assertMatrixGap, matrixResultClassification } from '../workspace/matrix';
 import { dimensionLabel } from '../../shared/matrix';
@@ -33,6 +35,7 @@ type Project = ReturnType<ProjectService['context']>;
 type Op = ReturnType<typeof operation>;
 const unresolved = '任务状态待确认。重新生成可能重复扣费。';
 const saveError = '图像保存失败。请重试保存或导出抢救副本。';
+class ProcessingError extends Error {}
 const maxQueries = 120;
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 export class ImageService {
@@ -428,6 +431,7 @@ export class ImageService {
   }
   private async authorize(p: Project, operationId: string, raw: ImagePlan, direct: boolean, beforeCommit?: (identity: string) => void) {
     const plan = ImagePlan.parse(raw);
+    plan.resultName = resultName(plan);
     this.guard(p);
     const db = p.db;
     const c = await this.models.imageConnection(plan.parameters.profileId);
@@ -541,14 +545,15 @@ export class ImageService {
         signal.throwIfAborted();
         if (latest() !== previous || slot(p.db, slotId).cancelled) return;
         this.projects.assertImageRecoveryEntry(p);
-        const next = randomUUID();
+        const next = randomUUID(), assetId = randomUUID();
         transaction(p.db, () => {
+          const stem = reserveStem(p.db, p.info.path, this.projects.nestedProjectRoots(p.info.path), plan, assetId);
           p.db.prepare('UPDATE image_slots SET error=NULL WHERE id=?').run(slotId);
           p.db
             .prepare(
-              "INSERT INTO image_attempts(id,slotId,identity,remote,assetId,objectId,revisionId,instanceId) VALUES(?,?,?,'intent',?,?,?,?)"
+              "INSERT INTO image_attempts(id,slotId,identity,remote,assetId,objectId,revisionId,instanceId,stem) VALUES(?,?,?,'intent',?,?,?,?,?)"
             )
-            .run(next, slotId, op.identity, randomUUID(), randomUUID(), randomUUID(), randomUUID());
+            .run(next, slotId, op.identity, assetId, randomUUID(), randomUUID(), randomUUID(), stem);
         });
         id = next;
         const receipt = await this.provider.request(c, signal, { prompt, images, fields });
@@ -620,7 +625,7 @@ export class ImageService {
     if (p.imageRescue.has(id) || !a.taskId && a.remote !== 'succeeded') return;
     let message = '请恢复原服务商、模型与凭证后查询。';
     try {
-      if (a.remote === 'succeeded' && a.digest && a.format && await this.materialize(p, op, s, a, recoveredBytes)) return;
+      if (a.remote === 'succeeded' && a.digest && a.format && await this.saveDownloaded(p, op, s, a, recoveredBytes)) return;
       if (a.taskId && (a.remote !== 'succeeded' || !a.locator || a.digest || a.error)) {
         const c = await this.models.imageConnection(op.plan.parameters.profileId);
         if (namespace(c) !== a.identity) throw new Error();
@@ -661,8 +666,9 @@ export class ImageService {
         );
         a = attempt(p.db, id);
       }
-      await this.materialize(p, op, s, a, bytes);
-    } catch {
+      await this.saveDownloaded(p, op, s, a, bytes);
+    } catch (error) {
+      if (error instanceof ProcessingError) message = error.message;
       if (!signal.aborted && !p.imageRescue.has(id))
         this.write(p, id, { message }, () =>
           p.db
@@ -676,6 +682,41 @@ export class ImageService {
       if (!signal.aborted && !p.info.saveError) await this.onSettled?.(p, op);
     }
   }
+  private async saveDownloaded(p: Project, op: Op, s: ReturnType<typeof slot>, a: ReturnType<typeof attempt>, bytes?: Buffer) {
+    const geometry = op.plan.editor?.outpaint;
+    if (!geometry) return this.materialize(p, op, s, a, bytes);
+    // Rescue may be holding either side of the transform. A durable final proof wins.
+    if (a.finalDigest && a.finalFormat) {
+      const final = bytes && digest(bytes) === a.finalDigest ? bytes : undefined;
+      if (await this.materialize(p, op, s, a, final)) return true;
+    }
+    let original: Buffer | undefined;
+    try {
+      const paths = publicationPaths(a, op.plan.output);
+      original = await this.assets.originalResult(p, paths.original, a.digest!, bytes);
+    } catch {
+      this.hold(p, a.id, { original: true, digest: a.digest, format: a.format, taskId: a.taskId }, () => {}, bytes);
+      throw new ProjectError('storage', saveError);
+    }
+    if (!original) return false;
+    let result;
+    try {
+      result = await finishOutpaint(original, a.format!, geometry);
+    } catch (error) {
+      throw new ProcessingError(error instanceof Error && error.message.startsWith('模型返回') ? error.message :
+        '扩图处理未完成。已保留原始结果，可重试保存或抢救导出。');
+    }
+    const sha = digest(result.bytes);
+    if (a.finalDigest && (a.finalDigest !== sha || a.finalFormat !== result.format))
+      throw new ProcessingError('重新裁剪的结果与原成品摘要或格式不符，已保留原始结果供抢救导出。');
+    if (!a.finalDigest) {
+      this.write(p, a.id, { finalDigest: sha, finalFormat: result.format, taskId: a.taskId }, () =>
+        p.db.prepare('UPDATE image_attempts SET finalDigest=?,finalFormat=? WHERE id=?').run(sha, result.format, a.id), result.bytes);
+      a = attempt(p.db, a.id);
+    }
+    return this.materialize(p, op, s, a, result.bytes);
+  }
+
   private async materialize(
     p: Project,
     op: Op,
@@ -695,15 +736,15 @@ export class ImageService {
         kind: 'image',
         objectId: a.objectId,
         revisionId: a.revisionId,
-        content: { version: 1, title: op.plan.prompt.slice(0, 80), text: op.plan.prompt },
+        content: { version: 1, title: op.plan.resultName ?? op.plan.prompt.slice(0, 80), text: op.plan.prompt },
         assets: [{ assetId: a.assetId, role: 'original' }],
         inputs,
         memoryRef: op.plan.memory
       }
     ];
     try {
-      return await this.assets.publishResult(p.info.id, { ...a, digest: a.digest!, format: a.format! },
-        op.plan.output === 'deliverable' ? 'deliverables' : 'generated', bytes, size => {
+      return await this.assets.publishResult(p.info.id, { ...a, processed: !!op.plan.editor?.outpaint, digest: a.finalDigest ?? a.digest!, format: a.finalFormat ?? a.format! },
+        op.plan.output, bytes, size => {
         const result = actions[0];
         if (result.type==='create')
           result.attributes = op.plan.matrix ? matrixResultClassification(p,op.plan.matrix) : op.plan.classification;
@@ -728,10 +769,11 @@ export class ImageService {
         p.db.prepare('INSERT INTO image_results VALUES(?,0,?,?,?)').run(a.id, a.assetId, a.objectId, a.revisionId);
         p.db.prepare('UPDATE image_attempts SET error=? WHERE id=?').run(deliveryNotice,a.id);
       },deliveryPlacements);
-    } catch {
-      this.hold(p, a.id, { assetId: a.assetId, digest: a.digest, format: a.format, taskId: a.taskId }, () => {}, bytes);
+    } catch (error) {
+      this.hold(p, a.id, { assetId: a.assetId, stem: a.stem, digest: a.finalDigest ?? a.digest, format: a.finalFormat ?? a.format, taskId: a.taskId }, () => {}, bytes);
+      const message = error instanceof Error && error.message.includes('占用') ? error.message + '请移开冲突文件后恢复保存。' : saveError;
       try {
-        p.db.prepare('UPDATE image_attempts SET error=? WHERE id=?').run(saveError, a.id);
+        p.db.prepare('UPDATE image_attempts SET error=? WHERE id=?').run(message, a.id);
       } catch {
         /* rescue retains the known result */
       }

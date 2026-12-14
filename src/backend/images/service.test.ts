@@ -1,6 +1,8 @@
-import { beforeEach, afterEach, expect, it } from 'vitest';
+import * as capabilities from '../../shared/image-capabilities';
+import { publicationPaths, reserveStem, resultName } from './publication';
+import { beforeEach, vi, afterEach, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rename, rm, readdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, readdir, unlink, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +16,7 @@ import { ModelConfigService } from '../config/model-config';
 import { ModelService } from '../models/service';
 import { ImageService } from './service';
 import { MemoryService } from '../memory/service';
-import { imagePreset } from './provider';
+import { imagePreset } from '../../shared/image-capabilities';
 import { falModelId } from '../../shared/model-config';
 import { imageFixture } from '../../../tests/image-fixture';
 import { canary, httpProxy, responseFixture } from '../../../tests/model-fixtures';
@@ -97,6 +99,7 @@ beforeEach(async () => {
   wire();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.allSettled(projects.connections().map((p) => images.pause(p)));
   await projects.shutdown();
   await fixture.close();
@@ -290,7 +293,7 @@ it('V01 migrates v5 in place and rejects injected IPC fields', async () => {
   old.close();
   expect(await projects.request({ type: 'open', path, expectedId: projectId })).toMatchObject({
     ok: true,
-    value: { project: { schemaVersion: 17 } }
+    value: { project: { schemaVersion: 18 } }
   });
   expect(rows('image_operations')).toEqual([]);
   expect(
@@ -313,7 +316,7 @@ it('PM-18 migrates Schema 12 without rewriting ordinary generation plans', async
     .run(randomUUID(), projectId, JSON.stringify(oldPlan));
   old.exec('PRAGMA application_id=' + applicationId + '; PRAGMA user_version=12');
   old.close();
-  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 17 } } });
+  expect(await projects.request({ type: 'open', path })).toMatchObject({ ok: true, value: { project: { schemaVersion: 18 } } });
   expect(await request({ type: 'list', projectId })).toMatchObject({ kind: 'images', cards: [{ plan: oldPlan }] });
   expect(rows('image_edit_assets')).toEqual([]);
   expect(rows('image_draft_materials')).toEqual([]);
@@ -370,7 +373,7 @@ it('P19-01 migrates Schema 13 result, source, pending slot and placement identit
   const previous=old.prepare('SELECT * FROM image_operations ORDER BY rowid').all();
   old.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=13; COMMIT`);
   old.close();
-  expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:17}}});
+  expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:18}}});
   expect(rows('image_operations')).toEqual(previous.map(row => ({ ...row, archived:0 })));
   expect(p().db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(rows('exploration_batches').map(b=>b.id)).toEqual([many,edit]);
@@ -610,7 +613,11 @@ it('P21-01 publishes three approved delivery images directly on canvas and keeps
   await results(3);
   expect(p().workspace.canvas().nodes).toHaveLength(3);
   expect(p().workspace.canvas().exploration).toEqual([]);
-  expect(rows('assets').map(asset => asset.path)).toEqual(rows('image_results').map(result => 'deliverables/' + result.assetId + '.png'));
+  expect(new Set(rows('assets').map(asset => asset.path)).size).toBe(3);
+  for (const a of rows('image_attempts')) {
+    expect(a.stem).toMatch(/^deliverables\/产品展板-[a-f0-9]{12}$/);
+    expect(rows('assets').find(asset => asset.id === a.assetId)?.path).toBe(a.stem + '.png');
+  }
   for (const row of rows('assets')) {
     expect(row.ownership).toBe('morpho_output');
     expect(await readFile(join(p().info.path, String(row.path)))).toEqual(fixture.bytes);
@@ -1142,10 +1149,13 @@ it('V06 retains published bytes, rescue and result IDs across a failed Workspace
   await direct();
   await expect.poll(() => p().imageRescue.size).toBe(1);
   const a = rows('image_attempts')[0],
-    name = a.assetId + '.png';
+    name = String(a.stem).split('/')[1] + '.png';
   expect(await readFile(join(p().info.path, 'generated', name))).toEqual(fixture.bytes);
   expect(rows('objects')).toHaveLength(0);
   expect(rows('assets')).toHaveLength(0);
+  expect(await assets.scan(projectId)).toEqual([]);
+  expect(await assets.request({type:'rename',projectId,target:{kind:'folder',path:'generated'},name:'其他图片'}))
+    .toMatchObject({ok:false,error:expect.stringContaining('待登记')});
   expect(await request({type:'list',projectId})).toMatchObject({cards:[{slots:[{attempts:[{recovery:'save'}]}]}]});
   const trash=await assets.request({type:'trashFiles',projectId,targets:[{kind:'folder',path:'generated'}]});
   expect(trash).toMatchObject({ok:true,value:{outcomes:[{error:expect.stringContaining('图像结果')}]}});
@@ -1182,8 +1192,9 @@ it.each(['generated', 'deliverables'] as const)('V06 reopens a published %s file
   images.resume(p());
   await results(1);
   expect(rows('image_results')[0]).toMatchObject({ attemptId: a.id, objectId: a.objectId, assetId: a.assetId });
-  expect(rows('assets')[0].path).toBe(folder + '/' + a.assetId + '.png');
-  expect(await readFile(join(p().info.path, folder, a.assetId + '.png'))).toEqual(fixture.bytes);
+  expect(a.stem).toMatch(new RegExp('^'+folder+'/恢复结果-[a-f0-9]{12}$'));
+  expect(rows('assets')[0].path).toBe(a.stem + '.png');
+  expect(await readFile(join(p().info.path, a.stem + '.png'))).toEqual(fixture.bytes);
   expect(fixture.downloads).toHaveLength(1);
   expect(fixture.queries).toHaveLength(1);
   expect(fixture.posts).toHaveLength(1);
@@ -1196,7 +1207,7 @@ it.each(['missing', 'damaged'])('V06 refreshes the original locator with a durab
   expect(a).toMatchObject({ remote: 'succeeded', digest: expect.stringMatching(/^[a-f0-9]{64}$/), format: 'png' });
   p().db.exec('DROP TRIGGER crash_window');
   await expect(images.pause(p())).rejects.toThrow();
-  const path = p().info.path, name = a.assetId + '.png', id = String(a.id), taskId = String(a.taskId);
+  const path = p().info.path, name = String(a.stem).split('/')[1] + '.png', id = String(a.id), taskId = String(a.taskId);
   const stage = join(path, '.morpho', 'tmp', String(a.assetId));
   await projects.shutdown();
   await unlink(join(path, 'generated', name));
@@ -1385,6 +1396,9 @@ it.each(['canvas','exploration'] as const)('V05/V06/P19-03 preserves a late prio
   await results(2);
   expect(rows('instances')).toHaveLength(1);
   expect(rows('instances')[0].object_id).not.toBe(old.objectId);
+  const retry = rows('image_attempts')[1];
+  expect(retry.stem).not.toBe(old.stem);
+  for (const a of [old, retry]) expect(rows('assets').find(asset => asset.id === a.assetId)?.path).toBe(a.stem + '.png');
   if (destination==='exploration') expect(p().workspace.canvas().exploration![0].items).toEqual(expect.arrayContaining([
     expect.objectContaining({objectId:old.objectId,attemptId:old.id,promotedAt:null}),
     expect.objectContaining({objectId:rows('instances')[0].object_id,promotedAt:expect.any(Number)})
@@ -1588,4 +1602,231 @@ it('GR-04 never replays lost submissions, cancellation requests or expired fal r
   expect(rows('image_attempts')[2].remote).toBe('unknown');
   expect(fixture.falRequests.filter(r => r.method === 'POST')).toHaveLength(3);
   expect(rows('image_results')).toHaveLength(0);
+});
+
+it('GR-05 uses actual protocol limits, explicit pixel sizes and no self-declared native fields', async () => {
+  const profile = config.read().models[0], provider = config.read().providers[0];
+  if (profile.kind !== 'image') throw Error();
+  const unknown = { ...profile, maxReferences: null, mask: true, outpaint: true };
+  expect(capabilities.referenceCapacity(unknown, provider)).toBe(0);
+  const grs = { ...provider, baseUrl: 'https://grsai.dakka.com.cn/v1' };
+  expect(capabilities.referenceCapacity(unknown, grs)).toBe(1);
+  expect(capabilities.referenceCapacity({ ...unknown, modelId:'nano-banana-2.1' }, grs)).toBe(2);
+  expect(capabilities.referenceCapacity({ ...unknown, modelId:'gpt-image-2' }, grs)).toBe(0);
+  expect(capabilities.referenceCapacity({ ...unknown, maxReferences:10 }, { ...provider, protocol:'fal' })).toBe(8);
+  expect(capabilities.outpaintMode()).toBe('fixed');
+  expect(capabilities.outpaintFrames({ ...unknown, ratios:['auto','4:3','16:9','99:1'] }, grs, params))
+    .toEqual([{ ratio:'4:3', aspect:1443/1090 }, { ratio:'16:9', aspect:1672/941 }]);
+  expect(capabilities.parameters(unknown,params,1,grs)).toEqual({aspectRatio:'1024x1024',outputFormat:'png'});
+  config.change({type:'model',model:unknown});
+  await direct();
+  await results(1);
+  const {objectId,revisionId} = p().workspace.canvas().nodes[0];
+  expect(await images.request({type:'direct',projectId,operationId:randomUUID(),parameters:params,
+    sourceTarget:{objectId,revisionId,historical:true},prompt:'金属旋钮'})).toMatchObject({kind:'imageError'});
+  expect(fixture.posts).toHaveLength(1);
+});
+
+it('GR-05 derives bounded local names, reserves before POST and never replaces a later collision', async () => {
+  const plan = { prompt:'请生成一款高质量的磨砂铝合金水壶，8K，参考图1', parameters:params, refs:[], review:false };
+  expect(resultName(plan)).toBe('磨砂铝合金水壶');
+  expect(resultName({...plan,prompt:'Please render a high quality walnut CMF desk lamp 8K'})).toBe('walnut CMF desk lamp');
+  expect(resultName({...plan,prompt:'请生成 高质量 8K 图1 参考用途'})).toBe('生成图');
+  const name=resultName({...plan,prompt:'../CON:<>? ⛔ '+ '𠮷野家'.repeat(100)});
+  expect(name).not.toMatch(/[<>:\/\\?*]|\p{Cs}/u);
+  expect(name.length).toBeLessThanOrEqual(40);
+  const {db,info}=p(), assetId=randomUUID(), reserved={...plan,resultName:'CON'};
+  const stem=reserveStem(db,info.path,[],reserved,assetId);
+  await writeFile(join(info.path,stem+'.PNG'),'original');
+  expect(reserveStem(db,info.path,[],reserved,assetId)).toBe(stem+'-1');
+  expect(() => publicationPaths({assetId,stem:'generated/../target'})).toThrow();
+  fixture.setNext('running');
+  await request({type:'direct',projectId,operationId:randomUUID(),prompt:plan.prompt,parameters:params});
+  await expect.poll(()=>fixture.queries.length).toBeGreaterThan(0);
+  const a=rows('image_attempts')[0], file=join(info.path,a.stem+'.jpeg');
+  expect(a.stem).toMatch(/^generated\/磨砂铝合金水壶-[0-9a-f]{12}$/);
+  expect(JSON.parse(String(rows('image_operations')[0].approved)).resultName).toBe('磨砂铝合金水壶');
+  const jpeg=await sharp(fixture.bytes).jpeg().toBuffer();
+  fixture.rotateDownload(jpeg,'image/jpeg');
+  await writeFile(file,jpeg);
+  fixture.outcomes.set(String(a.taskId),'succeeded');
+  await expect.poll(()=>p().imageRescue.size).toBe(1);
+  expect(rows('image_results')).toHaveLength(0);
+  expect(rows('image_attempts')[0].error).toContain('占用');
+  expect(await readFile(file)).toEqual(jpeg);
+  await rename(file,file+'.external');
+  await recover(String(a.id));
+  await results(1);
+  expect(await readFile(file)).toEqual(jpeg);
+  expect(rows('assets')[0]).toMatchObject({id:a.assetId,path:a.stem+'.jpeg',mime:'image/jpeg'});
+  expect(p().workspace.revision(String(a.revisionId)).content).toMatchObject({title:'磨砂铝合金水壶',text:plan.prompt});
+  const fileId=String(rows('project_files')[0].id);
+  expect(await assets.request({type:'rename',projectId,target:{kind:'file',id:fileId},name:'手动命名.jpeg'})).toMatchObject({ok:true});
+  const saved=await assets.source(projectId,{kind:'asset',id:String(a.assetId)});
+  expect(saved.asset?.path).toBe('generated/手动命名.jpeg');
+  expect(await readFile(saved.path)).toEqual(jpeg);
+  expect(p().workspace.revision(String(a.revisionId)).content.title).toBe('磨砂铝合金水壶');
+  expect(fixture.posts).toHaveLength(1);
+});
+
+async function expandSample() {
+  await direct();
+  await results(1);
+  const { objectId, revisionId, instanceId } = p().workspace.canvas().nodes[0];
+  const opened = await request({ type:'editOpen', projectId, target:{objectId, revisionId, instanceId} });
+  if (opened.kind !== 'editor') throw Error();
+  // Exercise the free route against a controlled echo, without enabling it for real connections.
+  vi.spyOn(capabilities, 'outpaintMode').mockReturnValue('free');
+  fixture.setNext('running');
+  await request({ type:'editGenerate', projectId, operationId: randomUUID(), editorId:opened.editor.id,
+    prompt:'拉丝钛合金', optimize:false, parameters:{...params,ratio:'16:9'}, notes:[],selectedNotes:[],strokes:[],extra:[],
+    transform:{ crop:{x:8,y:6,width:72,height:40},turn:1,mirror:true }, expand:{left:0,right:15,top:0,bottom:0} });
+  await expect.poll(()=>rows('image_attempts')[1]?.taskId).toBeTruthy();
+  expect(fixture.posts).toHaveLength(2);
+  const post=fixture.posts[1], a=rows('image_attempts')[1];
+  const guide=Buffer.from(post.images[0].split(',')[1],'base64');
+  const bytes=await sharp(guide).resize(144,144,{kernel:'nearest'}).webp({lossless:true}).toBuffer();
+  fixture.rotateDownload(bytes,'image/webp');
+  return {a,post,guide,bytes};
+}
+
+it.each(['final','original','remote'] as const)('GR-05 reopens a transformed, right-only outpaint from %s with stable proofs',async source=>{
+  const {a,post,guide,bytes}=await expandSample();
+  const {info,db}=p(), id=String(a.id), path=join(info.path,a.stem+'.png');
+  const sha=(b:Buffer)=>createHash('sha256').update(b).digest('hex');
+  expect(post.aspectRatio).toBe('1024x1024');
+  expect(post.prompt).toContain('目标区域左上角 (8,0)，尺寸 55×72');
+  expect(post.images).toHaveLength(2);
+  const plan=JSON.parse(String(rows('image_operations')[1].approved));
+  expect(plan).toMatchObject({ resultName:'拉丝钛合金', parameters:{ratio:'1:1'},
+    editor:{outpaint:{source:{x:8,y:0,width:40,height:72},target:{x:8,y:0,width:55,height:72},work:{width:72,height:72}}},
+    refs:[{purpose:'扩展引导',sha256:sha(guide)},{purpose:'干净原图'}] });
+  const clean=Buffer.from(post.images[1].split(',')[1],'base64');
+  expect(await sharp(clean).metadata()).toMatchObject({width:40,height:72});
+  const pixel=async (b:Buffer,x:number,y:number)=>[...await sharp(b).extract({left:x,top:y,width:1,height:1}).removeAlpha().raw().toBuffer()];
+  expect(await pixel(guide,7,1)).toEqual([255,255,255]);
+  expect(await pixel(guide,8,1)).toEqual([89,139,170]);
+  expect(await pixel(guide,47,1)).toEqual([89,139,170]);
+  expect(await pixel(guide,48,1)).toEqual([255,255,255]);
+  db.exec("CREATE TRIGGER crash BEFORE INSERT ON image_results BEGIN SELECT RAISE(FAIL,'fixture'); END");
+  fixture.outcomes.set(String(a.taskId),'succeeded');
+  await expect.poll(()=>p().imageRescue.has(id)).toBe(true);
+  const final=await readFile(path);
+  expect(await sharp(final).metadata()).toMatchObject({width:110,height:144,format:'png'});
+  expect(await pixel(final,0,0)).toEqual([89,139,170]);
+  expect(await pixel(final,79,143)).toEqual([89,139,170]);
+  expect(await pixel(final,80,0)).toEqual([255,255,255]);
+  expect(rows('image_attempts')[1]).toMatchObject({digest:sha(bytes),format:'webp',finalDigest:sha(final),finalFormat:'png',remote:'succeeded'});
+  expect((await assets.scan(projectId)).some(f=>f.path===a.stem+'.png')).toBe(false);
+  db.exec('DROP TRIGGER crash');
+  if (source!=='remote') db.prepare("UPDATE image_attempts SET identity='opaque old connection' WHERE id=?").run(id);
+  await projects.shutdown();
+  const stage=join(info.path,'.morpho/tmp',String(a.assetId));
+  if (source!=='final') {
+    await unlink(path);
+    await unlink(stage);
+  }
+  if (source==='remote') await unlink(stage+'-0');
+  else key='changed';
+  projects=new ProjectService(join(root,'catalog'));
+  wire();
+  await projects.openPendingImages();
+  const queries=fixture.queries.length;
+  if (source==='remote') {
+    expect(await projects.request({type:'open',path:info.path,expectedId:projectId})).toMatchObject({ok:true});
+    fixture.rotateDownload(await sharp(bytes).negate().webp().toBuffer(),'image/webp');
+    await recover(id);
+    await expect.poll(()=>rows('image_attempts')[1].error).toContain('下载结果与原任务');
+    fixture.rotateDownload(bytes,'image/webp');
+    const proof=String(rows('image_attempts')[1].finalDigest);
+    p().db.prepare('UPDATE image_attempts SET finalDigest=? WHERE id=?').run('a'.repeat(64),id);
+    await recover(id);
+    await expect.poll(()=>rows('image_attempts')[1].error).toContain('重新裁剪');
+    expect(rows('image_attempts')[1].finalDigest).toBe('a'.repeat(64));
+    p().db.prepare('UPDATE image_attempts SET finalDigest=? WHERE id=?').run(proof,id);
+  }
+  images.resume(p());
+  await results(2);
+  expect(fixture.queries.slice(queries)).toEqual(source==='remote'?[a.taskId,a.taskId]:[]);
+  expect(fixture.posts).toHaveLength(2);
+  expect(await readFile(path)).toEqual(final);
+  const saved=p().workspace.canvas().nodes.find(n=>n.objectId===a.objectId)!;
+  expect(saved).toMatchObject({revisionId:a.revisionId,instanceId:a.instanceId,content:{title:'拉丝钛合金'},
+    primaryAsset:{id:a.assetId,width:110,height:144,path:a.stem+'.png'}});
+  expect(rows('assets').find(item=>item.id===a.assetId)?.sha256).toBe(sha(final));
+  expect(saved.geometry.width).toBe(183);
+  expect(rows('image_results')[1]).toMatchObject({attemptId:id,assetId:a.assetId,revisionId:a.revisionId});
+  await expect.poll(async()=> (await readdir(join(info.path,'.morpho/tmp'))).filter(f=>f.startsWith(String(a.assetId)))).toEqual([]);
+},15000);
+
+it('GR-05 preserves a mismatched original for rescue without presenting or backing it up as a finished image',async()=>{
+  const {a}=await expandSample();
+  fixture.rotateDownload();
+  fixture.outcomes.set(String(a.taskId),'succeeded');
+  await expect.poll(()=>rows('image_attempts')[1].error).toContain('画幅');
+  expect(rows('image_attempts')[1]).toMatchObject({remote:'succeeded',finalDigest:null,finalFormat:null});
+  expect(rows('image_results')).toHaveLength(1);
+  const backup=new ProjectBackupService(projects,assets,(path,expectedId)=>projects.request({type:'open',path,expectedId}));
+  const snapshot=await backup.request({type:'backup',projectId,includesChat:true,destination:join(root,'unsafe.zip'),appData:join(root,'host')});
+  expect(JSON.stringify(snapshot)).toContain('尚未登记');
+  const rescue=await projects.request({type:'rescue',projectId,directory:root});
+  if(!rescue.ok) throw Error();
+  const report=JSON.parse(await readFile(join(rescue.value.exportPath!,'report.json'),'utf8'));
+  expect(report.rescuedImages[0]).toMatchObject({id:a.id,original:true});
+  expect(await readFile(join(rescue.value.exportPath!,report.rescuedImages[0].path))).toEqual(fixture.bytes);
+  expect(fixture.posts).toHaveLength(2);
+});
+
+it('GR-05 migrates a Schema 17 UUID stage without an active provider or renaming it',async()=>{
+  const path=p().info.path, file=join(path,'.morpho/project.sqlite');
+  await projects.request({type:'close',projectId});
+  await unlink(file);
+  const db=new DatabaseSync(file);
+  db.exec(initialSchema+projectMigrations.filter(m=>m.version<=17).map(m=>m.sql).join(''));
+  db.prepare('INSERT INTO project VALUES(?,?)').run(projectId,'Studio');
+  const plan=JSON.stringify({prompt:'历史图片',parameters:params,refs:[],review:false});
+  const op=randomUUID(),slot=randomUUID(),id=randomUUID(),asset=randomUUID();
+  db.prepare("INSERT INTO image_operations(id,projectId,status,plan,approved) VALUES(?,?,'approved',?,?)").run(op,projectId,plan,plan);
+  db.prepare('INSERT INTO image_slots(id,operationId,position) VALUES(?,?,0)').run(slot,op);
+  db.prepare("INSERT INTO image_attempts(id,slotId,identity,remote,assetId,objectId,revisionId,instanceId,digest,format) VALUES(?,?,'legacy','succeeded',?,?,?,?,?,'png')")
+    .run(id,slot,asset,randomUUID(),randomUUID(),randomUUID(),createHash('sha256').update(fixture.bytes).digest('hex'));
+  db.exec('PRAGMA application_id='+applicationId+'; PRAGMA user_version=17');
+  db.close();
+  await mkdir(join(path,'.morpho/tmp'),{recursive:true});
+  await writeFile(join(path,'.morpho/tmp',asset),fixture.bytes);
+  expect(await projects.request({type:'open',path})).toMatchObject({ok:true,value:{project:{schemaVersion:18}}});
+  images.resume(p());
+  await results(1);
+  expect(rows('assets')[0].path).toBe('generated/'+asset+'.png');
+  expect(rows('image_attempts')[0]).toMatchObject({stem:null,finalDigest:null,finalFormat:null});
+  expect([fixture.posts.length,fixture.queries.length,fixture.downloads.length]).toEqual([0,0,0]);
+});
+
+it.each(['raw proof','raw stage','final proof'])('GR-05 retries %s failure using the held bytes and no new request',async point=>{
+  const {a,bytes}=await expandSample(), id=String(a.id);
+  const stage=join(p().info.path,'.morpho/tmp',String(a.assetId)+'-0');
+  if (point==='raw stage') await mkdir(stage);
+  else p().db.exec('CREATE TRIGGER stop_proof BEFORE UPDATE OF '+(point==='raw proof'?'digest':'finalDigest')+
+    " ON image_attempts BEGIN SELECT RAISE(FAIL,'proof'); END");
+  fixture.outcomes.set(String(a.taskId),'succeeded');
+  await expect.poll(()=>p().imageRescue.has(id)).toBe(true);
+  expect(p().info.saveError).toBeTruthy();
+  const held=p().imageRescue.get(id)!.bytes!;
+  if (point==='final proof') {
+    expect(await readFile(stage)).toEqual(bytes);
+    expect(await sharp(held).metadata()).toMatchObject({width:110,height:144,format:'png'});
+  } else expect(held).toEqual(bytes);
+  expect(rows('image_results')).toHaveLength(1);
+  if (point==='raw stage') await rm(stage,{recursive:true});
+  else p().db.exec('DROP TRIGGER stop_proof');
+  const count=fixture.queries.length;
+  key='changed';
+  await recover(id);
+  await results(2);
+  expect(fixture.queries).toHaveLength(count);
+  expect(fixture.downloads).toHaveLength(2);
+  expect(fixture.posts).toHaveLength(2);
+  expect(rows('image_attempts')[1]).toMatchObject({id,digest:createHash('sha256').update(bytes).digest('hex'),
+    finalFormat:'png',format:'webp',stem:a.stem,assetId:a.assetId,remote:'succeeded'});
+  expect(p().info.saveError).toBeNull();
 });
