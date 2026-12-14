@@ -24,7 +24,7 @@ function imageAttributes(project: ReadableProject, activeOnly: boolean) {
     .all().map(decodeImageAttributes);
 }
 
-function configFor(project: ReadableProject, images?: ReturnType<typeof imageAttributes>) {
+function configFor(project: ReadableProject, images?: readonly Pick<MatrixImage,'attributes'>[]) {
   const saved = viewSetting(project,'matrix');
   const config: MatrixConfig = saved ? MatrixConfig.parse(saved) : {
     axes:{route:[],role:['主视图','背面','细节','使用场景'].map(name=>({id:randomUUID(),name})),cmf:[],round:[]},
