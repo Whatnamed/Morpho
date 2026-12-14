@@ -25,8 +25,14 @@
 ## Electron 与领域行为
 
 - 两版用同一个小型 Electron 夹具统计真实 Main IPC。矩阵激活各发出一次初始读取。单图归位后，基线为一次命令、一次画布读取、两次附加矩阵读取，候选为一次命令、一次画布读取。两版都检查目标单元实际显示图片。独立 Workspace 事务另触发一次矩阵读取，图片移到新单元，旧单元清空。复跑命令为 `npm run test:e2e -- tests/matrix-view.spec.ts -g 'GR-06 matrix' --reporter=list,json`。对基线使用同一用例并设置 `MORPHO_PROJECTION_RECORD_BASELINE=1` 记录旧请求数。
+- 在基线与候选的隔离 checkout 中加临时前端日志，分别记录实际 `setData` / `publish` 和丢弃响应的分支。两版都接纳一次初始读取。归位后，基线接纳命令和一次重复读取，另一份读取因请求序号被丢弃。候选仅接纳命令。在候选隔离宿主打开矩阵时替换实际 PNG，扫描后发出矩阵读取，预览的实际宽度从 80 更新为 109 像素。扣住固定路线的成功 IPC 响应，等待另一笔 Workspace 提交后放行，候选只发出一次矩阵补读。界面同时显示固定路线和新格内的图片，旧格清空。隔离测量日志不进入生产代码。
 - 可控响应顺序测试分别记录读取、命令与实际接纳。候选对同源成功命令只接纳一次，先前启动或迟到的旧响应接纳为零。命令前已纳入的独立提交随命令结果更新，命令快照遗漏的独立提交合并补读一次。另覆盖反序命令、退订、重新打开、其他项目的通知及 OCC / 读取错误。
 - 用同一 [SQLite 混合夹具](../../src/backend/workspace/matrix.test.ts)输出两版完整画布与矩阵 JSON。稳定轴 ID，正规化自动分配的媒体标识、时间及本批新增的传输版本后，两份 JSON 完全一致。包含同一修订的普通与固定摆放、多个普通摆放的次序、隐藏和移除、固定-only、探索采用、共用 PNG、文件别名与缺失状态、同哈希快照、交付来源、区域化引用、内容来源及撤销可用性。命令回归还核对改名/移除的历史清理、配置-only 通知、批量 OCC 失败和撤销重做。复跑时将候选的 `matrix.test.ts` 复制到基线，只运行 `npm test -- src/backend/workspace/matrix.test.ts -t 'mixed workspace'`，两边分别以 `MORPHO_PROJECTION_EQUIVALENCE` 指定输出文件。
-- 生产构建及本机 built Electron 通过定向矩阵、画布、演进、搜索、演示交付、基础交付与 HTML 交付验证。范围包括历史像素、矩阵草稿断连重开、资源栏加入或移出、回环图像发布与搜索绑定。远端质量门禁涵盖完整 Windows dev、built 和 packaged。真实 Provider 请求 0 次。
+- 本机 lint、typecheck、相关 Vitest 59/59、生产构建及 Windows 打包通过。built Electron 定向通过矩阵、画布、演进、搜索、演示交付、基础交付、HTML 交付、资源及共享预览。packaged 定向通过 18/18，另覆盖原存储、抢救和重启路径。范围包括历史像素、矩阵草稿断连重开、资源栏加入或移出、回环图像发布、探索及搜索绑定。真实 Provider 请求 0 次。
+
+## Windows Quality
+
+- 受测提交 `6ef658138b5de1dd2d89f2f08463782dc9a6e1b0` 的 [首轮](https://github.com/Whatnamed/Morpho/actions/runs/49264218424/attempts/1) 通过 lint、typecheck、Vitest 259/259、Electron dev 与生产构建。built 通过 50/51，两个矩阵用例都通过。既有项目存储、抢救与重启用例在 60 秒门限超时，日志与产物只定位到测试级别，远端打包和 packaged 跳过。该用例在同候选本机 built 单独复测通过（10.8 秒）。
+- [同 SHA 复跑](https://github.com/Whatnamed/Morpho/actions/runs/49264218424/attempts/2) 的 Vitest 为 257/259。两项既有备份用例触及原 5 秒门限，其中固定历史摆放用例额外报告暂存目录清理 `ENOTEMPTY`。同候选本机串行复测 `backup.test.ts` 为 8/8，包含两项超时用例。远端两个尝试都未完成全套门禁，本机补齐了两轮超时路径及 packaged 定向证据。测试断言、门限与工作流保持原样，失败根因尚未确认。
 
 本次样本测量应用后端耗时、SQL 调用和返回行数，以及单独的 Electron 请求链。真实工业项目的点击到绘制延迟、帧率和 macOS 未验证。

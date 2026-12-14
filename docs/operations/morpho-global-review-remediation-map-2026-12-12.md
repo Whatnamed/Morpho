@@ -159,6 +159,8 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 
 **2026-12-14 候选待网页复审**　分支 `codex/gr-06-projection-performance`，实测代码 [`f4956f3`](https://github.com/Whatnamed/Morpho/commit/f4956f368557dd25a293781e1392127d33b2d919)。三组归位从 4,031 / 12,031 / 20,031 次 `prepare` 降到 15 次，中位数分别从 77.49 / 302.43 / 315.89 ms 降到 8.60 / 15.13 / 11.89 ms。Electron 同一次归位的附加矩阵读取从两次降到零次，独立对象变更仍更新对应单元。[复现命令、等价对照及验证边界](gr-06-projection-performance-validation.md)
 
+Windows Quality 受测提交为 `6ef658138b5de1dd2d89f2f08463782dc9a6e1b0`。首轮 built 的项目抢救用例超时，复跑触及两个备份单测的原门限。相关用例本机复测通过，Windows packaged 定向通过 18/18。远端门禁仍受测试超时阻塞，候选保留待网页复审状态。[远端结果](https://github.com/Whatnamed/Morpho/actions/runs/49264218424)
+
 ### GR-07 · 产品交互与跨模块接入补齐
 
 **范围**：A-F02/F04/F06/F07/F08 入口/F10/F11/F12/F13/F14 现有文案，A-P2/P3 其余经核对的功能性遗漏。按以下两组可拆为 GR-07a/b，视觉安排留正式 UI。
