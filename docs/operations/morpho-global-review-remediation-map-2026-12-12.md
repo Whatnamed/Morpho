@@ -35,7 +35,7 @@
 | GR-04 | 主流模型协议与图像 Provider 接入 · accepted | GR-02、03 | Codex · Astra High/XHigh | 高 |
 | GR-05 | 自由扩图、自动命名与生成发布 · accepted | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
 | GR-06 | 画布/矩阵投影与刷新性能 · accepted | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
-| GR-07 | 产品交互与跨模块接入补齐 · pending（GR-07a accepted；GR-07b 待实施） | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
+| GR-07 | 产品交互与跨模块接入补齐 · pending（GR-07a accepted；GR-07b candidate，待网页复审） | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
 | GR-08 | 文档、规格、后置交接与最终验收 · pending | GR-01～07 | Antigravity · Neon High/XHigh；网页端最终核对 | 中等 |
 
 GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充原报告已复现 Bug。GR-07 可在开工时按画布/探索/编辑和资源/导航/AI 两组拆分；不要为每条发现另建任务。GR-01/02/04/05 需要开工时详细 Plan 或由强模型提出具体工程设计；其他按最新代码和实际范围决定。选择相关本机 Skills：共享命令/身份/接口用 `codebase-design`、`api-and-interface-design`、必要时 `improve-codebase-architecture`；交互用 `product-ux-review`、`personal-ui-delivery`（既有 UI）；复现用 `repro-first-debug`；文档/验收用 `spec-and-diff-review`。按宿主规则读取原版、按需选用，不机械叠加；全程遵循 Stop That Shit 的范围、有效防御及停止原则。
@@ -183,6 +183,17 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 - Windows 本机 lint、typecheck、生产构建及打包通过。本机完整 Vitest 首轮 257/260，本轮 SQLite 回归通过。既有资源、备份及补图用例各有一处 5 秒超时，补图与备份另报临时目录清理错误。原时限下串行定向复核 6/6。
 - 本机 Electron dev 1/1。built 分轮验证了画布 3/3、HTML 交付及演示，以及探索、共享预览、阅读器、设置与 Skill 回归。最终 Windows packaged 定向 8/8。网页端接受远端部分通过与同 SHA 本机原时限定向补验的联合证据，不将远端 CI 记为全绿。正式视觉和 macOS 留待后续验收。
 - GR-07b 保留本节的资源与跨视图导航、AI 拖入与上下文、Agent 工具及失败会话、Skill、其他矩阵/搜索/主页/设置和预览窗现有文案工作。GR-07 保持 pending。
+
+**2026-12-14 · GR-07b 候选（candidate，待网页复审）**　分支 `codex/gr-07b-cross-view-agent-integration`，基线 `e759b51`，受测实现 [`502526f`](https://github.com/Whatnamed/Morpho/commit/502526fb8f23371c987aba0fc8f96703ec1348b6)。GR-07a 的分区、样品盘、键盘及交付演示沿用上面的验收结论；整个 GR-07 仍为 pending。
+
+- **A-F06、F08 入口、F12、P2.7**：移出缺失记录前复核登记、实际路径、别名、现行/固定/可恢复内容、撤销重做、摘录与图像任务。只排除登记，不移动磁盘文件、不伪造回收字节；同路径重现重新纳入。内容多选按版本逐项回收，失败保留选择。项目设置、结果定位和重新打开共用同一回收站，等待真实列表再聚焦，还原后回到内容或文件。
+- **A-F07**：主画布显式拖动把手、探索样品与方向附图、矩阵、资源文件和内容接同一草稿准备链。只收实际选区，保留固定、原始与已采用媒体身份；轴、文件夹和仅用于移动的载荷不作为附件。点击选中不自动带入。
+- **A-F10、F11、F13**：摘录按版本与摆放定位，隐藏、未摆放、回收项转对应资源，返回恢复阅读器。记忆跳转开启历史显示并按版本高亮；仅有实际会话与消息才提供来源。交付区兼属画布及交付，已登记演示步骤进入对应编排位置，不向 Agent 提供演示定位目标。11 项中英命令复用实际动作。
+- **A-P2.1 与 Agent 工具**：`create_topic` 保留显式坐标，默认按来源、工作点和最新占用避让；指定分区核对版本与归属，空间不足拒绝，不扩框。运行失败、停止或断连只准备可编辑指令，明确发送才创建新运行。工具结果动作不依赖展开运行过程。定位已编辑图像按实际对象，预览仍读原任务资产；查询不等同重新生成。
+- **A-F14 现有文案、P2.7 与 P3**：矩阵空态按可见成员，内容计数按实际列表，目录不可用禁用主页打包导出。两处 Skill 管理均可将适用包完整复制到我的 Skills，保留原包且副本默认停用；合理标点不再误作路径。设置、搜索、矩阵、Windows 预览菜单与浏览器确认跟随语言，预览隔离不变。原报告中的 DocumentNode 图像死分支和演进交付物问 AI 限制在基线已不存在。
+- **验证**：[Windows Quality #49295065259](https://github.com/Whatnamed/Morpho/actions/runs/49295065259) 仅正常提交一次。`502526f` 远端 lint、typecheck 通过，Vitest 263/264。唯一失败是 `src/backend/images/service.test.ts:1780` 的 GR-05 Schema 17 UUID 暂存迁移超过原 5 秒时限（日志记 10,468 ms）；后续 Electron 与打包步骤跳过。同 SHA 在本机 Node 22.23.5 按原时限单独运行该项 1/1，测试耗时 1.01 秒。远端使用 Node 24，超时根因未确认，未改迁移逻辑、断言或时限。
+- **本机联合证据**：`d2ab9ff` 对应实现的 lint、typecheck、生产构建和 dev 1/1 通过；开发中修复了图像“定位”误开旧版预览等问题，最终相关 built 分批去重 12 项通过。完整 Vitest 初跑 261/264，新增工具声明挤占小上下文预算；`502526f` 仅精简工具说明，原三项及主题落点定向 4/4，远端这三项亦通过。该 SHA 的 `npm run package` 通过，`npm run test:e2e:package` 定向 12/12：PM-06/07/10/15/17/25/26/27/30 与 P12/13/14。覆盖实际后端断连后新运行及副作用计数、回收时版本冲突、历史记忆显示原先关闭、文档跨视图返回、矩阵选区拖入、宿主英文菜单及离线导出等。
+- 另在相同 Windows 包实测：磁盘文档换版后，隐藏摘录聚焦确切 instance、移出后聚焦原 object，返回新文档并可读取不可变旧版；命令搜索到回收站、还原后聚焦原对象，只恢复一个原摆放。矩阵过滤全空以仅星标筛选验证，未把每种筛选组合都算作实测。真实 Provider 请求 0；正式视觉、macOS、PM-23 专业质量及 GR-08 后置。
 
 ### GR-08 · 文档、规格与最终收口
 
