@@ -56,6 +56,7 @@ import {
   DEFAULT_LINK_SIZE,
   DEFAULT_TOPIC_SIZE,
   cascadeAnchor,
+  isEditableTarget,
   imageInitialSize,
   layoutPlacementGeometries,
   nextOrder,
@@ -443,19 +444,24 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
     awaitingExploration.current.delete(id);
     setExplorationReady(old=>old===id?undefined:old);
   },[changeTray]);
+  const activeSessionId = chat.view?.session.id;
+  const traySession = useRef(activeSessionId);
+  const trayCanRestore = useRef(false);
+  trayCanRestore.current = active && inCanvas && !reader && !presentationMode;
   const closeTray = useCallback<ExplorationActions['close']>((leave)=>{
     const current=trayRef.current;
     if (!current || (leave && (current.id!==leave.batchId || current.mode!=='inline'))) return;
+    const session = traySession.current;
     changeTray(null);
-    const at=leave && !current.touched ? leave.at : undefined;
+    const at=leave && !current.touched && !current.selected.length ? leave.at : undefined;
     const batch=projectionRef.current?.exploration?.find(b=>b.id===current.id);
     if (!at && batch?.images.length) awaitingExploration.current.set(batch.id,batch.items.length);
     void explore(current.id,at?{action:'retain',at}:{action:'close'}).then(ok=>{
-      if (!ok && at && activeRef.current && !trayRef.current) openTray(current.id,'float');
+      if (ok || traySession.current!==session || trayRef.current) return;
+      if (leave && trayCanRestore.current) changeTray({...current,mode:'float'});
+      else setExplorationReady(current.id);
     });
-  },[changeTray,explore,openTray]);
-  const activeSessionId = chat.view?.session.id;
-  const traySession = useRef(activeSessionId);
+  },[changeTray,explore]);
   useEffect(()=>{
     if (!active || traySession.current!==activeSessionId || reader) closeTray();
     else if ((imageSurface || sourcePreview) && trayRef.current?.mode==='inline')
@@ -1815,22 +1821,31 @@ export function ProjectWorkbench(props: ProjectWorkbenchProps) {
           e.code==='Space'&&!target.closest('button,summary,a') ? 1 : 0;
         if(offset){e.preventDefault();e.stopPropagation();jumpPresentation(stepIndex+offset);}
       }} onKeyDown={e=>{
-      if(presentationMode)return;
-      if(!active||imageSurface||viewer||e.nativeEvent.isComposing||e.defaultPrevented||document.querySelector('dialog[open]'))return;
-      if(e.key==='Escape' && settingsOpen && !reader && !exportSelection && !(e.target as HTMLElement).closest(
-        '.m-resources-panel,[data-testid="ask-ai-panel"],.m-menu,.m-quick-image,[data-focus-panel]')) {
+      if(presentationMode||!active||imageSurface||viewer||e.nativeEvent.isComposing||e.keyCode===229||
+        e.defaultPrevented||document.querySelector('dialog[open]'))return;
+      if(e.key==='Escape' && e.repeat){e.preventDefault();return;}
+      const el=e.target;
+      if (!(el instanceof Element)) return;
+      const side=el.closest('.m-resources-panel,[data-testid="ask-ai-panel"]');
+      const overlay=el.closest('[data-focus-panel],.m-menu,.m-quick-image,.m-exploration-tray,details[open]');
+      if(e.key==='Escape' && settingsOpen && !reader && !exportSelection && !side && !overlay) {
         e.preventDefault();
         if(closeProjectSettings()) focusWork();
         return;
       }
-      if(e.key==='Escape'&&tray&&inCanvas){e.preventDefault();closeTray();return;}
-      if(matchesShortcut(e.nativeEvent, 'back', shortcuts)){e.preventDefault();back();return;}
-      const el=e.target as HTMLElement;
-      if(el.closest('[data-focus-panel],.m-menu,.m-quick-image')||(e.key!=='Escape'&&el.closest('textarea,input,select,[contenteditable="true"]')))return;
-      if(e.key==='Escape'&&el.closest('aside')){
-        if(el.closest('.m-resources-panel'))updateUi(prev=>({...prev,resourcesOpen:false}));
-        else if(el.closest('[data-testid="ask-ai-panel"]'))updateUi(prev=>({...prev,aiOpen:false}));
+      if(overlay)return;
+      if(e.key==='Escape'&&side){
+        if(side.matches('.m-resources-panel'))updateUi(prev=>({...prev,resourcesOpen:false}));
+        else updateUi(prev=>({...prev,aiOpen:false}));
         e.preventDefault();focusWork();
+        return;
+      }
+      if (!settingsOpen && !reader && !exportSelection && !searchOpen && !isEditableTarget(el) &&
+        history.current.length && matchesShortcut(e.nativeEvent, 'back', shortcuts)) {
+        e.preventDefault();back();return;
+      }
+      if (e.key==='Escape' && tray && inCanvas && !reader) {
+        e.preventDefault();closeTray();focusCanvas();
       }
     }} aria-label={t("项目工作台：{0}", (project.name))} data-testid="project-workbench" data-project-id={project.id}>
       <div className="m-workbench-underlay" inert={!!imageSurface || !!viewer}>

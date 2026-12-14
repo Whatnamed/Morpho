@@ -423,7 +423,7 @@ textarea { display: block; width: 100%; resize: vertical; }
 .m-group header,.m-group img,.m-group-size {pointer-events:auto;touch-action:none;}
 .m-group header {display:flex;width:max-content;max-width:100%;background:var(--surface,var(--surface));}
 .m-group img {width:100%;height:calc(100% - 32px);object-fit:contain;background:var(--surface);}
-.m-group-size {position:absolute;bottom:0;right:0;}
+.m-group-size {position:absolute;bottom:0;right:0;z-index:1;}
 .m-menu,.m-object-details {z-index:50;background:var(--surface);color:light-dark(#232825, var(--dark-text));border:1px solid light-dark(#bac2be, var(--dark-border));padding:8px;box-shadow:0 4px 20px #0002;overflow:auto;}
 .m-menu {position:fixed;display:grid;max-height:min(420px,85vh);min-width:150px;}
 .m-object-details {position:absolute;top:12px;right:12px;width:min(320px,80%);max-height:calc(100% - 90px);overflow-wrap:anywhere;}

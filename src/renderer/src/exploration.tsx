@@ -187,11 +187,24 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
     }});
   }
   const float = state.mode==='float';
+  const dismiss = (target:HTMLElement) => {
+    actions.close();
+    target.closest<HTMLElement>('.m-canvas-host')?.focus({preventScroll:true});
+  };
   return <section className={`m-exploration-tray nodrag nopan nowheel ${float?'is-floating':''}`}
     aria-label={t("探索样品盘")} data-testid="exploration-tray" data-mode={state.mode} tabIndex={0}
     style={float?{left:state.point?.x??16,top:state.point?.y??18}:{left:geometry.x,top:geometry.y,width:geometry.width,height:geometry.height}}
     onKeyDown={e=>{
-      if (e.key==='Escape') {e.stopPropagation();e.preventDefault();actions.close();return;}
+      if (e.nativeEvent.isComposing || e.defaultPrevented) return;
+      if (e.key==='Escape') {
+        e.stopPropagation();e.preventDefault();
+        if (e.repeat) return;
+        const menu = (e.target as HTMLElement).closest<HTMLDetailsElement>('details[open]');
+        if (menu) {menu.open=false;menu.querySelector('summary')?.focus();}
+        else if (details) {setDetails(undefined);e.currentTarget.focus({preventScroll:true});}
+        else dismiss(e.currentTarget);
+        return;
+      }
       if ((e.target as HTMLElement).closest('input,textarea,select')) return;
       if ((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='a') {
         e.preventDefault();e.stopPropagation();actions.change({...state,touched:true,selected:active.map(i=>i.objectId)});
@@ -210,7 +223,7 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
       {siblings.length>1 ? <select aria-label={t("切换探索批次")} value={batch.id} onChange={e=>actions.open(e.target.value,state.mode)}>
         {siblings.map(b=><option value={b.id} key={b.id}>{b.title}</option>)}
       </select> : <strong title={batch.title}>{batch.title}</strong>}
-      <button onClick={()=>actions.close()} aria-label={t("收起样品盘")}>{t("收起")}</button>
+      <button onClick={e=>dismiss(e.currentTarget)} aria-label={t("收起样品盘")}>{t("收起")}</button>
     </header>
     <div className="m-exploration-controls">
       <button disabled={working||!selectedContents.length} onClick={async()=>{
@@ -241,7 +254,10 @@ export function ExplorationTray({state,batch,siblings,projection,cards,projectId
             const moved=readExplorationDrag(e.dataTransfer);
             if (!moved) return;
             e.preventDefault();e.stopPropagation();
-            if (moved.batchId===batch.id && moved.ids[0]) void actions.command(batch.id,{action:'reorder',objectId:moved.ids[0],before:item.objectId});
+            if (moved.batchId===batch.id && moved.ids[0] && moved.ids[0]!==item.objectId) {
+              actions.change({...state,touched:true});
+              void actions.command(batch.id,{action:'reorder',objectId:moved.ids[0],before:item.objectId});
+            }
           }}>
           <button className="m-exploration-candidate" aria-pressed={selected.includes(item.objectId)}
             onClick={e=>choose(item.objectId,e.shiftKey||e.ctrlKey||e.metaKey)}

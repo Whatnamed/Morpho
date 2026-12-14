@@ -299,6 +299,16 @@ export async function imageDesktop(
     await dragPixels(43, 21, 43, 21);
     await editor.getByRole('textbox', { name: '批注 1', exact: true }).fill('保留窗台形状');
     await editor.getByRole('textbox', { name: '编辑指令' }).fill('局部调整金属纹理');
+    const editorPrompt=editor.getByRole('textbox',{name:'编辑指令'});
+    await editorPrompt.press('Escape');
+    await expect(editor.getByRole('button',{name:'选择',exact:true})).toHaveAttribute('aria-pressed','true');
+    await expect(editor.getByRole('button',{name:'继续编辑'})).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(editor.getByRole('button',{name:'继续编辑'})).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeFocused();
+    await expect(editorPrompt).toHaveValue('局部调整金属纹理');
+    await editorPrompt.focus();
     await page.keyboard.press('Delete');
     await expect(sourceNode).toHaveCount(1);
     fixture.setNext('succeeded');
@@ -610,6 +620,7 @@ export async function imageDesktop(
     await expect(tray).toHaveAttribute('data-mode','float');
     await expect(tray).toContainText(historicalTitle);
     await tray.getByRole('button',{name:'收起样品盘'}).click();
+    expect((await state()).nodes.some(n=>historical.items.some(i=>i.objectId===n.objectId))).toBe(false);
 
     if (!await panel.isVisible()) await page.getByRole('button',{name:/^问 AI \(/}).click();
     const currentTitle='重开后的现场探索';
@@ -619,7 +630,7 @@ export async function imageDesktop(
       el.querySelector<HTMLElement>('.react-flow__node')!.click();
       (receipt as HTMLElement).click();
     },await historicalReceipt.elementHandle());
-    // Wait past the old inline tray's intentionally delayed node-click callback.
+    // This used to allow a pending node-click callback to outlive the inline tray.
     await page.waitForTimeout(400);
     await expect(tray).toHaveAttribute('data-mode','float');
     await expect(tray).toContainText(historicalTitle);
@@ -645,6 +656,24 @@ export async function imageDesktop(
     const compareBatch=(await state()).exploration!.find(b=>b.id===compareOpId)!;
     const candidateIds=compareBatch.items.map(i=>i.objectId);
     const viewer=page.getByTestId('image-viewer');
+    const sceneBox=(await canvas.boundingBox())!;
+    const browse=async (key?:'Space')=>{
+      await page.mouse.move(sceneBox.x+22,sceneBox.y+120);
+      if (key) await page.keyboard.down(key);
+      await page.mouse.down({button:key?'left':'middle'});
+      await page.mouse.move(sceneBox.x+52,sceneBox.y+145,{steps:5});
+      await page.mouse.up({button:key?'left':'middle'});
+      if (key) await page.keyboard.up(key);
+      await expect(tray).toHaveAttribute('data-mode','inline');
+    };
+    await browse();
+    await browse('Space');
+    await page.mouse.move(sceneBox.x+50,sceneBox.y+150);
+    await page.mouse.wheel(0,60);
+    await expect(tray).toHaveAttribute('data-mode','inline');
+    await canvas.getByRole('button',{name:'适应全画布'}).click();
+    await expect(tray).toHaveAttribute('data-mode','inline');
+    expect((await state()).nodes.some(n=>candidateIds.includes(n.objectId))).toBe(false);
 
     // Single preview from inline tray keeps inline mode and does NOT retain candidates.
     await tray.locator(`[data-object-id="${candidateIds[0]}"]`).getByRole('button',{name:'预览',exact:true}).click();
@@ -678,6 +707,14 @@ export async function imageDesktop(
     await expect(tray.locator(`[data-object-id="${candidateIds[0]}"]`)).toContainText('星标');
     await expect(tray.locator(`[data-object-id="${candidateIds[0]}"]`)).toContainText('视觉基准');
     expect((await state()).nodes.some(n=>candidateIds.includes(n.objectId))).toBe(false);
+
+    const requestsBeforeAsk=text.requests.length;
+    await tray.getByRole('button',{name:'问 AI',exact:true}).click();
+    for (const id of candidateIds)
+      await expect(panel.locator(`[data-testid="ai-ref-item"][data-object-id="${id}"]`)).toBeVisible();
+    expect(text.requests).toHaveLength(requestsBeforeAsk);
+    await panel.getByRole('button',{name:'收起',exact:true}).click();
+    await expect(tray).toHaveAttribute('data-mode','inline');
 
     // Explicit placement from inside compare places ONLY chosen candidate with original identity & 0 extra POSTs.
     await tray.getByRole('button',{name:'对比',exact:true}).click();

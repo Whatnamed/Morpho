@@ -228,7 +228,7 @@ export async function selectionAction(backend: Backend, parent: BrowserWindow, i
     });
     await win.loadURL(index);
     controller.signal.throwIfAborted();
-    if (action==='preview') win.show();
+    if (action==='preview' || action==='previewReadOnly') win.show();
     const capture = await win.webContents.capturePage().catch(() => null);
     if (action==='thumbnail') win.destroy();
     if (!capture || capture.isEmpty() || controller.signal.aborted) return;

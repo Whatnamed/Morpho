@@ -55,6 +55,9 @@ export function OperationSettings({ ready }: { ready: boolean }) {
   }
 
   const parsed = ShortcutOverrides.safeParse(keys);
+  const mod = /Mac/.test(navigator.platform) ? 'Cmd' : 'Ctrl';
+  const displayKey = (key:string) => key.replace(/^Ctrl\+/, mod + '+')
+    .replace('ArrowLeft','←').replace('ArrowRight','→');
   return <>
     <fieldset disabled={!ready || !loaded || busy}>
       <legend>{t("画布导航和框选")}</legend>
@@ -94,7 +97,7 @@ export function OperationSettings({ ready }: { ready: boolean }) {
           const action = id as ShortcutAction;
           if (shortcut.scope !== scope) return null;
           return <div className="m-shortcut-row" key={action}>
-            <label>{t(shortcut.label)} <input readOnly aria-label={t(shortcut.label)} value={keys[action] ?? shortcut.key}
+            <label>{t(shortcut.label)} <input readOnly aria-label={t(shortcut.label)} value={displayKey(keys[action] ?? shortcut.key)}
               onKeyDown={event => {
                 if (event.key === 'Tab' || event.key === 'Escape' || ['Alt', 'Control', 'Meta', 'Shift'].includes(event.key)) return;
                 event.preventDefault();
@@ -105,8 +108,15 @@ export function OperationSettings({ ready }: { ready: boolean }) {
           </div>;
         })}
       </section>)}
-      <p>{t("画布编辑 · Ctrl+Z 撤销、Ctrl+Y / Ctrl+Shift+Z 重做、Ctrl+C / V 复制粘贴、Ctrl+A 全选、Ctrl+Shift+G 堆叠、Delete 删除。")}</p>
-      <p>{t("阅读器与聊天 · 在各自区域内按 Ctrl+F 查找。")}</p>
+      <h3>{t("固定快捷键")}</h3>
+      <ul>
+        <li>{t("画布 · {0}+A 全选，{0}+C / {0}+V 复制粘贴，{0}+D 创建独立副本，{0}+H 隐藏，{0}+Shift+G 收成或解散叠卡。",mod)}</li>
+        <li>{t("画布 · {0}+Z 撤销，{0}+Y 或 {0}+Shift+Z 重做。",mod)}</li>
+        <li>{t("画布 · I 开关对象详情，Delete / Backspace 移出所选摆放或解散容器，Shift+Delete 确认后连同容器成员移出。")}</li>
+        <li>{t("画布 · 单选图片时按 Space 预览，Space + 拖拽平移；Alt + 拖普通分区标题仅移动框。")}</li>
+        <li>{t("Esc 关闭当前菜单、面板或预览。图像编辑器中先退出当前工具，再请求退出编辑器。")}</li>
+        <li>{t("阅读器与聊天 · 在各自区域内按 {0}+F 查找。",mod)}</li>
+      </ul>
       {!parsed.success && <p role="alert">{parsed.error.issues[0].message}</p>}
       <div className="actions">
         <button type="button" onClick={() => setKeys({})}>{t("恢复全部默认")}</button>

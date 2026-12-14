@@ -5,7 +5,7 @@ import type { ExplicitAiRef } from '../../shared/projects';
 import { documentFormats, documentMime, documentUnit, locatorUnit, scopeLabel, type DocumentExcerpt, type DocumentIdentity,
   type DocumentInfo, type DocumentLocator, type DocumentPart, type DocumentScope, type DocumentSelection, type ExcerptEntry,
   type PdfRegion, type ReadingPosition } from '../../shared/documents';
-import { materialUrl } from './canvas/placement';
+import { isEditableTarget, materialUrl } from './canvas/placement';
 import { matchesShortcut, type ShortcutOverrides } from '../../shared/shortcuts';
 
 export type DocumentTarget = {source:Exclude<Source,{kind:'frozen'}>; identity?:DocumentIdentity; name?:string;
@@ -433,9 +433,11 @@ export function DocumentReader(props:Props) {
   }
   function onKey(event:KeyboardEvent<HTMLElement>) {
     event.stopPropagation();
-    if(event.nativeEvent.isComposing)return;
+    if(event.nativeEvent.isComposing || event.keyCode===229 || event.defaultPrevented)return;
     const key=event.key.toLowerCase();
-    if(matchesShortcut(event.nativeEvent,'back',props.shortcuts)){event.preventDefault();props.onBack();return;}
+    if(!isEditableTarget(event.target) && matchesShortcut(event.nativeEvent,'back',props.shortcuts)){
+      event.preventDefault();props.onBack();return;
+    }
     if((event.ctrlKey||event.metaKey)&&key==='f'){event.preventDefault();showSearch();return;}
     if((event.ctrlKey||event.metaKey)&&key==='c'&&selection&&!(event.target as HTMLElement).closest('input')) {
       event.preventDefault();void perform('copyDocumentSelection');return;

@@ -101,6 +101,26 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
       old=(await node.getAttribute('data-revision-id'))!;
     const canvas=(await project({type:'canvas',projectId})).canvas!;
     expect(canvas.nodes.find(item=>item.instanceId===instanceId)?.sectionId).toBe(sectionId);
+    const cardGeometry=async ()=>(await project({type:'canvas',projectId})).canvas!.nodes
+      .find(item=>item.instanceId===instanceId)!.geometry;
+    const originalGeometry=await cardGeometry();
+    await node.locator('.m-topic-title').click();
+    const resizer=bench.locator(`.react-flow__node[data-id="${instanceId}"] .react-flow__resize-control.bottom.right`);
+    await expect(resizer).toBeVisible();
+    const resizeBox=(await resizer.boundingBox())!;
+    const grab={x:resizeBox.x+resizeBox.width/2,y:resizeBox.y+resizeBox.height/2};
+    await page.mouse.move(grab.x,grab.y);
+    await page.mouse.down();
+    await page.mouse.move(grab.x+42,grab.y+28,{steps:5});
+    await page.mouse.up();
+    await expect.poll(async()=>(await cardGeometry()).width).toBeGreaterThan(originalGeometry.width);
+    const resized=await cardGeometry();
+    await bench.getByRole('button',{name:'撤销',exact:true}).click();
+    await expect.poll(cardGeometry).toEqual(originalGeometry);
+    await bench.getByRole('button',{name:'重做',exact:true}).click();
+    await expect.poll(cardGeometry).toEqual(resized);
+    await expect(node.locator('canvas')).toBeVisible();
+    await expect(node).toHaveAttribute('data-revision-id',old);
     const oldData=(await project({type:'revision',projectId,revisionId:old})).revision!;
     expect(oldData.inputs.map(source=>source.revisionId)).toEqual(expect.arrayContaining([framework,picture]));
     const receipt=ai.getByRole('button',{name:'预览交付稿'});
@@ -117,12 +137,12 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
       }).toBe(true);
       return surface!;
     }
-    function hostShortcut(surface:Page,keyCode:string) {
-      return app!.evaluate(({BrowserWindow},{url,keyCode})=>{
+    function hostShortcut(surface:Page,keyCode:string,modifiers:('control'|'shift')[]=['control','shift']) {
+      return app!.evaluate(({BrowserWindow},{url,keyCode,modifiers})=>{
         const win=BrowserWindow.getAllWindows().find(window=>window.webContents.getURL()===url)!;
         win.focus();
-        win.webContents.sendInputEvent({type:'keyDown',keyCode,modifiers:['control','shift']});
-      },{url:surface.url(),keyCode});
+        win.webContents.sendInputEvent({type:'keyDown',keyCode,modifiers});
+      },{url:surface.url(),keyCode,modifiers});
     }
     async function checkDeck(surface:Page,title:string) {
       await expect(surface.getByRole('heading',{name:title,exact:true})).toHaveCSS('color','rgb(1, 2, 3)');
@@ -157,7 +177,7 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
     expect(await node.getAttribute('data-instance-id')).toBe(instanceId);
     await expect(receipt).toHaveCount(2);
     await expect(node.locator('canvas')).toBeVisible();
-    const current=await preview(()=>node.getByRole('button',{name:'安全预览'}).click());
+    const current=await preview(()=>node.locator('.m-topic-title').dblclick());
     await hostShortcut(current,'T');
     const editor=bench.getByRole('dialog',{name:'修改交付稿文字'});
     await expect(editor.getByLabel('第 1 页 · 文字 1')).toHaveValue('第一页 AI 修订');
@@ -302,6 +322,63 @@ test('PM-27 makes and revises a real HTML deck and opens both exported revisions
     await editor.getByText('放弃修改',{exact:true}).click();
     await expect(node).toHaveAttribute('data-revision-id',external.revision!.id);
     expect(fixture.requests).toHaveLength(count);
+
+    const close=page.getByRole('button',{name:'关闭标签：HTML Studio'});
+    await close.click();
+    await expect(close).toHaveCount(0);
+    await page.getByTestId('project-catalog').getByRole('button',{name:'HTML Studio',exact:true}).click();
+    await expect(node).toHaveAttribute('data-revision-id',external.revision!.id);
+    expect(await cardGeometry()).toEqual(resized);
+    const toolbar=bench.getByTestId('canvas-toolbar');
+    await toolbar.getByRole('button',{name:'适应全画布'}).click();
+    const canvasHost=bench.getByTestId('canvas-host');
+    const transform=()=>canvasHost.locator('.react-flow__viewport').evaluate((el:HTMLElement)=>el.style.transform);
+    const editMenu=bench.getByRole('menu');
+    await node.locator('.m-topic-title').click({button:'right'});
+    await expect(editMenu.getByRole('button',{name:'浏览器打开'})).toBeVisible();
+    await editMenu.getByRole('button',{name:'修改文字'}).click();
+    await expect(editor.getByLabel('第 1 页 · 文字 1')).toHaveValue('External head');
+    await page.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await node.locator('.m-topic-title').click({button:'right'});
+    await editMenu.getByRole('button',{name:'锁定',exact:true}).click();
+    await expect(resizer).toHaveCount(0);
+    await expect.poll(async()=>(await project({type:'canvas',projectId})).canvas!.nodes.find(n=>n.instanceId===instanceId)?.locked).toBe(true);
+    await node.locator('.m-topic-title').click({button:'right'});
+    await editMenu.getByRole('button',{name:'解锁',exact:true}).click();
+    await expect(resizer).toBeVisible();
+    const workTransform=await transform();
+    await bench.getByRole('button',{name:'演示',exact:true}).click();
+    const compose=bench.getByLabel('演示编排');
+    await node.locator('.m-topic-title').click();
+    await area.getByRole('button',{name:'设计评审',exact:true}).click();
+    await compose.getByRole('button',{name:'开始演示'}).click();
+    const player=bench.getByLabel('演示控制');
+    await expect(player.getByRole('button',{name:'1 / 2'})).toBeVisible();
+    await expect(node.getByRole('button',{name:'安全预览'})).toHaveCount(0);
+    await player.getByRole('button',{name:'自由查看'}).click();
+    await expect(node.locator('canvas')).toBeVisible();
+    const freeTransform=await transform();
+    const free=await preview(()=>node.locator('.m-topic-title').dblclick());
+    await checkDeck(free,'External head');
+    expect(await free.evaluate(()=>[typeof window.morpho,typeof window.require,typeof window.process]))
+      .toEqual(['undefined','undefined','undefined']);
+    await hostShortcut(free,'T');
+    await expect(free.getByRole('heading',{name:'External head'})).toBeVisible();
+    await expect(editor).toHaveCount(0);
+    await hostShortcut(free,'Escape',[]);
+    await expect.poll(()=>free.isClosed()).toBe(true);
+    await expect(player.getByRole('button',{name:'返回演示'})).toBeVisible();
+    await expect.poll(transform).toBe(freeTransform);
+    await expect(resizer).toHaveCount(0);
+    expect(await cardGeometry()).toEqual(resized);
+    await player.getByRole('button',{name:'返回演示'}).click();
+    await expect(player.getByRole('button',{name:'1 / 2'})).toBeVisible();
+    await player.getByRole('button',{name:'下一步'}).click();
+    await expect(player.getByRole('button',{name:'2 / 2'})).toBeVisible();
+    await player.getByRole('button',{name:'退出演示'}).click();
+    await expect.poll(transform).toBe(workTransform);
+    expect(await cardGeometry()).toEqual(resized);
   } finally {
     await app?.close().catch(()=>{});
     await fixture.close();

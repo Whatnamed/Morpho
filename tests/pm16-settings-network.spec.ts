@@ -166,6 +166,9 @@ test('PM-16 settings window, project location and live navigation/shortcut prefe
     await operation.getByLabel('手形工具', { exact: true }).press('j');
     await button(operation, '保存快捷键').click();
     await expect(operation.getByText('已保存。', { exact: true })).toBeVisible();
+    await expect(operation.getByLabel('手形工具', { exact: true })).toHaveValue('J');
+    await expect(operation.getByText(/I 开关对象详情.*Shift\+Delete/)).toBeVisible();
+    await expect(operation.getByText(/Space.*Alt \+ 拖普通分区标题/)).toBeVisible();
     await button(operation, '关闭设置').click();
     await expect(page.getByTestId('selection-bar')).toBeVisible();
     expect(await transform()).toEqual(start);

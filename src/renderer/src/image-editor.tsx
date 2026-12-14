@@ -166,16 +166,25 @@ export function ImageEditor(props: Props) {
     } else if (pending) setCloseConfirm(true);
     else props.close();
   }
+  function continueEditing() {
+    setCloseConfirm(false);
+    panel.current?.focus({preventScroll:true});
+  }
   function key(e: KeyboardEvent) {
     e.stopPropagation();
-    if (busyRef.current || e.nativeEvent.isComposing) return;
+    if (busyRef.current || e.nativeEvent.isComposing || e.keyCode===229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (closeConfirm) setCloseConfirm(false);
-      else if (tool !== 'select') { setTool('select'); setCrop(state.transform.crop); }
+      if (e.repeat) return;
+      if (closeConfirm) continueEditing();
+      else if (tool !== 'select') {
+        setTool('select');setCrop(state.transform.crop);setSpace(false);
+        panel.current?.focus({preventScroll:true});
+      }
       else close();
       return;
     }
+    if (closeConfirm) return;
     if (isEditableTarget(e.target)) return;
     const mod = e.ctrlKey || e.metaKey;
     if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); setSpace(true); }
@@ -490,7 +499,7 @@ export function ImageEditor(props: Props) {
           {dirty &&
           <button disabled={!!busy} onClick={() => void run('save', !!view?.target.historical, true)}>{view?.target.historical?t("另存独立图片并退出"):pendingInput?t("保存本地调整并放弃生成输入"):t("应用并退出")}</button>}
           <button disabled={!!busy} onClick={props.close}>{t("取消调整并退出")}</button>
-          <button onClick={() => setCloseConfirm(false)}>{t("继续编辑")}</button>
+          <button autoFocus onClick={continueEditing}>{t("继续编辑")}</button>
         </div>}
       </footer>
     </>}

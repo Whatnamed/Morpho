@@ -198,10 +198,7 @@ export function CanvasView(props: CanvasViewProps) {
   const rf = useReactFlow<MorphoFlowNode>();
   const panKeyPressed = useKeyPress(panActivationKey, { target: window, preventDefault: false });
   const containerRef = useRef<HTMLDivElement>(null);
-  const nodeVisit=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const tray = props.explorationTray;
-  useEffect(()=>()=>clearTimeout(nodeVisit.current),[tray?.id,tray?.mode]);
-  useEffect(()=>{if(props.modalOpen||disabled)clearTimeout(nodeVisit.current);},[props.modalOpen,disabled]);
   const batch = projection.exploration?.find(b=>b.id===tray?.id);
   const trayGeometry = batch && explorationGeometry(projection,batch,traySize);
   const anchorKey = batch?.anchor && `${batch.anchor.kind}:${batch.anchor.id}`;
@@ -212,11 +209,13 @@ export function CanvasView(props: CanvasViewProps) {
     const key=`${b.anchor.kind}:${b.anchor.id}`;
     if (!anchors.has(key) && (b.items.length || b.images.length)) anchors.set(key,b);
   }
-  const leave = () => {
-    if (props.modalOpen || disabled) return;
-    if (tray?.mode==='inline' && trayGeometry)
-      props.explorationActions.close({batchId:tray.id,at:{x:trayGeometry.x,y:trayGeometry.y}});
-  };
+  const closeTray = props.explorationActions.close;
+  const trayX = trayGeometry?.x, trayY = trayGeometry?.y;
+  const leave = useCallback(() => {
+    if (mode || props.modalOpen || disabled || document.querySelector('dialog[open]')) return;
+    if (tray?.mode==='inline' && trayX!==undefined && trayY!==undefined)
+      closeTray({batchId:tray.id,at:{x:trayX,y:trayY}});
+  },[mode,props.modalOpen,disabled,tray,trayX,trayY,closeTray]);
   const spaceTapRef = useRef<{ instanceId: string; panned: boolean } | null>(null);
   const rightStart = useRef<{x: number; y: number; dragged: boolean} | null>(null);
   const initialViewport = useMemo(() => projection.viewState?.viewport ?? DEFAULT_VIEWPORT, [projectId]);
@@ -413,11 +412,12 @@ export function CanvasView(props: CanvasViewProps) {
   const handleResizeEnd = useCallback((proj: CanvasNodeProjection, params: ResizeParams) => {
     const base = resizeBaselinesRef.current.get(proj.instanceId) ?? { order: proj.geometry.order, expectedRowVersion: proj.instanceRowVersion };
     resizeBaselinesRef.current.delete(proj.instanceId);
+    if (presenting.current) return;
     const width = Math.max(48, Math.round(params.width));
     const height = Math.max(48, Math.round(params.height));
     const x = Math.round(params.x);
     const y = Math.round(params.y);
-    void onCommand({
+    const save = onCommand({
       type: 'batch',
       actions: [{
         type: 'layout',
@@ -425,21 +425,29 @@ export function CanvasView(props: CanvasViewProps) {
         expectedRowVersion: base.expectedRowVersion,
         geometry: { x, y, width, height, order: base.order }
       }]
-    }).then(ok => {
-      if (!ok) {
-        setNodes(toFlowNodes(projectId, projectionRef.current, editingRef.current, mediaNonce, selectedIdsRef.current));
-      }
     });
-  }, [onCommand, projectId, mediaNonce]);
+    leave();
+    void save.then(ok => {
+      if (!ok) setNodes(toFlowNodes(projectId, projectionRef.current, editingRef.current, mediaNonce, selectedIdsRef.current));
+    });
+  }, [onCommand, projectId, mediaNonce, leave]);
 
-  const onPreview=useCallback<CanvasNodeActions['onPreview']>(async (n,thumbnail)=>{
-    if (mode) return;
-    try {return await window.morpho.selectionAction({action:thumbnail?'thumbnail':'preview',projectId,objectId:n.objectId,
-      instanceId:n.instanceId,revisionId:n.revisionId});}
-    catch(error){if(!thumbnail)props.onMessage(String(error));return undefined;}
-  },[mode,projectId,props.onMessage]);
+  const onThumbnail=useCallback<CanvasNodeActions['onThumbnail']>((n)=>
+    window.morpho.selectionAction({action:'thumbnail',projectId,...n}),[projectId]);
+  const canPreviewDelivery = !disabled && !props.modalOpen && (!mode || mode==='free');
+  const onPreview=useCallback<CanvasNodeActions['onPreview']>(async ({objectId,instanceId,revisionId})=>{
+    if (!canPreviewDelivery) return;
+    try {
+      return await window.morpho.selectionAction({
+        action:mode==='free'?'previewReadOnly':'preview',projectId,objectId,instanceId,revisionId
+      });
+    } catch(error) {props.onMessage(String(error));return undefined;}
+  },[canPreviewDelivery,mode,projectId,props.onMessage]);
   const nodeActions = useMemo<CanvasNodeActions>(() => ({
+    canResize:!disabled && !props.modalOpen && !mode,
+    canPreviewDelivery,
     onPreview,
+    onThumbnail,
     onResizeStart: handleResizeStart,
     onResizeEnd: handleResizeEnd,
     onStartEdit:n=>{if(!mode)onStartEdit(n);},
@@ -458,12 +466,17 @@ export function CanvasView(props: CanvasViewProps) {
     },
     onOpenDocument:n=>{if(!mode||mode==='free')onOpenDocument(n);},
     onOpenExternal:url=>{if(!mode)onOpenExternal(url);}
-  }), [mode,props.onViewOriginal,onPreview,handleResizeStart, handleResizeEnd, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit, onOpenDocument, onOpenExternal]);
+  }), [mode,disabled,props.modalOpen,canPreviewDelivery,props.onViewOriginal,onPreview,onThumbnail,
+    handleResizeStart, handleResizeEnd, onStartEdit, onChangeDraft, onCommitEdit, onCancelEdit, onOpenDocument, onOpenExternal]);
 
   const visibleNodes=nodes.filter(n=>!n.data.projection.stackId || expanded.has(n.data.projection.stackId));
   const visibleMap=new Map(visibleNodes.map(n=>[n.id,n]));
   const selected=[...selectedIdsRef.current].flatMap(id=>{const n=visibleMap.get(id);return n?.selected?[n.data.projection]:[];});
   const selectedImageCount=selected.filter(node=>node.kind==='image').length;
+  const deliveryCard = selected.length===1 && selected[0].kind==='deliverable' &&
+    selected[0].assets.some(ref=>ref.role==='entry') ? selected[0] : undefined;
+  const deliveryTarget = deliveryCard && {projectId,objectId:deliveryCard.objectId,
+    revisionId:deliveryCard.revisionId,instanceId:deliveryCard.instanceId};
   const compareState=validateCompareSelection(selected.length,selectedImageCount);
   const showCompare=selected.length>=2&&selectedImageCount>0;
   const triggerCompare=()=>{if(compareState.ok)props.onPreviewImages(selected);else props.onMessage(compareState.message);};
@@ -498,7 +511,12 @@ export function CanvasView(props: CanvasViewProps) {
       window.removeEventListener('blur', clear);
     };
   }, []);
-  const commit=(actions:WorkspaceAction[])=>actions.length?onCommand({type:'batch',actions}):Promise.resolve(false);
+  const commit=(actions:WorkspaceAction[])=>{
+    if (!actions.length) return Promise.resolve(false);
+    const result = onCommand({type:'batch',actions});
+    leave();
+    return result;
+  };
   function organize(list:CanvasNodeProjection[], flags:Partial<Pick<CanvasNodeProjection,'locked'|'hidden'|'sectionId'|'stackId'>>) {
     return commit(list.map(n=>({type:'organize',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,...flags})));
   }
@@ -523,6 +541,7 @@ export function CanvasView(props: CanvasViewProps) {
     void commit(actions).then(ok=>{if(ok){setGroupId(id);setNodes(prev=>prev.map(n=>({...n,selected:false})));selectedIdsRef.current.clear();}});
   }
   function dissolve(g:CanvasGroup,remove:boolean){
+    if (remove && !window.confirm(t("移出此容器及其全部成员？"))) return;
     const actions:WorkspaceAction[]=members(g,projection.nodes).map(n=>remove?{type:'remove',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion}:
       {type:'organize',instanceId:n.instanceId,expectedRowVersion:n.instanceRowVersion,[g.kind==='section'?'sectionId':'stackId']:null});
     if(remove && g.kind==='section') for(const s of groups.filter(s=>s.kind==='stack' && members(g,projection.nodes).some(n=>n.stackId===s.id)))
@@ -559,13 +578,15 @@ export function CanvasView(props: CanvasViewProps) {
       height: DEFAULT_TOPIC_SIZE.height,
       order: nextOrder(projectionRef.current.nodes)
     };
-    const ok = await onCommand({
+    const save = onCommand({
       type: 'batch',
       actions: [
         { type: 'create', objectId, revisionId, kind: 'topic', origin:'manual', content: { version: 1, title: '主题卡', text: '' }, assets: [], inputs: [], files: [] },
         { type: 'place', instanceId, objectId, geometry }
       ]
     });
+    leave();
+    const ok = await save;
     if (ok) {
       onToolChange('select');
       onStartEdit({
@@ -586,7 +607,7 @@ export function CanvasView(props: CanvasViewProps) {
         primaryFile: null
       });
     }
-  }, [onCommand, onToolChange, onStartEdit]);
+  }, [onCommand, onToolChange, onStartEdit, leave]);
 
   const removeSelected = useCallback(async () => {
     const byId = new Map(visibleNodes.map(n=>[n.id,n.data.projection]));
@@ -596,8 +617,10 @@ export function CanvasView(props: CanvasViewProps) {
       if (proj) actions.push({ type: 'remove', instanceId: proj.instanceId, expectedRowVersion: proj.instanceRowVersion });
     }
     if (actions.length === 0) return;
-    await onCommand({ type: 'batch', actions });
-  }, [onCommand,visibleNodes]);
+    const save = onCommand({ type: 'batch', actions });
+    leave();
+    await save;
+  }, [onCommand,visibleNodes,leave]);
 
   const fitAll = useCallback(async () => {
     const all=[...visibleNodes.map(n=>n.data.projection),...groups.map(g=>({geometry:g.geometry}))];
@@ -668,10 +691,27 @@ export function CanvasView(props: CanvasViewProps) {
     });
   }, [expanded]);
 
+  function closeDetails() {
+    setDetails(false);
+    setRelations(false);
+    containerRef.current?.focus({preventScroll:true});
+  }
+  function toggleDetails() {
+    if (details) closeDetails();
+    else if (selected.length) setDetails(true);
+  }
+
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-      const target=event.target;
-    if (disabled || event.nativeEvent.isComposing || event.defaultPrevented || props.modalOpen || document.querySelector('dialog[open]')) return;
-      if (!(target instanceof HTMLElement) || !containerRef.current?.contains(target)) return;
+    const target=event.target;
+    if (disabled || event.nativeEvent.isComposing || event.keyCode===229 || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+    if (!(target instanceof HTMLElement) || !containerRef.current?.contains(target) || target.closest('.m-exploration-tray')) return;
+    const focusPanel=target.closest('[data-focus-panel],.m-menu,.m-quick-image,details[open]');
+    if (props.modalOpen && !(event.key==='Escape' && focusPanel)) return;
+    if (event.key==='Escape' && event.repeat) { event.preventDefault();return; }
+    const editable = isEditableTarget(target);
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    const detailKey = key==='i' && !editable && !mod && !event.altKey && !event.shiftKey && !event.repeat;
     if(mode) {
       if(mode==='free'&&event.code==='Space'&&!event.repeat&&!target.closest('button,a,input,textarea')&&
         !event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey) {
@@ -681,19 +721,35 @@ export function CanvasView(props: CanvasViewProps) {
       }
       return;
     }
-    if (menu || quick || target.closest('[data-focus-panel]')) {
-        if(event.key==='Escape'){event.preventDefault();setMenu(null);setQuick(null);if(target.closest('[data-focus-panel]'))setDetails(false);containerRef.current.focus();}
-        return;
+    if (menu || quick) {
+      if (event.key==='Escape') {
+        event.preventDefault();
+        if (menu) setMenu(null);
+        else if (!setQuick(null)) return;
+        containerRef.current.focus({preventScroll:true});
+      } else if (!editable && matchesShortcut(event.nativeEvent,'back',props.shortcuts)) event.preventDefault();
+      return;
       }
-      if (isEditableTarget(event.target)) {
+    if (target.closest('[data-focus-panel]')) {
+      if (event.key==='Escape' || detailKey) { event.preventDefault(); closeDetails(); }
+      return;
+    }
+    const popup = target.closest<HTMLDetailsElement>('details[open]');
+    if (popup) {
+      if (event.key==='Escape') {
+        event.preventDefault();
+        popup.open=false;
+        popup.querySelector('summary')?.focus();
+      }
+      return;
+    }
+      if (editable) {
         if (event.key === 'Escape' && editingRef.current && !editingRef.current.saving) {
           event.preventDefault();
           onCancelEdit(editingRef.current.instanceId);
         }
         return;
       }
-      const mod = event.ctrlKey || event.metaKey;
-      const key = event.key.toLowerCase();
       if (event.code === 'Space') {
         if (!event.repeat && !mod && !event.altKey && !event.shiftKey
           && !target.closest('button,a,summary,[role="button"],[role="menuitem"]')
@@ -712,8 +768,16 @@ export function CanvasView(props: CanvasViewProps) {
         else if (!group && canStack) { event.preventDefault(); createGroup('stack', selected, bounds(selected)); }
         return;
       }
-      if(!mod && !event.altKey && !event.shiftKey && key==='i'){setDetails(v=>!v);return;}
-      if(group && event.key==='Delete'){event.preventDefault();dissolve(group,event.shiftKey);return;}
+      if(detailKey){if(selected.length){event.preventDefault();toggleDetails();}return;}
+      if (event.key==='Delete' || event.key==='Backspace') {
+        if (mod || event.altKey || event.repeat || target.closest('button,a,summary,[role="button"],[role="menuitem"]')) return;
+        if (group || selected.length) {
+          event.preventDefault();
+          if (group) dissolve(group,event.key==='Delete' && event.shiftKey);
+          else void removeSelected();
+        }
+        return;
+      }
       if (mod && key === 'z' && !event.shiftKey) {
         event.preventDefault();
         void onCommand({ type: 'undo' });
@@ -735,16 +799,14 @@ export function CanvasView(props: CanvasViewProps) {
       } else if (matchesShortcut(event.nativeEvent, 'selection', props.shortcuts)) {
         event.preventDefault();
         void focusSelection();
-      } else if (event.key === 'Delete' || event.key === 'Backspace') {
-        if (selectedIdsRef.current.size > 0) {
-          event.preventDefault();
-          void removeSelected();
-        }
       } else if (event.key === 'Escape') {
-        if (tray) { event.preventDefault(); props.explorationActions.close(); return; }
-        if(details){setDetails(false);return;}
+        event.preventDefault();
         if (editingRef.current) {
           if (!editingRef.current.saving) onCancelEdit(editingRef.current.instanceId);
+        } else if (details && selected.length) {
+          closeDetails();
+        } else if (tray) {
+          props.explorationActions.close();
         } else if (toolRef.current !== 'select') {
           onToolChange('select');
         } else if (group) {
@@ -772,19 +834,22 @@ export function CanvasView(props: CanvasViewProps) {
       return;
     }
     if (event.dataTransfer.files.length > 0) {
+      leave();
       void onDropExternalFiles(Array.from(event.dataTransfer.files), point);
       return;
     }
     const fileIds=event.dataTransfer.getData('application/x-morpho-file'), folder=event.dataTransfer.types.includes('application/x-morpho-folder');
     if (fileIds || folder) {
+      leave();
       void onDropResourceFile(fileIds?fileIds.split(','):[],point,folder);
       return;
     }
     const objectIds = event.dataTransfer.getData('application/x-morpho-object');
     if (objectIds) {
+      leave();
       void onDropResourceObject(objectIds.split(','), point);
     }
-  }, [disabled, mode, rf, onDropExternalFiles, onDropResourceFile, onDropResourceObject, props.onDropExploration]);
+  }, [disabled, mode, rf, onDropExternalFiles, onDropResourceFile, onDropResourceObject, props.onDropExploration, leave]);
 
   const occupied = visibleNodes.map(n=>n.data.projection.geometry);
   for(const stack of groups.filter(g=>g.kind==='stack'&&!expanded.has(g.id))){
@@ -823,7 +888,6 @@ export function CanvasView(props: CanvasViewProps) {
         if(target.closest('.react-flow__pane,.react-flow__node')&&!target.closest('input,textarea,button,[contenteditable]'))containerRef.current?.focus({preventScroll:true});
         if(!target.closest('.m-menu'))setMenu(null);
         if(disabled||mode||(tool!=='section'&&tool!=='delivery')||panKeyPressed||!target.closest('.react-flow')||target.closest('.m-exploration-tray,.m-exploration-anchor')||e.button!==0)return;
-        leave();
         e.preventDefault();e.stopPropagation();
         const host=e.currentTarget, start=rf.screenToFlowPosition({x:e.clientX,y:e.clientY});
         host.focus({preventScroll:true});
@@ -836,7 +900,7 @@ export function CanvasView(props: CanvasViewProps) {
           clear();
           const r=rect(p);if(r.width<16||r.height<16)return;
           const inside=projection.nodes.filter(n=>n.geometry.x>=r.x&&n.geometry.y>=r.y&&n.geometry.x+n.geometry.width<=r.x+r.width&&n.geometry.y+n.geometry.height<=r.y+r.height);
-          if(tool==='delivery')void props.onJoinDelivery([{target:{geometry:r},items:[]}]);
+          if(tool==='delivery'){leave();void props.onJoinDelivery([{target:{geometry:r},items:[]}]);}
           else createGroup('section',inside,r);
         };
       }}
@@ -855,13 +919,7 @@ export function CanvasView(props: CanvasViewProps) {
           defaultViewport={initialViewport}
           onNodesChange={onNodesChange}
           onNodeDragStart={(...args)=>{leave();onNodeDragStart(...args);}}
-          onNodeClick={(event)=>{
-            if(mode)return;
-            setGroupId(null);
-            if (!tray || tray.mode!=='inline' || (event.target as HTMLElement).closest('button,a,input,textarea')) return;
-            clearTimeout(nodeVisit.current);
-            nodeVisit.current=setTimeout(leave,320);
-          }}
+          onNodeClick={()=>{if(!mode)setGroupId(null);}}
           onNodeContextMenu={(e,n)=>{e.preventDefault();if(mode)return;setGroupId(null);if(!selectedIdsRef.current.has(n.id)){selectedIdsRef.current=new Set([n.id]);setNodes(prev=>prev.map(i=>({...i,selected:i.id===n.id})));}setMenu({x:e.clientX,y:e.clientY,blank:false});}}
           onPaneContextMenu={e=>{e.preventDefault();if(!mode)setMenu({x:e.clientX,y:e.clientY,blank:true});}}
 
@@ -888,25 +946,22 @@ export function CanvasView(props: CanvasViewProps) {
           }}
           onNodeDragStop={onNodeDragStop}
           onNodeDoubleClick={(_event, node) => {
-            clearTimeout(nodeVisit.current);
             if(mode){if(mode==='free'&&!props.modalOpen&&node.data.projection.kind==='image')props.onPreviewImages([node.data.projection]);return;}
             if (!disabled && !props.modalOpen && node.data.projection.kind === 'image') {
-              if (tray) props.explorationActions.close();
               if (!setQuick(null)) return;
               setMenu(null); props.onEditImage(node.data.projection);
             }
           }}
-          onMoveStart={event=>{if(spaceTapRef.current)spaceTapRef.current.panned=true;if(event && !(event.target instanceof Element && event.target.closest('.m-exploration-tray')))leave();}}
+          onMoveStart={()=>{if(spaceTapRef.current)spaceTapRef.current.panned=true;}}
           onMove={(_event, vp) => {if(spaceTapRef.current)spaceTapRef.current.panned=true;setZoomPercent(Math.round(vp.zoom * 100));}}
           onMoveEnd={(_event, vp) => {if(!disabled)scheduleViewportSave(vp);}}
           onPaneClick={(event) => {
-            if(mode)return;
-            leave();
+            if(mode || disabled || panKeyPressed || event.button!==0)return;
             setGroupId(null);
             if (tool === 'topic' && !disabled) {
               const point = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY });
               void createTopicAt(point);
-            }
+            } else leave();
           }}
           deleteKeyCode={null}
           selectionKeyCode={null}
@@ -947,7 +1002,10 @@ export function CanvasView(props: CanvasViewProps) {
                 x2={n.position.x+n.data.projection.geometry.width/2} y2={n.position.y+n.data.projection.geometry.height/2} stroke="light-dark(#687c70, var(--dark-accent))" strokeDasharray="6 4"/>)}</svg>}
             {groups.map(g=><GroupFrame key={g.id} group={g} groups={groups} nodes={projection.nodes} projectId={projectId} mediaNonce={mediaNonce}
             selected={g.id===groupId} expanded={expanded.has(g.id)} toggle={()=>setExpanded(old=>{const next=new Set(old);if(next.has(g.id))next.delete(g.id);else next.add(g.id);return next;})}
-            select={()=>{setGroupId(g.id);setNodes(prev=>prev.map(n=>({...n,selected:false})));selectedIdsRef.current.clear();}}
+            select={focus=>{
+              setGroupId(g.id);setNodes(prev=>prev.map(n=>({...n,selected:false})));selectedIdsRef.current.clear();
+              if (focus) containerRef.current?.focus({preventScroll:true});
+            }}
             commit={a=>void commit(a)} dissolve={remove=>dissolve(g,remove)}
             askDisabled={!props.canAskAi} ask={list=>g.delivery?props.onAskSection(g,list):onAskAi(list.map(toExplicitAiRef))}
             exportSection={()=>props.onExportSection(g,members(g,projection.nodes))}
@@ -995,7 +1053,7 @@ export function CanvasView(props: CanvasViewProps) {
           <textarea autoFocus aria-label={t("主题卡全文")} value={editing.text} onChange={e=>onChangeDraft(n.instanceId,{title:editing.title,text:e.target.value})}/>
           <button disabled={editing.saving} onClick={()=>onCommitEdit(n)}>{t("保存修改")}</button><button disabled={editing.saving} onClick={()=>onCancelEdit(n.instanceId)}>{t("取消")}</button></dialog>;})()}
       {!mode&&details&&selected.length>0&&<ObjectDetails key={selected.map(n=>n.instanceId).join(',')} projectId={projectId} selected={selected} nodes={projection.nodes}
-        relations={relations} setRelations={setRelations} commit={commit} locate={locate} close={()=>{setDetails(false);containerRef.current?.focus();}}
+        relations={relations} setRelations={setRelations} commit={commit} locate={locate} close={closeDetails}
         message={props.onMessage} onReadDocument={props.onReadDocument} onViewOriginal={props.onViewOriginal}
         onEditImage={(target,reset)=>{const node=projection.nodes.find(n=>n.instanceId===target.instanceId);if(node)props.onEditImage(node,reset);}}
         onEvolution={props.onEvolution}
@@ -1023,13 +1081,22 @@ export function CanvasView(props: CanvasViewProps) {
           {selected.length===1&&selected[0].kind==='document'&&<button onClick={()=>onOpenDocument(selected[0])}>{t("阅读文档")}</button>}
           {selected.length===1&&selected[0].excerpt&&<button onClick={()=>props.onViewOriginal(selected[0].excerpt!)}>{t("查看原文")}</button>}
           {selected.length===1&&selected[0].kind==='link'&&<button onClick={()=>onOpenExternal(selected[0].content.url!)}>{t("打开链接")}</button>}
-          {selected.length===1&&(selected[0].primaryAsset||selected[0].primaryFile)&&(['folder',selected[0].kind==='deliverable'?'preview':'open'] as const).map(action=><button key={action} onClick={()=>void window.morpho.selectionAction({action,projectId,objectId:selected[0].objectId,revisionId:selected[0].revisionId,instanceId:selected[0].instanceId}).catch(e=>props.onMessage(String(e)))}>{action==='preview'?t("安全预览"):action==='folder'?t("所在目录"):selected[0].primaryAsset?.ownership==='snapshot'||selected[0].fixedRevisionId?t("打开所用版本"):t("打开原文件")}</button>)}
+          {deliveryCard && deliveryTarget && <>
+            <button onClick={()=>void onPreview(deliveryCard)}>{t("安全预览")}</button>
+            <button onClick={()=>void window.morpho.selectionAction({...deliveryTarget,action:'browser'}).catch(e=>props.onMessage(String(e)))}>
+              {t("浏览器打开")}
+            </button>
+            {!deliveryCard.fixedRevisionId && deliveryCard.content.htmlDelivery && <button onClick={()=>props.onEditHtml(deliveryTarget)}>{t("修改文字")}</button>}
+          </>}
+          {selected.length===1&&(selected[0].primaryAsset||selected[0].primaryFile)&&(['folder','open'] as const)
+            .filter(action=>action==='folder'||selected[0].kind!=='deliverable')
+            .map(action=><button key={action} onClick={()=>void window.morpho.selectionAction({action,projectId,objectId:selected[0].objectId,revisionId:selected[0].revisionId,instanceId:selected[0].instanceId}).catch(e=>props.onMessage(String(e)))}>{action==='folder'?t("所在目录"):selected[0].primaryAsset?.ownership==='snapshot'||selected[0].fixedRevisionId?t("打开所用版本"):t("打开原文件")}</button>)}
           <button onClick={()=>duplicate(true)}>{t("复制到剪贴板")}</button><button onClick={()=>duplicate(false)}>{t("创建独立副本")}</button>
           <button onClick={()=>createGroup('section',selected,bounds(selected))}>{t("包入分区")}</button>
           {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>{t("收成叠卡")}</button>}
           {selected.length>=3&&<button onClick={arrange}>{t("整理选区")}</button>}
           <button onClick={()=>void organize(selected,{locked:!selected.every(n=>n.locked)})}>{selected.every(n=>n.locked)?t("解锁"):t("锁定")}</button>
-          {(['top','up','down','bottom'] as const).map((d,i)=><button key={d} onClick={()=>reorder(d)}>{['置顶','上移一层','下移一层','置底'][i]}</button>)}
+          {(['top','up','down','bottom'] as const).map((d,i)=><button key={d} onClick={()=>reorder(d)}>{t(['置于顶层','上移一层','下移一层','置底'][i])}</button>)}
           <button onClick={()=>setDetails(true)}>{t("对象详情")}</button><button onClick={()=>void organize(selected,{hidden:true})}>{t("隐藏")}</button><button onClick={()=>void removeSelected()}>{t("移出画布")}</button>
         </>}
       </div>}
@@ -1041,10 +1108,11 @@ export function CanvasView(props: CanvasViewProps) {
       {mode==='free'&&compareState.ok&&<div className="m-selection-bar"><button onClick={triggerCompare}>{t("对比图片")}</button></div>}
       {!mode&&selected.length > 0 && (
         <div className="m-selection-bar" role="toolbar" aria-label={t("选中操作")} data-testid="selection-bar">
-          <button onClick={e=>setMenu({x:e.clientX,y:e.clientY,blank:false})}>{t("更多")}</button><button onClick={()=>setDetails(v=>!v)}>{t("详情")}</button>
+          <button onClick={e=>setMenu({x:e.clientX,y:e.clientY,blank:false})}>{t("更多")}</button><button onClick={toggleDetails}>{t("详情")}</button>
           {showCompare&&<button type="button" className="m-btn-sm" disabled={!compareState.ok && compareState.kind==='mixed'} title={compareState.ok?undefined:compareState.message} onClick={triggerCompare}>{t("对比")}</button>}
           {selected.length>1&&<button onClick={()=>props.onChooseDelivery(selected)}>{t("加入交付区")}</button>}
           {canStack&&<button onClick={()=>createGroup('stack',selected,bounds(selected))}>{t("收成叠卡")}</button>}
+          {selected.length>=3&&<button onClick={arrange}>{t("整理选区")}</button>}
           <span className="m-meta">{t("已选")}{' '} {selected.length} {' '}{t("项")}</span>
           <button
             type="button"
@@ -1072,6 +1140,7 @@ export function CanvasView(props: CanvasViewProps) {
           {selected.length === 1 && selected[0].kind === 'document' && (
             <button type="button" className="m-btn-sm" onClick={() => onOpenDocument(selected[0])}>{t("查看")}</button>
           )}
+          {deliveryCard && <button onClick={()=>void onPreview(deliveryCard)}>{t("安全预览")}</button>}
           {selected.length===1&&selected[0].excerpt&&<button onClick={()=>props.onViewOriginal(selected[0].excerpt!)}>{t("查看原文")}</button>}
           {selected.length === 1 && selected[0].kind === 'link' && selected[0].content.url && (
             <button type="button" className="m-btn-sm" onClick={() => onOpenExternal(selected[0].content.url!)}>{t("打开链接")}</button>

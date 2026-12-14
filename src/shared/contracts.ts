@@ -118,7 +118,7 @@ export const PasteResult = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('text'), text: z.string() })
 ]);
 export type PasteResult = z.infer<typeof PasteResult>;
-export const SelectionAction=SelectionIdentity.extend({action:z.enum(['preview','thumbnail','browser','cover','folder','open'])});
+export const SelectionAction=SelectionIdentity.extend({action:z.enum(['preview','previewReadOnly','thumbnail','browser','cover','folder','open'])});
 export const DeliveryPreviewAction=SelectionIdentity.extend({action:z.enum(['ask','export','text','error']),message:z.string().optional()});
 export type DeliveryPreviewAction=z.infer<typeof DeliveryPreviewAction>;
 export const DesktopProjectAction = z.discriminatedUnion('type', [
