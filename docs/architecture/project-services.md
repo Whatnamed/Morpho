@@ -65,6 +65,7 @@ PM-03 增加 1→2 加表迁移（`project_files`、`asset_metadata`），PM-04 
 kind 为 `image/document/topic/link/deliverable`。当前 Content 为 `{version:1,title,text,url?}`，link 必须有 URL；类型专属载荷随消费者增量扩展。geometry 为 `{x,y,width,height,order}`。布局不推进对象版本。
 
 - `{type:'canvas',projectId}` 返回精简 `CanvasProjection`（仅活动摆放的解析后修订 `nodes`、活动空间容器 `groups`、内容摘要 `contents`、`viewState` 与实时历史可用性 `canUndo/canRedo`），不将完整修订史或图片 Base64 发送给 React Flow。`fixedRevisionId` 摆放只解析该固定修订与不可变资产，绝不回退到可变普通文件。
+- `matrix` 与 `matrixCommand` 成功时均返回带版本的完整矩阵。版本以本次打开的 Workspace 实例和进程内递增序号标记。影响矩阵的数据提交携带同一版本合同，包括纯配置提交。命令快照已覆盖的通知由渲染端跳过，未覆盖的变更合并读取，早于已知提交或已接纳数据的响应不会覆盖当前矩阵。矩阵与资源栏共用此读取，切回或断连后重开时重新获取。画布及其他消费者仍收到原项目通知。
 - `{type:'saveViewState',projectId,viewState}` 低频写入 `view_settings`，不推进对象/摆放 `rowVersion`，不进入撤销栈，不广播内容变更事件。
 - 后续复用边界：
   - **PM-06（Runtime）**：通过同一 `command` 提交画布变更、借助 `onProjectChange` 驱动工作台刷新，直接消费 `ExplicitAiRef`（显式带入的 `objectId/revisionId/isFixedRevision/assetId/fileId`），经后端核验后冻结。

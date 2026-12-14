@@ -34,7 +34,7 @@
 | GR-03 | 编辑草稿与离开生命周期 · accepted | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
 | GR-04 | 主流模型协议与图像 Provider 接入 · accepted | GR-02、03 | Codex · Astra High/XHigh | 高 |
 | GR-05 | 自由扩图、自动命名与生成发布 · accepted | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
-| GR-06 | 画布/矩阵投影与刷新性能 · pending | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
+| GR-06 | 画布/矩阵投影与刷新性能 · candidate | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
 | GR-07 | 产品交互与跨模块接入补齐 · pending | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
 | GR-08 | 文档、规格、后置交接与最终验收 · pending | GR-01～07 | Antigravity · Neon High/XHigh；网页端最终核对 | 中等 |
 
@@ -156,6 +156,8 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 - 结构调整只解决已知重复工作和真实职责分歧；GR-01～05 已收敛的命令/媒体/草稿/接口不重复抽象。共享返回类型、分发与超时如在受改请求中有真实错误或重复，可就地明确成功载荷和职责，保留跨进程合同校验，不启动全 IPC 重构。
 
 **验收**：同机同夹具与原基线/相同调用定义对比，记录 prepare 次数、后端耗时和矩阵有效刷新次数，显著消除已发现的重复查询与构造（不预设跨机器毫秒门禁）。校验普通/固定/隐藏/移除/未上画布候选、采用版、修改/撤销、演示封面及搜索等受影响投影等价；矩阵外部变更不丢、无旧响应覆盖新数据。实际大项目体感与真实帧率仍为后续验证，不无限追求数字优化。
+
+**2026-12-14 候选待网页复审**　分支 `codex/gr-06-projection-performance`，实测代码 [`f4956f3`](https://github.com/Whatnamed/Morpho/commit/f4956f368557dd25a293781e1392127d33b2d919)。三组归位从 4,031 / 12,031 / 20,031 次 `prepare` 降到 15 次，中位数分别从 77.49 / 302.43 / 315.89 ms 降到 8.60 / 15.13 / 11.89 ms。Electron 同一次归位的附加矩阵读取从两次降到零次，独立对象变更仍更新对应单元。[复现命令、等价对照及验证边界](gr-06-projection-performance-validation.md)
 
 ### GR-07 · 产品交互与跨模块接入补齐
 
