@@ -34,7 +34,7 @@
 | GR-03 | 编辑草稿与离开生命周期 · accepted | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
 | GR-04 | 主流模型协议与图像 Provider 接入 · accepted | GR-02、03 | Codex · Astra High/XHigh | 高 |
 | GR-05 | 自由扩图、自动命名与生成发布 · accepted | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
-| GR-06 | 画布/矩阵投影与刷新性能 · candidate | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
+| GR-06 | 画布/矩阵投影与刷新性能 · accepted | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
 | GR-07 | 产品交互与跨模块接入补齐 · pending | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
 | GR-08 | 文档、规格、后置交接与最终验收 · pending | GR-01～07 | Antigravity · Neon High/XHigh；网页端最终核对 | 中等 |
 
@@ -157,9 +157,11 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 
 **验收**：同机同夹具与原基线/相同调用定义对比，记录 prepare 次数、后端耗时和矩阵有效刷新次数，显著消除已发现的重复查询与构造（不预设跨机器毫秒门禁）。校验普通/固定/隐藏/移除/未上画布候选、采用版、修改/撤销、演示封面及搜索等受影响投影等价；矩阵外部变更不丢、无旧响应覆盖新数据。实际大项目体感与真实帧率仍为后续验证，不无限追求数字优化。
 
-**2026-12-14 候选待网页复审**　分支 `codex/gr-06-projection-performance`，实测代码 [`f4956f3`](https://github.com/Whatnamed/Morpho/commit/f4956f368557dd25a293781e1392127d33b2d919)。三组归位从 4,031 / 12,031 / 20,031 次 `prepare` 降到 15 次，中位数分别从 77.49 / 302.43 / 315.89 ms 降到 8.60 / 15.13 / 11.89 ms。Electron 同一次归位的附加矩阵读取从两次降到零次，独立对象变更仍更新对应单元。[复现命令、等价对照及验证边界](gr-06-projection-performance-validation.md)
+**2026-12-14 网页端最终验收（accepted）**　最终候选 [`8ecda3c`](https://github.com/Whatnamed/Morpho/commit/8ecda3c59e801964b74087151392fb801757606d)，分支 `codex/gr-06-projection-performance`。性能实测代码为 `f4956f3`，对照基线 `fe6b2f0`；远端 Windows Quality 受测提交为 `6ef6581`，三个任务提交的业务代码一致。
 
-Windows Quality 受测提交为 `6ef658138b5de1dd2d89f2f08463782dc9a6e1b0`。首轮 built 的项目抢救用例超时，复跑触及两个备份单测的原门限。相关用例本机复测通过，Windows packaged 定向通过 18/18。远端门禁仍受测试超时阻塞，候选保留待网页复审状态。[远端结果](https://github.com/Whatnamed/Morpho/actions/runs/49264218424)
+- 同机三组 SQLite 夹具的单图归位 `prepare` 从 4,031 / 12,031 / 20,031 次降到 15 次，后端耗时中位数从 77.49 / 302.43 / 315.89 ms 降到 8.60 / 15.13 / 11.89 ms。真实 Electron 夹具归位的额外矩阵读取由 2 次降到 0 次；独立变更仍补读，迟到响应未覆盖新数据；混合夹具正规化后的画布与矩阵投影一致。
+- 远端 [Windows Quality #49264218424](https://github.com/Whatnamed/Morpho/actions/runs/49264218424) 两轮均非全绿。[首轮](https://github.com/Whatnamed/Morpho/actions/runs/49264218424/attempts/1) 单测 259/259、Electron dev 与生产构建通过，built 50/51，既有项目存储、抢救与重启用例超时，未执行 packaged。[同 SHA 复跑](https://github.com/Whatnamed/Morpho/actions/runs/49264218424/attempts/2) 单测 257/259，两项既有备份用例超时，其中一项另报暂存目录清理 `ENOTEMPTY`，未进入 Electron 门禁。失败根因未确认。
+- 同一实现版本的本机定向补验：首轮超时用例 built 单独通过（10.8 秒），备份套件串行 8/8，Windows packaged 定向 18/18。网页端接受联合证据，不将本机补验视作远端全绿。性能结论只覆盖所列同机夹具、后端调用和 Electron 请求链，不等同于实际大项目的点击到绘制延迟或帧率，macOS 未验证。[复现命令与完整证据](gr-06-projection-performance-validation.md)
 
 ### GR-07 · 产品交互与跨模块接入补齐
 

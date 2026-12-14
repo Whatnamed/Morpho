@@ -2,6 +2,8 @@
 
 2026-12-14。基线 `fe6b2f08dd1022d2a99bfadfdc5b0421b27d03f3`。实测代码 `f4956f368557dd25a293781e1392127d33b2d919`，包含主体 `fa97ac6de49f07d06c9f1ded38c491f71c19e80f`。候选分支为 `codex/gr-06-projection-performance`。[Windows Quality](https://github.com/Whatnamed/Morpho/actions/workflows/quality.yml?query=branch%3Acodex%2Fgr-06-projection-performance)
 
+网页端最终验收（accepted）：2026-12-14 接受最终候选 `8ecda3c59e801964b74087151392fb801757606d`。性能实测 `f4956f3` 与远端受测 `6ef6581` 到最终候选之间仅有文档改动；验收采用下列两轮未全绿的远端 CI 与同一实现版本的本机定向补验，不将该结论记为远端全套门禁通过。
+
 ## 后端同机对照
 
 本机为 Windows 11 10.0.26300、Intel Core i5-12400、Node 22.23.5。将候选的两个 `scripts/projection-performance.*` 文件复制到基线 checkout，两边分别执行 `node scripts/projection-performance.mjs`。三个临时 SQLite 项目分别含 100 张无资产图片、250 张共用一份实际 80×80 PNG 快照的图片及 500 张无资产图片。每张都有普通摆放，250 张组用原图及独立副本重建。先读一次矩阵发现并持久化轴，再依次执行四次画布读取、四次矩阵读取及四次单图归位，每次归位使用该对象真实的版本及既有轴。原审查未提供种子脚本和坐标，本次两轮共用同一脚本，复现了 B-E1 三组的全部基线 `prepare` 次数。
