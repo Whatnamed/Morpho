@@ -28,7 +28,7 @@ export function GroupFrame({
   expanded: boolean;
   selected: boolean;
   toggle: () => void;
-  select: () => void;
+  select: (focus?: boolean) => void;
   commit: (actions: WorkspaceAction[]) => void;
   ask: (nodes: CanvasNodeProjection[]) => void;
   askDisabled: boolean;
@@ -57,17 +57,18 @@ export function GroupFrame({
   const geometry = group.geometry;
   function start(e: React.PointerEvent, resize = false) {
     if (e.button !== 0 || presentation) return;
+    e.preventDefault();
+    e.stopPropagation();
+    select(true);
     if (group.locked) {
-      select();
       return;
     }
-    e.stopPropagation();
-    select();
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
+    const zoom = rf.getZoom();
     const at = (event: PointerEvent) => ({
-      x: Math.round((event.clientX - e.clientX) / rf.getZoom()),
-      y: Math.round((event.clientY - e.clientY) / rf.getZoom())
+      x: Math.round((event.clientX - e.clientX) / zoom),
+      y: Math.round((event.clientY - e.clientY) / zoom)
     });
     target.onpointermove = (event) => {
       if (!resize) setDelta(at(event));
@@ -86,6 +87,11 @@ export function GroupFrame({
       const next = resize
         ? { ...geometry, width: Math.max(100, geometry.width + d.x), height: Math.max(64, geometry.height + d.y) }
         : { ...geometry, x: geometry.x + d.x, y: geometry.y + d.y };
+      if (!isStack && !group.delivery && (resize || e.altKey)) {
+        if (next.x !== geometry.x || next.y !== geometry.y || next.width !== geometry.width || next.height !== geometry.height)
+          commit([{type:'reframeSection', groupId:group.id, expectedRowVersion:group.rowVersion, geometry:next}]);
+        return;
+      }
       const actions: WorkspaceAction[] = [
         { type: 'updateGroup', groupId: group.id, expectedRowVersion: group.rowVersion, geometry: next }
       ];
@@ -146,7 +152,7 @@ export function GroupFrame({
         height: collapsed ? (cover?.geometry.height ?? 100) + 32 : geometry.height
       }}
     >
-      <header className="nodrag nopan" onClick={presentation?undefined:select}>
+      <header className="nodrag nopan" onClick={presentation?undefined:()=>select()}>
         {rename && !presentation ? (
           <input
             autoFocus

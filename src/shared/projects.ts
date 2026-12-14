@@ -291,6 +291,7 @@ export const WorkspaceAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('rebindImage'), instanceId: Id, expectedRowVersion: Version, objectId: Id }),
   z.strictObject({ type: z.literal('group'), groupId: Id, kind: CanvasGroup.shape.kind, title: CanvasGroup.shape.title, geometry: Geometry, delivery:CanvasGroup.shape.delivery }),
   z.strictObject({ type: z.literal('updateGroup'), groupId: Id, locked:z.boolean().optional(),coverId:Id.nullable().optional(), expectedRowVersion: Version, title: CanvasGroup.shape.title.optional(), geometry: Geometry.optional(), removed: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('reframeSection'), groupId: Id, expectedRowVersion: Version, geometry: Geometry }),
   z.strictObject({ type: z.literal('organize'), instanceId: Id, expectedRowVersion: Version, ...layoutFields, order: z.number().int().optional() }),
   z.strictObject({ type: z.literal('carry'), groupId: Id, instanceId: Id, expectedRowVersion: Version, delta: CanvasPoint }),
   z.strictObject({ type: z.literal('attributes'), objectId: Id, expectedRowVersion: Version, attributes: AttributePatch }),

@@ -113,10 +113,42 @@ export class WorkspaceService {
   private groups(activeOnly: boolean) {
     return this.db.prepare(`SELECT ${groupColumns} FROM canvas_groups ${activeOnly ? 'WHERE removed=0' : ''} ORDER BY id`).all().map(decodeGroup);
   }
-  private sectionAt(geometry: Geometry, previousId?: string | null, nativeContent = false) {
-    const sections = this.groups(true).filter(group => group.kind === 'section' && containsCenter(group.geometry, geometry));
+  private sectionAt(geometry: Geometry, previousId?: string | null, nativeContent = false, groups = this.groups(true)) {
+    const sections = groups.filter(group => group.kind === 'section' && containsCenter(group.geometry, geometry));
     return sections.find(group => group.id === previousId)?.id ??
       sections.filter(group=>!group.delivery || nativeContent).sort((a, b) => b.geometry.order - a.geometry.order)[0]?.id ?? null;
+  }
+  private reframeSection(before: CanvasGroup, geometry: Geometry, changes: Saved[]) {
+    this.write({...before, geometry}, 'canvas_groups', before.rowVersion);
+    changes.push({table:'canvas_groups', before, after:this.group(before.id), expected:before.rowVersion+1});
+
+    const groups = this.groups(true);
+    const deliveries = new Set(groups.filter(group => group.delivery).map(group => group.id));
+    const placements = this.db.prepare(`SELECT ${instanceColumns} FROM instances i WHERE i.removed=0`).all().map(decodeInstance);
+    const stacks = new Map<string, CanvasInstance[]>();
+    const assign = (members: CanvasInstance[], bounds: Geometry) => {
+      const previous = members[0].sectionId;
+      if (previous && deliveries.has(previous)) return;
+      if (previous !== before.id && (!containsCenter(geometry, bounds) || containsCenter(before.geometry, bounds))) return;
+      const sectionId = this.sectionAt(bounds, previous, false, groups);
+      if ((previous ?? null) === sectionId) return;
+      for (const member of members) {
+        this.write({...member, sectionId}, 'instances', member.rowVersion);
+        changes.push({table:'instances', before:member, after:this.instance(member.id), expected:member.rowVersion+1});
+      }
+    };
+    for (const placement of placements) {
+      if (!placement.stackId) assign([placement], placement.geometry);
+      else {
+        const members = stacks.get(placement.stackId) ?? [];
+        members.push(placement);
+        stacks.set(placement.stackId, members);
+      }
+    }
+    for (const group of groups) {
+      const members = stacks.get(group.id);
+      if (group.kind === 'stack' && members?.length) assign(members, group.geometry);
+    }
   }
   deliverySection(id: string) {
     const group = this.db.prepare("SELECT id FROM canvas_groups WHERE id=? AND delivery=1 AND removed=0").get(id);
@@ -465,6 +497,15 @@ export class WorkspaceService {
         .run(action.groupId,action.kind,action.title,JSON.stringify(action.geometry),Number(!!action.delivery));
       const after = this.group(action.groupId);
       changes.push({table:'canvas_groups',before:{...after,removed:true},after,expected:1});
+      return;
+    }
+    if (action.type === 'reframeSection') {
+      const before = this.group(action.groupId);
+      this.expect(before, action.expectedRowVersion);
+      if (before.removed || before.kind !== 'section' || before.delivery)
+        throw new ProjectError('invalid', '只能重划普通分区');
+      if (before.locked) throw new ProjectError('invalid', '容器位置已锁定');
+      this.reframeSection(before, {...action.geometry, order:before.geometry.order}, changes);
       return;
     }
     if (action.type === 'updateGroup') {

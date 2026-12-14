@@ -729,6 +729,59 @@ it('PM-11 assigns new placements and ordinary moves by the same section rule and
   expect(canvas().nodes.find(node => node.instanceId === addedId)?.sectionId).toBe(upper);
 });
 
+it('GR-07a reframe commits geometry and membership together, with rollback, undo and redo', async () => {
+  const workspace = service.context(id).workspace;
+  const frame = randomUUID(), fallback = randomUUID(), delivery = randomUUID(), stack = randomUUID();
+  const group = (groupId:string, x:number, width:number, order:number, kind:'section'|'stack'='section'): WorkspaceAction =>
+    ({type:'group',groupId,kind,title:groupId,geometry:{...geometry,x,width,order},...(groupId===delivery?{delivery:true}:{})});
+  const card = (x:number, kind:'topic'|'image'='topic') => {
+    const instanceId = randomUUID(), object = {...create(),kind};
+    const place:WorkspaceAction = {type:'place',instanceId,objectId:object.objectId,geometry:{...geometry,x,width:80}};
+    return {instanceId,object,place};
+  };
+  const original = card(20), kept = card(133), newMember = card(300,'image'), fixed = card(350);
+  const left = card(155,'image'), right = card(500,'image'), unaffected = card(900);
+  const cards = [original,kept,newMember,fixed,left,right,unaffected];
+  // Create the overlapping frame after the original placement already has an owner.
+  await batch([group(frame,0,180,3), original.object, original.place, group(fallback,0,85,1),
+    group(delivery,375,70,5), group(stack,240,120,4,'stack'),
+    ...[kept,newMember,left,right,unaffected].flatMap(({object,place})=>[object,place]),
+    {type:'organize',instanceId:newMember.instanceId,expectedRowVersion:1,locked:true,hidden:true},
+    ...[left,right].map(({instanceId})=>({type:'organize' as const,instanceId,expectedRowVersion:1,sectionId:null,stackId:stack}))
+  ]);
+  workspace.execute({type:'batch',actions:[fixed.object,
+    {type:'place',instanceId:fixed.instanceId,objectId:fixed.object.objectId,fixedRevisionId:fixed.object.revisionId,
+      geometry:{...geometry,x:350,width:80}}
+  ]},undefined,{deliveryPlacements:new Map([[fixed.instanceId,delivery]])});
+  expect(workspace.instance(fixed.instanceId).sectionId).toBe(delivery);
+  const before = workspace.canvas();
+  const beforeFrame = workspace.group(frame);
+  const action: WorkspaceAction = {type:'reframeSection',groupId:frame,expectedRowVersion:beforeFrame.rowVersion,
+    geometry:{...beforeFrame.geometry,x:130,width:290}};
+  // The second action fails after reframe has written both the frame and members.
+  await expect(batch([action,{type:'organize',instanceId:newMember.instanceId,expectedRowVersion:1,locked:false}]))
+    .rejects.toThrow('conflict');
+  expect(workspace.canvas()).toEqual(before);
+  const result = await batch([action]);
+  expect(result.change?.groups?.map(g=>g.id)).toEqual(expect.arrayContaining([frame,fallback,stack]));
+  const actual = cards.map(({instanceId})=>workspace.instance(instanceId));
+  expect(actual.map(n=>n.sectionId)).toEqual([fallback,frame,frame,delivery,frame,frame,null]);
+  expect(actual[2]).toMatchObject({locked:true,hidden:true});
+  expect(actual.map(n=>n.geometry)).toEqual(cards.map(({instanceId})=>before.nodes.find(n=>n.instanceId===instanceId)?.geometry));
+  expect(actual[3].rowVersion).toBe(before.nodes.find(n=>n.instanceId===fixed.instanceId)?.instanceRowVersion);
+  expect(actual[3].fixedRevisionId).toBe(fixed.object.revisionId);
+  expect(workspace.group(stack).geometry).toEqual(before.groups!.find(g=>g.id===stack)?.geometry);
+  await expect(batch([action])).rejects.toThrow('conflict');
+  await ok({type:'command',projectId:id,command:{type:'undo'}});
+  expect(workspace.group(frame).geometry).toEqual(beforeFrame.geometry);
+  expect(cards.map(({instanceId})=>workspace.instance(instanceId).sectionId)).toEqual([frame,frame,null,delivery,null,null,null]);
+  await ok({type:'command',projectId:id,command:{type:'redo'}});
+  expect(cards.map(({instanceId})=>workspace.instance(instanceId).sectionId)).toEqual(actual.map(n=>n.sectionId));
+  const current = workspace.group(frame);
+  await batch([{type:'updateGroup',groupId:frame,expectedRowVersion:current.rowVersion,locked:true}]);
+  await expect(batch([{...action,expectedRowVersion:current.rowVersion+1}])).rejects.toThrow('容器位置已锁定');
+});
+
 it('PM-20 persists independent starred and benchmark attributes with OCC, undo/redo, fixed placements and reopen', async () => {
   const objectId = randomUUID(), rev1 = randomUUID(), rev2 = randomUUID();
   const liveInstance = randomUUID(), fixedInstance = randomUUID();
