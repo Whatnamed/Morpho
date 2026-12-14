@@ -33,7 +33,7 @@
 | GR-02 | 媒体身份、Agent 引用、真实版本关系 · accepted | GR-01 | Codex · Astra High/XHigh | 高 |
 | GR-03 | 编辑草稿与离开生命周期 · accepted | GR-01、02 | Codex · Sol XHigh（复杂时 Astra High） | 中高 |
 | GR-04 | 主流模型协议与图像 Provider 接入 · accepted | GR-02、03 | Codex · Astra High/XHigh | 高 |
-| GR-05 | 自由扩图、自动命名与生成发布 · validating | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
+| GR-05 | 自由扩图、自动命名与生成发布 · accepted | GR-01、02、04 | Codex · Astra High/XHigh | 高 |
 | GR-06 | 画布/矩阵投影与刷新性能 · pending | GR-01、02、05 | Codex · Sol XHigh 或 Astra High | 中高 |
 | GR-07 | 产品交互与跨模块接入补齐 · pending | GR-02、03、05、06 | Codex · Sol High/XHigh；交互适合 Antigravity / Neon High | 中高、较分散 |
 | GR-08 | 文档、规格、后置交接与最终验收 · pending | GR-01～07 | Antigravity · Neon High/XHigh；网页端最终核对 | 中等 |
@@ -141,11 +141,12 @@ GR-04 和 GR-05 是负责人新增确认的接入及易用性工作，不冒充�
 
 **验收**：比例/裁剪坐标纯逻辑和最终实际像素；至少真实已配置扩图路线结果合格或启用固定比例 fallback，记录判定；同 Prompt 多张/并发/重发和中英文、极端文件名，验证可辨认且无覆盖；故障在收到回执、下载、后处理、文件发布、DB 登记之间恢复，路径/字节/哈希与原 attempt 一致，未额外付费；旧任务、旧项目、备份/恢复/复制、文件管理和输出路径仍正确。实际调用只用必要样例，不做通用图像评测平台。
 
-**2026-12-14 候选验证（validating）**　分支 `codex/gr-05-image-outpaint-publication` 基于 `c7029fa`。后端、共享几何及 Schema 18 为 `6c1ae17`，桌面与测试为 [`d22d234`](https://github.com/Whatnamed/Morpho/commit/d22d234eff10e2bb48f7c1031ed63e7df4aba0ad)。[本批验证](gr-05-image-outpaint-publication-validation.md)记录实际输入输出、原始和最终字节、命名及故障恢复。
+**2026-12-14 网页端最终验收（accepted）**　最终候选及受测提交为 [`a550f48`](https://github.com/Whatnamed/Morpho/commit/a550f480eb2b78d96594705b7976b7a1269c925b)。分支 `codex/gr-05-image-outpaint-publication` 基于 `c7029fa`。后端、共享几何及 Schema 18 为 `6c1ae17`，桌面与测试为 [`d22d234`](https://github.com/Whatnamed/Morpho/commit/d22d234eff10e2bb48f7c1031ed63e7df4aba0ad)。[本批验证](gr-05-image-outpaint-publication-validation.md)记录实际输入输出、原始和最终字节、命名及故障恢复。
 
 - 自由扩图几何、覆盖画幅选择和返回裁剪通过离线像素与回环验证。GrsAI、fal 现有连接按固定支持比例联动。真实模型调用 **0 次**，任意画幅和单侧扩展的实际构图与保真仍待授权验证。
 - 授权计划冻结语义短名和编辑几何，attempt 在 POST 前预留目标主名和独立结果身份。按实际格式发布，原始回执和成品证明分开核对。既有 UUID 文件、未登记恢复、资源改名与备份静态化保持原语义。编辑、固定来源、审批和矩阵共用能力检查。
-- Windows 本地 lint、typecheck、生产构建、打包与 built 定向 6 条通过。迁移、完整单测、packaged 及远端结果在本条更新，尚待网页复审。
+- Windows 本机记录：lint、typecheck、生产构建、打包、built 定向 6/6、packaged 定向 6/6 通过。旧本机完整单测日志为 251/254，三处失败均为存量项目迁移断言；不将旧日志记为最终候选通过证据。
+- 最终受测提交 `a550f48` 的远端 [Windows Quality #49214436694](https://github.com/Whatnamed/Morpho/actions/runs/49214436694) 全绿：lint、typecheck、单测 254/254、Electron dev 1/1、生产构建、built 50/50、打包及 packaged 50/50 全通过。网页端接受该证据；远端测试不改变上述自由扩图仅离线验证、生产连接保留固定比例 fallback 的边界。
 
 ### GR-06 · 投影和刷新性能
 
